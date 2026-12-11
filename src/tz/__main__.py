@@ -985,7 +985,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--key",
         help="Match an exact key (status/agent), or its descendants if the key is absent. "
         "Use finding/ for descendants, 'finding/*' to include the parent, "
-        "or 'finding/dogfood-*' for a text prefix. Quote patterns with *.",
+        "or 'finding/dogfood-*' for a text prefix.",
     )
     fn.add_argument("--about", help="Filter by file/symbol scope overlap (e.g. src/auth/)")
     fn.add_argument("--agent", help="Filter by author/holder agent")
