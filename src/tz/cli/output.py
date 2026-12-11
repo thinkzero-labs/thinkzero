@@ -522,6 +522,18 @@ def _unknown(verb: str, sub: Any) -> tuple[str, str | None, str | None]:
     return "unknown verb", near[0] if near else None, None
 
 
+_WRONG_FLAGS = {("done", "--notify"): ("does not take --notify. A handback tells who acts", 'tz put handback/<name> "what changed" --notify <seat>')}
+
+
+def flag_misuse(argv: list[str]) -> int | None:
+    """A flag people put on the wrong verb gets the verb that takes it, not argparse's "unrecognized arguments". Exit 2, before any fleet state changes."""
+    words = argv[: argv.index("--")] if "--" in argv else argv  # after --, a flag is plain text
+    for (verb, flag), (why, hint) in _WRONG_FLAGS.items():
+        if words[:1] == [verb] and any(w == flag or w.startswith(flag + "=") for w in words[1:]):
+            return fail(verb, why, hint, code=2)
+    return None
+
+
 def verbs(parser: Any) -> Any:
     """The parser's verb table: argparse keeps it in a private action, so only this reads it."""
     import argparse
