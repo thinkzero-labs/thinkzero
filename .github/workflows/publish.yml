@@ -31,7 +31,7 @@ jobs:
       - name: Build wheel & sdist and run clean package smoke
         run: |
           python -m pip install build && python -m build
-          ! tar -tzf dist/thinkzero-*.tar.gz | grep -iE 'hold-?out|held.?out|(^|/)\.env|secret|ledger|salt|CLAUDE\.md|AGENTS\.md|explainer\.html|docs/site'
+          ! tar -tzf dist/thinkzero-*.tar.gz | grep -iE 'hold-?out|held.?out|(^|/)\.env|secret|ledger|salt|CLAUDE\.md|AGENTS\.md|explainer\.html|docs/site|telemetry-worker'
           tools/wheel_smoke.sh dist/thinkzero-*.whl
       - name: Check the tag matches the version
         if: github.event_name == 'release'

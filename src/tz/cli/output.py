@@ -373,7 +373,7 @@ _GROUPS = (
     ("Work", ("brief", "claim", "renew", "put", "get", "ask", "wait", "done", "sub", "send", "broadcast", "recv", "me", "leave", "close")),
 )
 _MORE = (  # `tz help --all`
-    ("Setup", ("init", "up", "stop", "join", "invite", "board", "stats", "optimize", "narrate")),
+    ("Setup", ("init", "up", "stop", "join", "invite", "board", "stats", "optimize", "narrate", "telemetry")),
     ("Tasks", ("take", "note", "finish", "tasks", "cancel", "publish")),
     ("Plumbing", ("hook", "peek", "head", "relay", "git-hook", "link", "check-agent", "wake-driver")),
     ("Bench", ("gym", "bench", "audit-tasks")),
@@ -405,6 +405,7 @@ _SHORT = {  # the verb list and -h
     "try": "See a collision in a throwaway repo, in a few seconds",
     "world": "Same as a bare tz. --screen: plain fleet screen, --agent: JSON snapshot",
     "init": "Wire this repo's hook, MCP and plugin to its fleet. --remove undoes it",
+    "telemetry": "Opt-in usage counts: on, off, or status to see what is sent",
     "up": "Start a fleet daemon by hand (claim starts one for you)",
     "stop": "Stop the fleet daemon",
     "join": "Join a fleet with a one-time code",
@@ -521,13 +522,18 @@ def _unknown(verb: str, sub: Any) -> tuple[str, str | None, str | None]:
     return "unknown verb", near[0] if near else None, None
 
 
-def did_you_mean(parser: Any, argv: list[str]) -> int | None:
-    """An unknown verb gets one line with the closest verb, not argparse's list of 35."""
+def verbs(parser: Any) -> Any:
+    """The parser's verb table: argparse keeps it in a private action, so only this reads it."""
     import argparse
 
+    return next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+
+
+def did_you_mean(parser: Any, argv: list[str]) -> int | None:
+    """An unknown verb gets one line with the closest verb, not argparse's list of 35."""
     if not argv or argv[0].startswith("-"):
         return None
-    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    sub = verbs(parser)
     if argv[0] in sub.choices:
         return None
     why, near, hint = _unknown(argv[0], sub)

@@ -18,7 +18,7 @@ cd "$here"
 dirty=$(git status --porcelain | head -3)
 if [ -z "$dirty" ]; then row PASS tree "clean at $sha"; else row FAIL tree "uncommitted or untracked files, so the suite does not test $sha"; fi
 
-clean PYTHONPATH=src "$py" -W error -m unittest discover -s tests >"$out/suite.log" 2>&1; rc=$?
+clean TZ_TELEMETRY=0 PYTHONPATH=src "$py" -W error -m unittest discover -s tests >"$out/suite.log" 2>&1; rc=$?
 ran=$(grep -E '^Ran [0-9]+ tests' "$out/suite.log" | tail -1)
 if [ $rc -eq 0 ]; then row PASS suite "$ran, $(tail -1 "$out/suite.log")"; else row FAIL suite "${ran:-did not run}, see $out/suite.log"; fi
 
@@ -40,7 +40,7 @@ elif (cd "$out/src" && uv build --wheel --sdist --out-dir "$out/dist" . >"$out/b
 else row FAIL build "see $out/build.log"; fi
 
 if [ -n "$wheel" ]; then
-  private=$(tar -tzf "$sdist" | grep -iE 'hold-?out|held.?out|(^|/)\.env|secret|ledger|salt|CLAUDE\.md|AGENTS\.md|explainer\.html|docs/site' | head -3)
+  private=$(tar -tzf "$sdist" | grep -iE 'hold-?out|held.?out|(^|/)\.env|secret|ledger|salt|CLAUDE\.md|AGENTS\.md|explainer\.html|docs/site|telemetry-worker' | head -3)
   if [ -z "$private" ]; then row PASS sdist "clean archive (0 private/AI-internal files)"; else row FAIL sdist "$(echo "$private" | tr '\n' ' ')"; fi
   if clean bash -c "uv venv --quiet --python 3.12 '$out/svenv' && uv pip install --quiet --python '$out/svenv/bin/python' '$sdist' && env -i HOME='$out/shome' PATH='$out/svenv/bin:/usr/bin:/bin' '$out/svenv/bin/tz' --version" >"$out/sdist-smoke.log" 2>&1; then
     row PASS sdist-smoke "$(cat "$out/sdist-smoke.log")"

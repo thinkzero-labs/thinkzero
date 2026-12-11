@@ -63,7 +63,7 @@ jobs:
       - name: Build wheel & sdist and verify clean archive
         run: |
           uv build --wheel --sdist --out-dir dist .
-          ! tar -tzf dist/thinkzero-*.tar.gz | grep -iE 'hold-?out|held.?out|(^|/)\.env|secret|ledger|salt|CLAUDE\.md|AGENTS\.md|explainer\.html|docs/site'
+          ! tar -tzf dist/thinkzero-*.tar.gz | grep -iE 'hold-?out|held.?out|(^|/)\.env|secret|ledger|salt|CLAUDE\.md|AGENTS\.md|explainer\.html|docs/site|telemetry-worker'
       - name: Install wheel with uv tool install and run end-to-end smoke
         run: tools/wheel_smoke.sh dist/thinkzero-*.whl
       - name: Install sdist in isolated venv and verify CLI + demo
