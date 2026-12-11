@@ -301,6 +301,24 @@ class TestClaimModesOnADaemon(base.WorldTest):
             os.close(write_end)
         self.assertEqual((piped.returncode, "POST /login returns 201" in piped.stdout), (0, True))
 
+    def test_get_of_one_key_prints_it_whole_and_a_cut_line_says_how_to_see_it_all(self) -> None:
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+
+        def tz(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=repo, env={**self._env(home, "ada"), "TZ_HOME": home}, capture_output=True, text=True, encoding="utf-8", timeout=20)
+
+        state = "state line one " * 50 + "\nthe last line"
+        self.assertEqual(tz("put", "contract/now", state).returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        # Reading it back and putting it again must not lose the tail
+        self.assertEqual(tz("get", "contract/now").stdout, f"contract/now\t{state}\n")
+        self.assertEqual(tz("put", "contract/old", state).returncode, 0)
+        listing = tz("get", "contract/").stdout.splitlines()
+        self.assertEqual(sorted(line.split("\t")[0] for line in listing), ["contract/now", "contract/old"])
+        self.assertTrue(all(line.endswith(f"... (whole: tz get {line.split(chr(9))[0]} --full)") for line in listing), listing)
+
 
 if __name__ == "__main__":
     unittest.main()

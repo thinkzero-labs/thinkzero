@@ -253,7 +253,7 @@ def _ok(res: dict[str, Any]) -> Any:
     return res.get("ok")
 
 
-def _body_text(body: object, *, full: bool) -> str:
+def _body_text(body: object, *, full: bool, key: str = "") -> str:
     if isinstance(body, dict) and "$value" in body:
         text = str(body.get("head") or body.get("$value") or "")
     elif isinstance(body, str):
@@ -265,8 +265,8 @@ def _body_text(body: object, *, full: bool) -> str:
     if full:
         return text.strip()  # the whole text, line breaks kept
     text = " ".join(text.split())
-    if len(text) > 600:
-        return text[:597] + "..."
+    if len(text) > 600:  # a cut line says how to see it all, so it is never mistaken for the whole value
+        return text[:597] + (f"... (whole: tz get {key} --full)" if key else "...")
     return text
 
 
@@ -277,7 +277,7 @@ def _print_items(items: list[dict[str, Any]], *, full: bool, jsonl: bool, out: T
             w.write(json.dumps(item, ensure_ascii=False, separators=(",", ":")) + "\n")
             continue
         key = item.get("key") or ""
-        text = _body_text(item.get("body"), full=full)
+        text = _body_text(item.get("body"), full=full, key=key)
         if states := item.get("pin_status"):
             text += " [" + ", ".join(f"{state}: {path}" for path, state in states.items()) + "]"
         if item.get("lapsed"):
@@ -895,6 +895,7 @@ def run_get(
                 if isinstance(addr, str) and addr not in seen and row.get("key"):  # keys only: keyless log notes are not for reading here
                     seen.add(addr)
                     merged.append(row)
+            full = full or [r.get("key") for r in merged] == [target]  # one key asked for and found: show all of it
             items = _read_bodies(name, home, merged, full=full)
     except Exception as err:
         return fail("get", err, _way_out(err, "tz doctor", fleet, home), out)
