@@ -697,7 +697,9 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
         return fail("claim", err, _way_out(err, f"tz claim {shown} --request-id <a new id>" if "request_id" in str(err) else "tz doctor", fleet, home), out)
     if not acquired.get("ok"):
         busy = [str(p) for p in acquired.get("paths") or []] or [shown]  # name the path that is held, not every path asked for
-        return fail("claim", f"{acquired.get('reason') or 'exclusive conflict'}: {' '.join(busy)} held by {acquired['holder']}", f"tz wait --scope {busy[0] if acquired.get('paths') else targets[0]}", out, EXIT_OVERLAP)
+        t, since, until = time.time(), acquired.get("since_t"), acquired.get("until_t")
+        when = (f" ({' '.join(str(acquired['intent']).split())[:80]})" if acquired.get("intent") else "") + (f", held {ago(t - since)}, lapses in {ago(until - t)}" if isinstance(since, (int, float)) and isinstance(until, (int, float)) else "")
+        return fail("claim", f"{acquired.get('reason') or 'exclusive conflict'}: {' '.join(busy)} held by {acquired['holder']}{when}", f"tz wait --scope {busy[0] if acquired.get('paths') else targets[0]}", out, EXIT_OVERLAP)
     lease = acquired["lease"]
     over = acquired.get("overlaps") or []
     stale_in = acquired.get("stale_inputs") or []
