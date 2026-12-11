@@ -824,11 +824,6 @@ class _VerbParser(argparse.ArgumentParser):
             self._plain = False
 
 
-class _RejectDoneNotify(argparse.Action):
-    def __call__(self, parser, namespace, values, option_string=None):
-        parser.error('tz done does not take --notify. Try: tz put handback/<name> "what changed" --notify <seat>')
-
-
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tz", description="Thinkzero v2: multi-agent fleet kernel & CLI")
     p.add_argument("--version", action="version", version=f"tz {__import__('tz').__version__}")
@@ -1220,7 +1215,6 @@ def build_parser() -> argparse.ArgumentParser:
     dn.add_argument("summary", nargs="*", default=[])
     dn.add_argument("--etag", default=None, help="With one path: name the version you made (default: the file's sha256)")
     dn.add_argument("--produces", action="append", default=[], metavar="SCOPE", help="With one path: another scope this work also sets to that version. Repeatable")
-    dn.add_argument("--notify", nargs="?", action=_RejectDoneNotify, help=argparse.SUPPRESS)
     _world_flags(dn)
     dn.set_defaults(fn=_cmd_done)
 
@@ -1340,12 +1334,12 @@ def _main(argv: list[str] | None = None) -> int:
     elif effective[0].startswith("-") and effective[0] not in ("-h", "--help", "--version"):
         effective = ["world", *effective]
     parser = build_parser()
-    from .cli.output import did_you_mean, verbs
+    from .cli.output import did_you_mean, flag_misuse, verbs
 
     if effective[0] in verbs(parser).choices:
         _RAN["cmd"] = effective[0]  # a typo is never counted: it may be a file name
 
-    if (miss := did_you_mean(parser, effective)) is not None:
+    if (miss := did_you_mean(parser, effective)) is not None or (miss := flag_misuse(effective)) is not None:
         return miss
     if effective[0] == "note" and "-h" not in effective and "--help" not in effective:
         from .cli.output import note_misuse
