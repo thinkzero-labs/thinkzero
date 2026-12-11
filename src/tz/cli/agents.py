@@ -75,7 +75,7 @@ def render(rows: list[dict[str, Any]], fleet: str, seq: int, hidden: list[dict[s
     if rows:
         lines.append("harness, model, worktree and plan of each: tz agents --tree")
     if any(r.get("closed") and r["holds"] for r in rows):
-        lines.append("closed with holds: a claim lapses when its time runs out (tz wait <path>). A task it holds stays until a captain cancels it: tz cancel <task>")
+        lines.append("closed with holds: a closed seat's claim blocks nobody and is released 10 min after it lapses. A task it holds stays until a captain cancels it: tz cancel <task>")
     if not all(r.get("joined", True) for r in rows):
         lines.append("no seat: the name wrote to the log but never joined. There is nothing to close")
     if any(r["stale"] for r in rows):
