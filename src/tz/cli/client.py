@@ -127,40 +127,41 @@ def _runs_tz(words: list[str]) -> bool:
 def command_seat(command: str, fleet: str | None = None) -> str | None:
     """The seat a Bash command names for a real `tz` call, or None.
 
-    The command is split with `shlex` into simple commands at `;`, `&&`, `||`, `|`, `(`, `)` and newlines.
-    Reading stops at the first `<<`, so a heredoc body never counts. A command that does not parse gives None.
-    A simple command counts when its words before the program are `NAME=value` assignments (optionally after
-    `env`) and the program is `tz`, a path ending in `/tz`, or `python* -m tz`. `export NAME=value` and
-    `unset NAME` earlier in the same command carry into later simple commands, as in a shell. The name is
-    `TZ_AGENT` from those assignments, but never when they also set `TZ_HOME`, or set `TZ_FLEET` to a fleet other
-    than `fleet` (the one the hook serves): that is a scratch run. So on fleet `tz`,
+    A call counts when only `NAME=value` words (optionally after `env`) come before `tz`, a path ending in `/tz`,
+    or `python* -m tz`. Earlier `export` and `unset` in the same command carry over. `TZ_HOME`, or a `TZ_FLEET`
+    other than `fleet` (the one the hook serves), marks a scratch run, which names no one. Heredoc bodies and
+    commands that do not parse never count. The last counting call wins. On fleet `tz`,
     `export TZ_FLEET=tz TZ_AGENT=amy; tz brief` names amy, and `TZ_FLEET=scr TZ_AGENT=amy tz brief` does not.
-    The last counting call wins.
     """
+    if "TZ_AGENT" not in command:  # most Bash calls name no seat; skip the parse
+        return None
     lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
     lex.whitespace, lex.whitespace_split = " \t\r", True
     exported: dict[str, str] = {}
     found: str | None = None
     words: list[str] = []
 
+    def assign(env: dict[str, str], i: int) -> int:
+        """Read `NAME=value` words from `i` into `env`; return the index of the first other word."""
+        while i < len(words) and _ASSIGN.match(words[i]):
+            k, _, v = words[i].partition("=")
+            env[k] = v
+            i += 1
+        return i
+
     def end() -> None:
         nonlocal found
-        env, i = dict(exported), 0
-        if words[:1] == ["export"] or words[:1] == ["unset"]:
+        if words[:1] == ["unset"]:
             for w in words[1:]:
-                if words[0] == "unset":
-                    exported.pop(w, None)
-                elif _ASSIGN.match(w):
-                    exported[w.split("=", 1)[0]] = w.split("=", 1)[1]
+                exported.pop(w, None)
             return
-        while i < len(words) and _ASSIGN.match(words[i]):
-            env[words[i].split("=", 1)[0]] = words[i].split("=", 1)[1]
-            i += 1
+        if words[:1] == ["export"]:
+            exported.update(w.partition("=")[::2] for w in words[1:] if _ASSIGN.match(w))
+            return
+        env = dict(exported)
+        i = assign(env, 0)
         if words[i:i + 1] == ["env"]:
-            i += 1
-            while i < len(words) and _ASSIGN.match(words[i]):
-                env[words[i].split("=", 1)[0]] = words[i].split("=", 1)[1]
-                i += 1
+            i = assign(env, i + 1)
         name = env.get("TZ_AGENT", "")
         scratch = "TZ_HOME" in env or ("TZ_FLEET" in env and env["TZ_FLEET"] != fleet)
         if _runs_tz(words[i:]) and _SEAT_NAME.fullmatch(name) and not scratch:
@@ -177,8 +178,7 @@ def command_seat(command: str, fleet: str | None = None) -> str | None:
                 words.append(tok)
     except ValueError:
         return None
-    if words:
-        end()
+    end()
     return found
 
 

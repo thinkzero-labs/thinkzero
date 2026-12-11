@@ -447,7 +447,7 @@ def _authorize_hook(fleet, home, socket_path, session, who, scopes, exclusive):
 
 
 def _strict_gate(fleet, home, socket_path, session, who, scopes, stream, exit_2):
-    """`tz hook --block`: None lets the edit through. Denies only another seat's exclusive hold or a daemon it cannot reach."""
+    """`tz hook --block`: None lets the edit through, else the hook's exit code (0 when the deny is JSON). Denies only another seat's exclusive hold or a daemon it cannot reach."""
     try:
         decision = _authorize_hook(fleet, home, socket_path, session, who, scopes, True)
     except OSError:
@@ -523,9 +523,9 @@ def run_hook(
             scopes = _patch_scopes(tool_input, root, hook_cwd)
             if scopes and block:
                 return _strict_gate(fleet_name, home, socket_path, session_id, who, scopes, stream, exit_2) or 0
-            if scopes:
+            elif scopes:
                 try:
-                    decision = _authorize_hook(fleet_name, home, socket_path, session_id, who, scopes, block)
+                    decision = _authorize_hook(fleet_name, home, socket_path, session_id, who, scopes, False)
                 except (ValueError, OSError):
                     for path in scopes:
                         warning = _soft_lease(fleet_name, home, path, session_id, root, who)
@@ -547,7 +547,7 @@ def run_hook(
         if is_write and rel_path and not outside_scratch:
             if block:
                 if (denied := _strict_gate(fleet_name, home, socket_path, session_id, who, [rel_path], stream, exit_2)) is not None:
-                    return denied
+                    return denied  # 0 when the deny went out as JSON
             else:
                 lease_warn = _soft_lease(fleet_name, home, rel_path, session_id, lease_root or hook_cwd, who)
                 if lease_warn and lease_warn.startswith("exclusive:"):
