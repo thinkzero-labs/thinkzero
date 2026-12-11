@@ -1,0 +1,13 @@
+name = "tz-telemetry"
+main = "index.js"
+compatibility_date = "2026-11-01"
+workers_dev = false
+routes = [{ pattern = "t.thinkzero.ai", custom_domain = true }]
+
+[[analytics_engine_datasets]]
+binding = "EVENTS"
+dataset = "tz_cli_events"
+
+# No request logs: Cloudflare would keep the IP and headers there.
+[observability]
+enabled = false

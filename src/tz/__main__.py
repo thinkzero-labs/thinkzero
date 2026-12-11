@@ -161,10 +161,25 @@ def _cmd_init(args: argparse.Namespace) -> int:
             home=args.home,
             no_daemon=args.no_daemon,
         )
-        return 0
     except Exception as err:
         print(f"tz init: {err}", file=sys.stderr)
         return 2
+    from .telemetry import ask_once
+
+    if (yes := ask_once()) is not None:  # once per install, a person at a terminal only
+        print("telemetry on. See what is sent: tz telemetry status" if yes else "telemetry off. Turn it on any time: tz telemetry on")
+    return 0
+
+
+def _cmd_telemetry(args: argparse.Namespace) -> int:
+    from . import telemetry
+
+    if args.action in ("on", "off"):
+        if args.action == "on" and (forced := telemetry.env_off()):
+            print(f"tz telemetry: saved as on, but {forced} keeps it off in this shell", file=sys.stderr)
+        telemetry.set_on(telemetry.folder(), args.action == "on")
+    print("\n".join(telemetry.status()))
+    return 0
 
 
 def _cmd_board(args: argparse.Namespace) -> int:
@@ -774,6 +789,8 @@ _RESOLVE_FLEET = {
 
 
 _STAMPED = {"find", "read", "tasks", "get", "brief"}  # verbs that show shared state end with an `at:` line on stderr
+_UNCOUNTED = {"hook", "peek", "relay", "stand-serve", "wake-driver"}  # harnesses run these on every tool call or for hours; telemetry counts what people run
+_RAN: dict[str, str] = {}  # the verb this run parsed and the class of the error it ended on, for telemetry. Never arguments
 
 
 def _resolve_fleet(args: argparse.Namespace) -> None:
@@ -891,6 +908,10 @@ def build_parser() -> argparse.ArgumentParser:
     ini.add_argument("--no-daemon", action="store_true", help="Write workspace files and invite without starting daemon")
     ini.add_argument("--remove", action="store_true", help="Undo tz init here: restore the files it changed, drop the ones it made")
     ini.set_defaults(fn=_cmd_init)
+
+    tl = sub.add_parser("telemetry", help="Opt-in usage counts: on, off, or status (what would be sent). Off by default. TZ_TELEMETRY=0 always wins")
+    tl.add_argument("action", nargs="?", choices=("on", "off", "status"), default="status", help="Default: status")
+    tl.set_defaults(fn=_cmd_telemetry)
 
     bd = sub.add_parser("board", help="Render single-source-of-truth markdown/JSON board from log")
     bd.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
@@ -1260,6 +1281,7 @@ def main(argv: list[str] | None = None) -> int:
         if not {"hook", "-h", "--help", "--version"} & set(given):  # a hook runs as before: quiet and 0, but --block still denies
             print("tz: the folder you are in was deleted, so tz cannot tell which repo or file you mean. Try: cd ~, or any folder that exists", file=sys.stderr)
             return 2
+    code: object = 1
     try:
         try:
             code = _main(argv)
@@ -1271,7 +1293,16 @@ def main(argv: list[str] | None = None) -> int:
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())  # so the exit flush cannot raise again
         except (OSError, ValueError):
             pass
+        code = 141
         return 141
+    except SystemExit as stop:  # argparse: 0 on --help, 2 on a bad flag
+        code = 0 if stop.code is None else stop.code
+        raise
+    finally:
+        if (cmd := _RAN.get("cmd")) and cmd not in _UNCOUNTED:
+            from .telemetry import record
+
+            record(cmd, code if isinstance(code, int) else 1, _RAN.get("err"))  # a no-op unless the user opted in
 
 
 def _stamp(at: str) -> None:
@@ -1286,6 +1317,7 @@ def _stamp(at: str) -> None:
 
 
 def _main(argv: list[str] | None = None) -> int:
+    _RAN.clear()
     effective = list(sys.argv[1:] if argv is None else argv)
     if (odd := next((a for a in effective if any(0xDC80 <= ord(c) <= 0xDCFF for c in a)), None)) is not None:
         from .cli.output import fail
@@ -1302,6 +1334,8 @@ def _main(argv: list[str] | None = None) -> int:
     elif effective[0].startswith("-") and effective[0] not in ("-h", "--help", "--version"):
         effective = ["world", *effective]
     parser = build_parser()
+    if effective[0] in next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction)).choices:
+        _RAN["cmd"] = effective[0]  # a typo is never counted: it may be a file name
     from .cli.output import did_you_mean
 
     if (miss := did_you_mean(parser, effective)) is not None:
@@ -1324,14 +1358,17 @@ def _main(argv: list[str] | None = None) -> int:
             _stamp(at)
         return code
     except KeyboardInterrupt:
+        _RAN["err"] = "KeyboardInterrupt"
         return 130
     except BrokenPipeError:
         raise
     except OSError as err:  # a full disk, a read-only mount, a wrong owner: name what failed and where
+        _RAN["err"] = type(err).__name__
         if not (err.filename and err.strerror):
             return fail(args.cmd, err, f"tz {args.cmd} -h")
         return fail(args.cmd, f"{err.strerror}: {err.filename}", "tz doctor")
     except Exception as err:  # one line, never a traceback
+        _RAN["err"] = type(err).__name__
         return fail(args.cmd, err, "tz doctor" if isinstance(err, ValueError) else f"tz {args.cmd} -h")
 
 

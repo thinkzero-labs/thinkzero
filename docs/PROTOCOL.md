@@ -156,6 +156,7 @@ Each seat can publish metadata under `seat/<name>` via `tz me key=value` (with `
 | `tz live` / `tz history` / `tz agents` | Read-only views of seats, sparkline trends, holds, asks, and per-seat history lanes (`--tree`, `--jsonl`). |
 | `tz optimize [--apply] [--json]` | Scans `log.jsonl` for dead `sh<pid>` seats, orphaned/superseded keys, `[stale]` SHA-pinned notes, hotspots, and high lease-lapse rates (`--apply` heals automatically). |
 | `tz init [--remove]` / `tz doctor` | Wires or removes `.mcp.json`, Claude hooks, `.claude/skills/tz/SKILL.md`, plugin manifest, and `.cursor/` files; `doctor` verifies machine locks, chain, and doors. |
+| `tz telemetry [on\|off\|status]` | Opt-in usage counts, off by default. `status` (the default) prints on or off and why, the install ID age, the events waiting and one event as sent. An event is exactly `v`, `cmd`, `exit`, `err`, `id`, `hour`, `n`. `TZ_TELEMETRY=0` or `DO_NOT_TRACK=1` wins over a saved yes. Exit `0`. |
 
 ```sh
 # Composable UNIX pipe query (0 MCP schema tokens)

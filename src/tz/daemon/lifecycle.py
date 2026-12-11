@@ -31,6 +31,7 @@ SPOOL_EVERY = 1.0  # seconds between git-hook spool scans
 GONE_REASON = "exit"
 DEFAULT_IDLE = 900.0  # an auto-started stand exits after this many seconds with no seat linked and no call
 CODE_CHECK_EVERY = 30.0
+TELEMETRY_EVERY = 600.0  # seconds between checks of the opt-in telemetry spool; tz.telemetry sends at most hourly
 
 
 def code_stamp() -> float:
@@ -531,6 +532,9 @@ class Daemon:
             t = threading.Thread(target=self._spool_loop, name="tz-spool", daemon=True)
             t.start()
             self._job_threads.append(t)
+            t = threading.Thread(target=self._telemetry_loop, name="tz-telemetry", daemon=True)
+            t.start()
+            self._job_threads.append(t)
 
             if self.attached_at_start and self.grace >= 0:
                 if self.grace == 0:
@@ -570,6 +574,18 @@ class Daemon:
     def _spool_loop(self) -> None:
         while not self._stopping.wait(SPOOL_EVERY):
             self._ingest_spool()
+
+    def _telemetry_loop(self) -> None:
+        """Send the opt-in telemetry spool, off the main thread so a slow network never holds a call. A no-op unless the user opted in."""
+        from ..telemetry import flush
+
+        wait = 60.0
+        while not self._stopping.wait(wait):
+            wait = TELEMETRY_EVERY
+            try:
+                flush()
+            except Exception as err:
+                self._say(f"telemetry send skipped: {type(err).__name__}")
 
     def _run_job(self, job: dict[str, Any]) -> None:
         while not self._stopping.wait(job["every"]):

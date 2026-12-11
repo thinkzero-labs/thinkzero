@@ -373,7 +373,7 @@ _GROUPS = (
     ("Work", ("brief", "claim", "renew", "put", "get", "ask", "wait", "done", "sub", "send", "broadcast", "recv", "me", "leave", "close")),
 )
 _MORE = (  # `tz help --all`
-    ("Setup", ("init", "up", "stop", "join", "invite", "board", "stats", "optimize", "narrate")),
+    ("Setup", ("init", "up", "stop", "join", "invite", "board", "stats", "optimize", "narrate", "telemetry")),
     ("Tasks", ("take", "note", "finish", "tasks", "cancel", "publish")),
     ("Plumbing", ("hook", "peek", "head", "relay", "git-hook", "link", "check-agent", "wake-driver")),
     ("Bench", ("gym", "bench", "audit-tasks")),
@@ -405,6 +405,7 @@ _SHORT = {  # the verb list and -h
     "try": "See a collision in a throwaway repo, in a few seconds",
     "world": "Same as a bare tz. --screen: plain fleet screen, --agent: JSON snapshot",
     "init": "Wire this repo's hook, MCP and plugin to its fleet. --remove undoes it",
+    "telemetry": "Opt-in usage counts: on, off, or status to see what is sent",
     "up": "Start a fleet daemon by hand (claim starts one for you)",
     "stop": "Stop the fleet daemon",
     "join": "Join a fleet with a one-time code",
