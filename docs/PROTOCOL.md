@@ -166,7 +166,7 @@ tz find --about src/auth/ --kind decision --jsonl | tz read --jsonl
 
 - **Core MCP (`tz relay`, default):** Lists 5 compact tools matching the daily loop: `brief` (with `recv=true`), `claim` (`mode`, `ttl`, `depends_on`), `put` (`about`, `notify`, plus `ask/<seat>` and `reply/<seat>`), `get` (`about`, `full`), and `done` (`etag`, `produces`). Other fleet tools remain callable by name; `tz relay --profile full` lists all 29 operator tools.
 - **Worker MCP (`tz relay --profile worker` or `--url https://...`):** Exposes 4 fixed tools (`tz_claim`, `tz_done`, `tz_post`, `tz_sync`) with HMAC window receipts over stdio, Unix sockets, HTTPS, or WSS.
-- **Exclusive editing (`tz hook --block`):** Denies conflicting `PreToolUse` file/patch writes (`permissionDecision: "deny"`, or stderr exit `2` with `--exit-2`) when another seat holds an exclusive grant, and warns when a file changed since the session's last read.
+- **Exclusive editing (`tz hook --block`):** Each `PreToolUse` file or patch write takes an exclusive grant for the session's seat. A free file passes. It denies (`permissionDecision: "deny"`, or stderr exit `2` with `--exit-2`) only when another seat holds the file exclusively, when the daemon cannot be reached, or when the tool names no file (such as Bash). Each deny text names the next command, such as `tz wait --scope <path>` or `tz up -f <fleet> --daemon`. It also warns when a file changed since the session's last read.
 - **Framework bridges (`tz.integrations`):** Includes LangGraph (`langgraph`), Harbor verifier (`harbor`), and Prime Intellect `verifiers` rubric helpers:
 
 ```python

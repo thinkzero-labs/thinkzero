@@ -15,6 +15,7 @@ import os
 import contextlib
 import glob
 import re
+import shlex
 import socket
 import sys
 import time
@@ -104,15 +105,90 @@ def _who_path(fleet_name: str, session: str) -> str:
     return _tmp_file("who", fleet_name, _safe(session)[:48])
 
 
+_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_SEAT_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _runs_tz(words: list[str]) -> bool:
+    """`tz`, a path ending in `/tz`, or `python* [-opts] -m tz`."""
+    if not words:
+        return False
+    prog = words[0]
+    if prog == "tz" or prog.endswith("/tz"):
+        return True
+    if not re.fullmatch(r"python[0-9.]*", prog.rsplit("/", 1)[-1]):
+        return False
+    i = 1
+    while i < len(words) and words[i].startswith("-") and words[i] != "-m":
+        i += 2 if words[i] in ("-W", "-X") else 1
+    return words[i:i + 2] == ["-m", "tz"]
+
+
+def command_seat(command: str) -> str | None:
+    """The seat a Bash command names for a real `tz` call, or None.
+
+    The command is split with `shlex` into simple commands at `;`, `&&`, `||`, `|`, `(`, `)` and newlines.
+    Reading stops at the first `<<`, so a heredoc body never counts. A command that does not parse gives None.
+    A simple command counts when its words before the program are `NAME=value` assignments (optionally after
+    `env`) and the program is `tz`, a path ending in `/tz`, or `python* -m tz`. `export NAME=value` and
+    `unset NAME` earlier in the same command carry into later simple commands, as in a shell. The name is
+    `TZ_AGENT` from those assignments, but never when they also set `TZ_HOME` or `TZ_FLEET`: that is a scratch
+    run. So `export TZ_FLEET=tz TZ_AGENT=amy; tz brief` gives no name, and `export TZ_AGENT=amy; tz brief` does.
+    The last counting call wins.
+    """
+    lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
+    lex.whitespace, lex.whitespace_split = " \t\r", True
+    exported: dict[str, str] = {}
+    found: str | None = None
+    words: list[str] = []
+
+    def end() -> None:
+        nonlocal found
+        env, i = dict(exported), 0
+        if words[:1] == ["export"] or words[:1] == ["unset"]:
+            for w in words[1:]:
+                if words[0] == "unset":
+                    exported.pop(w, None)
+                elif _ASSIGN.match(w):
+                    exported[w.split("=", 1)[0]] = w.split("=", 1)[1]
+            return
+        while i < len(words) and _ASSIGN.match(words[i]):
+            env[words[i].split("=", 1)[0]] = words[i].split("=", 1)[1]
+            i += 1
+        if words[i:i + 1] == ["env"]:
+            i += 1
+            while i < len(words) and _ASSIGN.match(words[i]):
+                env[words[i].split("=", 1)[0]] = words[i].split("=", 1)[1]
+                i += 1
+        name = env.get("TZ_AGENT", "")
+        if _runs_tz(words[i:]) and _SEAT_NAME.fullmatch(name) and not ({"TZ_HOME", "TZ_FLEET"} & env.keys()):
+            found = name
+
+    try:
+        while (tok := lex.get_token()) is not None:
+            if "<<" in tok:
+                break
+            if tok and all(c in lex.punctuation_chars for c in tok):
+                end()
+                words = []
+            else:
+                words.append(tok)
+    except ValueError:
+        return None
+    if words:
+        end()
+    return found
+
+
 def hook_who(fleet_name: str, session: str, agent_id: str | None, command: str | None = None) -> str | None:
-    """Which seat a hook call speaks for. `$TZ_AGENT` wins. Else the name this agent last gave on a
-    `TZ_AGENT=<name> tz ...` shell line, kept per subagent id (`main` for the session's own agent)."""
+    """Which seat a hook call speaks for. `$TZ_AGENT` wins. Else the name this agent last gave on a real
+    `TZ_AGENT=<name> tz ...` call (rules in `command_seat`), kept per subagent id (`main` for the session's own agent)."""
     if env := (os.environ.get("TZ_AGENT") or "").strip():
         return env
     path, key = _who_path(fleet_name, session), agent_id or "main"
     seen = _load_cli_seat(path)
-    if command and (m := re.search(r"(?:^|[\s;&|(])TZ_AGENT=([A-Za-z0-9._-]+)", command)) and seen.get(key) != m.group(1):
-        seen[key] = m.group(1)
+    if command and (name := command_seat(command)) and seen.get(key) != name:
+        seen[key] = name
         try:
             _save_cli_seat(path, seen)
         except OSError:

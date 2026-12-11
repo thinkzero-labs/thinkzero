@@ -419,22 +419,49 @@ def _patch_scopes(tool_input, root, cwd):
 
 
 def _authorize_hook(fleet, home, socket_path, session, who, scopes, exclusive):
+    """Ask the daemon for a grant on `scopes` as this session's own seat. OSError when no daemon answers.
+
+    For an exclusive grant (`--block`) a session that never joined gets a local ticket for its own name,
+    never for another session's seat. Without one, an unjoined session raises ValueError and the caller
+    falls back to the soft lease.
+    """
     from ..mcp.worker_stdio import local_transport, rpc
     from ..mcp.transport import UnixTransport
-    from ..daemon.autostart import session_seat
-    from ..daemon.auth import sock_path, resolve_fleet_dir
+    from ..daemon.autostart import LOCAL_ROLE, session_seat
+    from ..daemon.auth import ensure_key, issue_ticket
     saved = _load_session_seat(fleet, session, who)
     identity = who or session_seat(fleet, session, home)
+    folder = resolve_fleet_dir(fleet, home)
+    path = os.fspath(socket_path) if socket_path else _face_sock(folder)
     if saved.get("ticket") and saved.get("agent") == identity:
-        path = socket_path or sock_path(resolve_fleet_dir(fleet, home))
         transport = UnixTransport(path, saved["ticket"])
+    elif exclusive:
+        if not os.path.exists(path):
+            raise ConnectionError(f"no daemon socket at {path}")
+        transport = UnixTransport(path, issue_ticket(ensure_key(folder), fleet, identity, role=LOCAL_ROLE))
+    elif identity != session_seat(fleet, None, home):
+        raise ValueError("join the fleet before using the strict hook")
     else:
-        # Without a joined identity, a strict hook must never acquire a grant for
-        # another session's cached agent.
-        if (who or session_seat(fleet, session, home)) != session_seat(fleet, None, home):
-            raise ValueError("join the fleet before using the strict hook")
         transport = local_transport(fleet, home, socket_path, start=False)
     return rpc(transport, "tz/authorize", {"scopes": scopes, "exclusive": exclusive}, timeout=1)
+
+
+def _strict_gate(fleet, home, socket_path, session, who, scopes, stream, exit_2):
+    """`tz hook --block`: None lets the edit through. Denies only another seat's exclusive hold or a daemon it cannot reach."""
+    try:
+        decision = _authorize_hook(fleet, home, socket_path, session, who, scopes, True)
+    except OSError:
+        from ..daemon.autostart import kick_daemon
+
+        kick_daemon(fleet, os.fspath(home) if home is not None else None)  # a repo daemon that idled out starts for the retry
+        return _blocked(f"tz hook --block: the tz daemon for {fleet} is not running, so this edit cannot be checked. "
+                        f"Run tz up -f {fleet} --daemon, then retry.", stream, exit_2)
+    except (ValueError, TicketError) as err:
+        return _blocked(f"tz hook --block: could not check this edit ({err}). Run tz doctor, then retry.", stream, exit_2)
+    if decision.get("decision") == "deny":
+        return _blocked(f"tz hook --block: {decision.get('reason') or 'exclusive conflict'}: another seat holds it exclusively. "
+                        f"Run tz wait --scope {scopes[0]}, then retry.", stream, exit_2)
+    return None
 
 
 def run_hook(
@@ -494,12 +521,12 @@ def run_hook(
         if not after and tool_low == "apply_patch":
             root = repo or lease_root or _file_top(".", hook_cwd) or hook_cwd
             scopes = _patch_scopes(tool_input, root, hook_cwd)
+            if scopes and block:
+                return _strict_gate(fleet_name, home, socket_path, session_id, who, scopes, stream, exit_2) or 0
             if scopes:
                 try:
                     decision = _authorize_hook(fleet_name, home, socket_path, session_id, who, scopes, block)
                 except (ValueError, OSError):
-                    if block:
-                        return _blocked("Cannot authorize patch scopes.", stream, exit_2)
                     for path in scopes:
                         warning = _soft_lease(fleet_name, home, path, session_id, root, who)
                         if warning and warning.startswith("exclusive:"):
@@ -509,7 +536,8 @@ def run_hook(
                         return _blocked(decision["reason"] + ". Wait for the scope before retrying.", stream, exit_2)
                     return 0
         if block and not after and (not tool_low or (tool_low not in ("read", "view") and not (is_write and rel_path))):
-            return _blocked("Unable to establish write scopes for this tool. Use a scoped write tool.", stream, exit_2)
+            return _blocked(f"tz hook --block: {payload.get('tool_name') or 'this tool'} names no file, so this edit cannot be checked. "
+                            "Use Edit or Write, or remove --block from the tz hook command.", stream, exit_2)
         outside_scratch = bool(is_write and rel_path and os.path.isabs(rel_path) and lease_root is None and _file_top(".", hook_cwd) is not None)
         if after:
             if is_write and rel_path and not outside_scratch:
@@ -518,9 +546,8 @@ def run_hook(
         lease_warn = None
         if is_write and rel_path and not outside_scratch:
             if block:
-                decision = _authorize_hook(fleet_name, home, socket_path, session_id, who, [rel_path], True)
-                if decision["decision"] == "deny":
-                    return _blocked(f"{decision['reason']}. Run tz wait --scope {rel_path}.", stream, exit_2)
+                if (denied := _strict_gate(fleet_name, home, socket_path, session_id, who, [rel_path], stream, exit_2)) is not None:
+                    return denied
             else:
                 lease_warn = _soft_lease(fleet_name, home, rel_path, session_id, lease_root or hook_cwd, who)
                 if lease_warn and lease_warn.startswith("exclusive:"):
@@ -617,7 +644,7 @@ def run_hook(
         out.flush()
     except Exception:
         if block:
-            return _blocked("Cannot verify exclusive write permission.", stream, exit_2)
+            return _blocked("tz hook --block: could not check this edit. Run tz doctor from the repo, then retry.", stream, exit_2)
         return 0
     return 0
 

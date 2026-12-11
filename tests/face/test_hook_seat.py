@@ -1,0 +1,119 @@
+"""The Claude Code hook: which seat a Bash line names, and what `tz hook --block` lets through. Real hook processes, a real daemon socket."""
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+from tz.cli.client import command_seat
+from tz.core import Fleet
+from tz.daemon.server import FaceServer
+
+SRC = str(Path(__file__).resolve().parents[2] / "src")
+
+
+class CommandSeatTests(unittest.TestCase):
+    def test_only_a_leading_assignment_on_a_real_tz_call_names_the_seat(self):
+        cases = {
+            "TZ_AGENT=bob tz claim a.py x": "bob",
+            "TZ_AGENT=bob python3.12 -m tz claim a.py x": "bob",
+            "TZ_AGENT=bob python3.12 -P -W error -m tz claim a.py x": "bob",
+            "cd /r && TZ_AGENT=bob ~/.local/bin/tz claim a.py 'two words'": "bob",
+            "env TZ_AGENT=bob tz brief": "bob",
+            "export TZ_AGENT=bob; tz brief": "bob",
+            "TZ_AGENT=bob tz get x; TZ_AGENT=amy tz get y": "amy",
+            "TZ_AGENT=bob tz claim a.py x <<EOF\nit's\nEOF": "bob",
+            "cat <<EOF\nTZ_AGENT=xena tz claim a.py x\nEOF": None,
+            "TZ_AGENT=xena TZ_HOME=/tmp/x tz claim a.py x": None,
+            "TZ_AGENT=xena TZ_FLEET=scr python3.12 -m tz claim a.py x": None,
+            "export TZ_FLEET=tz TZ_AGENT=xena; unset TZ_HOME; tz brief": None,
+            "export TZ_HOME=/tmp/x; TZ_AGENT=xena tz get": None,
+            "echo TZ_AGENT=xena": None,
+            "echo 'TZ_AGENT=xena tz claim a.py x'": None,
+            "TZ_AGENT=xena ls": None,
+            "TZ_AGENT=xena python3.12 script.py -m tz": None,
+            "TZ_AGENT=$SEAT tz brief": None,
+            "export TZ_AGENT=xena": None,
+            "TZ_AGENT=xena tz claim 'unclosed": None,
+        }
+        self.assertEqual({c: command_seat(c) for c in cases}, cases)
+
+
+class HookTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=tempfile.gettempdir())
+        self.addCleanup(self.tmp.cleanup)
+        self.home = self.tmp.name
+        self.fleet = Fleet("demo", home=self.home)
+        self.addCleanup(self.fleet.close)
+        self.server = FaceServer(self.fleet, home=self.home)
+        self.server.start()
+        self.addCleanup(self.server.close)
+        self.env = {**os.environ, "PYTHONPATH": SRC, "TZ_HOME": self.home, "TZ_FLEET": "demo",
+                    "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": self.home}
+        for k in ("TZ_AGENT", "TZ_JOIN_CODE", "TZ_TICKET_FILE", "TZ_SEAT_FILE", "TZ_SESSION"):
+            self.env.pop(k, None)
+        self.repo = Path(self.home) / "repo"
+        (self.repo / ".git").mkdir(parents=True)
+        for name in ("a.txt", "b.txt", "c.txt"):
+            (self.repo / name).write_text("before\n")
+
+    def tz(self, args, stdin=None, agent=None):
+        env = dict(self.env, TZ_AGENT=agent) if agent else self.env
+        return subprocess.run([sys.executable, "-m", "tz", *args], cwd=self.repo, env=env, input=stdin,
+                              capture_output=True, text=True, timeout=20)
+
+    def event(self, tool, tool_input, session="s1"):
+        return json.dumps({"session_id": session, "hook_event_name": "PreToolUse", "cwd": str(self.repo),
+                           "tool_name": tool, "tool_input": tool_input})
+
+    def edit(self, name, *flags):
+        return self.tz(["hook", "--fleet", "demo", "--repo", str(self.repo), *flags],
+                       self.event("Edit", {"file_path": str(self.repo / name)}))
+
+    def holders(self, scope):
+        return {g["holder"] for g in self.fleet.resources(scope)}
+
+    def test_a_scratch_probe_does_not_rename_the_session_and_a_real_tz_call_does(self):
+        probe = "cd /tmp/x && TZ_AGENT=xena TZ_HOME=/tmp/x python3.12 -m tz claim a.txt probe"
+        self.assertEqual(self.tz(["hook", "--fleet", "demo"], self.event("Bash", {"command": probe})).returncode, 0)
+        self.assertEqual(self.edit("a.txt").returncode, 0)
+        self.assertNotIn("xena", self.holders("a.txt"))
+        self.assertEqual(len(self.holders("a.txt")), 1)
+        real = "TZ_AGENT=bob tz claim b.txt 'fix the parser'"
+        self.assertEqual(self.tz(["hook", "--fleet", "demo"], self.event("Bash", {"command": real})).returncode, 0)
+        self.assertEqual(self.edit("c.txt").returncode, 0)
+        self.assertEqual(self.holders("c.txt"), {"bob"})
+
+    def deny(self, done):
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return json.loads(done.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
+
+    def test_block_lets_a_free_file_through_and_denies_another_seats_exclusive_hold(self):
+        free = self.edit("a.txt", "--block")
+        self.assertEqual((free.returncode, free.stdout, free.stderr), (0, "", ""))
+        self.assertEqual(self.tz(["claim", "b.txt", "--block"], agent="amy").returncode, 0)
+        reason = self.deny(self.edit("b.txt", "--block"))
+        self.assertIn("another seat holds it exclusively", reason)
+        self.assertIn("Run tz wait --scope b.txt", reason)
+        two = self.tz(["hook", "--fleet", "demo", "--repo", str(self.repo), "--block", "--exit-2"],
+                      self.event("Edit", {"file_path": str(self.repo / "b.txt")}))
+        self.assertEqual((two.returncode, two.stdout), (2, ""))
+        self.assertIn("Run tz wait --scope b.txt", two.stderr)
+
+    def test_block_denies_when_the_daemon_cannot_be_reached(self):
+        self.server.close()
+        self.fleet.close()
+        reason = self.deny(self.edit("a.txt", "--block"))
+        self.assertIn("daemon for demo is not running", reason)
+        self.assertIn("Run tz up -f demo --daemon", reason)
+        patch = "*** Begin Patch\n*** Update File: a.txt\n*** End Patch"
+        reason = self.deny(self.tz(["hook", "--fleet", "demo", "--repo", str(self.repo), "--block"],
+                                   self.event("apply_patch", {"command": patch})))
+        self.assertIn("Run tz up -f demo --daemon", reason)
+
+
+if __name__ == "__main__":
+    unittest.main()
