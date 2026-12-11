@@ -89,6 +89,7 @@ class TelemetryTests(unittest.TestCase):
         self.assertNotEqual(ids[1], first)
         self.assertEqual(T.load(self.tdir)["id_at"], t0 + 91 * 86400)
         self.assertNotEqual(T.set_on(self.tdir, True)["id"], ids[1], "a new yes makes a new id")
+        self.assertFalse(os.path.exists(os.path.join(self.tdir, "spool.jsonl")), "events under the old id never go out with the new one")
 
     def test_never_asks_without_a_terminal_or_in_an_agent_or_ci_and_asks_once(self) -> None:
         def no_ask(_q: str) -> str:

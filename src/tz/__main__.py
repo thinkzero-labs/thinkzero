@@ -789,7 +789,7 @@ _RESOLVE_FLEET = {
 
 
 _STAMPED = {"find", "read", "tasks", "get", "brief"}  # verbs that show shared state end with an `at:` line on stderr
-_UNCOUNTED = {"hook", "peek", "relay", "stand-serve", "wake-driver"}  # harnesses run these on every tool call or for hours; telemetry counts what people run
+_UNCOUNTED = {"hook", "peek", "relay", "stand-serve", "wake-driver"}  # harnesses run these on every tool call or for hours. Other verbs count, whether a person or their agent ran them
 _RAN: dict[str, str] = {}  # the verb this run parsed and the class of the error it ended on, for telemetry. Never arguments
 
 

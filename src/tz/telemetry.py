@@ -97,12 +97,12 @@ def set_on(tdir: str, on: bool, now: float | None = None) -> dict:
     cfg = {"asked": True, "on": bool(on)}
     if on:
         cfg.update(id=_new_id(), id_at=int(time.time() if now is None else now))
-    else:
-        for name in ("spool.jsonl", "sending.jsonl"):
-            try:
-                os.remove(os.path.join(tdir, name))
-            except FileNotFoundError:
-                pass
+    # Both ways: no event made under an older answer or ID goes out with the new one.
+    for name in ("spool.jsonl", "sending.jsonl"):
+        try:
+            os.remove(os.path.join(tdir, name))
+        except FileNotFoundError:
+            pass
     _write(os.path.join(tdir, "config.json"), cfg)
     return cfg
 
@@ -113,7 +113,8 @@ def current_id(tdir: str, cfg: dict, now: float) -> str:
     if isinstance(cfg.get("id"), str) and isinstance(made, int) and 0 <= now - made < ROTATE_S:
         return cfg["id"]
     cfg.update(id=_new_id(), id_at=int(now))
-    _write(os.path.join(tdir, "config.json"), cfg)
+    if load(tdir).get("on") is True:  # a `tz telemetry off` since this call read the config wins
+        _write(os.path.join(tdir, "config.json"), cfg)
     return cfg["id"]
 
 
@@ -150,6 +151,9 @@ def record(cmd: str, code: int, err: str | None = None, *, env: Mapping[str, str
             os.write(fd, line.encode())
         finally:
             os.close(fd)
+        if load(tdir).get("on") is not True:  # `tz telemetry off` ran while this wrote: drop what it left
+            set_on(tdir, False)
+            return False
         return True
     except Exception:
         return False
@@ -234,7 +238,12 @@ def flush(tdir: str | None = None, *, env: Mapping[str, str] | None = None, now:
             fails = int(state.get("fails", 0)) + 1
             result = "failed" if fails < MAX_FAILS else "dropped"
         if result != "failed":
-            os.remove(sending)
+            # A command that opened the spool just before the rename may have written here after the read. That
+            # event is dropped with the batch: a small loss, never a second send.
+            try:
+                os.remove(sending)
+            except FileNotFoundError:  # `tz telemetry off` ran during the send
+                pass
             fails = 0
         _write(state_path, {"tried": int(t), "sent": sent, "fails": fails})
         return result

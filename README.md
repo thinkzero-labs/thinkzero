@@ -101,7 +101,7 @@ tz leave "task done"      # close your seat and return any unanswered asks
 
 Off by default. `tz init` asks once at a terminal, and the default is no. It never asks in CI or in an agent's shell.
 
-When on, each command adds one event: the tz version, the verb (never its arguments), the exit code, the error class name, a random install ID and the hour. Never the log, file paths, or seat, fleet or repo names. The ID is not made from you or your machine, and a new one replaces it every 90 days. The tz daemon sends the events at most once an hour. A command never waits on the network.
+When on, each command adds one event, whether you or one of your agents ran it: the tz version, the verb (never its arguments), the exit code, the error class name, a random install ID and the hour. Never the log, file paths, or seat, fleet or repo names. The ID is not made from you or your machine, and a new one replaces it every 90 days. The tz daemon sends the events at most once an hour. A command never waits on the network.
 
 ```sh
 tz telemetry status       # on or off, the ID age, events waiting, and one event as it would be sent

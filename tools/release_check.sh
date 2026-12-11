@@ -18,7 +18,7 @@ cd "$here"
 dirty=$(git status --porcelain | head -3)
 if [ -z "$dirty" ]; then row PASS tree "clean at $sha"; else row FAIL tree "uncommitted or untracked files, so the suite does not test $sha"; fi
 
-clean PYTHONPATH=src "$py" -W error -m unittest discover -s tests >"$out/suite.log" 2>&1; rc=$?
+clean TZ_TELEMETRY=0 PYTHONPATH=src "$py" -W error -m unittest discover -s tests >"$out/suite.log" 2>&1; rc=$?
 ran=$(grep -E '^Ran [0-9]+ tests' "$out/suite.log" | tail -1)
 if [ $rc -eq 0 ]; then row PASS suite "$ran, $(tail -1 "$out/suite.log")"; else row FAIL suite "${ran:-did not run}, see $out/suite.log"; fi
 

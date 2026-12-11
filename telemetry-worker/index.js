@@ -32,6 +32,7 @@ export default {
     const url = new URL(request.url);
     if (url.pathname !== "/v1/events") return new Response(null, { status: 404 });
     if (request.method !== "POST") return new Response(null, { status: 405 });
+    if (Number(request.headers.get("content-length") || 0) > MAX_BODY) return new Response(null, { status: 413 });
     const text = await request.text();
     if (text.length > MAX_BODY) return new Response(null, { status: 413 });
     let body;
