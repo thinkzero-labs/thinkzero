@@ -22,7 +22,7 @@ macOS, Linux, and WSL. Python 3.12 or newer, `0` runtime dependencies.
 
 ```sh
 uv tool install thinkzero    # or: pipx install thinkzero
-tz --version                 # tz 2.1.0
+tz --version                 # tz 2.1.1
 ```
 
 ## Quick start
