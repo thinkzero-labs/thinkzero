@@ -30,7 +30,7 @@ jobs:
           node-version: "22"
       - name: Check the version is new
         run: |
-          current=$(PYTHONPATH=src python -c 'import tz; print(tz.__version__)')
+          current=$(python tools/bump_version.py --check)
           if [ "$VERSION" = "$current" ]; then echo "::error::main is already $VERSION"; exit 1; fi
           if git ls-remote --exit-code --tags origin "v$VERSION" >/dev/null; then echo "::error::tag v$VERSION already exists"; exit 1; fi
           if git ls-remote --exit-code --heads origin "release-v$VERSION" >/dev/null; then
@@ -78,8 +78,7 @@ jobs:
           python-version: "3.12"
       - name: Draft the release for a new version
         run: |
-          python tools/bump_version.py --check
-          version=$(PYTHONPATH=src python -c 'import tz; print(tz.__version__)')
+          version=$(python tools/bump_version.py --check)
           if gh release view "v$version" >/dev/null 2>&1; then
             echo "v$version already has a release. Nothing to draft."
             exit 0

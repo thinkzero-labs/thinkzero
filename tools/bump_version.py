@@ -4,7 +4,7 @@
 README cannot read Python. Edit the version only with this script.
 
     python3 tools/bump_version.py 2.1.1    # write 2.1.1 into every copy
-    python3 tools/bump_version.py --check  # exit 1 and list each copy that differs from tz.__version__
+    python3 tools/bump_version.py --check  # print the version, or exit 1 and list each copy that differs
 """
 from __future__ import annotations
 
@@ -17,11 +17,12 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 INIT = "src/tz/__init__.py"
 INIT_RE = re.compile(r'^(__version__ = ")([^"]+)(")', re.M)
 # File, the pattern its version sits in, and how many copies the file holds.
+JSON_VER = re.compile(r'("version": ")([^"]+)(")')
 COPIES = (
-    ("server.json", re.compile(r'("version": ")([^"]+)(")'), 2),
-    (".claude-plugin/plugin.json", re.compile(r'("version": ")([^"]+)(")'), 1),
-    (".claude-plugin/marketplace.json", re.compile(r'("version": ")([^"]+)(")'), 2),
-    ("packages/pi-extension/package.json", re.compile(r'("version": ")([^"]+)(")'), 1),
+    ("server.json", JSON_VER, 2),
+    (".claude-plugin/plugin.json", JSON_VER, 1),
+    (".claude-plugin/marketplace.json", JSON_VER, 2),
+    ("packages/pi-extension/package.json", JSON_VER, 1),
     ("README.md", re.compile(r"(tz --version +# tz )(\S+)()"), 1),
 )
 VERSION = re.compile(r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?")
@@ -52,10 +53,12 @@ def write(version: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    if argv == ["--check"]:
-        bad = mismatches(current())
+    if argv == ["--check"]:  # prints the version when every copy matches
+        bad = mismatches(version := current())
         for line in bad:
             print(line, file=sys.stderr)
+        if not bad:
+            print(version)
         return 1 if bad else 0
     if len(argv) != 1 or not VERSION.fullmatch(argv[0]):
         print("usage: bump_version.py X.Y.Z | --check", file=sys.stderr)

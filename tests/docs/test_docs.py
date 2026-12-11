@@ -115,7 +115,6 @@ class TestPackagingAndManifests(unittest.TestCase):
             data = json.load(fh)
 
         self.assertEqual(data["name"], "io.github.thinkzero-labs/tz")
-        self.assertEqual(data["version"], tz.__version__)
         self.assertIsInstance(data["description"], str)
         self.assertLessEqual(len(data["description"]), 100, "MCP registry description must be <= 100 chars")
         self.assertGreater(len(data["description"]), 10)
@@ -141,7 +140,6 @@ class TestPackagingAndManifests(unittest.TestCase):
         with open(plugin_path, encoding="utf-8") as fh:
             plugin = json.load(fh)
         self.assertEqual(plugin["name"], "tz")
-        self.assertEqual(plugin["version"], tz.__version__)
         self.assertEqual(plugin["license"], "Apache-2.0")
         tz_mcp = plugin["mcpServers"]["tz"]
         self.assertEqual(tz_mcp["command"], "tz")
@@ -177,7 +175,6 @@ class TestPackagingAndManifests(unittest.TestCase):
             pkg = json.load(fh)
 
         self.assertEqual(pkg["name"], "@thinkzero/pi")
-        self.assertEqual(pkg["version"], tz.__version__)
         self.assertEqual(pkg["license"], "Apache-2.0")
         self.assertEqual(pkg["main"], "index.js")
         self.assertEqual(pkg["types"], "index.d.ts")
