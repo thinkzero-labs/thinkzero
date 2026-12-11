@@ -15,6 +15,7 @@ import time
 import unicodedata
 from typing import Any, Callable, TextIO
 
+from .. import __version__
 from ..core.types import head_line, overlap_scope
 from ..cli.client import _load_cli_seat, _mcp_ticket_path, _state_path, hook_seat_file, hook_who
 from .urgent import format_alert, query_peek
@@ -1025,7 +1026,7 @@ def _merge_claude_settings(path: str, hook_cmd: str) -> None:
 def _plugin_manifest(fleet: str | None, hook_cmd: str, home: str | None = None, *, which_fn: Callable[[str], str | None] | None = None) -> dict[str, Any]:
     return {
         "name": "thinkzero",
-        "version": "2.1.0",
+        "version": __version__,
         "description": "Thinkzero v2 multi-agent fleet kernel, MCP relay, and PreToolUse/PostToolUse radar.",
         "mcpServers": {"tz": _mcp_server_spec(fleet, home, which_fn=which_fn)},
         "hooks": {
