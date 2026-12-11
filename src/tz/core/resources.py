@@ -38,6 +38,7 @@ def _seen(rows: Iterable[dict[str, Any]], caller: Caller, boards: dict[str, froz
     return [g if caller.program or g["holder"] == caller.agent else {**g, "meta": {}} if on(g) else {**g, "meta": {}, "board": None, "note": "", "depends_on": {}} for g in rows]
 
 
+
 class ResourceStore:
     """Fold-only replayable resource leases, policies, fences, and etag lineage inside log.jsonl."""
 

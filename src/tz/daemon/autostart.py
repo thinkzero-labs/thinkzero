@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import socket
 import stat
 import sys
@@ -46,6 +47,22 @@ def _five(raw: str, n: int) -> str:
     """Pure. The n-th 5 letter name for an id, consonant and vowel in turn so it can be said aloud."""
     h = hashlib.sha256(f"{raw}\n{n}".encode()).digest()
     return "".join((_CONS if i % 2 == 0 else _VOWELS)[h[i] % len(_CONS if i % 2 == 0 else _VOWELS)] for i in range(5))
+
+
+_AUTO_NAME = re.compile(r"sh\d+|session-[0-9a-f-]+|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f-]+")  # what a shell or session gets with no TZ_AGENT
+
+
+def given_names(home: str | None = None) -> set[str]:
+    """The 5 letter names assigned_name gave out under `home`."""
+    try:
+        return set(os.listdir(os.path.join(os.path.abspath(home if home is not None else default_home()), ".names")))
+    except OSError:
+        return set()
+
+
+def is_auto_name(name: str, given: set[str]) -> bool:
+    """A name tz made for a session, not one a person or a program chose."""
+    return bool(_AUTO_NAME.fullmatch(name)) or name in given
 
 
 def assigned_name(raw: str, home: str | None = None) -> str:

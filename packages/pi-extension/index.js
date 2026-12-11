@@ -203,7 +203,7 @@ export function readInterestText(stdout, target, notes = false) {
       const what = rest.slice(0, age); // " in <their worktree>" and " (<intent>)", when tz has them
       const [asEdit, asRead] = [what.indexOf("(pi edit: "), what.indexOf("(pi read: ")];
       const editing = asEdit >= 0 && (asRead < 0 || asEdit < asRead);
-      return `tz: ${line.slice("overlap: ".length, at)} is ${editing ? "editing" : "reading"} ${target}${what.replace(editing ? "(pi edit: " : "(pi read: ", "(")}, ${rest.slice(age + ", active ".length)}.`;
+      return `tz: ${line.slice("overlap: ".length, at)} is ${editing ? "editing" : "reading"} ${target}${what.replace(editing ? "(pi edit: " : "(pi read: ", "(")}, ${rest.slice(age + ", active ".length).split(", held ")[0]}.`; // how long it was held and when it lapses are for tz claim, not a read
     });
   if (!lines.length || !notes) return lines.join("\n");
   const quoted = /^[\w@%+=:,./-]+$/.test(target) ? target : `'${target.replaceAll("'", `'\\''`)}'`;

@@ -165,9 +165,9 @@ class TestClaimModesOnADaemon(base.WorldTest):
         self.assertEqual((held.returncode, "exclusive agent=alice" in held.stdout), (0, True), held.stdout + held.stderr)
         refused = tz("bob", "claim", "a.txt", "me too")
         self.assertEqual(refused.returncode, 3)
-        self.assertIn("exclusive conflict: a.txt held by alice. Try: tz wait --scope a.txt", refused.stderr)
+        self.assertRegex(refused.stderr, r"exclusive conflict: a\.txt held by alice.*, held \d+s, lapses in \d+[sm]\. Try: tz wait --scope a\.txt")
         both = tz("bob", "claim", "b.txt", "a.txt", "two files")  # only the held path is named, and nothing is taken
-        self.assertIn("exclusive conflict: a.txt held by alice. Try: tz wait --scope a.txt", both.stderr)
+        self.assertRegex(both.stderr, r"exclusive conflict: a\.txt held by alice.*, held \d+s, lapses in \d+[sm]\. Try: tz wait --scope a\.txt")
         waiter = subprocess.Popen([sys.executable, "-m", "tz", "wait", "--scope", "a.txt", "--timeout", "15"], cwd=repo, env={**self._env(home, "bob"), "TZ_HOME": home},
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
         time.sleep(0.5)
