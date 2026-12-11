@@ -25,7 +25,7 @@ class HelpGroupTests(unittest.TestCase):
     def test_find_key_help_shows_exact_subtree_and_prefix_examples(self) -> None:
         sub = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction))
         help_text = " ".join(sub.choices["find"].format_help().split())
-        for example in ("status/agent", "finding/", "'finding/*'", "'finding/dogfood-*'"):
+        for example in ("status/agent", "Use finding/ for", "'finding/*'", "'finding/dogfood-*'"):
             with self.subTest(example=example):
                 self.assertIn(example, help_text)
 
