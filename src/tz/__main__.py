@@ -826,7 +826,7 @@ class _VerbParser(argparse.ArgumentParser):
 
 class _RejectDoneNotify(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
-        parser.error('tz done does not take --notify. Try: tz put handback/<name> "what changed" --notify lead')
+        parser.error('tz done does not take --notify. Try: tz put handback/<name> "what changed" --notify <seat>')
 
 
 def build_parser() -> argparse.ArgumentParser:

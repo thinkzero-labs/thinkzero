@@ -40,7 +40,7 @@ class OptionBetweenArgs(unittest.TestCase):
                 self.assertEqual(error.exception.code, 2)
                 message = stderr.getvalue()
                 self.assertIn("tz done does not take --notify", message)
-                self.assertIn('tz put handback/<name> "what changed" --notify lead', message)
+                self.assertIn('tz put handback/<name> "what changed" --notify <seat>', message)
                 self.assertNotIn("unrecognized arguments", message)
 
     def test_done_notify_can_be_literal_after_separator(self):
