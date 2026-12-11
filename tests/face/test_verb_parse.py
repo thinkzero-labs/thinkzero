@@ -1,3 +1,5 @@
+import contextlib
+import io
 import time
 import unittest
 
@@ -29,6 +31,21 @@ class OptionBetweenArgs(unittest.TestCase):
     def test_done(self):
         a = self.parse("done", "a.txt", "--etag", "e1", "made it")
         self.assertEqual((a.etag, a.summary), ("e1", ["a.txt", "made it"]))
+
+    def test_done_notify_points_to_handback(self):
+        for notify in (["--notify", "lead"], ["--notify=lead"], ["--notify"]):
+            with self.subTest(notify=notify), contextlib.redirect_stderr(io.StringIO()) as stderr:
+                with self.assertRaises(SystemExit) as error:
+                    self.parse("done", "a.txt", "made it", *notify)
+                self.assertEqual(error.exception.code, 2)
+                message = stderr.getvalue()
+                self.assertIn("tz done does not take --notify", message)
+                self.assertIn('tz put handback/<name> "what changed" --notify <seat>', message)
+                self.assertNotIn("unrecognized arguments", message)
+
+    def test_done_notify_can_be_literal_after_separator(self):
+        a = self.parse("done", "a.txt", "--", "--notify")
+        self.assertEqual(a.summary, ["a.txt", "--notify"])
 
     def test_remainder_verbs_still_pass_the_rest_through(self):
         a = self.parse("link", "--host", "h", "--remote-dir", "/r", "--", "tz", "brief")
