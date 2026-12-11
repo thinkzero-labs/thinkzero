@@ -207,7 +207,7 @@ sequenceDiagram
 ```
 
 - With no daemon the hook takes the log for one call. If another process holds the log, the hook records nothing and says nothing.
-- The hook always exits `0`. It blocks a tool call only when the write hits another agent's exclusive hold (`permissionDecision: "deny"`), or when it runs as `tz hook --block` (see [Exclusive editing](PROTOCOL.md#mcp-profiles--integrations)).
+- The hook exits `0`, or `2` for a deny under `--exit-2`. It blocks a tool call only when the write hits another agent's exclusive hold (`permissionDecision: "deny"`). As `tz hook --block` it also blocks when the daemon cannot be reached, or when the tool names no file. A free file passes (see [Exclusive editing](PROTOCOL.md#mcp-profiles--integrations)).
 - Lines it has shown are cached per session, so the same claim is not repeated. On `PostToolUse` it only refreshes the lease.
 
 Output seen in a scratch repo:
@@ -342,7 +342,7 @@ flowchart TD
 ```
 
 - **Agent files.** `$TMPDIR/tz-cli-<uid>-<fleet>-<session>.json` and `tz-mcp-...`. With no session id the session part is `default`, so every caller in that shell shares one agent file and it holds the last caller. For step 2 the hook reads the agent the session's CLI, then MCP relay, saved.
-- **Many agents, one Claude session.** Each gets its own file, `tz-cli-<uid>-<fleet>-<session>.<agent>.json`. In the hook, `TZ_AGENT` in its environment wins. Otherwise it keeps a map, `tz-who-<uid>-<fleet>-<session>.json`, from the Claude `agent_id` (or `main`) to the `TZ_AGENT=<name>` it last saw on that agent's Bash line. This was probed with hand-made hook input only, not a real subagent.
+- **Many agents, one Claude session.** Each gets its own file, `tz-cli-<uid>-<fleet>-<session>.<agent>.json`. In the hook, `TZ_AGENT` in its environment wins. Otherwise it keeps a map, `tz-who-<uid>-<fleet>-<session>.json`, from the Claude `agent_id` (or `main`) to the `TZ_AGENT=<name>` it last saw on that agent's Bash line. Only a real `tz` call counts: `TZ_AGENT=<name>` before `tz`, a path ending in `/tz` or `python* -m tz`, or in an `export` earlier in the same line. It does not count when that call also sets `TZ_HOME`, or sets `TZ_FLEET` to another fleet than the hook's (a scratch run), in a heredoc, or in front of another program. Rules in `command_seat` in `cli/client.py`. This was probed with hand-made hook input only, not a real subagent.
 
 ## Paths
 

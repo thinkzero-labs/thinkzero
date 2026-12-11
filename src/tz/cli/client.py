@@ -15,6 +15,7 @@ import os
 import contextlib
 import glob
 import re
+import shlex
 import socket
 import sys
 import time
@@ -24,6 +25,7 @@ from ..daemon.auth import (
     WIRE,
     TicketError,
     _unb64url,
+    default_home,
     find_fleet_dir,
     read_join_code,
     read_secret_file,
@@ -104,15 +106,99 @@ def _who_path(fleet_name: str, session: str) -> str:
     return _tmp_file("who", fleet_name, _safe(session)[:48])
 
 
-def hook_who(fleet_name: str, session: str, agent_id: str | None, command: str | None = None) -> str | None:
-    """Which seat a hook call speaks for. `$TZ_AGENT` wins. Else the name this agent last gave on a
-    `TZ_AGENT=<name> tz ...` shell line, kept per subagent id (`main` for the session's own agent)."""
+_ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
+_SEAT_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _runs_tz(words: list[str]) -> bool:
+    """`tz`, a path ending in `/tz`, or `python* [-opts] -m tz`."""
+    if not words:
+        return False
+    prog = words[0]
+    if prog == "tz" or prog.endswith("/tz"):
+        return True
+    if not re.fullmatch(r"python[0-9.]*", prog.rsplit("/", 1)[-1]):
+        return False
+    i = 1
+    while i < len(words) and words[i].startswith("-") and words[i] != "-m":
+        i += 2 if words[i] in ("-W", "-X") else 1
+    return words[i:i + 2] == ["-m", "tz"]
+
+
+def _same_home(value: str, home: str | None) -> bool:
+    """True when a `TZ_HOME=value` word points at the home the hook serves (`home`, else the default)."""
+    if not value or "$" in value:
+        return False
+    return os.path.realpath(os.path.expanduser(value)) == os.path.realpath(home or default_home())
+
+
+def command_seat(command: str, fleet: str | None = None, home: str | None = None) -> str | None:
+    """The seat a Bash command names for a real `tz` call, or None.
+
+    A call counts when only `NAME=value` words (optionally after `env`) come before `tz`, a path ending in `/tz`,
+    or `python* -m tz`. Earlier `export` and `unset` in the same command carry over. A `TZ_HOME` other than `home`, or a
+    `TZ_FLEET` other than `fleet` (the home and fleet the hook serves), marks a scratch run, which names no one. Heredoc bodies and
+    commands that do not parse never count. The last counting call wins. On fleet `tz`,
+    `export TZ_FLEET=tz TZ_AGENT=amy; tz brief` names amy, and `TZ_FLEET=scr TZ_AGENT=amy tz brief` does not.
+    """
+    if "TZ_AGENT" not in command:  # most Bash calls name no seat; skip the parse
+        return None
+    lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
+    lex.whitespace, lex.whitespace_split = " \t\r", True
+    exported: dict[str, str] = {}
+    found: str | None = None
+    words: list[str] = []
+
+    def assign(env: dict[str, str], i: int) -> int:
+        """Read `NAME=value` words from `i` into `env`; return the index of the first other word."""
+        while i < len(words) and _ASSIGN.match(words[i]):
+            k, _, v = words[i].partition("=")
+            env[k] = v
+            i += 1
+        return i
+
+    def end() -> None:
+        nonlocal found
+        if words[:1] == ["unset"]:
+            for w in words[1:]:
+                exported.pop(w, None)
+            return
+        if words[:1] == ["export"]:
+            exported.update(w.partition("=")[::2] for w in words[1:] if _ASSIGN.match(w))
+            return
+        env = dict(exported)
+        i = assign(env, 0)
+        if words[i:i + 1] == ["env"]:
+            i = assign(env, i + 1)
+        name = env.get("TZ_AGENT", "")
+        scratch = ("TZ_HOME" in env and not _same_home(env["TZ_HOME"], home)) or ("TZ_FLEET" in env and env["TZ_FLEET"] != fleet)
+        if _runs_tz(words[i:]) and _SEAT_NAME.fullmatch(name) and not scratch:
+            found = name
+
+    try:
+        while (tok := lex.get_token()) is not None:
+            if "<<" in tok:
+                break
+            if tok and all(c in lex.punctuation_chars for c in tok):
+                end()
+                words = []
+            else:
+                words.append(tok)
+    except ValueError:
+        return None
+    end()
+    return found
+
+
+def hook_who(fleet_name: str, session: str, agent_id: str | None, command: str | None = None, home: str | None = None) -> str | None:
+    """Which seat a hook call speaks for. `$TZ_AGENT` wins. Else the name this agent last gave on a real
+    `TZ_AGENT=<name> tz ...` call (rules in `command_seat`), kept per subagent id (`main` for the session's own agent)."""
     if env := (os.environ.get("TZ_AGENT") or "").strip():
         return env
     path, key = _who_path(fleet_name, session), agent_id or "main"
     seen = _load_cli_seat(path)
-    if command and (m := re.search(r"(?:^|[\s;&|(])TZ_AGENT=([A-Za-z0-9._-]+)", command)) and seen.get(key) != m.group(1):
-        seen[key] = m.group(1)
+    if command and (name := command_seat(command, fleet_name, home)) and seen.get(key) != name:
+        seen[key] = name
         try:
             _save_cli_seat(path, seen)
         except OSError:

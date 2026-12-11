@@ -118,6 +118,9 @@ PYTHONPATH=src python3 -W error -m tz.gym.replay
 
 ## Documentation
 
+- [`docs/pi.md`](docs/pi.md): two Pi sessions in one repo, with the tz extension
+- [`docs/claude-code.md`](docs/claude-code.md): two Claude Code sessions in one repo
+- [`docs/rl-task-set.md`](docs/rl-task-set.md): many seats mine one data set into reviewed tasks
 - [`docs/PROTOCOL.md`](docs/PROTOCOL.md): resource grants, causal etags, CAS keys, split cursors, CLI & MCP wire contracts, and Python `Fleet` SDK
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): package boundaries, event model, daemon lifecycle, hash chain, and contributor guide
 - [`skills/tz/SKILL.md`](skills/tz/SKILL.md): agent skill installed by `tz init` and the Claude Code plugin
