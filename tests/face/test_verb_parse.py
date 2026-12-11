@@ -45,6 +45,7 @@ class OptionBetweenArgs(unittest.TestCase):
         a = self.parse("done", "a.txt", "--", "--notify")
         self.assertEqual(a.summary, ["a.txt", "--notify"])
         self.assertIsNone(flag_misuse(["done", "a.txt", "--", "--notify"]))
+        self.assertIsNone(flag_misuse(["done", "--notify", "--help"]))
 
     def test_remainder_verbs_still_pass_the_rest_through(self):
         a = self.parse("link", "--host", "h", "--remote-dir", "/r", "--", "tz", "brief")

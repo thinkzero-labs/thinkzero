@@ -528,6 +528,8 @@ _WRONG_FLAGS = {("done", "--notify"): ("does not take --notify. A handback tells
 def flag_misuse(argv: list[str]) -> int | None:
     """A flag people put on the wrong verb gets the verb that takes it, not argparse's "unrecognized arguments". Exit 2, before any fleet state changes."""
     words = argv[: argv.index("--")] if "--" in argv else argv  # after --, a flag is plain text
+    if {"-h", "--help"} & set(words):
+        return None  # help wins
     for (verb, flag), (why, hint) in _WRONG_FLAGS.items():
         if words[:1] == [verb] and any(w == flag or w.startswith(flag + "=") for w in words[1:]):
             return fail(verb, why, hint, code=2)
