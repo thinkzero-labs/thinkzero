@@ -29,13 +29,13 @@ VERSION = re.compile(r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?")
 
 
 def current() -> str:
-    return INIT_RE.search((ROOT / INIT).read_text())[2]
+    return INIT_RE.search((ROOT / INIT).read_text(encoding="utf-8"))[2]
 
 
 def mismatches(version: str) -> list[str]:
     bad = []
     for rel, pat, count in COPIES:
-        found = [m[2] for m in pat.finditer((ROOT / rel).read_text())]
+        found = [m[2] for m in pat.finditer((ROOT / rel).read_text(encoding="utf-8"))]
         if len(found) != count or any(v != version for v in found):
             bad.append(f"{rel}: {found or 'no version found'}, want {count} x {version}")
     return bad
@@ -45,11 +45,11 @@ def write(version: str) -> None:
     """Build and check every new text first, so a bad file leaves the tree untouched."""
     new = {}
     for rel, pat, _ in ((INIT, INIT_RE, 1), *COPIES):
-        new[rel] = pat.sub(lambda m: m[1] + version + m[3], (ROOT / rel).read_text())
+        new[rel] = pat.sub(lambda m: m[1] + version + m[3], (ROOT / rel).read_text(encoding="utf-8"))
         if rel.endswith(".json"):
             json.loads(new[rel])
     for rel, text in new.items():
-        (ROOT / rel).write_text(text)
+        (ROOT / rel).write_text(text, encoding="utf-8")
 
 
 def main(argv: list[str]) -> int:
