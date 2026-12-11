@@ -64,6 +64,19 @@ class ClaimGC(unittest.TestCase):
             got = apply(fl, {"op": "acquire", "seat": "bob", "paths": ["a.py"], "intent": "fix"})
             self.assertEqual(got["overlaps"], [])
 
+    def test_a_claim_made_after_the_close_still_blocks(self) -> None:
+        with Fleet("gc6", home=self.tmp.name) as fl:
+            fl.join("ada")
+            fl.leave("ada", "idle")
+            fl.acquire_resource("a.py", mode="exclusive", ttl_ms=HOUR_MS, _caller=Caller("ada"))  # the hook claims for a closed seat that kept editing
+            self.assertEqual(fl.acquire_resource("a.py", mode="exclusive", _caller=Caller("bob"))["status"], "busy")
+            self.assertEqual(apply(fl, {"op": "acquire", "seat": "bob", "paths": ["a.py"], "intent": "fix"})["holder"], "ada")
+
+    def test_a_chosen_hex_name_is_not_a_session_name(self) -> None:
+        with Fleet("gc7", home=self.tmp.name) as fl:
+            fl.join("facade12")
+            self.assertEqual(sweep(fl, _now() + HOUR_MS + 1_000)["closed"], [])
+
     def test_overlap_and_busy_say_since_when_and_until(self) -> None:
         with Fleet("gc5", home=self.tmp.name) as fl:
             apply(fl, {"op": "acquire", "seat": "ada", "paths": ["a.py"], "intent": "refactor", "ttl": 600})

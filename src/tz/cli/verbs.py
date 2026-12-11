@@ -30,7 +30,7 @@ from ..daemon.autostart import (
     worktree_root,
 )
 from ..daemon.leases import LeaseStore, OldDaemonError, repo_id
-from .output import _KIND_RULES, EXIT_MISS, EXIT_OVERLAP, ago, drift_line, fail, next_step, overlap_line
+from .output import _KIND_RULES, EXIT_MISS, EXIT_OVERLAP, _clean, ago, drift_line, fail, held_for, next_step, overlap_line
 
 _TOKEN = re.compile(r"\w+|[^\w\s]", re.UNICODE)
 _LIST_KEYS = ("unread", "news", "active_seats", "hot_files", "rules", "contracts", "frontiers", "dead_ends", "stale_handovers")
@@ -697,8 +697,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
         return fail("claim", err, _way_out(err, f"tz claim {shown} --request-id <a new id>" if "request_id" in str(err) else "tz doctor", fleet, home), out)
     if not acquired.get("ok"):
         busy = [str(p) for p in acquired.get("paths") or []] or [shown]  # name the path that is held, not every path asked for
-        t, since, until = time.time(), acquired.get("since_t"), acquired.get("until_t")
-        when = (f" ({' '.join(str(acquired['intent']).split())[:80]})" if acquired.get("intent") else "") + (f", held {ago(t - since)}, lapses in {ago(until - t)}" if isinstance(since, (int, float)) and isinstance(until, (int, float)) else "")
+        when = (f" ({_clean(acquired['intent'], 80)})" if acquired.get("intent") else "") + held_for(acquired, time.time())
         return fail("claim", f"{acquired.get('reason') or 'exclusive conflict'}: {' '.join(busy)} held by {acquired['holder']}{when}", f"tz wait --scope {busy[0] if acquired.get('paths') else targets[0]}", out, EXIT_OVERLAP)
     lease = acquired["lease"]
     over = acquired.get("overlaps") or []

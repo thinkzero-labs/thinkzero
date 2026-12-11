@@ -437,6 +437,8 @@ class Fleet:
             label = ("left" if who == _caller.agent else f"closed by {_caller.agent}") + (f": {note}" if note else "")
             for sid in [s for s, r in seats.seats.items() if r["agent"] == who and r["phase"] != "gone"] or [last]:
                 self._append("seat.gone", {"seat": sid, "agent": who, "why": label, "closed": True, "by": _caller.agent}, agent=who)
+            for gid in [g["id"] for g in self.state.resources.grants.values() if g["holder"] == who and g["released_seq"] is None]:
+                self.state.resources.release(self, PROGRAM_CALLER, gid, note="closed")  # a closed seat holds nothing. A claim it makes after this is a new one
             told, kept = 0, set()  # askers told, and askers the program's message limit left untold
             for m in msgs.owed(who):
                 if m["from"] == SYSTEM or m["from"] in kept:
