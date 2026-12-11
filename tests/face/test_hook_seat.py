@@ -28,7 +28,10 @@ class CommandSeatTests(unittest.TestCase):
             "cat <<EOF\nTZ_AGENT=xena tz claim a.py x\nEOF": None,
             "TZ_AGENT=xena TZ_HOME=/tmp/x tz claim a.py x": None,
             "TZ_AGENT=xena TZ_FLEET=scr python3.12 -m tz claim a.py x": None,
-            "export TZ_FLEET=tz TZ_AGENT=xena; unset TZ_HOME; tz brief": None,
+            "export TZ_FLEET=tz TZ_AGENT=bob; unset TZ_HOME; tz brief": "bob",
+            "TZ_FLEET=tz TZ_AGENT=bob tz claim a.py x": "bob",
+            "export TZ_FLEET=scr TZ_AGENT=xena; tz brief": None,
+            "export TZ_FLEET=tz TZ_HOME=/tmp/x TZ_AGENT=xena; tz brief": None,
             "export TZ_HOME=/tmp/x; TZ_AGENT=xena tz get": None,
             "echo TZ_AGENT=xena": None,
             "echo 'TZ_AGENT=xena tz claim a.py x'": None,
@@ -38,7 +41,8 @@ class CommandSeatTests(unittest.TestCase):
             "export TZ_AGENT=xena": None,
             "TZ_AGENT=xena tz claim 'unclosed": None,
         }
-        self.assertEqual({c: command_seat(c) for c in cases}, cases)
+        self.assertEqual({c: command_seat(c, "tz") for c in cases}, cases)
+        self.assertIsNone(command_seat("TZ_FLEET=tz TZ_AGENT=bob tz brief"))  # no fleet known: any TZ_FLEET is scratch
 
 
 class HookTests(unittest.TestCase):
@@ -86,6 +90,16 @@ class HookTests(unittest.TestCase):
         self.assertEqual(self.tz(["hook", "--fleet", "demo"], self.event("Bash", {"command": real})).returncode, 0)
         self.assertEqual(self.edit("c.txt").returncode, 0)
         self.assertEqual(self.holders("c.txt"), {"bob"})
+
+    def test_the_start_line_on_the_hooks_own_fleet_names_the_session(self):
+        start = "export TZ_FLEET=demo TZ_AGENT=amy; unset TZ_HOME; tz brief"
+        self.assertEqual(self.tz(["hook", "--fleet", "demo"], self.event("Bash", {"command": start})).returncode, 0)
+        self.assertEqual(self.edit("a.txt").returncode, 0)
+        self.assertEqual(self.holders("a.txt"), {"amy"})
+        other = "export TZ_FLEET=scr TZ_AGENT=xena; tz brief"
+        self.assertEqual(self.tz(["hook", "--fleet", "demo"], self.event("Bash", {"command": other})).returncode, 0)
+        self.assertEqual(self.edit("b.txt").returncode, 0)
+        self.assertEqual(self.holders("b.txt"), {"amy"})
 
     def deny(self, done):
         self.assertEqual(done.returncode, 0, done.stderr)

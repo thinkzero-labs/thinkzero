@@ -66,7 +66,7 @@ A shared claim warns. To refuse the second writer, `zadom` claims the file with 
 {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "exclusive: zadom holds src/auth/jwt.py. Run tz wait src/auth/jwt.py."}}
 ```
 
-Leave `tz hook --block` off. It needs daemon authorization, and in our scratch run it denied an edit of a free file too.
+To make every edit exclusive, add `--block` to the `tz hook` command in `.claude/settings.local.json`. A free file passes. The hook denies an edit only when another seat holds the file exclusively or the daemon is not running, and the deny names the next command, such as `tz wait --scope <path>` or `tz up -f <fleet> --daemon`. It also denies every Bash call, since Bash names no file, so most sessions leave it off.
 
 ## Check
 

@@ -124,7 +124,7 @@ def _runs_tz(words: list[str]) -> bool:
     return words[i:i + 2] == ["-m", "tz"]
 
 
-def command_seat(command: str) -> str | None:
+def command_seat(command: str, fleet: str | None = None) -> str | None:
     """The seat a Bash command names for a real `tz` call, or None.
 
     The command is split with `shlex` into simple commands at `;`, `&&`, `||`, `|`, `(`, `)` and newlines.
@@ -132,8 +132,9 @@ def command_seat(command: str) -> str | None:
     A simple command counts when its words before the program are `NAME=value` assignments (optionally after
     `env`) and the program is `tz`, a path ending in `/tz`, or `python* -m tz`. `export NAME=value` and
     `unset NAME` earlier in the same command carry into later simple commands, as in a shell. The name is
-    `TZ_AGENT` from those assignments, but never when they also set `TZ_HOME` or `TZ_FLEET`: that is a scratch
-    run. So `export TZ_FLEET=tz TZ_AGENT=amy; tz brief` gives no name, and `export TZ_AGENT=amy; tz brief` does.
+    `TZ_AGENT` from those assignments, but never when they also set `TZ_HOME`, or set `TZ_FLEET` to a fleet other
+    than `fleet` (the one the hook serves): that is a scratch run. So on fleet `tz`,
+    `export TZ_FLEET=tz TZ_AGENT=amy; tz brief` names amy, and `TZ_FLEET=scr TZ_AGENT=amy tz brief` does not.
     The last counting call wins.
     """
     lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
@@ -161,7 +162,8 @@ def command_seat(command: str) -> str | None:
                 env[words[i].split("=", 1)[0]] = words[i].split("=", 1)[1]
                 i += 1
         name = env.get("TZ_AGENT", "")
-        if _runs_tz(words[i:]) and _SEAT_NAME.fullmatch(name) and not ({"TZ_HOME", "TZ_FLEET"} & env.keys()):
+        scratch = "TZ_HOME" in env or ("TZ_FLEET" in env and env["TZ_FLEET"] != fleet)
+        if _runs_tz(words[i:]) and _SEAT_NAME.fullmatch(name) and not scratch:
             found = name
 
     try:
@@ -187,7 +189,7 @@ def hook_who(fleet_name: str, session: str, agent_id: str | None, command: str |
         return env
     path, key = _who_path(fleet_name, session), agent_id or "main"
     seen = _load_cli_seat(path)
-    if command and (name := command_seat(command)) and seen.get(key) != name:
+    if command and (name := command_seat(command, fleet_name)) and seen.get(key) != name:
         seen[key] = name
         try:
             _save_cli_seat(path, seen)
