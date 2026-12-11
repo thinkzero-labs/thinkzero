@@ -41,12 +41,14 @@ def mismatches(version: str) -> list[str]:
 
 
 def write(version: str) -> None:
+    """Build and check every new text first, so a bad file leaves the tree untouched."""
+    new = {}
     for rel, pat, _ in ((INIT, INIT_RE, 1), *COPIES):
-        path = ROOT / rel
-        text = pat.sub(lambda m: m[1] + version + m[3], path.read_text())
+        new[rel] = pat.sub(lambda m: m[1] + version + m[3], (ROOT / rel).read_text())
         if rel.endswith(".json"):
-            json.loads(text)
-        path.write_text(text)
+            json.loads(new[rel])
+    for rel, text in new.items():
+        (ROOT / rel).write_text(text)
 
 
 def main(argv: list[str]) -> int:

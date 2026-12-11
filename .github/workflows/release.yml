@@ -1,7 +1,7 @@
 name: release
 # Two steps, then a human click. See "Release" in docs/ARCHITECTURE.md.
-# 1. Run this workflow with a version: it bumps every copy, runs the suite and opens the bump PR.
-# 2. When that PR merges, the push to main drafts the GitHub release v<version>.
+# 1. Run this workflow on main with a version: it bumps every copy, runs the suite and opens the bump PR.
+# 2. When test.yml passes on main with a version that has no release yet, this drafts the GitHub release.
 # Publishing the draft starts publish.yml, which waits for a reviewer on the pypi environment.
 on:
   workflow_dispatch:
@@ -9,15 +9,16 @@ on:
       version:
         description: "New version, like 2.1.1"
         required: true
-  push:
+  workflow_run:
+    workflows: [test]
+    types: [completed]
     branches: [main]
-    paths: [src/tz/__init__.py]
 permissions:
   contents: write
   pull-requests: write
 jobs:
   bump:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -27,11 +28,21 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: "22"
+      - name: Check the version is new
+        run: |
+          current=$(PYTHONPATH=src python -c 'import tz; print(tz.__version__)')
+          if [ "$VERSION" = "$current" ]; then echo "::error::main is already $VERSION"; exit 1; fi
+          if git ls-remote --exit-code --tags origin "v$VERSION" >/dev/null; then echo "::error::tag v$VERSION already exists"; exit 1; fi
+          if git ls-remote --exit-code --heads origin "release-v$VERSION" >/dev/null; then
+            echo "::error::branch release-v$VERSION is left from an earlier run. Delete it, then run again."; exit 1
+          fi
+        env:
+          VERSION: ${{ inputs.version }}
       - name: Bump every copy
         run: python tools/bump_version.py "$VERSION"
         env:
           VERSION: ${{ inputs.version }}
-      - name: Suite (a PR opened by this workflow does not start test.yml)
+      - name: Suite (a PR opened by this workflow does not start test.yml; the full matrix runs on main after merge)
         run: |
           python -W error -m unittest discover -s tests -t .
           python -W error -m tz.gym.replay
@@ -46,17 +57,22 @@ jobs:
           git commit -am "Release $VERSION"
           git push origin "$branch"
           gh pr create --base main --head "$branch" --title "Release $VERSION" \
-            --body "Bumps every version copy to $VERSION. The suite ran in the release workflow. Merging drafts the v$VERSION release." \
+            --body "Bumps every version copy to $VERSION. The suite ran once in the release workflow. After merge, the full test matrix runs on main, and the v$VERSION draft release appears only if it passes." \
             || echo "::notice::Could not open the PR (Settings, Actions, General: allow GitHub Actions to create pull requests). Open it here: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch"
         env:
           VERSION: ${{ inputs.version }}
           GH_TOKEN: ${{ github.token }}
 
   draft:
-    if: github.event_name == 'push'
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
@@ -68,7 +84,8 @@ jobs:
             echo "v$version already has a release. Nothing to draft."
             exit 0
           fi
-          gh release create "v$version" --draft --target "$GITHUB_SHA" --title "Thinkzero $version" --generate-notes
+          gh release create "v$version" --draft --target "$SHA" --title "Thinkzero $version" --generate-notes
           echo "::notice::Drafted v$version. Publish it on the Releases page, then approve the pypi deployment."
         env:
+          SHA: ${{ github.event.workflow_run.head_sha }}
           GH_TOKEN: ${{ github.token }}
