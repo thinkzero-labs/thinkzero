@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import time
@@ -14,6 +15,7 @@ from typing import Any, TextIO
 
 from ..core.log import read_log
 from ..core.types import SYSTEM_NAMES, overlap_scope
+from ..core.values import is_ref
 from ..daemon.paths import fleet_dir, fleet_log_path
 from ..daemon.process import git_dirty_or_none, git_dirty_paths, git_text
 from ..daemon.autostart import (
@@ -253,7 +255,10 @@ def _ok(res: dict[str, Any]) -> Any:
     return res.get("ok")
 
 
-def _body_text(body: object, *, full: bool, key: str = "") -> str:
+def _body_text(body: object, *, full: bool) -> tuple[str, bool]:
+    """The text to print, and whether it was cut."""
+    if is_ref(body):  # still a ref: only the 4 KB head is here
+        return " ".join(str(body.get("head") or "").split())[:597] + "...", True  # type: ignore[union-attr]
     if isinstance(body, dict) and "$value" in body:
         text = str(body.get("head") or body.get("$value") or "")
     elif isinstance(body, str):
@@ -263,11 +268,11 @@ def _body_text(body: object, *, full: bool, key: str = "") -> str:
     else:
         text = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
     if full:
-        return text.strip()  # the whole text, line breaks kept
+        return text.strip(), False  # the whole text, line breaks kept
     text = " ".join(text.split())
-    if len(text) > 600:  # a cut line says how to see it all, so it is never mistaken for the whole value
-        return text[:597] + (f"... (whole: tz get {key} --full)" if key else "...")
-    return text
+    if len(text) > 600:
+        return text[:597] + "...", True
+    return text, False
 
 
 def _print_items(items: list[dict[str, Any]], *, full: bool, jsonl: bool, out: TextIO | None = None) -> None:
@@ -277,12 +282,16 @@ def _print_items(items: list[dict[str, Any]], *, full: bool, jsonl: bool, out: T
             w.write(json.dumps(item, ensure_ascii=False, separators=(",", ":")) + "\n")
             continue
         key = item.get("key") or ""
-        text = _body_text(item.get("body"), full=full, key=key)
+        text, cut = _body_text(item.get("body"), full=full)
         if states := item.get("pin_status"):
             text += " [" + ", ".join(f"{state}: {path}" for path, state in states.items()) + "]"
         if item.get("lapsed"):
             path = key.split("/", 2)[2]
             text += f" (lapsed; {', '.join(item['held_by'])} holds it now. Wait: tz wait {path})" if item.get("held_by") else f" (lapsed: tz claim {path} to take it again)"
+        if cut and is_ref(item.get("body")):  # a cut line says how to see it all, so it is never mistaken for the whole value
+            text += f" (whole: tz read {item['body']['$value']})"
+        elif cut and key:
+            text += f" (whole: tz get {shlex.quote(key)} --full)"
         w.write(f"{key}\t{text}\n" if key else (text + "\n"))
     w.flush()
 
@@ -329,6 +338,18 @@ def _read_bodies(fleet: str, home: str | None, rows: list[dict[str, Any]], *, fu
             items.append(merged)
         else:
             items.append({"address": addr, "key": meta.get(addr, {}).get("key") or "", "body": body})
+    return _expand_refs(fleet, home, items) if full else items
+
+
+def _expand_refs(fleet: str, home: str | None, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """A body over the inline limit is stored apart and its record keeps a 4 KB head. Fetch the whole value,
+    as the daemon's read_item does. A ref that does not come back whole stays a ref and prints as cut."""
+    big = [i for i in items if is_ref(i.get("body"))]
+    replies = _rpc(fleet, home, [("read", {"address": i["body"]["$value"], "limit": i["body"]["size"]}) for i in big]) if big else []
+    for item, reply in zip(big, replies):
+        got = reply.get("ok")
+        if isinstance(got, dict) and got.get("complete") and "value" in got:
+            item["body"] = got["value"]
     return items
 
 
@@ -872,6 +893,8 @@ def run_get(
             reply = _rpc(name, home, [("read", {"address": target, "limit": 65_536 if full else 4096})])[0]
             body = _ok(reply)
             items = [body if isinstance(body, dict) else {"address": target, "body": body}]
+            if full:
+                items = _expand_refs(name, home, items)
             if about:
                 near = {r.get("address") for r in _find(name, home, {"about": about, "limit": 256})}
                 items = [i for i in items if i.get("address") in near]
@@ -895,7 +918,7 @@ def run_get(
                 if isinstance(addr, str) and addr not in seen and row.get("key"):  # keys only: keyless log notes are not for reading here
                     seen.add(addr)
                     merged.append(row)
-            full = full or [r.get("key") for r in merged] == [target]  # one key asked for and found: show all of it
+            full = full or (len(merged) == 1 and merged[0].get("key") == target)  # one key asked for and found: show all of it
             items = _read_bodies(name, home, merged, full=full)
     except Exception as err:
         return fail("get", err, _way_out(err, "tz doctor", fleet, home), out)

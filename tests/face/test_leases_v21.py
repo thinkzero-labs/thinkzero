@@ -315,9 +315,17 @@ class TestClaimModesOnADaemon(base.WorldTest):
         # Reading it back and putting it again must not lose the tail
         self.assertEqual(tz("get", "contract/now").stdout, f"contract/now\t{state}\n")
         self.assertEqual(tz("put", "contract/old", state).returncode, 0)
-        listing = tz("get", "contract/").stdout.splitlines()
-        self.assertEqual(sorted(line.split("\t")[0] for line in listing), ["contract/now", "contract/old"])
-        self.assertTrue(all(line.endswith(f"... (whole: tz get {line.split(chr(9))[0]} --full)") for line in listing), listing)
+        cut = " ".join(state.split())[:597]
+        self.assertEqual(sorted(tz("get", "contract/").stdout.splitlines()), [f"{k}\t{cut}... (whole: tz get {k} --full)" for k in ("contract/now", "contract/old")])
+        # Over the 32 KB inline limit the record keeps only a 4 KB head. The whole value still comes back
+        big = "x" * 40_000 + " the end"
+        self.assertEqual(tz("put", "contract/big", big).returncode, 0)
+        self.assertEqual(tz("get", "contract/big").stdout, f"contract/big\t{big}\n")
+        address = json.loads(tz("get", "contract/big", "--jsonl").stdout)["address"]
+        self.assertIn(big, tz("get", address, "--full").stdout)
+        listed = [line for line in tz("get", "contract/").stdout.splitlines() if line.startswith("contract/big\t")]
+        self.assertRegex(listed[0], r"x\.\.\. \(whole: tz read tz://\S+\)$")  # a listing keeps the 4 KB head and says where the rest is
+        self.assertIn(" the end", tz("read", listed[0].rsplit(" ", 1)[1].rstrip(")")).stdout)  # and the hint runs
 
 
 if __name__ == "__main__":
