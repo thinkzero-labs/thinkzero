@@ -46,6 +46,7 @@ class State:
         self.fleet_name, self.seq, self.opened, self.closed, self.score_enabled, self.bad = fleet_name, 0, False, False, False, 0
         self.salt, self.rules_hash, self.harness, self.evaluator_hash, self.captains = "", "", None, None, frozenset()
         self._rights, self._boards, self._active_rules, self.limits, self.value_refs = {}, {}, None, dict(DEFAULT_LIMITS), {}
+        self.heard: dict[str, str] = {}  # agent -> time of its last event of any kind, so the fleet can tell who went quiet
         self.search, self.seats = SearchIndex(fleet_name), SeatStore(fleet_name)
         self.tasks, self.claims = TaskStore(fleet_name, self.seats, self.search), ClaimStore(fleet_name, self.seats, self.search)
         self.messages, self.usage, self.resources = MessageStore(fleet_name, self.seats, self.tasks, self.search), UsageStore(fleet_name, self.search), ResourceStore(fleet_name)
@@ -71,6 +72,8 @@ class State:
         if "coach" in (ev.get("agent"), *(ev["body"].get(k) for k in who)):
             ev = ev | {"agent": SYSTEM if ev.get("agent") == "coach" else ev.get("agent"), "body": {k: SYSTEM if k in who and v == "coach" else v for k, v in ev["body"].items()}}
         kind, body, self.seq, owner = ev["kind"], ev["body"], ev["seq"], None
+        if isinstance(a := ev.get("agent"), str) and not (kind == "seat.gone" and body.get("by") not in (None, a)):  # a captain closing a seat is not that seat acting
+            self.heard[a] = ev["t"]
         if kind == "fleet.open":
             self.opened, self.salt, self.harness, self.score_enabled, self.evaluator_hash = True, body["salt"], body.get("harness"), bool(body.get("score")), body.get("evaluator_hash")
             self.captains, self._rights, self._boards = frozenset(body.get("captains", body.get("admins", ()))), {k: frozenset(v) for k, v in body.get("rights", {}).items()}, {k: frozenset(v) for k, v in body.get("boards", {}).items()}

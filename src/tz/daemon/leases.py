@@ -12,12 +12,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import socket
 import time
 from typing import Any
 
 from ..core.log import read_log
-from ..core.resources import ResourceStore, _hits
+from ..core.resources import ResourceStore, _hits, _iso_to_ms
 from ..core.types import PROGRAM_CALLER, Busy, Caller, Refused
 from .paths import fleet_dir, fleet_log_path
 from ..core.types import valid_name
@@ -26,6 +27,11 @@ from .auth import TicketError, sock_path, verify_ticket
 
 _LEASE_PATHS = 64
 _STALE_KEEP_S = 86_400.0  # a lapsed grant nobody closed stops showing after a day
+_LAPSED_KEEP_MS = 600_000  # a claim lapsed this long is not coming back: the sweep releases it
+_IDLE_CLOSE_MS = 3_600_000  # a seat tz named for a session, quiet this long with no live claim, is closed
+_SWEEP_EVERY_MS = 60_000
+_SESSION_NAME = re.compile(r"sh\d+|session-[0-9a-f-]+|[0-9a-f]{8}")  # the names tz gives a shell or session with no TZ_AGENT
+_swept: dict[str, int] = {}  # fleet folder -> when this process last swept it
 _KINDS = ("resource.policy", "resource.tx")
 MODES = ("advisory", "exclusive", "quota")
 
@@ -182,7 +188,7 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
     lapsed: list[Any] = []
     for path in paths:
         old = mine.get(path)
-        others = [g for g in rs.active(path, now_ms=now) if g["holder"] != seat]
+        others = [g for g in rs.active(path, now_ms=now) if g["holder"] != seat and not fl.state.seats.agents.get(g["holder"], {}).get("closed")]  # a closed seat holds nothing
         if old is not None and mode in (None, old["mode"]) and not deps and (soft or not intent or intent == old["note"]):
             keep = max(ttl_ms or 0, old["ttl_ms"])  # a hook's 120 s must not cut a longer claim short
             moved = {"sha": hashes[path]} if hashes.get(path) and hashes[path] != old["meta"].get("sha") else None  # the holder's own edit is the new baseline
@@ -202,8 +208,9 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
             if res["status"] == "busy":
                 for gid in made:  # all or nothing
                     fl.release_resource(gid, note="rolled back", _caller=who)
-                holders = res.get("holders") or []
-                return {"ok": False, "holder": holders[0]["holder"] if holders else "others", "paths": [labels.get(path, path)], "outcome": "busy", "reason": res.get("reason") or "busy"}
+                first = (res.get("holders") or [{}])[0]
+                when = {"since_t": first["acquired_ms"] / 1000, "until_t": first["expires_ms"] / 1000, "intent": first.get("note") or ""} if first else {}
+                return {"ok": False, "holder": first.get("holder") or "others", "paths": [labels.get(path, path)], "outcome": "busy", "reason": res.get("reason") or "busy", **when}
             if not res.get("idempotent"):  # a retry with the same request id got its own live grant back: nothing new to roll back or replace
                 made.append(res["grant"]["id"])
             grants.append(res["grant"])
@@ -220,7 +227,7 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
             base = other["scope"][:-2] if other["scope"].endswith("/*") else other["scope"].rstrip("/")
             covers = not off_board and "://" not in base and base != path and (base == "." or path.startswith(base + "/"))  # the holder claimed a folder above this path
             above = None if not covers else "." if base == "." else om["label"] if isinstance(om.get("label"), str) and not other["scope"].endswith("/*") else base
-            row = by_holder.setdefault((other["holder"], om.get("root"), above), {"seat": other["holder"], "pid": om.get("pid"), "paths": [], "intent": "" if off_board else other.get("note") or "", "root": om.get("root"), "elsewhere": om.get("root") != root, "updated_t": (other["expires_ms"] - other["ttl_ms"]) / 1000})
+            row = by_holder.setdefault((other["holder"], om.get("root"), above), {"seat": other["holder"], "pid": om.get("pid"), "paths": [], "intent": "" if off_board else other.get("note") or "", "root": om.get("root"), "elsewhere": om.get("root") != root, "updated_t": (other["expires_ms"] - other["ttl_ms"]) / 1000, "since_t": other["acquired_ms"] / 1000, "until_t": other["expires_ms"] / 1000})
             if above is not None:
                 row["within"] = above
             if label not in row["paths"]:
@@ -305,12 +312,45 @@ def _renew(fl: Any, who: Caller, req: dict[str, Any], now: int) -> int:
     return len(mine)
 
 
+def _session_named(name: str, names: str) -> bool:
+    """A name tz made for a session, not one a person or a program chose: sh<pid>, a session id, or a 5 letter name in `.names`."""
+    return bool(_SESSION_NAME.fullmatch(name)) or (valid_name(name) and os.path.isfile(os.path.join(names, name)))
+
+
+def sweep(fl: Any, now: int) -> dict[str, list[str]]:
+    """Release claims lapsed over 10 min and close session seats quiet for 1 h with no live claim. Run under the fleet's lock.
+
+    A named seat, a captain, a seat with rights of its own or one holding a task is never closed, only shown stale.
+    Closing returns the asks it owes to their senders, and its next call opens it again.
+    """
+    rs, st = fl.state.resources, fl.state
+    released = [g["id"] for g in list(rs.grants.values()) if g["released_seq"] is None and now - g["expires_ms"] >= _LAPSED_KEEP_MS]
+    for gid in released:
+        fl.release_resource(gid, note="lapsed", _caller=PROGRAM_CALLER)
+    live, names, closed = {g["holder"] for g in rs.active(now_ms=now)}, os.path.join(os.path.dirname(fl.folder), ".names"), []
+    for name, ag in list(st.seats.agents.items()):
+        heard = st.heard.get(name)
+        if ag.get("closed") or not ag.get("seat") or name in live or name in st.captains or name in st._rights or st.tasks.open_held.get(name):
+            continue
+        if heard is None or now - _iso_to_ms(heard) < _IDLE_CLOSE_MS or not _session_named(name, names):
+            continue
+        try:
+            fl.leave(name, "quiet 1h with no live claim", _caller=PROGRAM_CALLER)
+            closed.append(name)
+        except (Refused, ValueError):
+            pass  # a name that never took a seat has nothing to close
+    return {"released": released, "closed": closed}
+
+
 def apply(fl: Any, req: dict[str, Any], *, key: bytes | None = None) -> Any:
     """Run one lease request on an open fleet, under its lock. With `key`, a ticket that is sent must name the seat."""
     op, seat = req.get("op"), req.get("seat")
     with fl._lock:
         now = int(round(time.time() * 1000))
         rs = fl.state.resources
+        if now - _swept.get(fl.folder, -_SWEEP_EVERY_MS) >= _SWEEP_EVERY_MS:  # every lease call may sweep, at most once a minute
+            _swept[fl.folder] = now
+            sweep(fl, now)
         if op == "drop":  # forget lapsed grants that have nothing left to hand over
             for gid in req.get("ids") or []:
                 g = rs.grants.get(gid)

@@ -116,7 +116,7 @@ class ResourceStore:
             if prev["released_seq"] is None and prev["expires_ms"] > t:  # once that grant is gone the id is free again
                 require(_plain(prev["scope"]) == _plain(sc) and prev["board"] == bname and prev["space"] == space, f"request_id {request_id!r} holds {prev['scope']!r}. Use a new request_id for another scope")
                 return {"status": "granted", "idempotent": True, "grant": dict(prev), "overlaps": [], "stale_inputs": self.stale_inputs(deps, board=bname)}
-        live = [g for g in self.active(sc, now_ms=t) if not (space and g["space"] and g["space"] != space)]  # every board: a file is one file whichever board claims it
+        live = [g for g in self.active(sc, now_ms=t) if not (space and g["space"] and g["space"] != space) and not fleet.state.seats.agents.get(g["holder"], {}).get("closed")]  # every board: a file is one file whichever board claims it. A closed seat holds nothing
         others = [g for g in live if g["holder"] != caller.agent]
         if eff_mode == "advisory" and any(g["mode"] == "quota" for g in others):
             eff_mode = "quota"  # a plain claim on a quota scope takes a place in it

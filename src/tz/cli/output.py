@@ -73,11 +73,14 @@ def _clean(value: object, cap: int = 60) -> str:
 
 
 def overlap_line(item: dict[str, Any], now: float | None = None) -> str:
-    """One sentence: who, which file, how long ago, and the next command."""
+    """One sentence: who, which file, since when, until when, how long ago it acted, and the next command."""
     seat = _clean(item.get("seat"), 40) or "?"
     paths = [_clean(p, 120) for p in (item.get("paths") or []) if isinstance(p, str)][:4] or ["?"]
     when = item.get("updated_t")
-    age = ago((now or time.time()) - float(when)) + " ago" if isinstance(when, (int, float)) else "recently"
+    t = now or time.time()
+    age = ago(t - float(when)) + " ago" if isinstance(when, (int, float)) else "recently"
+    since, until = item.get("since_t"), item.get("until_t")
+    age += (f", held {ago(t - float(since))}" if isinstance(since, (int, float)) else "") + (f", lapses in {ago(float(until) - t)}" if isinstance(until, (int, float)) else "")  # after the age: the Pi extension reads up to ", active "
     intent = f" ({_clean(item.get('intent'))})" if item.get("intent") else ""
     where = f" in {item.get('root')}" if item.get("elsewhere") and item.get("root") else ""
     path = paths[0]
