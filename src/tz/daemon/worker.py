@@ -488,7 +488,8 @@ class WorkerWorld:
                         if result["ok"]:
                             result = {"decision": "allow", "overlap": bool(result["overlaps"])}
                         else:
-                            result = {"decision": "deny", "reason": "exclusive conflict on " + ", ".join(result["paths"])}
+                            result = {"decision": "deny", "reason": "exclusive conflict on " + ", ".join(result["paths"]),
+                                      "paths": result["paths"], "holder": result.get("holder")}
                     elif method == "tz/reach":
                         msg = self.fleet.read(p.get("message"), _caller=caller)
                         check(msg.get("from") == name and msg.get("wake"), "wake message from caller required")

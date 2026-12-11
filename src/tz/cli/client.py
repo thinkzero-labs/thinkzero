@@ -25,6 +25,7 @@ from ..daemon.auth import (
     WIRE,
     TicketError,
     _unb64url,
+    default_home,
     find_fleet_dir,
     read_join_code,
     read_secret_file,
@@ -124,12 +125,19 @@ def _runs_tz(words: list[str]) -> bool:
     return words[i:i + 2] == ["-m", "tz"]
 
 
-def command_seat(command: str, fleet: str | None = None) -> str | None:
+def _same_home(value: str, home: str | None) -> bool:
+    """True when a `TZ_HOME=value` word points at the home the hook serves (`home`, else the default)."""
+    if not value or "$" in value:
+        return False
+    return os.path.realpath(os.path.expanduser(value)) == os.path.realpath(home or default_home())
+
+
+def command_seat(command: str, fleet: str | None = None, home: str | None = None) -> str | None:
     """The seat a Bash command names for a real `tz` call, or None.
 
     A call counts when only `NAME=value` words (optionally after `env`) come before `tz`, a path ending in `/tz`,
-    or `python* -m tz`. Earlier `export` and `unset` in the same command carry over. `TZ_HOME`, or a `TZ_FLEET`
-    other than `fleet` (the one the hook serves), marks a scratch run, which names no one. Heredoc bodies and
+    or `python* -m tz`. Earlier `export` and `unset` in the same command carry over. A `TZ_HOME` other than `home`, or a
+    `TZ_FLEET` other than `fleet` (the home and fleet the hook serves), marks a scratch run, which names no one. Heredoc bodies and
     commands that do not parse never count. The last counting call wins. On fleet `tz`,
     `export TZ_FLEET=tz TZ_AGENT=amy; tz brief` names amy, and `TZ_FLEET=scr TZ_AGENT=amy tz brief` does not.
     """
@@ -163,7 +171,7 @@ def command_seat(command: str, fleet: str | None = None) -> str | None:
         if words[i:i + 1] == ["env"]:
             i = assign(env, i + 1)
         name = env.get("TZ_AGENT", "")
-        scratch = "TZ_HOME" in env or ("TZ_FLEET" in env and env["TZ_FLEET"] != fleet)
+        scratch = ("TZ_HOME" in env and not _same_home(env["TZ_HOME"], home)) or ("TZ_FLEET" in env and env["TZ_FLEET"] != fleet)
         if _runs_tz(words[i:]) and _SEAT_NAME.fullmatch(name) and not scratch:
             found = name
 
@@ -182,14 +190,14 @@ def command_seat(command: str, fleet: str | None = None) -> str | None:
     return found
 
 
-def hook_who(fleet_name: str, session: str, agent_id: str | None, command: str | None = None) -> str | None:
+def hook_who(fleet_name: str, session: str, agent_id: str | None, command: str | None = None, home: str | None = None) -> str | None:
     """Which seat a hook call speaks for. `$TZ_AGENT` wins. Else the name this agent last gave on a real
     `TZ_AGENT=<name> tz ...` call (rules in `command_seat`), kept per subagent id (`main` for the session's own agent)."""
     if env := (os.environ.get("TZ_AGENT") or "").strip():
         return env
     path, key = _who_path(fleet_name, session), agent_id or "main"
     seen = _load_cli_seat(path)
-    if command and (name := command_seat(command, fleet_name)) and seen.get(key) != name:
+    if command and (name := command_seat(command, fleet_name, home)) and seen.get(key) != name:
         seen[key] = name
         try:
             _save_cli_seat(path, seen)

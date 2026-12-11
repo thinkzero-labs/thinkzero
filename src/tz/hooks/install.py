@@ -450,17 +450,19 @@ def _strict_gate(fleet, home, socket_path, session, who, scopes, stream, exit_2)
     """`tz hook --block`: None lets the edit through, else the hook's exit code (0 when the deny is JSON). Denies only another seat's exclusive hold or a daemon it cannot reach."""
     try:
         decision = _authorize_hook(fleet, home, socket_path, session, who, scopes, True)
-    except OSError:
+    except (ConnectionError, FileNotFoundError):  # no socket, or nobody behind it
         from ..daemon.autostart import kick_daemon
 
         kick_daemon(fleet, os.fspath(home) if home is not None else None)  # a repo daemon that idled out starts for the retry
         return _blocked(f"tz hook --block: the tz daemon for {fleet} is not running, so this edit cannot be checked. "
                         f"Run tz up -f {fleet} --daemon, then retry.", stream, exit_2)
-    except (ValueError, TicketError) as err:
-        return _blocked(f"tz hook --block: could not check this edit ({err}). Run tz doctor, then retry.", stream, exit_2)
+    except (OSError, ValueError, TicketError) as err:  # a timeout or a refused ticket: the daemon is there
+        return _blocked(f"tz hook --block: could not check this edit ({err or type(err).__name__}). Run tz doctor, then retry.", stream, exit_2)
     if decision.get("decision") == "deny":
-        return _blocked(f"tz hook --block: {decision.get('reason') or 'exclusive conflict'}: another seat holds it exclusively. "
-                        f"Run tz wait --scope {scopes[0]}, then retry.", stream, exit_2)
+        held = [p for p in decision.get("paths") or [] if isinstance(p, str)] or scopes  # an older daemon sends no paths
+        holder = f" held by {decision['holder']}" if isinstance(decision.get("holder"), str) else ""
+        return _blocked(f"tz hook --block: {decision.get('reason') or 'exclusive conflict'}{holder}. "
+                        f"Run tz wait --scope {held[0]}, then retry.", stream, exit_2)
     return None
 
 
@@ -509,7 +511,8 @@ def run_hook(
             fleet_name = resolve_repo_fleet(os.fspath(repo) if repo is not None else hook_cwd)[0]
         raw_agent = payload.get("agent_id")
         raw_cmd = tool_input.get("command") if tool_low == "bash" else None
-        who = hook_who(fleet_name, session_id, raw_agent if isinstance(raw_agent, str) and raw_agent else None, raw_cmd if isinstance(raw_cmd, str) else None) if session_id else None
+        who = hook_who(fleet_name, session_id, raw_agent if isinstance(raw_agent, str) and raw_agent else None, raw_cmd if isinstance(raw_cmd, str) else None,
+                       os.fspath(home) if home is not None else None) if session_id else None
         from ..daemon.autostart import follow_move
 
         follow_move(fleet_name, os.fspath(repo) if repo is not None else hook_cwd, os.fspath(home) if home is not None else None)

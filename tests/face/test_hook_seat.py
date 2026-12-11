@@ -43,6 +43,8 @@ class CommandSeatTests(unittest.TestCase):
         }
         self.assertEqual({c: command_seat(c, "tz") for c in cases}, cases)
         self.assertIsNone(command_seat("TZ_FLEET=tz TZ_AGENT=bob tz brief"))  # no fleet known: any TZ_FLEET is scratch
+        self.assertEqual(command_seat("TZ_HOME=/h/./ TZ_AGENT=bob tz brief", "tz", "/h"), "bob")  # the hook's own home is not scratch
+        self.assertIsNone(command_seat("TZ_HOME=/other TZ_AGENT=bob tz brief", "tz", "/h"))
 
 
 class HookTests(unittest.TestCase):
@@ -110,12 +112,22 @@ class HookTests(unittest.TestCase):
         self.assertEqual((free.returncode, free.stdout, free.stderr), (0, "", ""))
         self.assertEqual(self.tz(["claim", "b.txt", "--block"], agent="amy").returncode, 0)
         reason = self.deny(self.edit("b.txt", "--block"))
-        self.assertIn("another seat holds it exclusively", reason)
+        self.assertIn("exclusive conflict on b.txt held by amy", reason)
         self.assertIn("Run tz wait --scope b.txt", reason)
         two = self.tz(["hook", "--fleet", "demo", "--repo", str(self.repo), "--block", "--exit-2"],
                       self.event("Edit", {"file_path": str(self.repo / "b.txt")}))
         self.assertEqual((two.returncode, two.stdout), (2, ""))
         self.assertIn("Run tz wait --scope b.txt", two.stderr)
+
+    def test_block_patch_deny_names_the_held_file(self):
+        self.assertEqual(self.tz(["claim", "b.txt", "--block"], agent="amy").returncode, 0)
+        patch = "*** Begin Patch\n*** Update File: a.txt\n*** Update File: b.txt\n*** End Patch"
+        reason = self.deny(self.tz(["hook", "--fleet", "demo", "--repo", str(self.repo), "--block"],
+                                   self.event("apply_patch", {"command": patch})))
+        self.assertIn("Run tz wait --scope b.txt", reason)
+        free = "*** Begin Patch\n*** Update File: c.txt\n*** End Patch"
+        done = self.tz(["hook", "--fleet", "demo", "--repo", str(self.repo), "--block"], self.event("apply_patch", {"command": free}))
+        self.assertEqual((done.returncode, done.stdout), (0, ""))
 
     def test_block_denies_when_the_daemon_cannot_be_reached(self):
         self.server.close()

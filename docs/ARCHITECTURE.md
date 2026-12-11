@@ -207,7 +207,7 @@ sequenceDiagram
 ```
 
 - With no daemon the hook takes the log for one call. If another process holds the log, the hook records nothing and says nothing.
-- The hook always exits `0`. It blocks a tool call only when the write hits another agent's exclusive hold (`permissionDecision: "deny"`). As `tz hook --block` it also blocks when the daemon cannot be reached, or when the tool names no file. A free file passes (see [Exclusive editing](PROTOCOL.md#mcp-profiles--integrations)).
+- The hook exits `0`, or `2` for a deny under `--exit-2`. It blocks a tool call only when the write hits another agent's exclusive hold (`permissionDecision: "deny"`). As `tz hook --block` it also blocks when the daemon cannot be reached, or when the tool names no file. A free file passes (see [Exclusive editing](PROTOCOL.md#mcp-profiles--integrations)).
 - Lines it has shown are cached per session, so the same claim is not repeated. On `PostToolUse` it only refreshes the lease.
 
 Output seen in a scratch repo:
