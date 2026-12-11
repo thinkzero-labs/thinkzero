@@ -1,0 +1,221 @@
+# Thinkzero Protocol & API Reference
+
+Thinkzero v2.1 exposes one deterministic state machine folded from an append-only JSONL event log (`log.jsonl`, envelope `v: 2`) and content-addressed large blobs (`values/<sha256>`). Every CLI verb, harness hook, MCP relay, and Python `Fleet` call operates on the same log.
+
+## Resource grants
+
+Every file claim or named resource lock is a TTL grant stored in `log.jsonl` via `resource.policy` and `resource.tx` events (`tz.core.resources.ResourceStore`). Replaying the log rebuilds all live grants, fences, and causal etags with no sidecar database.
+
+### Modes
+
+| Mode | Rule | Conflict reply |
+|---|---|---|
+| `advisory` (default) | Multiple holders may overlap; later holders receive active peers in `overlaps`. | `granted` with `overlaps` (CLI exits `3`) |
+| `exclusive` | Single holder; any other agent's live overlapping grant refuses the acquire. | `busy` naming `wait_on` (CLI exits `3`, no grant) |
+| `quota` | Up to `capacity` distinct holders; additional callers receive `quota (k) full`. | `busy` (CLI exits `3`, no grant) |
+
+Scopes are either repository-relative paths (`src/auth/jwt.py`) or fleet-wide URIs (`file://repo/src/api.py`, `gpu://lab/0`, `experiment://l2`). Two scopes overlap when equal or when one is a path prefix of the other within the same scheme. Exclusive and quota file claims apply per repository; URI scopes apply across the entire fleet.
+
+### Grants, fences, and causal etags
+
+Each grant carries an `id`, `holder`, `mode`, `expires_ms`, and monotonic `fence` (the log `seq` of its acquire). A `request_id` makes `acquire_resource` idempotent across retries while the grant is live.
+
+Releasing a scope via `tz done` records the file's `sha256` (or explicit `--etag`) and optional `--produces` scopes. Downstream work can declare `--depends-on <scope>=<etag>`:
+- If the recorded etag already moved before `tz claim`, the CLI prints `stale input: ...` and exits `3`.
+- If an upstream holder runs `tz done` and moves the etag while your dependent grant is live, the daemon mails your seat immediately with the new digest.
+
+```python
+import tempfile
+from tz import Fleet
+
+with tempfile.TemporaryDirectory() as home, Fleet("demo", home=home) as fleet:
+    alice = fleet.join("alice")
+    bob = fleet.join("bob")
+
+    r = alice.call("acquire_resource", {"scope": "file://repo/src/api.py", "ttl_ms": 60_000, "request_id": "r1"})
+    gid = r["ok"]["grant"]["id"]
+
+    b = bob.call("acquire_resource", {"scope": "file://repo/src/api.py"})
+    assert b["ok"]["overlaps"][0]["holder"] == "alice"
+
+    alice.call("release_resource", {"grant_id": gid, "etag": "sha256:aaa", "produces": ["artifact://api-schema"]})
+    w = bob.call("wait_resource", {"scope": "file://repo/src/api.py", "timeout": 5})
+    assert w["ok"]["free"] is True and w["ok"]["etag"]["etag"] == "sha256:aaa"
+```
+
+### Extension packs
+
+`tz.ext` provides four built-in domain policy packs (`tz-code`, `tz-research`, `tz-data`, `tz-ops`):
+
+```python
+import tempfile
+from tz import Fleet
+from tz.ext import PackRegistry
+
+reg = PackRegistry()
+assert reg.resolve("gpu://lab/0").name == "tz-research"
+with tempfile.TemporaryDirectory() as home, Fleet("packs", home=home) as fleet:
+    installed = reg.install_all(fleet, ("tz-code", "tz-research"))
+    assert len(installed) == 5
+```
+
+## Split cursors (`state_mark` vs `inbox_mark`)
+
+Passive state summaries (`news`) never advance an agent's direct-message cursor (`inbox_mark`). Only `recv()` or an explicit `read(msg_address)` marks direct, role, task, or board messages read:
+
+```python
+import tempfile
+from tz import Fleet
+
+with tempfile.TemporaryDirectory() as home, Fleet("cursors", home=home) as fleet:
+    alice = fleet.join("alice")
+    bob = fleet.join("bob")
+
+    fleet.send("bob", "Keep verify_token returning None on bad HMAC.", ask=True)
+    assert bob.call("tasks")["inbox_unread"] == 1
+    assert bob.call("tasks")["inbox_unread"] == 1
+
+    msg = bob.call("recv")["ok"]
+    assert "verify_token" in msg["body"]
+    assert bob.call("tasks").get("inbox_unread", 0) == 0
+```
+
+## Keyed singleton claims & atomic CAS (`if_seq`)
+
+Publishing to `(board, key)` atomically supersedes the prior claim on that key. Passing `if_seq` enforces Compare-And-Swap if the key or an overlapping `decision`/`standing` contract advanced past `if_seq`:
+
+```python
+import tempfile
+from tz import Fleet
+
+with tempfile.TemporaryDirectory() as home:
+    with Fleet("cas", home=home, rights={"alice": ["steer"], "bob": ["steer"]}) as fleet:
+        alice = fleet.join("alice")
+        bob = fleet.join("bob")
+
+        c1 = alice.call(
+            "publish",
+            {"claim": {"kind": "decision", "priority": "standing", "body": {"wire": "v2-a"}}, "key": "contract/wire", "about": ["auth/wire.py"]},
+        )["ok"]
+        s1 = fleet.read(c1)["seq"]
+
+        c2 = bob.call(
+            "publish",
+            {"claim": {"kind": "decision", "priority": "standing", "body": {"wire": "v2-b"}}, "key": "contract/wire", "about": ["auth/wire.py"], "if_seq": s1},
+        )["ok"]
+        assert fleet.read(c2)["body"] == {"wire": "v2-b"}
+
+        stale = alice.call(
+            "publish",
+            {"claim": {"kind": "decision", "priority": "standing", "body": {"wire": "v2-stale"}}, "key": "contract/wire", "about": ["auth/wire.py"], "if_seq": s1},
+        )
+        assert "refused" in stale
+```
+
+## Conditional task DAGs (`needs`, `needs_any`, `first_pass`)
+
+For programmatic Python workflows, `Fleet` also includes a task DAG (`spawn`, `take`, `note`, `finish`, `fail`, `wait`, `cancel`) where `needs` unblocks only on `completed`, `needs_any` unblocks on any terminal status, and `wait(mode="first_pass")` cancels losing speculative siblings:
+
+```python
+import tempfile
+from tz import Fleet
+
+with tempfile.TemporaryDirectory() as home, Fleet("dag", home=home) as fleet:
+    a = fleet.join("worker_a")
+    b = fleet.join("worker_b")
+    c = fleet.join("cleanup")
+
+    t1 = fleet.spawn("build artifact", agent="worker_a", key="build")
+    fleet.spawn("deploy artifact", needs=[t1], agent="worker_b", key="deploy")
+    t_fallback = fleet.spawn("collect diagnostics", needs_any=[t1], agent="cleanup", key="diag")
+
+    a.call("take")
+    a.call("fail", {"note": "linker error"})
+    assert b.call("take")["ok"] is None
+    assert c.call("take")["ok"]["address"] == t_fallback
+```
+
+## Seat cards
+
+Each seat can publish metadata under `seat/<name>` via `tz me key=value` (with `harness`, `worktree`, and `branch` detected automatically). Only the seat matching `<name>` is authoritative for `seat/<name>`. Closed seats (`tz leave`, `tz close <seat>`) return owed asks to askers, cancel outbound open asks, refuse new DMs until reopened, and reopen automatically on their next `tz` call.
+
+## CLI contract
+
+| Command | Behavior & exit codes |
+|---|---|
+| `tz claim <path>... ["intent"]` | Acquires TTL grant(s) (`--ttl`, `--mode advisory\|exclusive\|quota`, `--capacity`, `--request-id`, `--depends-on PATH=ETAG`) and prints stored rules/contracts on the path. Exit `0` clear, `3` overlap/busy/stale, `2` invalid. |
+| `tz put <key> <fact>` | Upserts keyed claim (`--about`, `--if-seq`, `--notify`, `--file`, `-` stdin). Prefix sets kind/priority (`rule/` standing decision, `contract/` and `ask/` high, `frontier/`/`dead-end/`/`done/` low). |
+| `tz get [target] [--about P]` | Reads an address, key/prefix, or file scope (including live grants and `[lapsed]`/`[stale]` markers). Exit `1` when nothing matches. |
+| `tz done [path...] ["summary"]` | Withdraws one open key, releases named path(s) (recording `sha256` or `--etag` + `--produces`), or releases all claims and records git `HEAD`. |
+| `tz brief [--keep] [--json]` | Prints unread mail, news since last look, live overlaps, and lapsed claims. Exit `1` when nothing changed. |
+| `tz ask <seat\|path> <question>` | Sends an owed `ask=True` message and stores `ask/<target>/<asker>-<n>`. |
+| `tz send <to> <text> [--re ID]` | Sends a message; a direct reply to an asker answers the oldest owed ask and withdraws its `ask/` key. |
+| `tz broadcast <text> [--all]` | Sends a `notice=True` message to active (`--all`: open) seats without answering owed asks; deduplicated over 10 minutes. |
+| `tz recv [--wait S] [--all]` | Reads and acknowledges unread messages (`exit 1` on `--wait` timeout, `2` if refused). |
+| `tz wait <topic> [--scope\|--key]` | Blocks until a scope is free or a key advances `seq` (`--timeout`, `exit 1` on timeout). |
+| `tz live` / `tz history` / `tz agents` | Read-only views of seats, sparkline trends, holds, asks, and per-seat history lanes (`--tree`, `--jsonl`). |
+| `tz optimize [--apply] [--json]` | Scans `log.jsonl` for dead `sh<pid>` seats, orphaned/superseded keys, `[stale]` SHA-pinned notes, hotspots, and high lease-lapse rates (`--apply` heals automatically). |
+| `tz init [--remove]` / `tz doctor` | Wires or removes `.mcp.json`, Claude hooks, `.claude/skills/tz/SKILL.md`, plugin manifest, and `.cursor/` files; `doctor` verifies machine locks, chain, and doors. |
+
+```sh
+# Composable UNIX pipe query (0 MCP schema tokens)
+tz find --about src/auth/ --kind decision --jsonl | tz read --jsonl
+```
+
+## MCP profiles & integrations
+
+- **Core MCP (`tz relay`, default):** Lists 5 compact tools matching the daily loop: `brief` (with `recv=true`), `claim` (`mode`, `ttl`, `depends_on`), `put` (`about`, `notify`, plus `ask/<seat>` and `reply/<seat>`), `get` (`about`, `full`), and `done` (`etag`, `produces`). Other fleet tools remain callable by name; `tz relay --profile full` lists all 29 operator tools.
+- **Worker MCP (`tz relay --profile worker` or `--url https://...`):** Exposes 4 fixed tools (`tz_claim`, `tz_done`, `tz_post`, `tz_sync`) with HMAC window receipts over stdio, Unix sockets, HTTPS, or WSS.
+- **Exclusive editing (`tz hook --block`):** Denies conflicting `PreToolUse` file/patch writes (`permissionDecision: "deny"`, or stderr exit `2` with `--exit-2`) when another seat holds an exclusive grant, and warns when a file changed since the session's last read.
+- **Framework bridges (`tz.integrations`):** Includes LangGraph (`langgraph`), Harbor verifier (`harbor`), and Prime Intellect `verifiers` rubric helpers:
+
+```python
+import tempfile
+from langgraph.graph import END, StateGraph
+from tz import CollisionRules, Fleet
+
+with tempfile.TemporaryDirectory() as home:
+    with Fleet("lg_demo", home=home, captains=["planner"], rules=CollisionRules()) as fleet:
+        t1 = fleet.spawn("draft api contract", agent="planner", key="plan")
+        fleet.spawn("implement handler", needs=[t1], agent="coder", key="code")
+
+        def planner_node(state: dict) -> dict:
+            agent = fleet.join("planner")
+            agent.call("take")
+            agent.call("publish", {"claim": {"kind": "decision", "priority": "standing", "body": "POST /v2/tokens"}, "key": "contract/api", "about": ["api/schema.py"]})
+            agent.call("finish", {"result": "schema locked"})
+            return {**state, "planned": True}
+
+        def coder_node(state: dict) -> dict:
+            agent = fleet.join("coder")
+            agent.call("take")
+            hits = agent.call("find", {"key": "contract/api"})["ok"]
+            spec = agent.call("read", {"address": hits[0]["address"]})["ok"]["body"]
+            agent.call("finish", {"result": f"implemented {spec}"})
+            return {**state, "spec": spec}
+
+        graph = StateGraph(dict)
+        graph.add_node("planner", planner_node)
+        graph.add_node("coder", coder_node)
+        graph.set_entry_point("planner")
+        graph.add_edge("planner", "coder")
+        graph.add_edge("coder", END)
+        out = graph.compile().invoke({})
+        assert out == {"planned": True, "spec": "POST /v2/tokens"}
+```
+
+## Daemon life
+
+The repo daemon starts automatically on the first write or RPC call and exits cleanly after 900 seconds of inactivity (`TZ_IDLE_EXIT`), when `tz` sources on disk change while no seat is linked, or if its socket/folder is replaced. State is rebuilt by replaying `log.jsonl`, and clean stops write a snapshot to `backups/log.<seq>.jsonl`.
+
+## Checking the log
+
+Every record extends a rolling SHA-256 chain (`sha256("tz log v2")`), with a `log.head` checkpoint written every 64 records. State replies emit `at: <seq>:<16-hex>` on stderr (or in MCP read results). `tz head --at SEQ:HASH` verifies offline whether the log contains that exact prefix (`exit 0` match, `1` not yet at seq, `2` divergent history or malformed stamp), and `tz doctor` verifies all recorded checkpoints.
+
+## Version skew
+
+Daemon handshakes carry integer `WIRE = 1`. If a client and daemon speak different wire versions, the CLI prints a one-line `tz stop` restart notice and continues when compatible.
+
+## Shell limits
+
+Board walls and DM privacy hold across MCP-only seats. Processes running as the same OS user with shell access share filesystem permissions (`0600`/`0700`) on `~/.local/state/thinkzero/fleets/<fleet>/` (`log.jsonl`, `face/key`, `face/seats.json`), so untrusted workers requiring hard isolation should connect over MCP only (or run under separate OS users / containers).

@@ -1,0 +1,46 @@
+name: publish
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Full verification suite (-W error) & coordination replay
+        run: |
+          python -W error -m unittest discover -s tests -t .
+          python -W error -m tz.gym.replay
+          bash tools/gate_smoke.sh
+        env:
+          PYTHONPATH: src
+      - uses: astral-sh/setup-uv@v6
+      - name: Build wheel & sdist and run clean package smoke
+        run: |
+          python -m pip install build && python -m build
+          ! tar -tzf dist/thinkzero-*.tar.gz | grep -iE 'hold-?out|held.?out|(^|/)\.env|secret|ledger|salt|CLAUDE\.md|AGENTS\.md|explainer\.html|docs/site'
+          tools/wheel_smoke.sh dist/thinkzero-*.whl
+      - name: Check the tag matches the version
+        if: github.event_name == 'release'
+        run: test "v$(PYTHONPATH=src python -c 'import tz; print(tz.__version__)')" = "$GITHUB_REF_NAME"
+      - name: Upload to TestPyPI (manual run)
+        if: github.event_name == 'workflow_dispatch'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+      - name: Upload to PyPI (release)
+        if: github.event_name == 'release'
+        uses: pypa/gh-action-pypi-publish@release/v1

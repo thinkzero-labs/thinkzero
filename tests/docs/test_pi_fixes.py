@@ -1,0 +1,126 @@
+"""Pi extension: an edit is not held up by reads, `-P` for the fallback, real paths, `done` by name."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+import tempfile
+import unittest
+
+from tests.docs import test_docs
+
+PI_DIR = test_docs.PI_DIR
+
+
+class TestPiExtensionFixes(unittest.TestCase):
+    setUp = test_docs.TestPiExtensionRuntime.setUp
+    _node = test_docs.TestPiExtensionRuntime._node
+    _repo = test_docs.TestPiExtensionRuntime._repo
+
+    def test_an_edit_claim_does_not_wait_behind_queued_reads(self) -> None:
+        tmp, repo, env, tz = self._repo()
+        shim = os.path.join(tmp, "slow_tz.py")
+        with open(shim, "w", encoding="utf-8") as fh:  # the real tz, 200ms slower per call
+            fh.write("import runpy, sys, time\ntime.sleep(0.2)\nsys.argv[0] = 'tz'\nrunpy.run_module('tz', run_name='__main__')\n")
+        for name in ("c.txt", "d.txt", "e.txt", "f.txt"):
+            with open(os.path.join(repo, name), "w", encoding="utf-8") as fh:
+                fh.write("x\n")
+        self.assertEqual(tz("carol", "claim", "--mode", "exclusive", "b.txt", "own b").returncode, 0)
+        proc = self._node(f"""
+import assert from "node:assert/strict";
+import ext from {json.dumps("file://" + os.path.join(PI_DIR, "index.js"))};
+const hooks = new Map();
+ext({{ registerMcpServer() {{}}, on(e, fn) {{ hooks.set(e, fn); }} }}, {{ agent: "dora", command: {json.dumps(sys.executable)}, args: [{json.dumps(shim)}], timeoutMs: 400 }});
+const ctx = {{ cwd: process.cwd() }};
+await hooks.get("before_agent_start")({{ prompt: "go" }}, ctx);
+for (const [i, f] of ["c.txt", "d.txt", "e.txt", "f.txt"].entries()) await hooks.get("tool_call")({{ toolName: "read", toolCallId: "r" + i, input: {{ path: f }} }}, ctx);
+const res = await hooks.get("tool_call")({{ toolName: "edit", toolCallId: "e1", input: {{ path: "b.txt" }} }}, ctx);
+assert.equal(res?.block, true, "the edit of a held file went on");
+assert.match(res.reason, /exclusive conflict: b\\.txt held by carol/);
+console.log("OK");
+process.exit(0);
+""", cwd=repo, env={**env, "TZ_AGENT": "dora"})
+        self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "OK"), proc.stderr)
+
+    def test_the_python_fallback_does_not_run_a_tz_py_from_the_repo(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tzpi-") as tmp:
+            py = os.path.join(tmp, "python3.12")
+            with open(py, "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/sh\ncase "$*" in *"-m tz"*) echo "tz 2.1.0";; *) echo 3.12;; esac\n')
+            os.chmod(py, os.stat(py).st_mode | stat.S_IXUSR)
+            proc = self._node(f"""
+import assert from "node:assert/strict";
+import {{ resolveTzCommand }} from {json.dumps("file://" + os.path.join(PI_DIR, "index.js"))};
+assert.deepEqual(resolveTzCommand({{}}, {{ PATH: {json.dumps(tmp)} }}).baseArgs, ["-P", "-m", "tz"]);
+assert.deepEqual(resolveTzCommand({{}}, {{ PATH: "/nonexistent" }}).baseArgs, ["-P", "-m", "tz"]);
+console.log("OK");
+""")
+            self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "OK"), proc.stderr)
+
+    def test_a_python_without_tz_is_not_used_and_the_agent_is_told(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tzpi-") as tmp:
+            py = os.path.join(tmp, "python3.12")
+            with open(py, "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/sh\ncase "$*" in *"-m tz"*) echo "No module named tz" >&2; exit 1;; *) echo 3.12;; esac\n')
+            os.chmod(py, os.stat(py).st_mode | stat.S_IXUSR)
+            proc = self._node(f"""
+import assert from "node:assert/strict";
+import {{ resolveTzCommand }} from {json.dumps("file://" + os.path.join(PI_DIR, "index.js"))};
+const spec = resolveTzCommand({{}}, {{ PATH: {json.dumps(tmp)} }});
+assert.match(spec.problem, /cannot import tz/);
+assert.match(spec.problem, /TZ_BIN/);
+console.log("OK");
+""")
+            self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "OK"), proc.stderr)
+
+    def test_a_path_is_claimed_by_its_real_name(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tzpi-") as tmp:
+            os.makedirs(os.path.join(tmp, "real", "repo", "src"))
+            with open(os.path.join(tmp, "real", "repo", "b.txt"), "w", encoding="utf-8") as fh:
+                fh.write("x\n")
+            os.symlink(os.path.join(tmp, "real"), os.path.join(tmp, "link"))
+            real, link = os.path.join(tmp, "real", "repo"), os.path.join(tmp, "link", "repo")
+            proc = self._node(f"""
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import {{ extractWritePath }} from {json.dumps("file://" + os.path.join(PI_DIR, "index.js"))};
+const at = (p, cwd) => extractWritePath({{ toolName: "edit", input: {{ path: p }} }}, cwd);
+assert.equal(at({json.dumps(link + "/b.txt")}, {json.dumps(real)}), "b.txt");  // cwd by one name, the file by another
+assert.equal(at({json.dumps(real + "/b.txt")}, {json.dumps(link)}), "b.txt");
+assert.equal(at({json.dumps(link + "/src/new/file.txt")}, {json.dumps(real)}), "src/new/file.txt");  // not there yet
+assert.equal(at("../elsewhere.txt", {json.dumps(real)}), "../elsewhere.txt");
+if (fs.existsSync({json.dumps(real + "/B.TXT")})) assert.equal(at("B.TXT", {json.dumps(real)}), "b.txt");  // the disk ignores case
+console.log("OK");
+""")
+            self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "OK"), proc.stderr)
+
+    def test_shutdown_frees_only_the_files_this_session_claimed(self) -> None:
+        _tmp, repo, env, _tz = self._repo()
+        proc = self._node(f"""
+import {{ spawnSync }} from "node:child_process";
+import ext from {json.dumps("file://" + os.path.join(PI_DIR, "index.js"))};
+const load = () => {{
+  const hooks = new Map();
+  ext({{ registerMcpServer() {{}}, on(e, fn) {{ hooks.set(e, fn); }} }}, {{ agent: "erin", command: {json.dumps(sys.executable)}, args: ["-m", "tz"], timeoutMs: 10000 }});
+  return hooks;
+}};
+const ctx = {{ cwd: process.cwd() }};
+const [one, two] = [load(), load()];  // two Pi sessions, one seat name
+for (const [hooks, file] of [[one, "a.txt"], [two, "b.txt"]]) {{
+  await hooks.get("before_agent_start")({{ prompt: "go" }}, ctx);
+  await hooks.get("tool_call")({{ toolName: "edit", toolCallId: "e1", input: {{ path: file }} }}, ctx);
+}}
+await one.get("session_shutdown")({{}}, ctx);
+// Pi is still running, as session two is: its files are held until it shuts down.
+const take = (file) => spawnSync({json.dumps(sys.executable)}, ["-m", "tz", "claim", "--mode", "exclusive", "--", file, "take it"], {{ env: {{ ...process.env, TZ_AGENT: "carol" }}, encoding: "utf-8" }}).status;
+console.log(JSON.stringify({{ b: take("b.txt"), a: take("a.txt") }}));
+process.exit(0);
+""", cwd=repo, env={**env, "TZ_AGENT": "erin"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(json.loads(proc.stdout.strip().splitlines()[-1]), {"b": 3, "a": 0})  # session two still holds b.txt, session one gave a.txt back
+
+
+if __name__ == "__main__":
+    unittest.main()

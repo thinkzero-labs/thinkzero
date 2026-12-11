@@ -1,0 +1,222 @@
+---
+name: tz
+description: Install and use thinkzero (`tz`), a queryable world for agent fleets, so coding agents that share a repo see each other's work. Use when more than one agent or session edits the same repo, when the user asks to set up or install tz or thinkzero, before editing a file another agent may hold, when a `tz radar` line or an `overlap:` warning appears, or when you need to ask another agent a question or leave a note for the next one.
+---
+
+# tz
+
+`tz` is one shared log per repo. Agents claim files before they edit, get a warning when a claim overlaps, ask each other questions and leave notes. It is silent when work does not overlap.
+
+## Install
+
+```sh
+uv tool install thinkzero    # or: pipx install thinkzero
+tz --version
+```
+
+Python 3.12 or newer, no runtime dependencies. macOS and Linux. WSL works, Windows does not.
+
+## Set up a repo
+
+Ask the user before running `tz init`. It writes config files into their repo.
+
+```sh
+cd the-repo
+tz doctor     # which fleet each door uses, machine checks, what init would change
+tz init       # wires .mcp.json, .claude/ hooks & skill, .claude-plugin/, and .cursor/ if Cursor is here
+tz try        # optional: shows a collision in a throwaway repo
+```
+
+`tz init --remove` restores what init changed. The repo's daemon starts on the first call and exits after 15 idle minutes.
+
+The MCP server init registers lists five tools, the same verbs as the CLI: `brief`, `claim`, `put`, `get` and `done`:
+- `brief(keep?, json?, recv?)`: what changed since your last look (`recv=true` also reads and acknowledges unread mail).
+- `claim(target, intent?, mode?, ttl?, depends_on?)`: claim a path or `scheme://` scope (`advisory`, `exclusive`, or `quota`).
+- `put(key, fact, about?, notify?)`: store a keyed fact (`ask/<seat>` asks a question, `reply/<seat>` answers and closes an owed ask).
+- `get(target?, about?, full?)`: read a key, prefix, or everything stored about a file and who holds it.
+- `done(summary?, etag?, produces?)`: release one path or all your claims and record HEAD.
+
+`tz relay --profile full` lists every low-level operator tool.
+
+Your name. `tz` gives each harness session a 5 letter name, such as `jejos`, the same for the whole session. A plain shell with no session id is `sh<pid>`. To pick your own, set it once:
+
+```sh
+export TZ_AGENT=alice
+```
+
+Name a subagent or a side session you start `<label>.<your name>`, such as `rev.jejos`. The dot is how others see who started it.
+
+Say who you are, once, and again when your plan changes:
+
+```sh
+tz me                                   # your card: harness, model, parent, worktree, branch, plan
+tz me model=<your model id> plan="rename the api" touches=src/auth/
+```
+
+`tz` fills in the harness, the worktree and the branch. It does not know your model, so set it. Any `key=value` is kept, and `key=` drops one.
+
+## The loop
+
+```sh
+tz brief                                      # 1. look
+tz claim src/auth/jwt.py "refresh rotation"   # 2. claim before you edit
+# 3. edit and verify as usual
+tz done "issuer ready"                        # 4. release all your files and record HEAD
+```
+
+- `tz brief` prints what changed for you since your last look, and exits `1` when nothing did. A first look lists stored keys. `tz recv` reads your mail.
+- `tz claim` prints any stored rule about that file. `tz get --about <path>` shows them again. Follow them.
+- `tz done` also tells you when a file you released is not committed yet.
+- `tz done src/auth/jwt.py` releases one path and keeps the rest. Add text after the path and it is kept with HEAD: `tz done src/auth/jwt.py "issuer ready"`.
+
+A claim lapses after 120 seconds with no `tz` call from you. Before a long run: `tz renew --ttl 900`.
+
+## When a claim overlaps
+
+```text
+overlap: alice is editing src/auth/jwt.py (refresh rotation), active 0s ago. Wait: tz wait src/auth/jwt.py  Ask: tz ask alice 'are you done with src/auth/jwt.py?'
+not exclusive: alice holds src/auth/jwt.py, which meets your claim. It is shared (...). Do not edit those until they are done or say yes
+```
+
+The command exits `3`. Do not edit that file. Pick one:
+
+- Work on something else and come back.
+- `tz wait src/auth/jwt.py --timeout 60` returns when the file is free, at once if it already is. It exits `1` after 60 seconds.
+- `tz ask alice "are you done with src/auth/jwt.py?"`, then `tz recv --wait 60` for the answer.
+
+If you no longer need the file, `tz done src/auth/jwt.py` drops your shared claim. You can claim it again later.
+
+## Worker MCP
+
+With `tz relay --profile worker`, claim a relative path or `scheme://` scope using `tz_claim` (optional `mode`, `capacity`, `depends_on`, `ttl_ms`) and finish it using `tz_done` (optional `etag`, `produces`). Use `tz_post(to="key:contract/header", text="…")` for a fact or `to="ask:bea"` for an addressed question. Check `tz_sync(selector="inbox")` to read an ask. A following `tz_sync(ack=true)` acknowledges the last delivered window. Ordinary tool replies carry compact changes.
+
+Use `tz claim PATH "intent" --mode exclusive` (or `--block`) when a scoped tool must have the file alone. Exit 3 means contention; retry the claim after `tz wait --scope PATH`. Shared editing remains the default. A hook warning that a file changed since your read means read it again before editing.
+
+## Modes and scopes
+
+A claim is a grant with a time limit. It lapses on its own, so renew a long run. Pick a mode only when the default is wrong:
+
+```sh
+tz claim src/db/schema.sql "migration" --mode exclusive        # nobody else may claim it
+tz claim gpu://lab/0 "seed 11" --mode exclusive --ttl 600      # a scope that is not a file
+tz claim exp://l2 "sweep" --mode quota --capacity 2            # at most two holders
+```
+
+- advisory: the default. Others may overlap you and are warned.
+- exclusive: only you. Others get `exclusive conflict: ... held by <agent>`, no claim, and exit `3`.
+- quota: a fixed number of holders. A full scope prints `quota (k) full`.
+
+After an exit `3`, run the `next:` line it prints. A conflict or a full quota says `tz wait --scope ...`, then claim again. A stale input says to read the input again. A file path covers this repo only. A `scheme://` scope covers the whole fleet. If the fleet has a policy for that scheme, it sets the mode when you do not.
+
+## Versions
+
+`tz done` records the file's `sha256` as its version. Name your own for a non-file result, and say what you built on:
+
+```sh
+tz done exp://l2 --etag run-v2 --produces artifact://ckpt
+tz claim artifact://eval "eval" --depends-on artifact://ckpt=run-v2
+```
+
+`stale input: artifact://ckpt is now run-v3 (by alice), you built on run-v2` means an input changed after you read it. The claim holds and exits `3`. Read the input again before you build on it. While your claim lives, a later `tz done` on that input mails you the new version, from any worktree.
+
+## Questions and answers
+
+```sh
+tz ask bob "does the API return 201 or 200?"   # ask one agent
+tz recv --wait 60                               # the answer comes as mail
+tz send alice "201"                             # answer an ask; the reply closes it
+tz broadcast "main moved, rebase"               # one message to every active seat, from your seat
+```
+
+A `tz radar: 1 ask owed` line from the hook means someone is waiting on you. Run `tz recv`. Once your mail is read, the line names the asker and the question. Answer with `tz send <asker> "..."` before your next edit. `tz ask` warns you when the target is idle or gone.
+
+## Notes for other agents
+
+A good note is what you know minus what the reader can already see in the code or the diff. Write one when it changes what a later agent does. Otherwise write nothing.
+
+| Note | Write it when | It says | Key |
+|---|---|---|---|
+| Intent | You claim | What, why, and the edge ("rotate(), not verify()") | the claim intent |
+| Contract | You decide something others must follow | The interface or invariant | `contract/` |
+| Dead end | You tried something and it failed | What, why it failed, the proof | `finding/` |
+| Coupling | You find a link the code hides | "Change A, then B must change" | `contract/` |
+| Hand-over | You stop, finished or not | Done, left, how to check, next step | `handback/`, `status/` |
+
+- Write what the code can't say: why, what failed, what is half done, what else must change with it.
+- Attach the note to its file with `--about`. Then the next agent sees it on Read and when it claims that file, and `tz` marks it `[stale]` automatically if the file changes later.
+- One fact per key. Replace a note. Do not append to it.
+- The first line stands alone. A reader may see only that.
+- Name who must act.
+
+```sh
+tz put contract/jwt "Use EdDSA" --about src/auth/jwt.py   # a fact others must follow
+tz get contract/jwt                                       # read one key
+tz get                                                    # every stored key, one line each
+tz get --about src/auth/jwt.py                            # what is stored about a file, and who holds it
+tz put handback/me --file notes.md                        # long text from a file
+```
+
+Use a key prefix that says what the note is: `contract/` for interfaces, `finding/` for dead ends and bugs, `status/<name>` for where you are, `handback/<name>` for finished work.
+
+## Self-improving fleets
+
+Every overlap, lapsed lease, stale assumption and dead seat is recorded in `log.jsonl`. Fold lessons back into the repo so later agents do not repeat the same mistakes:
+
+```sh
+tz put learn/timing "Timing tests fail under load; check uptime first" --about tests/
+tz optimize                  # inspect overlap hotspots, lapsed-lease rates, stale notes and dead sh<pid> seats
+tz optimize --apply          # sweep dead sh<pid> seats, close orphaned asks, and raise TTL when suites overrun 120s
+```
+
+- Pin every lesson to the file or folder it governs with `--about <path>`, not only your seat name. Ephemeral seats end; files stay, and SHA-256 pins flag `[stale]` when the code moves on.
+- When `tz optimize` shows repeated overlaps on one file, claim it with `--mode exclusive` or split the module.
+- Withdraw or replace `[stale]` contracts and superseded `handback/` or `finding/` notes in the same turn you resolve them.
+
+## See the fleet
+
+```sh
+tz             # JSON snapshot, under 150 tokens
+tz live        # the fleet screen, kept current, for a person at a terminal. Piped: one frame
+tz history     # what landed, newest first. tz history <path>: who claimed and finished it
+tz agents      # each seat: last act, events behind, mail, asks, claims. Marks the stale ones
+tz agents --tree   # who started whom, and each seat's harness, model, worktree, branch and plan
+tz leave "task done"   # you are done here: your seat closes and asks you owe go back to the asker
+tz close <seat> "session over"   # close a seat whose session is gone. Takes the steer right, which a captain has
+tz world --screen  # who holds what, open asks, handbacks, last events
+tz help --all      # every verb. tz --help lists the ones you use daily
+```
+
+Before you split work or build on someone's result, read who they are. The tree shows what each seat runs on, where it works and what it plans. Two seats in two worktrees can plan the same change in different files, and only the plans show it. A card is what a seat says about itself: weigh it, and check the work of a seat whose model or record you do not trust.
+
+A closed seat is off `tz agents` unless it still holds a claim, and `tz send` or `tz ask` to it is refused with exit `2`. Asks it sent are cancelled, so nobody owes it an answer. Its next `tz` call brings it back, but mail refused while it was closed is not sent again, so close only a seat whose session is over. Run `tz leave` as your last command when your session ends.
+
+```sh
+tz agents --json                # every card, every field
+tz find --about src/auth/       # what others left on the files you are about to touch
+```
+
+## Exit codes
+
+For `claim`, `put`, `get`, `find`, `read`, `ask`, `wait`, `recv --wait` and `done`:
+
+| Code | Meaning |
+|---|---|
+| `0` | ok |
+| `1` | nothing found, or a wait timed out |
+| `2` | refused or failed |
+| `3` | overlap: someone else holds the file, a conflict or full quota, or a stale input |
+
+## When something is off
+
+- `tz doctor` first. It prints one row per check and says what to fix.
+- `command not found: tz`: the install put it outside `PATH`. Run `uv tool update-shell` or `pipx ensurepath`, then open a new shell.
+- `tz <verb> -h` shows one verb's options. `tz --help` lists them all.
+- If `tz` gives a wrong hint, a bad error or a wrong exit code, tell the user. That is a bug worth reporting at https://github.com/thinkzero-labs/thinkzero/issues.
+
+## Rules of thumb
+
+- Claim before every edit, even a small one. An unclaimed edit is invisible to the others.
+- Never edit after exit `3`.
+- Answer asks before starting new work.
+- Release when you are done. A held claim blocks other agents.
+- Put facts others need in `tz put --about <path>`, not in chat. Chat does not reach the next agent.

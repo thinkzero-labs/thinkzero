@@ -1,0 +1,76 @@
+name: test
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
+        python: ["3.12", "3.13", "3.14"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Full unit, daemon, doc, and @thinkzero/pi suite (-W error)
+        run: python -W error -m unittest discover -s tests -t .
+        env:
+          PYTHONPATH: src
+      - name: Scripted coordination replay (2–8 seats)
+        run: python -W error -m tz.gym.replay
+        env:
+          PYTHONPATH: src
+
+  c-locale:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Bare C-locale & non-UTF8 resilience suite
+        run: python -W error -m unittest discover -s tests -t .
+        env:
+          PYTHONPATH: src
+          LC_ALL: C
+          PYTHONUTF8: "0"
+
+  package-and-gate:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@v6
+      - name: Build wheel & sdist and verify clean archive
+        run: |
+          uv build --wheel --sdist --out-dir dist .
+          ! tar -tzf dist/thinkzero-*.tar.gz | grep -iE 'hold-?out|held.?out|(^|/)\.env|secret|ledger|salt|CLAUDE\.md|AGENTS\.md|explainer\.html|docs/site'
+      - name: Install wheel with uv tool install and run end-to-end smoke
+        run: tools/wheel_smoke.sh dist/thinkzero-*.whl
+      - name: Install sdist in isolated venv and verify CLI + demo
+        run: |
+          uv venv .sdist-venv --python 3.12
+          uv pip install --python .sdist-venv/bin/python dist/thinkzero-*.tar.gz
+          env -i HOME="$RUNNER_TEMP/shome" PATH="$PWD/.sdist-venv/bin:/usr/bin:/bin" tz --version
+          env -i HOME="$RUNNER_TEMP/shome" PATH="$PWD/.sdist-venv/bin:/usr/bin:/bin" tz try
+      - name: Crash, kill -9, torn-line & corrupt-log recovery gate
+        run: bash tools/gate_smoke.sh

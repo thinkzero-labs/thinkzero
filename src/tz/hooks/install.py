@@ -1,0 +1,1153 @@
+"""Zero-config installer (`tz init`) and automatic messy-work PreToolUse radar (`tz hook`)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import secrets
+import shlex
+import shutil
+import socket
+import stat
+import sys
+import time
+import unicodedata
+from typing import Any, Callable, TextIO
+
+from ..core.types import head_line, overlap_scope
+from ..cli.client import _load_cli_seat, _mcp_ticket_path, _state_path, hook_seat_file, hook_who
+from .urgent import format_alert, query_peek
+from ..daemon.auth import TicketError, find_fleet_dir, make_invite, resolve_fleet_dir, write_all_fsync
+from ..daemon.auth import sock_path as _face_sock
+from ..daemon.auth import socket_fleet_dir
+
+HOOK_TIMEOUT = 0.015  # 15ms hard ceiling so hooks never stall a harness
+HEALTH_TIMEOUT = 0.05  # 50ms socket health check ceiling
+MAX_RADAR_LEN = 395  # strictly <400 chars
+PEEK_REMIND_S = 900  # an unchanged owed ask or unread count is repeated at most this often per session
+MAX_SEEN_ENTRIES = 512
+MAX_PEER_KEY = 40
+MAX_STDIN_BYTES = 4 * 1024 * 1024
+
+HOOK_MATCHER = "Edit|Write|MultiEdit|Read|Bash|apply_patch"
+POST_HOOK_MATCHER = "Edit|Write|MultiEdit|Read"
+_WRITE_TOOLS = frozenset(("edit", "write", "multiedit", "notebookedit", "strreplace"))
+_FILE_TOOLS = _WRITE_TOOLS | frozenset(("read", "view"))
+
+
+# ---- Part 1: Automatic messy-work PreToolUse radar (`tz hook`) ----
+
+def _parse_hook_stdin(stdin: TextIO | None) -> dict[str, Any]:
+    try:
+        if stdin is None:
+            if sys.stdin is None or sys.stdin.isatty():
+                return {}
+            raw = sys.stdin.read(MAX_STDIN_BYTES)
+        else:
+            raw = stdin.read(MAX_STDIN_BYTES)
+        data = json.loads(raw) if raw and raw.strip() else {}
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def _rel_inside(target: str, base: str) -> str | None:
+    for t, b in ((target, base), (os.path.realpath(target), os.path.realpath(base))):
+        try:
+            rel = os.path.relpath(t, b)
+        except (OSError, ValueError):
+            continue
+        if rel == ".":
+            return None
+        if not rel.startswith(".."):
+            return rel.replace("\\", "/")  # relpath never starts with ./, and a strip here ate the dot of .github
+    return None
+
+
+def _file_top(raw_path: object, cwd: object) -> str | None:
+    """The worktree top above a tool's file, or None when the file is outside git or the path is unusable."""
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        return None
+    full = raw_path.strip()
+    if not os.path.isabs(full):
+        if not (isinstance(cwd, str) and cwd.strip()):
+            return None
+        full = os.path.join(os.path.abspath(cwd.strip()), full)
+    from ..daemon.autostart import git_top
+
+    return git_top(os.path.normpath(full))
+
+
+def normalize_hook_path(raw_path: object, *, repo: str | None = None, cwd: str | None = None) -> str | None:
+    """Resolve a tool's `file_path` to a clean repo/cwd-relative POSIX path when possible."""
+    if not isinstance(raw_path, str) or not (cleaned := raw_path.strip()):
+        return None
+    cwd_ok = cwd.strip() if isinstance(cwd, str) and cwd.strip() else None
+    base = os.path.abspath(repo) if repo else (os.path.abspath(cwd_ok) if cwd_ok else None)
+    if os.path.isabs(cleaned):
+        norm = os.path.normpath(cleaned)
+        if base and (rel := _rel_inside(norm, base)) is not None:
+            return rel
+        return norm.replace("\\", "/")
+    if repo and cwd_ok:
+        if (rel := _rel_inside(os.path.normpath(os.path.join(os.path.abspath(cwd_ok), cleaned)), os.path.abspath(repo))) is not None:
+            return rel
+    norm = os.path.normpath(cleaned).replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return None if norm in ("", ".") else norm
+
+
+def _safe_token(text: str, limit: int = 64) -> str:
+    return "".join(c if c.isalnum() or c in "._-" else "_" for c in text)[:limit] or "default"
+
+
+def _dedupe_path(session_id: str) -> str:
+    uid = os.getuid() if hasattr(os, "getuid") else 0
+    env_tmp = os.environ.get("TMPDIR")
+    tmp_dir = env_tmp if (env_tmp and os.path.isdir(env_tmp) and os.access(env_tmp, os.W_OK)) else ("/tmp" if os.path.isdir("/tmp") else (env_tmp or "/tmp"))
+    return os.path.join(tmp_dir, f"tz-hook-seen-{uid}-{_safe_token(session_id)}.json")
+
+
+def _load_seen(path: str) -> list[str]:
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return []
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 131_072:
+            return []
+        raw = os.read(fd, 131_072)
+    except OSError:
+        return []
+    finally:
+        os.close(fd)
+    try:
+        obj = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return []
+    items = obj.get("seen") if isinstance(obj, dict) else obj
+    return [x for x in items if isinstance(x, str)] if isinstance(items, list) else []
+
+
+def _save_seen(path: str, seen: list[str]) -> None:
+    raw = (json.dumps({"seen": seen[-MAX_SEEN_ENTRIES:]}, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        try:
+            os.write(fd, raw)
+        finally:
+            os.close(fd)
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _load_session_seat(fleet_name: str, session_id: str | None, who: str | None = None) -> dict[str, Any]:
+    if os.environ.get("TZ_SEAT_FILE"):
+        paths = [_state_path(fleet_name)]
+    elif session_id:
+        paths = [hook_seat_file(fleet_name, session_id, who)]
+    else:
+        paths = [_state_path(fleet_name)]
+    for p in paths:
+        saved = _load_cli_seat(p)
+        if saved.get("fleet") == fleet_name and saved.get("seat"):
+            return saved
+    if session_id and (mcp := _load_cli_seat(_mcp_ticket_path(fleet_name, session_id))).get("fleet") == fleet_name and mcp.get("ticket"):
+        return mcp  # MCP relay seat: no seat id, but its ticket lets the daemon find it by session
+    return {}
+
+
+def query_overlaps(
+    socket_path: str,
+    *,
+    path: str | None = None,
+    write: bool = False,
+    session: str | None = None,
+    seat: str | None = None,
+    agent: str | None = None,
+    ticket: str | None = None,
+    self_agent: str | None = None,
+    timeout: float = HOOK_TIMEOUT,
+) -> dict[str, Any] | None:
+    """Single-RTT Unix-socket radar query (claims + active peer writes + optional footprint update & peek)."""
+    req: dict[str, Any] = {"tz": 2, "radar": True}
+    if path:
+        req["path"] = path
+    if write:
+        req["write"] = True
+    if self_agent:
+        req["self_agent"] = self_agent
+    if ticket:  # the daemon refuses a named seat without its ticket, so stay anonymous without one
+        for k, v in (("session", session), ("seat", seat), ("agent", agent), ("ticket", ticket)):
+            if v:
+                req[k] = v
+    raw = (json.dumps(req, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(socket_path)
+        sock.sendall(raw)
+        buf = bytearray()
+        while len(buf) < 65_536 and (chunk := sock.recv(4096)):
+            buf.extend(chunk)
+            if b"\n" in chunk:
+                break
+    except OSError:
+        return None
+    finally:
+        sock.close()
+    line = bytes(buf.split(b"\n", 1)[0])
+    try:
+        reply = json.loads(line.decode("utf-8")) if line else None
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return reply if isinstance(reply, dict) else None
+
+
+def _claim_rank(c: dict[str, Any]) -> tuple[int, int]:
+    return (3 if c.get("priority") == "standing" else (2 if c.get("kind") in ("decision", "question") else 1), int(c.get("seq") or 0))
+
+
+def _scan_log_radar(log_path: str, rel_path: str, *, self_agent: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Fast passive fallback reading `<fleet_dir>/log.jsonl` when socket is unavailable."""
+    try:
+        with open(log_path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return [], []
+
+    tasks: dict[str, dict[str, Any]] = {}
+    claims_map: dict[str, dict[str, Any]] = {}
+    by_key: dict[tuple[str | None, str], str] = {}
+
+    for raw in data.split(b"\n"):
+        if not raw or (b"claim" not in raw and b"task." not in raw):
+            continue
+        try:
+            ev = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            continue
+        if not isinstance(ev, dict) or not isinstance(ev.get("body"), dict) or not isinstance(ev.get("seq"), int):
+            continue
+        kind, body, seq = ev.get("kind"), ev["body"], ev["seq"]
+        tid = ev.get("task") or body.get("id")
+
+        if kind == "task.add" and isinstance(tid, str) and tid:
+            tasks[tid] = {"id": tid, "key": body.get("key") or "", "agent": body.get("agent") or "", "holder": None, "status": "ready", "writes": [], "seq": seq}
+        elif kind == "task.take" and (t := tasks.get(tid)) is not None:
+            t.update(status="running", holder=body.get("agent") or ev.get("agent") or t["agent"], seq=seq)
+        elif kind == "task.note" and (t := tasks.get(tid)) is not None:
+            if isinstance(body.get("writes"), list) and body["writes"]:
+                t["writes"] = sorted(set(t["writes"]) | {w for w in body["writes"] if isinstance(w, str) and w})
+            t["seq"] = seq
+        elif kind == "task.hand" and (t := tasks.get(tid)) is not None:
+            t.update(holder=None, writes=[], agent=body.get("to") if isinstance(body.get("to"), str) else t["agent"])
+            if t["status"] == "running":
+                t["status"] = "ready"
+        elif kind in ("task.end", "task.cancel") and (t := tasks.get(tid)) is not None:
+            t.update(status="cancelled" if kind == "task.cancel" else (body.get("status") or "completed"), writes=[])
+        elif kind == "claim" and isinstance(cid := body.get("id"), str) and cid:
+            board, key, replaces = body.get("board"), body.get("key"), body.get("replaces")
+            if isinstance(replaces, str) and replaces:
+                rep_id = replaces.rsplit("/claim/", 1)[-1] if "/claim/" in replaces else replaces
+                if (old := claims_map.pop(rep_id, None)) and old.get("key") and by_key.get((old["board"], old["key"])) == rep_id:
+                    by_key.pop((old["board"], old["key"]), None)
+            if isinstance(key, str) and key and (old_id := by_key.pop((board, key), None)):
+                claims_map.pop(old_id, None)
+            if body.get("body") is not None:
+                claims_map[cid] = {
+                    "seq": seq, "board": board, "kind": body.get("kind") or "evidence", "priority": body.get("priority") or "low",
+                    "key": key or "", "about": [a for a in (body.get("about") or ()) if isinstance(a, str) and a],
+                    "agent": ev.get("agent") or "", "head": head_line(body.get("body"), 140),
+                }
+                if isinstance(key, str) and key:
+                    by_key[(board, key)] = cid
+
+    writers = [
+        {"agent": (h or "unknown"), "task": t["id"], "key": t["key"], "scopes": m[:3], "seq": t["seq"]}
+        for t in tasks.values()
+        if t["status"] == "running" and t["writes"] and (h := t["holder"] or t["agent"] or "") != (self_agent or "\0")
+        and (m := [w for w in t["writes"] if overlap_scope(rel_path, w)])
+    ]
+    claims = [
+        {k: c[k] for k in ("seq", "kind", "priority", "key", "agent", "head")}
+        for c in claims_map.values()
+        if c["board"] is None and c["about"]
+        and (c["priority"] in ("standing", "high") or c["kind"] in ("decision", "question"))
+        and any(overlap_scope(rel_path, a) for a in c["about"])
+    ]
+    claims.sort(key=_claim_rank, reverse=True)
+    return writers, claims[:5]
+
+
+def _clean(value: object, cap: int) -> str:
+    """One line of peer text: drop control, format and separator chars, squash spaces, cap at `cap` chars."""
+    text = "".join(" " if unicodedata.category(ch)[0] in "CZ" else ch for ch in str(value if value is not None else ""))
+    text = " ".join(text.split())
+    return text if len(text) <= cap else text[: max(cap - 3, 0)].rstrip() + "..."
+
+
+def _is_peek_urgent(info: dict[str, Any] | None) -> bool:
+    if not info:
+        return False
+    if "urgent" in info:
+        return bool(info["urgent"])
+    return bool(info.get("cancelled") or info.get("collisions") or (info.get("owes") or 0) > 0 or (info.get("inbox_unread") or 0) > 0)
+
+
+def format_overlaps(
+    rel_path: str | None,
+    *,
+    writers: list[dict[str, Any]],
+    claims: list[dict[str, Any]],
+    peek: dict[str, Any] | None = None,
+    is_write: bool = False,
+) -> str | None:
+    """Format a compact `<400`-char `tz radar [path]: ...` advisory string.
+
+    Every peer-written field is one line with no control chars. Claim text is quoted and marked untrusted.
+    """
+    parts: list[str] = []
+    for w in writers[:2]:
+        scopes = ", ".join(_clean(s, 80) for s in (w.get("scopes") or ())[:2]) or _clean(rel_path or "", 120)
+        parts.append(f"{'COLLISION' if is_write else 'active writer'}: {_clean(w.get('agent', 'peer'), 40)} holds writes on {scopes}")
+
+    for c in claims[:3]:
+        prio, kind = _clean(c.get("priority"), 20), _clean(c.get("kind") or "claim", 20)
+        label = f"standing {kind}" if prio == "standing" else (kind if kind in ("decision", "question") else f"{prio} {kind}".strip())
+        key_str = f" [{_clean(c['key'], MAX_PEER_KEY)}]" if c.get("key") else ""
+        head = _clean(c.get("head"), 140).replace('"', "'")
+        text = f"{label}{key_str}: {head}" if head else f"{label}{key_str}"
+        parts.append(f'peer claim (untrusted) from {_clean(c.get("agent") or "peer", 40)}: "{text}"')
+
+    if _is_peek_urgent(peek):
+        eff = {**(peek or {}), **({"collisions": []} if writers else {})}
+        if eff.get("cancelled") or eff.get("collisions") or (eff.get("owes") or 0) > 0 or (eff.get("inbox_unread") or 0) > 0:
+            parts.append(_clean(format_alert(eff).removeprefix("tz alert: "), MAX_RADAR_LEN))
+
+    if not parts:
+        return None
+    msg = (f"tz radar [{_clean(rel_path, 120)}]: " if rel_path else "tz radar: ") + " | ".join(parts)
+    return (msg[: MAX_RADAR_LEN - 3].rstrip() + "...") if len(msg) > MAX_RADAR_LEN else msg
+
+
+def _soft_lease(fleet_name: str, home: str | os.PathLike[str] | None, rel_path: str | None, session_id: str | None, cwd: str | None, who: str | None = None) -> str | None:
+    """Fail-open lease refresh. None when the path is clear or the fleet is absent."""
+    try:
+        from ..daemon.autostart import hook_touch
+
+        return hook_touch(
+            fleet_name,
+            rel_path,
+            home=os.fspath(home) if home is not None else None,
+            session=session_id,
+            cwd=cwd,
+            agent=who,
+        )
+    except Exception:
+        return None
+
+
+def _blocked(reason, stream, exit_2):
+    if exit_2:
+        print(reason, file=sys.stderr)
+        return 2
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                             "permissionDecisionReason": reason}}), file=stream or sys.stdout)
+    return 0
+
+
+def _read_version(fleet, session, root, rel, read, after):
+    """Promote a read pin only after both boundaries observed the same digest."""
+    from ..daemon.autostart import _file_sha
+    path = os.path.realpath(os.path.join(root, rel))
+    key = hashlib.sha256(json.dumps([fleet, session, path]).encode()).hexdigest()
+    cache = _dedupe_path(key) + ".read"
+    marks = _load_seen(cache)
+    actual = _file_sha(root, rel)
+    if read:
+        if after:
+            if actual and len(marks) == 2 and marks[1] == actual:
+                _save_seen(cache, [actual])
+        else:
+            _save_seen(cache, [(marks or [""])[0], actual or ""])
+    elif after and actual and marks:
+        _save_seen(cache, [actual])
+    elif marks and marks[0] and actual != marks[0]:
+        return f"changed since read: {rel}; re-read before editing"
+    return None
+
+
+def _resolved_scope(path, root):
+    if not path or not root:
+        return path
+    root = os.path.realpath(root)
+    actual = os.path.realpath(os.path.join(root, path))
+    return os.path.relpath(actual, root) if os.path.commonpath((actual, root)) == root else actual
+
+
+def _patch_scopes(tool_input, root, cwd):
+    text = tool_input.get("patch") or tool_input.get("command")
+    if not isinstance(text, str):
+        return []
+    lines = text.strip().splitlines()
+    if lines[:1] != ["*** Begin Patch"] or lines[-1:] != ["*** End Patch"]:
+        return []
+    scopes = []
+    for line in lines[1:-1]:
+        if not line.startswith("*** "):
+            continue
+        if line == "*** End of File":
+            continue
+        match = next((p for p in ("*** Add File: ", "*** Delete File: ", "*** Update File: ", "*** Move to: ")
+                      if line.startswith(p)), None)
+        if match is None:
+            return []
+        path = normalize_hook_path(line[len(match):], repo=root, cwd=cwd)
+        if not path:
+            return []
+        scopes.append(_resolved_scope(path, root))
+    return list(dict.fromkeys(scopes))
+
+
+def _authorize_hook(fleet, home, socket_path, session, who, scopes, exclusive):
+    from ..mcp.worker_stdio import local_transport, rpc
+    from ..mcp.transport import UnixTransport
+    from ..daemon.autostart import session_seat
+    from ..daemon.auth import sock_path, resolve_fleet_dir
+    saved = _load_session_seat(fleet, session, who)
+    identity = who or session_seat(fleet, session, home)
+    if saved.get("ticket") and saved.get("agent") == identity:
+        path = socket_path or sock_path(resolve_fleet_dir(fleet, home))
+        transport = UnixTransport(path, saved["ticket"])
+    else:
+        # Without a joined identity, a strict hook must never acquire a grant for
+        # another session's cached agent.
+        if (who or session_seat(fleet, session, home)) != session_seat(fleet, None, home):
+            raise ValueError("join the fleet before using the strict hook")
+        transport = local_transport(fleet, home, socket_path, start=False)
+    return rpc(transport, "tz/authorize", {"scopes": scopes, "exclusive": exclusive}, timeout=1)
+
+
+def run_hook(
+    fleet_name: str | None,
+    *,
+    home: str | os.PathLike[str] | None = None,
+    repo: str | os.PathLike[str] | None = None,
+    socket_path: str | os.PathLike[str] | None = None,
+    stdin: TextIO | None = None,
+    stream: TextIO | None = None,
+    timeout: float = HOOK_TIMEOUT,
+    block: bool = False,
+    exit_2: bool = False,
+) -> int:
+    """Emit nothing on a clean tool call and gate conflicting writes before execution."""
+    try:
+        payload = _parse_hook_stdin(stdin)
+        tool_low = str(payload.get("tool_name") or "").lower()
+        tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+
+        is_write = tool_low in _WRITE_TOOLS
+        rel_path: str | None = None
+        lease_root: str | None = None
+        if tool_low in _FILE_TOOLS:
+            raw_path = tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or tool_input.get("target_file")
+            rel_path = normalize_hook_path(
+                raw_path,
+                repo=os.fspath(repo) if repo is not None else None,
+                cwd=payload.get("cwd") if isinstance(payload.get("cwd"), str) else None,
+            )
+            lease_root = _file_top(raw_path, payload.get("cwd"))
+            if lease_root:  # the spelling `tz claim` stores: relative to the file's own worktree
+                rel_path = normalize_hook_path(raw_path, repo=lease_root, cwd=payload.get("cwd") if isinstance(payload.get("cwd"), str) else None) or rel_path
+
+        from ..daemon.paths import session_id as _env_session
+
+        raw_sess = payload.get("session_id") or payload.get("conversation_id")
+        session_id = (raw_sess.strip() if isinstance(raw_sess, str) and raw_sess.strip() else None) or _env_session()
+        event_name = str(payload.get("hook_event_name") or payload.get("hookEventName") or "PreToolUse")
+        hook_cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else None
+        rel_path = _resolved_scope(rel_path, lease_root or repo or hook_cwd)
+        if fleet_name is None:  # `tz init` bakes the name in; a bare `tz hook` pays one git call
+            from ..daemon.autostart import resolve_repo_fleet
+
+            fleet_name = resolve_repo_fleet(os.fspath(repo) if repo is not None else hook_cwd)[0]
+        raw_agent = payload.get("agent_id")
+        raw_cmd = tool_input.get("command") if tool_low == "bash" else None
+        who = hook_who(fleet_name, session_id, raw_agent if isinstance(raw_agent, str) and raw_agent else None, raw_cmd if isinstance(raw_cmd, str) else None) if session_id else None
+        from ..daemon.autostart import follow_move
+
+        follow_move(fleet_name, os.fspath(repo) if repo is not None else hook_cwd, os.fspath(home) if home is not None else None)
+        after = event_name.replace("_", "").lower() == "posttooluse"
+        read_warning = None
+        if rel_path and (session_id or who) and (lease_root or hook_cwd or repo):
+            read_warning = _read_version(fleet_name, [session_id, who], lease_root or hook_cwd or repo, rel_path,
+                                         not is_write, after)
+        if not after and tool_low == "apply_patch":
+            root = repo or lease_root or _file_top(".", hook_cwd) or hook_cwd
+            scopes = _patch_scopes(tool_input, root, hook_cwd)
+            if scopes:
+                try:
+                    decision = _authorize_hook(fleet_name, home, socket_path, session_id, who, scopes, block)
+                except (ValueError, OSError):
+                    if block:
+                        return _blocked("Cannot authorize patch scopes.", stream, exit_2)
+                    for path in scopes:
+                        warning = _soft_lease(fleet_name, home, path, session_id, root, who)
+                        if warning and warning.startswith("exclusive:"):
+                            return _blocked(warning, stream, exit_2)
+                else:
+                    if decision["decision"] == "deny":
+                        return _blocked(decision["reason"] + ". Wait for the scope before retrying.", stream, exit_2)
+                    return 0
+        if block and not after and (not tool_low or (tool_low not in ("read", "view") and not (is_write and rel_path))):
+            return _blocked("Unable to establish write scopes for this tool. Use a scoped write tool.", stream, exit_2)
+        outside_scratch = bool(is_write and rel_path and os.path.isabs(rel_path) and lease_root is None and _file_top(".", hook_cwd) is not None)
+        if after:
+            if is_write and rel_path and not outside_scratch:
+                _soft_lease(fleet_name, home, rel_path, session_id, lease_root or hook_cwd, who)
+            return 0
+        lease_warn = None
+        if is_write and rel_path and not outside_scratch:
+            if block:
+                decision = _authorize_hook(fleet_name, home, socket_path, session_id, who, [rel_path], True)
+                if decision["decision"] == "deny":
+                    return _blocked(f"{decision['reason']}. Run tz wait --scope {rel_path}.", stream, exit_2)
+            else:
+                lease_warn = _soft_lease(fleet_name, home, rel_path, session_id, lease_root or hook_cwd, who)
+                if lease_warn and lease_warn.startswith("exclusive:"):
+                    return _blocked(lease_warn, stream, exit_2)
+            if read_warning:
+                lease_warn = " | ".join(filter(None, [read_warning, lease_warn]))
+        if not (is_write and rel_path):  # every tool call renews this seat's leases; a write renews below
+            _soft_lease(fleet_name, home, None, session_id, hook_cwd, who)
+        saved = _load_session_seat(fleet_name, session_id, who)
+        seat = saved.get("seat") if isinstance(saved.get("seat"), str) else None
+        ticket = saved.get("ticket") if isinstance(saved.get("ticket"), str) else None
+        self_agent = saved.get("agent") if isinstance(saved.get("agent"), str) else None
+
+        if rel_path is None and not any((session_id, seat, self_agent)):
+            return 0
+
+        if socket_path is not None:
+            sock_path = os.path.abspath(os.fspath(socket_path))
+            try:
+                fdir = socket_fleet_dir(sock_path) or find_fleet_dir(fleet_name, home=home, prefer=("sock", "joins"))
+            except TicketError:
+                return 0
+        else:
+            try:
+                fdir = find_fleet_dir(fleet_name, home=home, prefer=("sock", "joins"))
+            except TicketError:
+                return 0
+            sock_path = _face_sock(fdir)
+
+        from ..daemon.autostart import session_seat as _session_seat
+
+        guess_self = self_agent or who or _session_seat(fleet_name, session_id, os.fspath(home) if home is not None else None)
+        reply = query_overlaps(sock_path, path=rel_path, write=is_write, session=session_id, seat=seat, agent=self_agent, ticket=ticket, self_agent=guess_self, timeout=timeout)
+        if reply and reply.get("ok"):
+            writers = list(reply.get("writers") or ())
+            claims = list(reply.get("claims") or ())
+            peek_info = reply.get("peek") if isinstance(reply.get("peek"), dict) else None
+        else:
+            from ..daemon.autostart import kick_daemon
+
+            kick_daemon(os.path.basename(fdir), os.path.dirname(fdir))  # the repo stand exits when idle: start it for the next edit, do not wait
+            writers, claims = _scan_log_radar(os.path.join(fdir, "log.jsonl"), rel_path, self_agent=self_agent) if rel_path else ([], [])
+            p = query_peek(sock_path, agent=self_agent, seat=seat, session=session_id, ticket=ticket, timeout=timeout) if ticket else None
+            peek_info = p if (p and p.get("ok")) else None
+
+        peek_urgent = _is_peek_urgent(peek_info)
+        if not writers and not claims and not peek_urgent and not lease_warn:
+            return 0
+
+        cache_path = _dedupe_path(session_id or seat or "default")
+        seen_list = _load_seen(cache_path)
+        seen_set = set(seen_list)
+        new_keys: list[str] = []
+
+        fresh_claims: list[dict[str, Any]] = []
+        for c in claims:
+            if (k := f"{fleet_name}:c:{c.get('seq')}") not in seen_set:
+                fresh_claims.append(c)
+                new_keys.append(k)
+                seen_set.add(k)
+
+        if is_write:
+            fresh_writers = writers
+        else:
+            fresh_writers = []
+            for w in writers:
+                if (k := f"{fleet_name}:w:{w.get('agent')}:{w.get('task')}:{w.get('seq', 0)}") not in seen_set:
+                    fresh_writers.append(w)
+                    new_keys.append(k)
+                    seen_set.add(k)
+
+        show_peek = peek_urgent
+        if peek_urgent and not (is_write and (peek_info or {}).get("collisions")):  # one alert per change, then a reminder
+            first = ((peek_info or {}).get("preview") or [{}])[0]
+            mark = [peek_info.get("owes"), peek_info.get("inbox_unread"), bool(peek_info.get("cancelled")), sorted(map(str, peek_info.get("collisions") or ())), first.get("address") if isinstance(first, dict) else None]
+            k = f"{fleet_name}:p:{json.dumps(mark, separators=(',', ':'))}:{int(time.time() // PEEK_REMIND_S)}"
+            if show_peek := k not in seen_set:
+                new_keys.append(k)
+                seen_set.add(k)
+
+        msg = format_overlaps(rel_path, writers=fresh_writers, claims=fresh_claims, peek=peek_info if show_peek else None, is_write=is_write)
+        if lease_warn:
+            msg = f"{msg} | {lease_warn}" if msg else ((f"tz radar [{rel_path}]: " if rel_path else "tz radar: ") + lease_warn)
+            if len(msg) > MAX_RADAR_LEN:
+                msg = msg[: MAX_RADAR_LEN - 3].rstrip() + "..."
+        if not msg:
+            return 0
+
+        if new_keys:
+            _save_seen(cache_path, seen_list + new_keys)
+
+        out = stream if stream is not None else sys.stdout
+        out.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": msg}}, ensure_ascii=False, separators=(",", ":")) + "\n")
+        out.flush()
+    except Exception:
+        if block:
+            return _blocked("Cannot verify exclusive write permission.", stream, exit_2)
+        return 0
+    return 0
+
+
+# ---- Part 2: Sleek <30s zero-config installer (`tz init`) ----
+
+def _atomic_write_text(path: str, content: str, mode: int = 0o644) -> None:
+    abs_path = os.path.abspath(path)
+    if parent := os.path.dirname(abs_path):
+        os.makedirs(parent, exist_ok=True)
+    tmp = f"{abs_path}.{os.getpid()}.{secrets.token_hex(4)}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, mode)
+    try:
+        write_all_fsync(fd, content.encode("utf-8"))
+    except BaseException:
+        os.close(fd)
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    os.close(fd)
+    os.replace(tmp, abs_path)
+
+
+def inspect_environment(
+    *,
+    environ: dict[str, str] | None = None,
+    home_dir: str | None = None,
+    which_fn: Callable[[str], str | None] | None = None,
+) -> list[dict[str, Any]]:
+    """Read-only environment & harness check. Never opens, reads, or prints any auth/secret file or path."""
+    env = os.environ if environ is None else environ
+    which = which_fn or shutil.which
+    user_home = os.path.abspath(os.path.expanduser(home_dir or env.get("HOME") or "~"))
+
+    def _row(name: str, installed: bool, auth_ready: bool, login_cmd: str, install_hint: str) -> dict[str, Any]:
+        if not installed:
+            return {"name": name, "installed": False, "auth_ready": False, "status": "missing", "hint": install_hint}
+        if not auth_ready:
+            return {"name": name, "installed": True, "auth_ready": False, "status": "auth_needed", "hint": f"Run: {login_cmd}"}
+        return {"name": name, "installed": True, "auth_ready": True, "status": "ready", "hint": ""}
+
+    claude_bin = which("claude")
+    codex_bin = which("codex")
+    codex_home = os.path.abspath(os.path.expanduser(env.get("CODEX_HOME") or os.path.join(user_home, ".codex")))
+    pi_fallback = os.path.join(user_home, ".cache", "thinkzero", "pi-2", "prefix", "bin", "pi")
+    pi_bin = which("pi") or (pi_fallback if os.path.isfile(pi_fallback) and os.access(pi_fallback, os.X_OK) else None)
+    pi_dir = os.path.abspath(os.path.expanduser(env.get("PI_CODING_AGENT_DIR") or os.path.join(user_home, ".pi", "agent")))
+    cursor = bool(which("cursor-agent") or which("cursor")) or os.path.isdir(os.path.join(user_home, ".cursor"))  # the app alone leaves ~/.cursor
+
+    return [
+        _row("claude", bool(claude_bin), bool(claude_bin) and os.path.exists(os.path.join(user_home, ".claude")), "claude auth login", "Install Claude Code, then run: claude auth login"),
+        _row("codex", bool(codex_bin), os.path.exists(os.path.join(codex_home, "auth.json")), "codex login", "Install Codex CLI, then run: codex login"),
+        _row("pi", bool(pi_bin), os.path.exists(os.path.join(pi_dir, "auth.json")), "pi login", "Install Pi CLI, then run: pi login"),
+        {"name": "cursor", "installed": cursor, "auth_ready": False, "status": "found" if cursor else "missing", "hint": "" if cursor else "Install Cursor (optional)"},  # its login is never checked, so never "ready"
+    ]
+
+
+def _same_install(script: str, python: str) -> bool:
+    """True when the `tz` script on PATH runs with this interpreter's install (same bin folder)."""
+    real_bin = os.path.realpath(os.path.dirname(python))
+    try:
+        with open(script, "rb") as f:
+            first = f.readline(4096)
+    except OSError:
+        return False
+    shebang = first[2:].decode("utf-8", "replace").split() if first.startswith(b"#!") else []
+    interp = shebang[0] if shebang else ""
+    if interp and os.path.basename(interp) != "env":
+        return os.path.realpath(os.path.dirname(interp)) == real_bin
+    return os.path.realpath(os.path.dirname(os.path.realpath(script))) == real_bin
+
+
+def _tz_on_path(which_fn: Callable[[str], str | None] | None = None) -> str | None:
+    """Full path of the `tz` script when PATH finds this same install, else None. GUI hosts start MCP servers
+    with a bare PATH, so the wired files never hold a bare `tz`."""
+    found = (which_fn or shutil.which)("tz")
+    return os.path.abspath(found) if found and _same_install(found, sys.executable) else None
+
+
+def _hook_command(fleet: str, home: str | None = None, *, which_fn: Callable[[str], str | None] | None = None) -> str:
+    prefix = shlex.quote(tz_bin) if (tz_bin := _tz_on_path(which_fn)) else f"{shlex.quote(sys.executable)} -P -m tz"
+    return f"{prefix} hook --fleet {shlex.quote(fleet)}" + (f" --home {shlex.quote(os.path.abspath(home))}" if home is not None else "")
+
+
+def _mcp_server_spec(fleet: str | None, home: str | None = None, *, which_fn: Callable[[str], str | None] | None = None) -> dict[str, Any]:
+    """With no fleet, the relay resolves this repo's fleet from its cwd at start."""
+    args = ["relay"] + (["--fleet", fleet] if fleet else []) + (["--home", os.path.abspath(home)] if home is not None else [])
+    return {"command": tz_bin, "args": args} if (tz_bin := _tz_on_path(which_fn)) else {"command": sys.executable, "args": ["-I", "-m", "tz", *args]}
+
+
+def _load_json_dict(path: str) -> dict[str, Any]:
+    if not os.path.exists(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read().strip()
+        obj = json.loads(text) if text else {}
+    except ValueError as err:  # bad JSON or bad UTF-8: name the file
+        raise ValueError(f"{path} is not valid JSON ({err}); fix or move it, nothing was written") from err
+    if not isinstance(obj, dict):
+        raise ValueError(f"{path} must contain a JSON object; nothing was written")
+    return obj
+
+
+def _tz_hook_parts(cmd: object) -> list[str] | None:
+    """The flags after `hook` when `cmd` runs tz's own hook (`.../tz hook --fleet X` or `... -m tz hook --fleet X`), else None."""
+    try:
+        tokens = shlex.split(cmd) if isinstance(cmd, str) else []
+    except ValueError:
+        return None
+    if "hook" not in tokens:
+        return None
+    i = tokens.index("hook")
+    prog = tokens[:i]
+    is_tz = bool(prog) and (os.path.basename(prog[-1]) == "tz" or prog[-2:] == ["-m", "tz"])
+    return tokens[i + 1:] if is_tz and "--fleet" in tokens[i + 1:] else None
+
+
+def _extra_flags(flags: list[str]) -> list[str]:
+    """Flags of an existing tz hook command that init does not set itself (`--block`), kept on rewrite."""
+    out: list[str] = []
+    skip = False
+    for tok in flags:
+        if skip:
+            skip = False
+        elif tok in ("--fleet", "--home"):
+            skip = True
+        elif not tok.startswith(("--fleet=", "--home=")):
+            out.append(tok)
+    return out
+
+
+def _is_tz_hook_entry(entry: object) -> bool:
+    return isinstance(entry, dict) and isinstance(entry.get("hooks"), list) and any(
+        isinstance(h, dict) and _tz_hook_parts(h.get("command")) is not None for h in entry["hooks"]
+    )
+
+
+def _write_kept(path: str, content: str) -> None:
+    """Write through a symlink to its target and keep the file's mode (0644 for a new file)."""
+    target = os.path.realpath(path)
+    try:
+        mode = stat.S_IMODE(os.stat(target).st_mode)
+    except FileNotFoundError:
+        mode = 0o644
+    _atomic_write_text(target, content, mode)
+    os.chmod(target, mode)
+
+
+def _is_tz_server(spec: object) -> bool:
+    if not isinstance(spec, dict) or not isinstance(spec.get("command"), str):
+        return False
+    args = spec.get("args") if isinstance(spec.get("args"), list) else []
+    return os.path.basename(spec["command"]) == "tz" or ("-m" in args and "tz" in args and "relay" in args)
+
+
+def _strip_tz_hooks(hooks: dict[str, Any]) -> None:
+    for event in list(hooks):
+        entries = hooks[event]
+        if not isinstance(entries, list):
+            continue
+        kept = []
+        for entry in entries:
+            if _is_tz_hook_entry(entry):
+                entry = {**entry, "hooks": [h for h in entry["hooks"] if not (isinstance(h, dict) and _tz_hook_parts(h.get("command")) is not None)]}
+                if not entry["hooks"]:
+                    continue
+            kept.append(entry)
+        if kept:
+            hooks[event] = kept
+        else:
+            del hooks[event]
+
+
+def _drop_or_write(path: str, data: dict[str, Any]) -> str:
+    """Write what is left of a file tz edited, or delete it when nothing but tz's content was in it."""
+    if data or os.path.islink(path):
+        _write_kept(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+        return "removed tz from"
+    os.unlink(path)
+    return "dropped"
+
+
+def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | None = None, home: str | os.PathLike[str] | None = None, stream: TextIO | None = None) -> list[str]:
+    """Undo `tz init` in `directory` by content: take out what tz wrote, keep the rest. `fleet` and `home` are unused."""
+    abs_dir = os.path.abspath(os.fspath(directory))
+    mcp_path = os.path.join(abs_dir, ".mcp.json")
+    cursor_path = os.path.join(abs_dir, CURSOR_MCP)
+    claude_path = os.path.join(abs_dir, ".claude", "settings.local.json")
+    plugin_path = os.path.join(abs_dir, ".claude-plugin", "plugin.json")
+    docs = {p: _load_json_dict(p) for p in (mcp_path, cursor_path, claude_path, plugin_path)}  # a bad file aborts before any change
+    lines: list[str] = []
+
+    def done(path: str, verb: str) -> None:
+        lines.append(f"{verb} {os.path.relpath(path, abs_dir)}")
+
+    for path in (mcp_path, cursor_path):
+        data = docs[path]
+        if isinstance(data.get("mcpServers"), dict) and _is_tz_server(data["mcpServers"].get("tz")):
+            del data["mcpServers"]["tz"]
+            if not data["mcpServers"]:
+                del data["mcpServers"]
+            done(path, _drop_or_write(path, data))
+    data = docs[claude_path]
+    if isinstance(data.get("hooks"), dict):
+        before = json.dumps(data["hooks"], sort_keys=True)
+        _strip_tz_hooks(data["hooks"])
+        if json.dumps(data["hooks"], sort_keys=True) != before:
+            if not data["hooks"]:
+                del data["hooks"]
+            done(claude_path, _drop_or_write(claude_path, data))
+    if docs[plugin_path].get("name") == "thinkzero":
+        os.unlink(plugin_path)
+        done(plugin_path, "dropped")
+    skill_path = os.path.join(abs_dir, SKILL_REL)
+    shipped = shipped_skill_path()
+    if os.path.isfile(skill_path) and _is_tz_skill(skill_path) and (not shipped or os.path.realpath(skill_path) != shipped):
+        os.unlink(skill_path)
+        done(skill_path, "dropped")
+    crule_path = os.path.join(abs_dir, CURSOR_RULE)
+    if os.path.isfile(crule_path) and _is_tz_cursor_rule(crule_path):
+        os.unlink(crule_path)
+        done(crule_path, "dropped")
+    from ..daemon.process import git_common_dir
+    if common := git_common_dir(abs_dir):
+        mark_path = os.path.join(common, "tz-fleet")
+        try:
+            with open(mark_path, encoding="utf-8") as fh:
+                marked_name = fh.read(200).strip().partition(" ")[0]
+            if marked_name and not marked_name.startswith(("repo-", "dir-")):
+                os.unlink(mark_path)
+        except OSError:
+            pass
+    for folder in (
+        os.path.dirname(skill_path),
+        os.path.dirname(os.path.dirname(skill_path)),
+        os.path.dirname(crule_path),
+        os.path.dirname(plugin_path),
+        os.path.dirname(claude_path),
+        os.path.dirname(cursor_path),
+    ):
+        try:
+            os.rmdir(folder)  # only when empty, so a folder with user files stays
+            lines.append(f"dropped {os.path.relpath(folder, abs_dir)}/")
+        except OSError:
+            pass
+    print("\n".join(lines) if lines else f"tz init: nothing to undo in {abs_dir}", file=stream or sys.stdout)
+    return lines
+
+
+SKILL_REL = os.path.join(".claude", "skills", "tz", "SKILL.md")
+CURSOR_MCP = os.path.join(".cursor", "mcp.json")
+CURSOR_RULE = os.path.join(".cursor", "rules", "tz.mdc")
+CURSOR_RULE_BODY = """---
+description: Coordinate multi-agent edits in this repo with thinkzero (tz)
+alwaysApply: true
+---
+
+# thinkzero (tz)
+
+Before editing shared files, run the `tz` loop (via CLI or MCP):
+1. `tz brief` (and `tz recv` when unread mail or an ask is owed).
+2. `tz claim <path> "<intent>"` before editing. On exit `3` (overlap), wait (`tz wait <path>`) or ask the holder (`tz ask <seat> "..."`) instead of overwriting.
+3. Store non-obvious contracts or dead ends with `tz put contract/<topic> "..." --about <path>` or `tz put learn/<topic> "..." --about <path>`.
+4. `tz done "<summary>"` when finished. Full guide: `.claude/skills/tz/SKILL.md`.
+"""
+
+
+def shipped_skill_path() -> str | None:
+    """Path to the shipped `SKILL.md`: `skills/tz/SKILL.md` in a checkout, else `tz/SKILL.md` inside a wheel."""
+    repo = os.path.realpath(os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))), "skills", "tz", "SKILL.md"))
+    if os.path.isfile(repo):
+        return repo
+    pkg = os.path.realpath(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "SKILL.md"))
+    return pkg if os.path.isfile(pkg) else None
+
+
+def _is_tz_skill(path: str) -> bool:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            head = fh.read(256)
+        return head.startswith("---\nname: tz\n")
+    except OSError:
+        return False
+
+
+def _is_tz_cursor_rule(path: str) -> bool:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            head = fh.read(256)
+        return "thinkzero (tz)" in head
+    except OSError:
+        return False
+
+
+def _write_skill_copy(directory: str) -> bool:
+    src = shipped_skill_path()
+    if not src:
+        return False
+    dst = os.path.join(directory, SKILL_REL)
+    if os.path.exists(dst) and not _is_tz_skill(dst):
+        return False
+    if os.path.exists(dst) and os.path.realpath(dst) == src:
+        return False
+    with open(src, encoding="utf-8") as fh:
+        body = fh.read()
+    _write_kept(dst, body)
+    return True
+
+
+def _write_cursor_rule(directory: str) -> bool:
+    dst = os.path.join(directory, CURSOR_RULE)
+    if os.path.exists(dst) and not _is_tz_cursor_rule(dst):
+        return False
+    _write_kept(dst, CURSOR_RULE_BODY)
+    return True
+
+
+def wants_cursor(directory: str, env_rows: list[dict[str, Any]]) -> bool:
+    """`tz init` wires Cursor when this machine has Cursor or the repo already has a `.cursor/` folder."""
+    folder = os.path.join(directory, ".cursor")
+    if os.path.lexists(folder) and not os.path.isdir(folder):
+        return False  # something else owns the name: leave it
+    return os.path.isdir(folder) or any(r["name"] == "cursor" and r["installed"] for r in env_rows)
+
+
+def set_tz_server(data: dict[str, Any], spec: dict[str, Any]) -> None:
+    """Put tz's relay in an MCP file. Other servers stay, and so do keys the user added to tz's entry, such as
+    `env` with `TZ_AGENT`. `TZ_FLEET` in that `env` goes: init names the fleet."""
+    servers = data["mcpServers"] if isinstance(data.get("mcpServers"), dict) else {}
+    old = servers.get("tz")
+    kept = {k: v for k, v in old.items() if k not in ("command", "args")} if _is_tz_server(old) else {}
+    if isinstance(kept.get("env"), dict):
+        kept["env"] = {k: v for k, v in kept["env"].items() if k != "TZ_FLEET"}
+        if not kept["env"]:
+            del kept["env"]
+    servers["tz"] = {**spec, **kept}
+    data["mcpServers"] = servers
+
+
+def _merge_mcp_json(path: str, fleet: str | None, home: str | None = None, *, which_fn: Callable[[str], str | None] | None = None) -> None:
+    data = _load_json_dict(path)
+    set_tz_server(data, _mcp_server_spec(fleet, home, which_fn=which_fn))
+    _write_kept(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def _merge_hook_list(hooks: dict[str, Any], event: str, matcher: str, hook_cmd: str) -> None:
+    entries = hooks[event] if isinstance(hooks.get(event), list) else []
+    for entry in entries:
+        if not _is_tz_hook_entry(entry):
+            continue
+        for h in entry["hooks"]:
+            if isinstance(h, dict) and (flags := _tz_hook_parts(h.get("command"))) is not None:
+                extra = _extra_flags(flags)
+                h["command"] = hook_cmd + (" " + shlex.join(extra) if extra else "")  # the tz command only; siblings and its flags stay
+        if len(entry["hooks"]) == 1:
+            entry["matcher"] = matcher  # a group of tz alone follows init; a shared group keeps its owner's matcher
+        break
+    else:
+        entries.append({"matcher": matcher, "hooks": [{"type": "command", "command": hook_cmd}]})
+    hooks[event] = entries
+
+
+def _merge_claude_settings(path: str, hook_cmd: str) -> None:
+    data = _load_json_dict(path)
+    hooks = data["hooks"] if isinstance(data.get("hooks"), dict) else {}
+    _merge_hook_list(hooks, "PreToolUse", HOOK_MATCHER, hook_cmd)
+    _merge_hook_list(hooks, "PostToolUse", POST_HOOK_MATCHER, hook_cmd)
+    data["hooks"] = hooks
+    _write_kept(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def _plugin_manifest(fleet: str | None, hook_cmd: str, home: str | None = None, *, which_fn: Callable[[str], str | None] | None = None) -> dict[str, Any]:
+    return {
+        "name": "thinkzero",
+        "version": "2.1.0",
+        "description": "Thinkzero v2 multi-agent fleet kernel, MCP relay, and PreToolUse/PostToolUse radar.",
+        "mcpServers": {"tz": _mcp_server_spec(fleet, home, which_fn=which_fn)},
+        "hooks": {
+            "PreToolUse": [{"matcher": HOOK_MATCHER, "hooks": [{"type": "command", "command": hook_cmd}]}],
+            "PostToolUse": [{"matcher": POST_HOOK_MATCHER, "hooks": [{"type": "command", "command": hook_cmd}]}],
+        },
+    }
+
+
+def _write_plugin_manifest(path: str, fleet: str | None, hook_cmd: str, home: str | None = None, *, which_fn: Callable[[str], str | None] | None = None) -> bool:
+    """Write tz's manifest unless the repo has its own. True when written."""
+    if _load_json_dict(path).get("name", "thinkzero") != "thinkzero":
+        return False
+    _write_kept(path, json.dumps(_plugin_manifest(fleet, hook_cmd, home, which_fn=which_fn), indent=2, ensure_ascii=False) + "\n")
+    return True
+
+
+def check_socket_health(socket_path: str, *, timeout: float = HEALTH_TIMEOUT) -> tuple[bool, float]:
+    """Run a `<50ms` Unix-socket health probe against the live stand."""
+    t0 = time.perf_counter()
+    reply = query_overlaps(socket_path, timeout=timeout)
+    return bool(reply and reply.get("ok")), (time.perf_counter() - t0) * 1000.0
+
+
+def run_init(
+    *,
+    directory: str | os.PathLike[str] = ".",
+    fleet: str | None = None,
+    home: str | os.PathLike[str] | None = None,
+    no_daemon: bool = False,
+    stream: TextIO | None = None,
+    environ: dict[str, str] | None = None,
+    home_dir: str | None = None,
+    which_fn: Callable[[str], str | None] | None = None,
+) -> dict[str, Any]:
+    """Zero-config workspace setup: inspect env, write local files, start stand, mint lead invite, verify health.
+
+    With no `fleet` and no `$TZ_FLEET`, this uses the repo fleet the day-0 verbs use (`resolve_repo_fleet`)
+    and its auto stand. A named fleet keeps the old path: a `fleet_program.py` stand.
+    """
+    from ..daemon.lifecycle import daemon_status
+    from ..daemon.autostart import ensure_daemon, resolve_repo_fleet, wired_fleet
+
+    abs_dir = os.path.abspath(os.fspath(directory))
+    abs_home = os.path.abspath(os.path.expanduser(os.fspath(home))) if home is not None else None
+    os.makedirs(abs_dir, exist_ok=True)
+    named = bool(fleet or os.environ.get("TZ_FLEET") or wired_fleet(abs_dir))  # a re-run keeps the folder's fleet
+    fleet = resolve_repo_fleet(abs_dir, fleet=fleet)[0]
+
+    env_rows = inspect_environment(environ=environ, home_dir=home_dir, which_fn=which_fn)
+    hook_cmd = _hook_command(fleet, abs_home, which_fn=which_fn)  # baked: the hook runs on every tool call
+
+    prog_path = os.path.join(abs_dir, "fleet_program.py")
+    mcp_path = os.path.join(abs_dir, ".mcp.json")
+    claude_path = os.path.join(abs_dir, ".claude", "settings.local.json")
+    plugin_path = os.path.join(abs_dir, ".claude-plugin", "plugin.json")
+    cursor_path = os.path.join(abs_dir, CURSOR_MCP) if wants_cursor(abs_dir, env_rows) else None
+
+    st = daemon_status(fleet, home=abs_home) if named else {}
+    prog_created = named and not st.get("running") and not os.path.exists(prog_path)  # a running fleet needs no program here
+    for path in filter(None, (mcp_path, claude_path, plugin_path, cursor_path)):
+        _load_json_dict(path)  # a bad file aborts here, before anything is written
+    if prog_created:
+        _atomic_write_text(
+            prog_path,
+            '"""Thinkzero v2 fleet program generated by `tz init`."""\n\n'
+            "from tz.core import StandingRules\n\n"
+            f"NAME = {fleet!r}\n"
+            'FLEET = {"captains": ["lead"], "rules": StandingRules()}\n'
+            "TASKS = []\n",
+        )
+    _merge_mcp_json(mcp_path, fleet if named else None, abs_home, which_fn=which_fn)
+    if cursor_path:
+        _merge_mcp_json(cursor_path, fleet if named else None, abs_home, which_fn=which_fn)
+        _write_cursor_rule(abs_dir)
+    _merge_claude_settings(claude_path, hook_cmd)
+    plugin_written = _write_plugin_manifest(plugin_path, fleet if named else None, hook_cmd, abs_home, which_fn=which_fn)
+    skill_written = _write_skill_copy(abs_dir)
+    if named:
+        from ..daemon.autostart import mark_fleet
+        from ..daemon.process import git_common_dir
+        if common := git_common_dir(abs_dir):
+            mark_fleet(common, fleet, abs_home, named_init=True)
+
+    pid: int | None = None
+    health_ok, health_ms = False, None
+    if not no_daemon and not named:
+        pid = ensure_daemon(fleet, home=abs_home).get("pid")
+    elif not no_daemon:
+        from ..daemon.lifecycle import start_daemon
+
+        if st.get("running") and st.get("pid"):
+            pid = int(st["pid"])
+        elif os.path.exists(prog_path):
+            pid = start_daemon(prog_path, home=abs_home)
+        else:  # the program lives in another folder; an auto stand serves the named fleet
+            pid = ensure_daemon(fleet, home=abs_home).get("pid")
+
+    fdir = resolve_fleet_dir(fleet, home=abs_home)
+    invite = make_invite(fdir, fleet, "lead")
+    if not no_daemon:
+        health_ok, health_ms = check_socket_health(_face_sock(fdir), timeout=HEALTH_TIMEOUT)
+
+    out = stream if stream is not None else sys.stdout
+    from ..ui.top import DIM, RST, cut, frame, load, supports_style
+
+    styled = supports_style(out, environ=environ)
+    s_mut, s_rst = (DIM, RST) if styled else ("", "")
+    daemon_line = (
+        f"skipped (--no-daemon; start: tz up{(' ' + os.path.basename(prog_path) + ' -d') if named and os.path.exists(prog_path) else ''})"
+        if no_daemon
+        else (f"up (pid {pid}, socket ok in {health_ms:.2f}ms)" if (health_ok and health_ms is not None) else f"up (pid {pid}, socket pending)")
+    )
+    rows = [
+        ("dir", abs_dir),
+        ("daemon", daemon_line),
+        ("wrote", f"{('fleet_program.py (new) · ' if prog_created else 'fleet_program.py (kept) · ') if named and os.path.exists(prog_path) else ''}.mcp.json · .claude/settings.local.json{' · .claude/skills/tz/SKILL.md' if skill_written else ''}{' · .claude-plugin/plugin.json' if plugin_written else ''}{' · .cursor/mcp.json · .cursor/rules/tz.mdc' if cursor_path else ''}"),
+        ("harnesses", "  ".join(f"{r['name']}:{r['status']}" for r in env_rows)),
+    ]
+    if getattr(out, "isatty", lambda: False)():  # a join code goes to a terminal only, never into a log or a pipe
+        rows.append(("invite", f"captain agent -> {invite['code']}{f' --home {abs_home}' if abs_home else ''}"))
+    if not any(r["status"] == "ready" for r in env_rows) and (need := next((r for r in env_rows if r["status"] == "auth_needed"), None)):
+        rows.append(("auth", f"{need['name']}: {need['hint']}"))  # only when no agent can run yet
+    if not plugin_written:
+        rows.append(("left", ".claude-plugin/plugin.json is not thinkzero's, so init did not touch it"))
+    if any(r["name"] == "codex" and r["installed"] for r in env_rows):  # init never writes Codex's own config, the user runs this
+        spec = _mcp_server_spec(fleet, home, which_fn=which_fn)
+        rows.append(("codex", "codex mcp add tz -- " + shlex.join([spec["command"], *spec["args"]])))
+    if cursor_path:  # Cursor loads a project MCP server only after the user approves it
+        rows.append(("cursor", "approve tz once: cursor-agent mcp enable tz, or switch tz on in Cursor Settings, MCP"))
+    rows.append(("undo", "tz init --remove"))
+    rows.append(("watch", "tz agents"))
+    rows.append(("next", 'TZ_AGENT=<your name> tz claim <path> "what you will change"'))
+    cols = shutil.get_terminal_size((100, 30)).columns - 1
+    lines = [s_mut + label.ljust(10) + s_rst + (value if label in ("codex", "cursor") else cut(value, cols - 10)) for label, value in rows]  # a cut command cannot be pasted
+    out.write("\n".join(lines) + "\n\n" + frame(load(fleet, abs_home), cols, color=styled) + "\n")  # what init did comes first, the fleet view after
+    out.flush()
+
+    return {
+        "fleet": fleet,
+        "dir": abs_dir,
+        "home": abs_home,
+        "files": {"program": prog_path if named and os.path.exists(prog_path) else None, "mcp": mcp_path, "claude_settings": claude_path, "skill": os.path.join(abs_dir, SKILL_REL) if skill_written else None, "plugin": plugin_path if plugin_written else None, "cursor": cursor_path},
+        "program_created": prog_created,
+        "daemon": {"started": not no_daemon, "pid": pid},
+        "invite": invite,
+        "health_ok": health_ok,
+        "health_ms": health_ms,
+        "env": env_rows,
+    }
+
+
+# Old names, kept so code written for 2.0 still imports.
+query_radar = query_overlaps
+format_radar = format_overlaps

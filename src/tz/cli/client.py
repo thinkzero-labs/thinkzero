@@ -1,0 +1,351 @@
+"""UNIX pipe-friendly client (`tz find | tz read`, `tz take`, `tz note`, `tz publish`, `tz finish`).
+
+Lets shell-native agents compose multi-step world-state queries in a single model turn
+with zero MCP schema overhead (`0` base-prompt tokens):
+
+    tz find --about auth/ --jsonl | jq -r .address | tz read --jsonl
+    tz note "editing jwt" --writes src/auth/jwt.py --writes src/auth/session.py
+    tz finish "all tests pass"
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import contextlib
+import glob
+import re
+import socket
+import sys
+import time
+from typing import Any
+
+from ..daemon.auth import (
+    WIRE,
+    TicketError,
+    _unb64url,
+    find_fleet_dir,
+    read_join_code,
+    read_secret_file,
+    write_all_fsync,
+)
+from ..mcp.detect_harness import detect_harness
+from ..daemon.paths import session_id
+from ..daemon.auth import sock_path as _face_sock
+
+_SKEW_SAID = False  # say a version mismatch once per process
+LAST_AT: str | None = None  # the `at` stamp of the last view this process read, for the verb to print
+
+
+def wire_skew(ack: dict[str, Any]) -> str | None:
+    """One line when the daemon and this CLI disagree on the socket contract, else None.
+
+    A daemon that sends `wire` is judged on that number alone, so a release that changes no call does not nag
+    every agent to restart. A daemon from before `wire` is judged on its version, as it always was."""
+    from .. import __version__
+
+    theirs, version = ack.get("wire"), ack.get("version")
+    if theirs is None:
+        return f"tz: the daemon runs {version} and this cli is {__version__}. Restart the daemon: tz stop" if version and version != __version__ else None
+    if theirs == WIRE:
+        return None
+    return f"tz: the daemon speaks wire {theirs} ({version or 'unknown version'}) and this cli speaks wire {WIRE} ({__version__}). Restart the daemon: tz stop"
+
+
+def _state_path(fleet_name: str, explicit: str | None = None) -> str:
+    if explicit:
+        return os.path.abspath(explicit)
+    env = os.environ.get("TZ_SEAT_FILE")
+    if env:
+        return os.path.abspath(env)
+    sess = session_id()
+    if sess and (agent := (os.environ.get("TZ_AGENT") or "").strip()):
+        return agent_seat_path(fleet_name, sess, agent)  # several seats may share one session (subagents)
+    return session_seat_path(fleet_name, sess or "default")
+
+
+def _seat_file(kind: str, fleet_name: str, session: str) -> str:
+    """`$TMPDIR/tz-<kind>-<uid>-<fleet>-<session>.json`. A `*` fleet or session makes a glob pattern."""
+    base, uid = os.environ.get("TMPDIR") or "/tmp", (os.getuid() if hasattr(os, "getuid") else 0)
+    safe = session if session == "*" else "".join(c if c.isalnum() or c in "._-" else "_" for c in session)[:48]
+    return os.path.join(base, f"tz-{kind}-{uid}-{fleet_name}-{safe}.json")
+
+
+def session_seat_path(fleet_name: str, session: str) -> str:
+    """The CLI seat file of one harness session, so its hook can find the seat its shell joined as."""
+    return _seat_file("cli", fleet_name, session)
+
+
+def _safe(text: str) -> str:
+    return "".join(c if c.isalnum() or c in "._-" else "_" for c in text)
+
+
+def _tmp_file(kind: str, fleet_name: str, tail: str) -> str:
+    base, uid = os.environ.get("TMPDIR") or "/tmp", (os.getuid() if hasattr(os, "getuid") else 0)
+    return os.path.join(base, f"tz-{kind}-{uid}-{fleet_name}-{tail}.json")
+
+
+def agent_seat_path(fleet_name: str, session: str, agent: str) -> str:
+    """The CLI seat file of one named seat inside a harness session. `*` as the agent makes a glob pattern."""
+    return _tmp_file("cli", fleet_name, f"{_safe(session)[:48]}.{'*' if agent == '*' else _safe(agent)[:64]}")
+
+
+def hook_seat_file(fleet_name: str, session: str, who: str | None = None) -> str:
+    """The seat file a hook reads: the named seat's, else the session's own, else the only named seat it has."""
+    if who:
+        return agent_seat_path(fleet_name, session, who)
+    plain = session_seat_path(fleet_name, session)
+    if not os.path.exists(plain) and len(named := glob.glob(agent_seat_path(fleet_name, session, "*"))) == 1:
+        return named[0]
+    return plain
+
+
+def _who_path(fleet_name: str, session: str) -> str:
+    return _tmp_file("who", fleet_name, _safe(session)[:48])
+
+
+def hook_who(fleet_name: str, session: str, agent_id: str | None, command: str | None = None) -> str | None:
+    """Which seat a hook call speaks for. `$TZ_AGENT` wins. Else the name this agent last gave on a
+    `TZ_AGENT=<name> tz ...` shell line, kept per subagent id (`main` for the session's own agent)."""
+    if env := (os.environ.get("TZ_AGENT") or "").strip():
+        return env
+    path, key = _who_path(fleet_name, session), agent_id or "main"
+    seen = _load_cli_seat(path)
+    if command and (m := re.search(r"(?:^|[\s;&|(])TZ_AGENT=([A-Za-z0-9._-]+)", command)) and seen.get(key) != m.group(1):
+        seen[key] = m.group(1)
+        try:
+            _save_cli_seat(path, seen)
+        except OSError:
+            pass
+    who = seen.get(key)
+    return who if isinstance(who, str) and who else None
+
+
+def session_agent(fleet_name: str, session: str) -> str | None:
+    """The seat name the CLI, then the MCP relay, saved for `session`. Never reads out the ticket."""
+    for p in (hook_seat_file(fleet_name, session), _mcp_ticket_path(fleet_name, session)):
+        saved = _load_cli_seat(p)
+        if saved.get("fleet") == fleet_name and isinstance(saved.get("agent"), str) and saved["agent"]:
+            return saved["agent"]
+    return None
+
+
+def _mcp_ticket_path(fleet_name: str, session: str) -> str:
+    """Where the MCP relay leaves its ticket so hooks in the same session may name its seat."""
+    return _seat_file("mcp", fleet_name, session)
+
+
+def held_ticket(fleet_name: str, *, agent: str | None = None, session: str | None = None) -> dict[str, Any]:
+    """The seat file this process holds for `fleet_name`: the CLI seat file, then the MCP relay's file for `session`."""
+    for p in [_state_path(fleet_name)] + ([_mcp_ticket_path(fleet_name, session)] if session else []):
+        saved = _load_cli_seat(p)
+        if saved.get("fleet") == fleet_name and isinstance(saved.get("ticket"), str) and agent in (None, saved.get("agent")):
+            return saved
+    return {}
+
+
+def _load_cli_seat(path: str) -> dict[str, Any]:
+    try:
+        raw = read_secret_file(path, max_bytes=65_536)
+        data = json.loads(raw) if raw else {}
+        return data if isinstance(data, dict) else {}
+    except (FileNotFoundError, TicketError, ValueError):
+        return {}
+
+
+def _stale_seat(data: dict[str, Any], now: float) -> bool:
+    """A seat file is stale when its ticket has expired or the relay that wrote it (`pid`) is gone."""
+    try:
+        exp = json.loads(_unb64url(str(data.get("ticket") or "").split(".")[0])).get("exp")
+    except (ValueError, AttributeError):
+        return True
+    if not isinstance(exp, int) or exp <= now:
+        return True
+    pid = data.get("pid")
+    if isinstance(pid, int) and pid > 0:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            pass
+    return False
+
+
+def sweep_seat_files() -> None:
+    """Remove this user's stale CLI and MCP seat files in $TMPDIR."""
+    now = time.time()
+    for path in glob.glob(_seat_file("cli", "*", "*")) + glob.glob(_seat_file("mcp", "*", "*")):
+        if _stale_seat(_load_cli_seat(path), now):
+            with contextlib.suppress(OSError):
+                os.unlink(path)
+    for path in glob.glob(_tmp_file("who", "*", "*")):  # which seat each agent of a session speaks as
+        with contextlib.suppress(OSError):
+            if now - os.stat(path).st_mtime > 7 * 86400:
+                os.unlink(path)
+
+
+def live_relays(fleet_name: str) -> list[tuple[int, float]]:
+    """`(pid, joined_at)` of this user's MCP relays on `fleet_name` that still run, from the seat files they left."""
+    out: list[tuple[int, float]] = []
+    for path in glob.glob(_seat_file("mcp", fleet_name, "*")):
+        data = _load_cli_seat(path)
+        if data.get("fleet") == fleet_name and isinstance(data.get("pid"), int) and not _stale_seat(data, time.time()):
+            try:
+                out.append((data["pid"], os.stat(path).st_mtime))
+            except OSError:
+                pass
+    return sorted(out)
+
+
+def _save_cli_seat(path: str, data: dict[str, Any]) -> None:
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, mode=0o700, exist_ok=True)
+    if not os.path.exists(path):  # a seat joins: a cheap moment to clear seat files left by others
+        sweep_seat_files()
+    tmp = f"{path}.{os.getpid()}.tmp"
+    raw = (json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    try:
+        write_all_fsync(fd, raw)
+    finally:
+        os.close(fd)
+    os.replace(tmp, path)
+
+
+def _rpc_once(
+    socket_path: str,
+    hello: dict[str, Any],
+    calls: list[tuple[str, dict[str, Any]]],
+    timeout: float = 30.0,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Connect, authenticate (keep/reconnect or ticket), execute 1..N MCP tool calls, close."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(socket_path)
+        sock.sendall((json.dumps(hello, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+        buf = bytearray()
+
+        def read_line() -> dict[str, Any]:
+            while True:
+                nl = buf.find(b"\n")
+                if nl != -1:
+                    raw = bytes(buf[:nl])
+                    del buf[: nl + 1]
+                    if raw.strip():
+                        return json.loads(raw.decode("utf-8"))
+                    continue
+                chunk = sock.recv(65_536)
+                if not chunk:
+                    raise RuntimeError("connection closed by server")
+                buf.extend(chunk)
+
+        ack = read_line()
+        if not ack.get("ok"):
+            return ack, []
+
+        results: list[dict[str, Any]] = []
+        for idx, (tool, arguments) in enumerate(calls, start=1):
+            req = {"jsonrpc": "2.0", "id": idx, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+            sock.sendall((json.dumps(req, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+            resp = read_line()
+            if "error" in resp:
+                raise RuntimeError(resp["error"].get("message", "RPC error"))
+            text = resp["result"]["content"][0]["text"]
+            results.append(json.loads(text))
+        return ack, results
+    finally:
+        sock.close()
+
+
+def call_cli(
+    fleet_name: str,
+    calls: list[tuple[str, dict[str, Any]]],
+    *,
+    home: str | None = None,
+    socket_path: str | None = None,
+    code: str | None = None,
+    ticket_file: str | None = None,
+    seat_file: str | None = None,
+    timeout: float = 30.0,
+    return_ack: bool = False,
+) -> Any:
+    """Execute one or more fleet tool calls from the CLI, preserving seat identity across invocations."""
+    fdir = find_fleet_dir(fleet_name, home=home, prefer=("sock", "joins"))
+    sock_path = os.path.abspath(socket_path) if socket_path else _face_sock(fdir)
+    spath = _state_path(fleet_name, seat_file)
+    saved = _load_cli_seat(spath)
+
+    ticket = None
+    seat_id = None
+    eff_code = code
+    if code:
+        try:
+            ticket = read_join_code(fdir, code)
+        except FileNotFoundError:
+            # Codes work once. Re-running `tz join CODE` with the seat file it made reuses that seat.
+            if saved.get("code") != code or not isinstance(saved.get("ticket"), str):
+                raise TicketError(f"join code not found or already used: {code}") from None
+            ticket = saved["ticket"]
+        if saved.get("ticket") == ticket and saved.get("code") in (None, code):
+            seat_id = saved.get("seat")
+    elif ticket_file or os.environ.get("TZ_TICKET_FILE"):
+        tf = ticket_file or os.environ["TZ_TICKET_FILE"]
+        ticket = read_secret_file(tf)
+        if saved.get("ticket") == ticket:
+            seat_id = saved.get("seat")
+    elif saved.get("ticket"):
+        ticket = saved["ticket"]
+        seat_id = saved.get("seat")
+        eff_code = saved.get("code")
+    elif os.environ.get("TZ_JOIN_CODE"):
+        eff_code = os.environ["TZ_JOIN_CODE"]
+        ticket = read_join_code(fdir, eff_code)
+    else:
+        from ..daemon.autostart import _refuse_if_pinned
+
+        _refuse_if_pinned()  # a relay's joined seat whose file the sweep just took: say so, not "not joined"
+        raise TicketError("not joined: run `tz join <CODE> -f <FLEET>` first (or set TZ_JOIN_CODE / --ticket-file)")
+
+    keep_hello: dict[str, Any] = {"tz": 2, "ticket": ticket, "keep": True, "harness": detect_harness(), **({"code": eff_code} if eff_code else {})}
+    hello: dict[str, Any] = {"tz": 2, "ticket": ticket, "seat": seat_id} if seat_id else keep_hello
+
+    ack, out = _rpc_once(sock_path, hello, calls, timeout=timeout)
+    if not ack.get("ok") and seat_id and ack.get("end") in ("gone", "denied", "replaced"):
+        ack, out = _rpc_once(sock_path, keep_hello, calls, timeout=timeout)
+    if not ack.get("ok"):
+        raise TicketError(ack.get("error") or "authentication failed")
+    global _SKEW_SAID
+    if not _SKEW_SAID and (skew := wire_skew(ack)):
+        _SKEW_SAID = True
+        print(skew, file=sys.stderr)
+
+    _save_cli_seat(
+        spath,
+        {
+            "fleet": fleet_name,
+            "seat": ack["seat"],
+            "agent": ack["agent"],
+            "role": ack.get("role"),
+            "ticket": ticket,
+            **({"code": eff_code} if eff_code else {}),
+            **({"pid": saved["pid"]} if saved.get("ticket") == ticket and isinstance(saved.get("pid"), int) else {}),  # a relay's file: the sweep spares it while that process lives
+        },
+    )
+    global LAST_AT
+    for reply in out if isinstance(out, list) else ():
+        if isinstance(reply, dict) and isinstance(reply.get("at"), str):
+            LAST_AT = reply["at"]
+    return (ack, out) if return_ack else out
+
+
+def emit_output(items: Any, *, jsonl: bool = False) -> None:
+    """Emit JSONL (1 record per line for UNIX pipes) or compact JSON."""
+    if jsonl and isinstance(items, list):
+        for row in items:
+            sys.stdout.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+    else:
+        sys.stdout.write(json.dumps(items, ensure_ascii=False, indent=None if jsonl else 2) + "\n")
+    sys.stdout.flush()

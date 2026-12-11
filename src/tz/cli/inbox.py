@@ -1,0 +1,127 @@
+"""What changed for one seat: unread messages, news since its last look, and its interest filter.
+
+Everything is folded from the log on the caller's side. The per-seat cursor and filter live in
+`<fleet dir>/seen/<agent>.json`, one file per agent, so two seats never write the same file.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from typing import Any
+
+from ..daemon.paths import fleet_dir
+from .output import ago
+
+NEWS_PREFIXES = ("contract/", "rule/", "handback/", "proposal/", "finding/", "dead-end/", "frontier/")
+ALWAYS_KEYS = ("rule/", "contract/direction")
+_SAFE = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def _seen_path(fleet: str, home: str | None, agent: str) -> str:
+    return os.path.join(fleet_dir(fleet, home), "seen", _SAFE.sub("_", agent)[:80] + ".json")
+
+
+def load_seen(fleet: str, home: str | None, agent: str) -> dict[str, Any]:
+    try:
+        with open(_seen_path(fleet, home, agent), encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_seen(fleet: str, home: str | None, agent: str, **changes: Any) -> None:
+    """Fail-open: a cursor that cannot be saved only means the same news shows again."""
+    path = _seen_path(fleet, home, agent)
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        data = {**load_seen(fleet, home, agent), **changes}
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _head(body: object, width: int) -> str:
+    if isinstance(body, dict):
+        body = body.get("head") or body.get("$value") or json.dumps(body, ensure_ascii=False)
+    text = " ".join(str(body or "").split())
+    return text if len(text) <= width else text[: width - 1] + "…"
+
+
+def unread(events: list[dict[str, Any]], agent: str) -> list[dict[str, Any]]:
+    """Direct messages to `agent` that no call of that agent was handed in full. Oldest first."""
+    told: set[str] = set()
+    mail: dict[str, dict[str, Any]] = {}
+    for ev in events:
+        body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
+        kind = ev.get("kind")
+        if kind == "call" and ev.get("agent") == agent:
+            told.update(str(row[0]).rsplit("/", 1)[-1] for row in body.get("told_inbox") or [] if isinstance(row, list) and row)
+        elif kind == "msg" and body.get("target_kind") == "agent" and body.get("target") == agent and ev.get("agent") != agent and body.get("id"):
+            mail[str(body["id"])] = {"id": str(body["id"]), "from": str(ev.get("agent") or "?"), "ask": bool(body.get("ask")), "seq": int(ev.get("seq") or 0), "head": _head(body.get("body"), 90)}
+        elif kind == "msg.cancel" and body.get("id"):
+            mail.pop(str(body["id"]), None)
+    return [row for mid, row in mail.items() if mid not in told]
+
+
+def _wanted(key: str, about: list[str], agent: str, sub: dict[str, Any]) -> bool:
+    if key.startswith(ALWAYS_KEYS) or key.startswith(f"ask/{agent}/"):
+        return True
+    keys = [k for k in sub.get("key") or [] if isinstance(k, str)]
+    paths = [p.rstrip("/") for p in sub.get("about") or [] if isinstance(p, str)]
+    if not keys and not paths:
+        return True  # no filter set: everything in NEWS_PREFIXES is news
+    if any(key.startswith(k) for k in keys):
+        return True
+    return any(a == p or a.startswith(p + "/") or p.startswith(a.rstrip("/") + "/") for a in about for p in paths)
+
+
+def news(events: list[dict[str, Any]], agent: str, since: int, sub: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Keyed facts other seats stored after `since`, newest first, one row per key, filtered by the seat's interests."""
+    rows: dict[str, dict[str, Any]] = {}
+    for ev in events:
+        seq = int(ev.get("seq") or 0)
+        body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
+        key = body.get("key")
+        if ev.get("kind") != "claim" or seq <= since or not isinstance(key, str) or not key:
+            continue
+        if body.get("body") is None:
+            rows.pop(key, None)
+            continue
+        if ev.get("agent") == agent or not (key.startswith(NEWS_PREFIXES) or key.startswith(f"ask/{agent}/")):
+            continue
+        about = [a for a in body.get("about") or [] if isinstance(a, str)]
+        if _wanted(key, about, agent, sub or {}):
+            rows[key] = {"key": key, "agent": str(ev.get("agent") or "?"), "seq": seq, "t": ev.get("t"), "head": _head(body.get("body"), 90)}
+    return sorted(rows.values(), key=lambda r: -r["seq"])
+
+
+def captains(events: list[dict[str, Any]]) -> list[str]:
+    """The fleet's captains, from the last `fleet.open` line. Logs before 2.1 call them admins."""
+    for ev in reversed(events):
+        if ev.get("kind") == "fleet.open" and isinstance(ev.get("body"), dict):
+            body = ev["body"]
+            return [str(a) for a in (body.get("captains") or body.get("admins") or []) if a]
+    return []
+
+
+def _short(seat: str) -> str:
+    """A session-id seat keeps 8 chars."""
+    return seat[:8] if re.match(r"^[0-9a-f]{8}-[0-9a-f]{4}-", seat) else seat
+
+
+def unread_rows(items: list[dict[str, Any]]) -> list[str]:
+    return [f"{m['id']} {_short(m['from'])}{' ask' if m['ask'] else ''}: {m['head']}" for m in items]
+
+
+def news_rows(items: list[dict[str, Any]], now: float | None = None) -> list[str]:
+    from .verbs import _event_time
+
+    now = time.time() if now is None else now
+    return [f"{n['key']} {_short(n['agent'])} {ago(now - _event_time(n['t'])) if n.get('t') else '?'}" for n in items]

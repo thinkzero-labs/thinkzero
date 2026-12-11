@@ -1,0 +1,715 @@
+"""Tests for `tz init` (zero-config workspace setup) and `tz hook` (automatic PreToolUse messy-work radar)."""
+
+from __future__ import annotations
+
+import builtins
+import io
+import json
+import os
+import secrets
+import shlex
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from tz.core import Fleet
+from tz.face import (
+    inspect_environment,
+    make_invite,
+    normalize_hook_path,
+    run_hook,
+    run_init,
+    run_join_relay,
+    serve,
+)
+from tz.cli.client import call_cli
+from tz.hooks.install import HOOK_MATCHER, POST_HOOK_MATCHER, _dedupe_path, run_init_remove
+from tz.daemon.auth import read_join_code, valid_code
+from tz.daemon.lifecycle import load_program, stand_status, stand_stop
+from tests.face.test_face import RelayHarness
+
+SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+
+
+def landed_writes(fleet, agent: str, want: list[str], wait: float = 3.0) -> list[str]:
+    """The hook stops listening after 15 ms so it never stalls a harness. The daemon still lands the write, a little later on a slow box."""
+    end = time.monotonic() + wait
+    while (got := fleet.tasks(agent=agent)[0]["writes"]) != want and time.monotonic() < end:
+        time.sleep(0.01)
+    return got
+
+
+class InitHookTestBase(unittest.TestCase):
+    def setUp(self) -> None:
+        base = tempfile.gettempdir()
+        self.tmp = tempfile.mkdtemp(prefix="tzh-", dir=base)
+        self._seen_files: list[str] = []
+
+    def tearDown(self) -> None:
+        for p in self._seen_files:
+            try:
+                os.unlink(p)
+            except OSError:
+                pass
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _new_session(self, tag: str = "sess") -> str:
+        sid = f"tzh-{tag}-{secrets.token_hex(6)}"
+        self._seen_files.append(_dedupe_path(sid))
+        return sid
+
+
+class TestInitKeepsUserFiles(InitHookTestBase):
+    def _init(self, work: str) -> str:
+        out = io.StringIO()
+        run_init(directory=work, fleet="keep", home=os.path.join(self.tmp, "h"), no_daemon=True, stream=out,
+                 environ={"HOME": self.tmp}, home_dir=self.tmp, which_fn=lambda _n: None)
+        return out.getvalue()
+
+    def _read(self, work: str, rel: str) -> dict:
+        with open(os.path.join(work, rel), encoding="utf-8") as f:
+            return json.load(f)
+
+    def _write(self, work: str, rel: str, obj: dict) -> None:
+        path = os.path.join(work, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(obj, f)
+
+    def test_remove_takes_out_only_what_tz_wrote(self) -> None:
+        work = os.path.join(self.tmp, "ws")
+        self._init(work)
+        mcp = self._read(work, ".mcp.json")
+        mcp["mcpServers"]["other"] = {"command": "other-mcp"}
+        self._write(work, ".mcp.json", mcp)
+        settings = self._read(work, ".claude/settings.local.json")
+        settings["permissions"] = {"allow": ["Read"]}
+        settings["hooks"]["PreToolUse"].insert(0, {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo mine"}]})
+        self._write(work, ".claude/settings.local.json", settings)
+
+        out = io.StringIO()
+        run_init_remove(directory=work, stream=out)
+
+        self.assertEqual(self._read(work, ".mcp.json"), {"mcpServers": {"other": {"command": "other-mcp"}}})
+        self.assertEqual(self._read(work, ".claude/settings.local.json"),
+                         {"permissions": {"allow": ["Read"]}, "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo mine"}]}]}})
+        self.assertFalse(os.path.exists(os.path.join(work, ".claude-plugin")))
+
+        run_init_remove(directory=work, stream=out)  # nothing left of tz: no change
+        self.assertIn("nothing to undo", out.getvalue())
+
+    def test_remove_drops_files_that_held_only_tz(self) -> None:
+        work = os.path.join(self.tmp, "ws")
+        self._init(work)
+        run_init_remove(directory=work, stream=io.StringIO())
+        self.assertFalse(os.path.exists(os.path.join(work, ".mcp.json")))
+        self.assertFalse(os.path.exists(os.path.join(work, ".claude")))
+
+    def test_init_prints_a_whole_codex_line_only_when_codex_is_installed(self) -> None:
+        work = os.path.join(self.tmp, "ws")
+        self.assertNotIn("codex mcp add", self._init(work))
+        out = io.StringIO()
+        with mock.patch("shutil.get_terminal_size", return_value=os.terminal_size((40, 20))):  # a narrow screen must not cut the command
+            run_init(directory=work, fleet="keep", home=os.path.join(self.tmp, "h"), no_daemon=True, stream=out,
+                     environ={"HOME": self.tmp}, home_dir=self.tmp, which_fn=lambda n: "/bin/codex" if n == "codex" else None)
+        line = next(ln for ln in out.getvalue().splitlines() if ln.startswith("codex "))
+        argv = shlex.split(line.split(None, 1)[1])
+        self.assertEqual(argv[:5], ["codex", "mcp", "add", "tz", "--"])
+        self.assertEqual(argv[-5:], ["relay", "--fleet", "keep", "--home", os.path.abspath(os.path.join(self.tmp, "h"))])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, ".codex")))  # init never writes Codex's own config
+
+    def test_init_wires_cursor_only_where_cursor_is_and_remove_undoes_it(self) -> None:
+        work = os.path.join(self.tmp, "ws")
+        out = self._init(work)  # no Cursor on this machine, no .cursor/ in the repo
+        self.assertFalse(os.path.exists(os.path.join(work, ".cursor")))
+        self.assertNotIn("cursor-agent mcp enable", out)
+
+        self._write(work, ".cursor/mcp.json", {"mcpServers": {"other": {"command": "other-mcp"}}})  # the repo uses Cursor
+        with mock.patch("shutil.get_terminal_size", return_value=os.terminal_size((40, 20))):
+            out = self._init(work)
+        cur = self._read(work, ".cursor/mcp.json")
+        self.assertEqual(cur["mcpServers"]["tz"], self._read(work, ".mcp.json")["mcpServers"]["tz"])
+        self.assertEqual(cur["mcpServers"]["other"], {"command": "other-mcp"})
+        self.assertIn("cursor-agent mcp enable tz", out)  # whole, even on a narrow screen
+
+        run_init_remove(directory=work, stream=io.StringIO())
+        self.assertEqual(self._read(work, ".cursor/mcp.json"), {"mcpServers": {"other": {"command": "other-mcp"}}})
+
+    def test_second_init_keeps_the_seat_name_a_user_gave_the_relay(self) -> None:
+        work = os.path.join(self.tmp, "ws")
+        self._write(work, ".cursor/mcp.json", {})
+        self._init(work)
+        for rel in (".mcp.json", ".cursor/mcp.json"):
+            doc = self._read(work, rel)
+            doc["mcpServers"]["tz"]["env"] = {"TZ_AGENT": "cursor", "TZ_FLEET": "other"}
+            self._write(work, rel, doc)
+        self._init(work)
+        for rel in (".mcp.json", ".cursor/mcp.json"):
+            entry = self._read(work, rel)["mcpServers"]["tz"]
+            self.assertEqual(entry["env"], {"TZ_AGENT": "cursor"})  # init names the fleet, the user names the seat
+            self.assertIn("keep", entry["args"])
+
+    def test_init_leaves_a_file_named_dot_cursor_alone(self) -> None:
+        work = os.path.join(self.tmp, "ws")
+        os.makedirs(work)
+        with open(os.path.join(work, ".cursor"), "w", encoding="utf-8") as f:
+            f.write("mine")
+        out = io.StringIO()
+        run_init(directory=work, fleet="keep", home=os.path.join(self.tmp, "h"), no_daemon=True, stream=out,
+                 environ={"HOME": self.tmp}, home_dir=self.tmp, which_fn=lambda n: "/bin/cursor" if n == "cursor" else None)
+        with open(os.path.join(work, ".cursor"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "mine")
+        self.assertTrue(os.path.exists(os.path.join(work, ".claude", "settings.local.json")))  # the rest is still wired
+        self.assertNotIn("cursor-agent mcp enable", out.getvalue())
+
+    @unittest.skipUnless(shutil.which("git"), "needs git")
+    def test_done_does_not_call_the_cursor_file_init_made_dirty(self) -> None:
+        from tz.cli.verbs import agent_dirty
+
+        work = os.path.join(self.tmp, "ws")
+        self._write(work, "a.json", {})
+        for cmd in (["init", "-q"], ["add", "."], ["-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "i"]):
+            subprocess.run(["git", *cmd], cwd=work, check=True, capture_output=True)
+        self._write(work, ".mcp.json", {})
+        self._write(work, ".cursor/mcp.json", {})
+        self.assertEqual(agent_dirty(work), [])  # git shows the new folder as ".cursor/"
+        self._write(work, ".cursor/rules.json", {})
+        self.assertEqual(agent_dirty(work), [".cursor/"])  # a file the agent added there still counts
+
+    def test_init_makes_the_cursor_file_when_cursor_is_installed(self) -> None:
+        work = os.path.join(self.tmp, "ws")
+        run_init(directory=work, fleet="keep", home=os.path.join(self.tmp, "h"), no_daemon=True, stream=io.StringIO(),
+                 environ={"HOME": self.tmp}, home_dir=self.tmp, which_fn=lambda n: "/bin/cursor-agent" if n == "cursor-agent" else None)
+        spec = self._read(work, ".cursor/mcp.json")["mcpServers"]["tz"]
+        self.assertEqual(spec, self._read(work, ".mcp.json")["mcpServers"]["tz"])
+        self.assertIn("keep", spec["args"])
+        run_init_remove(directory=work, stream=io.StringIO())
+        self.assertFalse(os.path.exists(os.path.join(work, ".cursor")))  # a folder init made goes with it
+
+    def test_init_leaves_a_foreign_plugin_manifest_alone(self) -> None:
+        work = os.path.join(self.tmp, "ws")
+        self._write(work, ".claude-plugin/plugin.json", {"name": "my-plugin", "version": "9"})
+        said = self._init(work)
+        self.assertEqual(self._read(work, ".claude-plugin/plugin.json"), {"name": "my-plugin", "version": "9"})
+        self.assertIn("not thinkzero's", said)
+        run_init_remove(directory=work, stream=io.StringIO())
+        self.assertEqual(self._read(work, ".claude-plugin/plugin.json")["name"], "my-plugin")
+
+    def test_second_init_rewrites_only_the_tz_command(self) -> None:
+        work = os.path.join(self.tmp, "ws")
+        self._init(work)
+        settings = self._read(work, ".claude/settings.local.json")
+        group = settings["hooks"]["PreToolUse"][0]
+        group["hooks"][0]["command"] += " --block"
+        group["hooks"].append({"type": "command", "command": "echo mine"})
+        settings["hooks"]["PreToolUse"].append({"matcher": "X", "hooks": [{"type": "command", "command": "/opt/bin/lintz hook --fleet ci"}]})
+        self._write(work, ".claude/settings.local.json", settings)
+
+        self._init(work)
+
+        pre = self._read(work, ".claude/settings.local.json")["hooks"]["PreToolUse"]
+        self.assertEqual(len(pre), 2)
+        self.assertTrue(pre[0]["hooks"][0]["command"].endswith("hook --fleet keep --home " + os.path.join(self.tmp, "h") + " --block"))
+        self.assertEqual(pre[0]["hooks"][1]["command"], "echo mine")
+        self.assertEqual(pre[1]["hooks"][0]["command"], "/opt/bin/lintz hook --fleet ci")  # not tz
+
+    def test_malformed_json_aborts_init_before_any_write(self) -> None:
+        work = os.path.join(self.tmp, "ws")
+        os.makedirs(os.path.join(work, ".claude"))
+        bad = os.path.join(work, ".claude", "settings.local.json")
+        with open(bad, "w", encoding="utf-8") as f:
+            f.write("{not json")
+        with self.assertRaisesRegex(ValueError, "settings.local.json"):
+            self._init(work)
+        self.assertFalse(os.path.exists(os.path.join(work, ".mcp.json")))
+        self.assertFalse(os.path.exists(os.path.join(work, ".claude-plugin")))
+
+
+class TestTzInit(InitHookTestBase):
+    def test_init_writes_files_merges_claude_settings_starts_daemon_and_stops_cleanly(self) -> None:
+        work = os.path.join(self.tmp, "ws")
+        home = os.path.join(self.tmp, "h")
+        fake_user_home = os.path.join(self.tmp, "u")
+        os.makedirs(os.path.join(work, ".claude"), exist_ok=True)
+        os.makedirs(fake_user_home, exist_ok=True)
+
+        # Pre-populate .claude/settings.local.json and .mcp.json with existing user keys
+        claude_cfg = os.path.join(work, ".claude", "settings.local.json")
+        with open(claude_cfg, "w", encoding="utf-8") as f:
+            json.dump(
+                {
+                    "permissions": {"allow": ["Read", "Grep"]},
+                    "customFlag": True,
+                    "hooks": {
+                        "PostToolUse": [{"matcher": "Write", "hooks": [{"type": "command", "command": "echo post"}]}],
+                        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "echo other"}]}],
+                    },
+                },
+                f,
+            )
+        mcp_cfg = os.path.join(work, ".mcp.json")
+        with open(mcp_cfg, "w", encoding="utf-8") as f:
+            json.dump({"mcpServers": {"other": {"command": "other-mcp", "args": []}}, "note": "keep"}, f)
+
+        fleet_name = f"i{secrets.token_hex(3)}"
+        out = io.StringIO()
+        try:
+            res = run_init(
+                directory=work,
+                fleet=fleet_name,
+                home=home,
+                stream=out,
+                environ={"HOME": fake_user_home},
+                home_dir=fake_user_home,
+                which_fn=lambda name: f"/usr/local/bin/{name}" if name in ("claude", "cursor") else None,
+            )
+
+            # 1. Verify fleet_program.py generated and loadable
+            prog_path = os.path.join(work, "fleet_program.py")
+            self.assertTrue(os.path.isfile(prog_path))
+            self.assertTrue(res["program_created"])
+            prog = load_program(prog_path)
+            self.assertEqual(prog.name, fleet_name)
+            self.assertEqual(prog.fleet.get("captains"), ["lead"])
+
+            # 2. Verify .mcp.json preserves prior server and configures tz with -I -m tz relay
+            with open(mcp_cfg, "r", encoding="utf-8") as f:
+                mcp = json.load(f)
+            self.assertEqual(mcp["note"], "keep")
+            self.assertIn("other", mcp["mcpServers"])
+            tz_mcp = mcp["mcpServers"]["tz"]
+            self.assertEqual(tz_mcp["command"], sys.executable)
+            self.assertEqual(tz_mcp["args"][:5], ["-I", "-m", "tz", "relay", "--fleet"])
+            self.assertEqual(tz_mcp["args"][5], fleet_name)
+
+            # 3. Verify .claude/settings.local.json merged safely without clobbering existing keys/hooks
+            with open(claude_cfg, "r", encoding="utf-8") as f:
+                settings = json.load(f)
+            self.assertEqual(settings["permissions"], {"allow": ["Read", "Grep"]})
+            self.assertTrue(settings["customFlag"])
+            post = settings["hooks"]["PostToolUse"]
+            self.assertEqual(post[0]["hooks"][0]["command"], "echo post")
+            self.assertEqual(len(post), 2)
+            self.assertEqual(post[1]["matcher"], POST_HOOK_MATCHER)
+            self.assertIn(f"hook --fleet {fleet_name}", post[1]["hooks"][0]["command"])
+            pre = settings["hooks"]["PreToolUse"]
+            self.assertEqual(len(pre), 2)
+            self.assertEqual(pre[0]["hooks"][0]["command"], "echo other")
+            self.assertEqual(pre[1]["matcher"], HOOK_MATCHER)
+            self.assertIn(f"hook --fleet {fleet_name}", pre[1]["hooks"][0]["command"])
+
+            # 4. Verify .claude-plugin/plugin.json manifest
+            plugin_path = os.path.join(work, ".claude-plugin", "plugin.json")
+            self.assertTrue(os.path.isfile(plugin_path))
+            with open(plugin_path, "r", encoding="utf-8") as f:
+                plugin = json.load(f)
+            self.assertEqual(plugin["name"], "thinkzero")
+            self.assertIn("tz", plugin["mcpServers"])
+            self.assertEqual(plugin["hooks"]["PreToolUse"][0]["matcher"], HOOK_MATCHER)
+
+            # 5. Verify daemon started, socket healthy <50ms, and lead invite code minted
+            self.assertTrue(res["daemon"]["started"])
+            self.assertIsNotNone(res["daemon"]["pid"])
+            st = stand_status(fleet_name, home=home)
+            self.assertTrue(st["running"])
+            self.assertTrue(st["socket_exists"])
+            self.assertTrue(res["health_ok"])
+            self.assertLess(res["health_ms"], 50.0)
+            self.assertTrue(valid_code(res["invite"]["code"]))
+            self.assertEqual(res["invite"]["agent"], "lead")
+            self.assertTrue(read_join_code(os.path.join(home, fleet_name), res["invite"]["code"]))
+
+            # 6. Verify summary card is crisp and never mentions auth.json or secret paths
+            summary = out.getvalue()
+            self.assertIn(fleet_name, summary)
+            self.assertIn("Run: claude auth login", summary)
+            self.assertNotIn("auth.json", summary)
+
+            # 7. Idempotent re-run: keeps existing fleet_program.py and does not duplicate PreToolUse entry
+            with open(prog_path, "a", encoding="utf-8") as f:
+                f.write("# user customization\n")
+            out2 = io.StringIO()
+            res2 = run_init(
+                directory=work,
+                fleet=fleet_name,
+                home=home,
+                stream=out2,
+                environ={"HOME": fake_user_home},
+                home_dir=fake_user_home,
+                which_fn=lambda _name: None,
+            )
+            self.assertFalse(res2["program_created"])
+            with open(prog_path, "r", encoding="utf-8") as f:
+                self.assertIn("# user customization", f.read())
+            with open(claude_cfg, "r", encoding="utf-8") as f:
+                again = json.load(f)
+            self.assertEqual(len(again["hooks"]["PreToolUse"]), 2)
+            self.assertEqual(len(again["hooks"]["PostToolUse"]), 2)
+
+            # 8. Clean teardown via CLI `tz stop`
+            env = {**os.environ, "PYTHONPATH": SRC_DIR}
+            stop = subprocess.run(
+                [sys.executable, "-m", "tz", "stop", "--fleet", fleet_name, "--home", home],
+                capture_output=True,
+                text=True, encoding="utf-8",
+                env=env,
+                timeout=15,
+            )
+            self.assertEqual(stop.returncode, 0, stop.stderr)
+            self.assertFalse(stand_status(fleet_name, home=home)["running"])
+        finally:
+            try:
+                stand_stop(fleet_name, home=home, wait=10.0)
+            except Exception:
+                pass
+
+    def test_inspect_environment_is_read_only_never_opens_auth_files_and_detects_pi_cache(self) -> None:
+        fake_home = os.path.join(self.tmp, "home")
+        codex_dir = os.path.join(fake_home, ".codex")
+        pi_bin = os.path.join(fake_home, ".cache", "thinkzero", "pi-2", "prefix", "bin", "pi")
+        os.makedirs(codex_dir, exist_ok=True)
+        os.makedirs(os.path.dirname(pi_bin), exist_ok=True)
+
+        codex_auth = os.path.join(codex_dir, "auth.json")
+        with open(codex_auth, "w", encoding="utf-8") as f:
+            f.write('{"token": "NEVER_READ_ME"}\n')
+        with open(pi_bin, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\n")
+        os.chmod(pi_bin, 0o755)
+
+        orig_open = builtins.open
+
+        def guarded_open(file, *args, **kwargs):
+            if "auth.json" in str(file):
+                raise AssertionError(f"inspect_environment must NEVER open {file}")
+            return orig_open(file, *args, **kwargs)
+
+        with mock.patch.object(builtins, "open", side_effect=guarded_open):
+            rows = inspect_environment(
+                environ={"HOME": fake_home},
+                home_dir=fake_home,
+                which_fn=lambda name: f"/bin/{name}" if name in ("claude", "codex") else None,
+            )
+
+        by_name = {r["name"]: r for r in rows}
+        self.assertEqual(by_name["claude"]["status"], "auth_needed")
+        self.assertEqual(by_name["claude"]["hint"], "Run: claude auth login")
+        self.assertEqual(by_name["codex"]["status"], "ready")
+        self.assertEqual(by_name["pi"]["installed"], True)
+        self.assertEqual(by_name["pi"]["status"], "auth_needed")
+        self.assertEqual(by_name["cursor"]["status"], "missing")
+        self.assertNotIn("auth.json", json.dumps(rows))
+        self.assertNotIn("NEVER_READ_ME", json.dumps(rows))
+
+    def test_init_no_daemon_mode_via_cli(self) -> None:
+        work = os.path.join(self.tmp, "nod")
+        home = os.path.join(self.tmp, "h")
+        env = {**os.environ, "PYTHONPATH": SRC_DIR}
+        res = subprocess.run(
+            [sys.executable, "-m", "tz", "init", "--dir", work, "--fleet", "nod1", "--home", home, "--no-daemon"],
+            capture_output=True,
+            text=True, encoding="utf-8",
+            env=env,
+            timeout=15,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertTrue(os.path.isfile(os.path.join(work, "fleet_program.py")))
+        self.assertTrue(os.path.isfile(os.path.join(work, ".mcp.json")))
+        self.assertTrue(os.path.isfile(os.path.join(work, ".claude", "settings.local.json")))
+        self.assertTrue(os.path.isfile(os.path.join(work, ".claude-plugin", "plugin.json")))
+        self.assertFalse(stand_status("nod1", home=home)["running"])
+
+
+class TestTzHookRadar(InitHookTestBase):
+    def test_messy_workspace_radar_frozen_claim_dedupe_collision_and_unrelated_latency(self) -> None:
+        home = os.path.join(self.tmp, "h")
+        repo = os.path.join(self.tmp, "repo")
+        os.makedirs(repo, exist_ok=True)
+        sid = self._new_session("radar")
+
+        with Fleet("messy", home=home, captains=["lead"], boards={"sec": ["lead"]}) as fleet:
+            # Standing decision on legacy v1 module
+            fleet.publish(
+                {
+                    "kind": "decision",
+                    "priority": "standing",
+                    "body": "FROZEN v1 legacy module — edit v2/src/tz/core/ instead!",
+                },
+                key="frozen/v1-kernel",
+                about=["thinkzero/old/kernel.py"],
+            )
+            # Private board claim on same file must NEVER leak to unjoined passive radar
+            fleet.publish(
+                {
+                    "kind": "decision",
+                    "priority": "standing",
+                    "body": "SECRET_BOARD_SHOULD_NOT_LEAK",
+                },
+                board="sec",
+                key="sec/secret",
+                about=["thinkzero/old/kernel.py"],
+            )
+            # Agent B holds active writes on src/tz/core/tasks.py
+            agent_b = fleet.join("agent_b")
+            fleet.spawn("Refactor task store", agent="agent_b", key="work/tasks")
+            fleet.call(agent_b.token, "take", {})
+            fleet.call(agent_b.token, "note", {"text": "editing tasks.py", "writes": ["src/tz/core/tasks.py"]})
+
+            with serve(fleet, home=home):
+                # 1. PreToolUse Read on thinkzero/old/kernel.py -> immediate frozen v1 warning!
+                read_payload = json.dumps(
+                    {
+                        "session_id": sid,
+                        "cwd": repo,
+                        "tool_name": "Read",
+                        "tool_input": {"file_path": os.path.join(repo, "thinkzero/old/kernel.py")},
+                    }
+                )
+                out1 = io.StringIO()
+                rc1 = run_hook("messy", home=home, repo=repo, stdin=io.StringIO(read_payload), stream=out1)
+                self.assertEqual(rc1, 0)
+                parsed1 = json.loads(out1.getvalue())
+                hook1 = parsed1["hookSpecificOutput"]
+                self.assertEqual(hook1["hookEventName"], "PreToolUse")
+                ctx1 = hook1["additionalContext"]
+                self.assertTrue(ctx1.startswith("tz radar [thinkzero/old/kernel.py]: "))
+                self.assertIn("FROZEN v1 legacy module", ctx1)
+                self.assertNotIn("SECRET_BOARD_SHOULD_NOT_LEAK", ctx1)
+                self.assertLess(len(ctx1), 400)
+
+                # 2. Same Read JSON a second time for same session_id -> dedupe cache => 0 bytes!
+                out2 = io.StringIO()
+                rc2 = run_hook("messy", home=home, repo=repo, stdin=io.StringIO(read_payload), stream=out2)
+                self.assertEqual(rc2, 0)
+                self.assertEqual(out2.getvalue(), "")
+
+                # 2b. Replacing the keyed claim with a new seq re-alerts the session!
+                fleet.publish(
+                    {
+                        "kind": "decision",
+                        "priority": "standing",
+                        "body": "UPDATED v1 rule: archive only, see v2/src/tz/core/",
+                    },
+                    key="frozen/v1-kernel",
+                    about=["thinkzero/old/kernel.py"],
+                )
+                out2b = io.StringIO()
+                self.assertEqual(run_hook("messy", home=home, repo=repo, stdin=io.StringIO(read_payload), stream=out2b), 0)
+                self.assertIn("UPDATED v1 rule", json.loads(out2b.getvalue())["hookSpecificOutput"]["additionalContext"])
+
+                # 3. PreToolUse Edit on src/tz/core/tasks.py -> immediate Agent B active writes collision!
+                edit_collision_payload = json.dumps(
+                    {
+                        "session_id": sid,
+                        "cwd": repo,
+                        "tool_name": "Edit",
+                        "tool_input": {"file_path": os.path.join(repo, "src/tz/core/tasks.py")},
+                    }
+                )
+                out3 = io.StringIO()
+                rc3 = run_hook("messy", home=home, repo=repo, stdin=io.StringIO(edit_collision_payload), stream=out3)
+                self.assertEqual(rc3, 0)
+                ctx3 = json.loads(out3.getvalue())["hookSpecificOutput"]["additionalContext"]
+                self.assertIn("COLLISION", ctx3)
+                self.assertIn("agent_b", ctx3)
+                self.assertIn("src/tz/core/tasks.py", ctx3)
+                self.assertLess(len(ctx3), 400)
+
+                # 4. Unrelated Edit on src/unrelated.py -> 0 bytes AND <5ms execution!
+                unrelated_payload = json.dumps(
+                    {
+                        "session_id": sid,
+                        "cwd": repo,
+                        "tool_name": "Edit",
+                        "tool_input": {"file_path": os.path.join(repo, "src/unrelated.py")},
+                    }
+                )
+                # Warmup
+                for _ in range(5):
+                    out_w = io.StringIO()
+                    self.assertEqual(run_hook("messy", home=home, repo=repo, stdin=io.StringIO(unrelated_payload), stream=out_w), 0)
+                    self.assertEqual(out_w.getvalue(), "")
+
+                times_ms: list[float] = []
+                for _ in range(50):
+                    out4 = io.StringIO()
+                    t0 = time.perf_counter()
+                    rc4 = run_hook("messy", home=home, repo=repo, stdin=io.StringIO(unrelated_payload), stream=out4)
+                    dt_ms = (time.perf_counter() - t0) * 1000.0
+                    self.assertEqual(rc4, 0)
+                    self.assertEqual(out4.getvalue(), "")
+                    times_ms.append(dt_ms)
+
+                med_ms = statistics.median(times_ms)
+                p95_ms = sorted(times_ms)[int(0.95 * len(times_ms))]
+                print(
+                    f"\n[hook unrelated benchmark] n=50 median={med_ms:.3f}ms p95={p95_ms:.3f}ms max={max(times_ms):.3f}ms",
+                    file=sys.stderr,
+                )
+                self.assertLess(med_ms, 5.0, f"median hook latency {med_ms:.3f}ms >= 5ms")
+                self.assertLess(p95_ms, 5.0, f"p95 hook latency {p95_ms:.3f}ms >= 5ms")
+
+            # 5. Passive log.jsonl fallback when daemon socket is down!
+            sid_offline = self._new_session("offline")
+            offline_read = json.dumps(
+                {
+                    "session_id": sid_offline,
+                    "cwd": repo,
+                    "tool_name": "Read",
+                    "tool_input": {"file_path": "thinkzero/old/kernel.py"},
+                }
+            )
+            out_off = io.StringIO()
+            t0 = time.perf_counter()
+            rc_off = run_hook("messy", home=home, repo=repo, stdin=io.StringIO(offline_read), stream=out_off)
+            dt_off_ms = (time.perf_counter() - t0) * 1000.0
+            self.assertEqual(rc_off, 0)
+            self.assertLess(dt_off_ms, 15.0)
+            ctx_off = json.loads(out_off.getvalue())["hookSpecificOutput"]["additionalContext"]
+            self.assertIn("UPDATED v1 rule", ctx_off)
+            self.assertNotIn("SECRET_BOARD_SHOULD_NOT_LEAK", ctx_off)
+
+    def test_joined_session_auto_updates_writes_footprint_and_surfaces_urgent_asks(self) -> None:
+        home = os.path.join(self.tmp, "h")
+        repo = os.path.join(self.tmp, "repo")
+        seat_file = os.path.join(self.tmp, "seat_a.json")
+        os.makedirs(repo, exist_ok=True)
+        sid_a = self._new_session("joined-a")
+        sid_b = self._new_session("peer-b")
+
+        with Fleet("live", home=home, captains=["lead"]) as fleet:
+            fleet.spawn("Work on alpha", agent="agent_a", key="work/alpha")
+            lead = fleet.join("lead")
+            with serve(fleet, home=home):
+                inv_a = make_invite(os.path.join(home, "live"), "live", "agent_a")
+                call_cli("live", [("take", {})], home=home, code=inv_a["code"], seat_file=seat_file)
+
+                # Agent A edits src/alpha.py via PreToolUse WITHOUT calling `tz note`!
+                edit_a = json.dumps(
+                    {
+                        "session_id": sid_a,
+                        "cwd": repo,
+                        "tool_name": "Edit",
+                        "tool_input": {"file_path": os.path.join(repo, "src/alpha.py")},
+                    }
+                )
+                out_a = io.StringIO()
+                with mock.patch.dict(os.environ, {"TZ_SEAT_FILE": seat_file}, clear=False):
+                    rc_a = run_hook("live", home=home, repo=repo, stdin=io.StringIO(edit_a), stream=out_a)
+                self.assertEqual(rc_a, 0)
+                self.assertEqual(out_a.getvalue(), "")  # no collision with self!
+
+                # Verify live writes footprint was automatically recorded on agent_a's task!
+                self.assertEqual(landed_writes(fleet, "agent_a", ["src/alpha.py"]), ["src/alpha.py"])  # was read at once, and failed on a slow CI box
+
+                # Now peer B tries to edit src/alpha.py -> immediately alerted of agent_a!
+                edit_b = json.dumps(
+                    {
+                        "session_id": sid_b,
+                        "cwd": repo,
+                        "tool_name": "Edit",
+                        "tool_input": {"file_path": os.path.join(repo, "src/alpha.py")},
+                    }
+                )
+                out_b = io.StringIO()
+                with mock.patch.dict(os.environ, {"TZ_SEAT_FILE": os.path.join(self.tmp, "none.json")}, clear=False):
+                    rc_b = run_hook("live", home=home, repo=repo, stdin=io.StringIO(edit_b), stream=out_b)
+                self.assertEqual(rc_b, 0)
+                ctx_b = json.loads(out_b.getvalue())["hookSpecificOutput"]["additionalContext"]
+                self.assertIn("COLLISION", ctx_b)
+                self.assertIn("agent_a", ctx_b)
+
+                # Send urgent ask to agent_a -> even a Bash tool call surfaces the owed ask!
+                fleet.call(lead.token, "send", {"to": "agent_a", "body": "Pause alpha refactor", "ask": True, "wake": True})
+                bash_a = json.dumps({"session_id": sid_a, "cwd": repo, "tool_name": "Bash", "tool_input": {"command": "ls"}})
+                out_ask = io.StringIO()
+                with mock.patch.dict(os.environ, {"TZ_SEAT_FILE": seat_file}, clear=False):
+                    rc_ask = run_hook("live", home=home, repo=repo, stdin=io.StringIO(bash_a), stream=out_ask)
+                self.assertEqual(rc_ask, 0)
+                ctx_ask = json.loads(out_ask.getvalue())["hookSpecificOutput"]["additionalContext"]
+                self.assertIn("1 ask owed", ctx_ask)
+
+    def test_mcp_session_id_auto_updates_writes_without_cli_seat_file(self) -> None:
+        home = os.path.join(self.tmp, "h")
+        repo = os.path.join(self.tmp, "repo")
+        os.makedirs(repo, exist_ok=True)
+        mcp_sid = self._new_session("mcp")
+
+        with Fleet("mcph", home=home, captains=["lead"]) as fleet:
+            fleet.spawn("MCP task", agent="mcp_worker", key="work/mcp")
+            with serve(fleet, home=home):
+                inv = make_invite(os.path.join(home, "mcph"), "mcph", "mcp_worker")
+                with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": mcp_sid}, clear=False):
+                    h = RelayHarness(run_join_relay, "mcph", home=home)
+                    try:
+                        _, jerr = h.tool(1, "join", {"code": inv["code"]})
+                        self.assertFalse(jerr)
+                        _, terr = h.tool(2, "take", {})
+                        self.assertFalse(terr)
+
+                        # Fire PreToolUse Write with session_id (no CLI seat file!)
+                        write_ev = json.dumps(
+                            {
+                                "session_id": mcp_sid,
+                                "cwd": repo,
+                                "tool_name": "Write",
+                                "tool_input": {"file_path": os.path.join(repo, "src/mcp_file.py")},
+                            }
+                        )
+                        out = io.StringIO()
+                        with mock.patch.dict(os.environ, {"TZ_SEAT_FILE": os.path.join(self.tmp, "absent.json")}, clear=False):
+                            rc = run_hook("mcph", home=home, repo=repo, stdin=io.StringIO(write_ev), stream=out)
+                        self.assertEqual(rc, 0)
+                        self.assertEqual(out.getvalue(), "")
+                        self.assertEqual(landed_writes(fleet, "mcp_worker", ["src/mcp_file.py"]), ["src/mcp_file.py"])
+                    finally:
+                        self.assertEqual(h.close(), 0)
+
+    def test_hook_handles_empty_invalid_stdin_and_cli_pipe_invocation(self) -> None:
+        home = os.path.join(self.tmp, "h")
+        # Empty / invalid stdin + nonexistent fleet -> silent 0 bytes, exit 0
+        for bad in ("", "   ", "{not valid json", "[]", "123"):
+            out = io.StringIO()
+            rc = run_hook("no-such-fleet", home=home, stdin=io.StringIO(bad), stream=out)
+            self.assertEqual(rc, 0)
+            self.assertEqual(out.getvalue(), "")
+
+        # Verify path normalization edge cases
+        self.assertEqual(normalize_hook_path("./src/a.py"), "src/a.py")
+        self.assertEqual(normalize_hook_path("/tmp/proj/src/a.py", repo="/tmp/proj"), "src/a.py")
+        self.assertEqual(normalize_hook_path("/tmp/proj/.github/x.yml", repo="/tmp/proj"), ".github/x.yml")  # the form `tz claim` stores, dot kept
+        self.assertIsNone(normalize_hook_path(""))
+
+        # Verify real CLI `python3.12 -m tz hook --fleet ...` pipe invocation
+        sid = self._new_session("cli")
+        with Fleet("clih", home=home, captains=["lead"]) as fleet:
+            fleet.publish(
+                {"kind": "question", "priority": "high", "body": "Is auth middleware async?"},
+                key="q/auth",
+                about=["src/auth.py"],
+            )
+            with serve(fleet, home=home):
+                env = {**os.environ, "PYTHONPATH": SRC_DIR}
+                payload = json.dumps(
+                    {"session_id": sid, "tool_name": "Read", "tool_input": {"file_path": "src/auth.py"}}
+                )
+                p = subprocess.run(
+                    [sys.executable, "-m", "tz", "hook", "--fleet", "clih", "--home", home],
+                    input=payload,
+                    capture_output=True,
+                    text=True, encoding="utf-8",
+                    env=env,
+                    timeout=10,
+                )
+                self.assertEqual(p.returncode, 0, p.stderr)
+                ctx = json.loads(p.stdout)["hookSpecificOutput"]["additionalContext"]
+                self.assertIn("Is auth middleware async?", ctx)
+
+
+if __name__ == "__main__":
+    unittest.main()

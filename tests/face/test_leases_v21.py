@@ -1,0 +1,373 @@
+"""v2.1: path leases are grants in the one log. Checked on the core, the store, and a real daemon."""
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+from tz.core import Caller, Fleet, Refused
+from tz.daemon.autostart import resolve_repo_fleet
+from tz.daemon.leases import LeaseStore
+
+from . import test_world_cli as base  # a class imported by name would run its tests twice
+
+
+class TestGrantRules(base.WorldTest):
+    def test_renew_never_revives_a_lapsed_grant_and_one_line_renews_many(self) -> None:
+        with Fleet("g", home=self.tmp) as fl:
+            a = fl.acquire_resource("a.py", ttl_ms=100, now_ms=1_000)["grant"]["id"]
+            b = fl.acquire_resource("b.py", ttl_ms=5_000, now_ms=1_000)["grant"]["id"]
+            c = fl.acquire_resource("c.py", ttl_ms=5_000, now_ms=1_000)["grant"]["id"]
+            with self.assertRaisesRegex(Refused, "expired"):
+                fl.renew_resource(a, now_ms=2_000)
+            seq = fl.seq
+            fl.renew_resource(b, ttl_ms=9_000, now_ms=2_000, also=[c], meta={"sha": "x"})
+            self.assertEqual(fl.seq, seq + 1)
+            rows = fl.state.resources.grants
+            self.assertEqual([rows[b]["expires_ms"], rows[c]["expires_ms"], rows[b]["meta"], rows[c]["meta"]], [11_000, 11_000, {"sha": "x"}, {}])
+            fl.expire_resource(b, now_ms=3_000)  # ended, not released: still on record for a hand-over
+            self.assertEqual((rows[b]["expires_ms"], rows[b]["released_seq"]), (3_000, None))
+            self.assertEqual([g["scope"] for g in fl.resources(now_ms=3_000)], ["c.py"])
+
+    def test_whole_tree_meets_files_not_uris_and_meta_stays_with_its_holder(self) -> None:
+        with Fleet("g2", home=self.tmp) as fl:
+            alice, bob = fl.join("alice", harness="claude"), fl.join("bob", harness="codex")
+            fl.acquire_resource(".", meta={"root": "/home/alice/repo", "pid": 7}, _caller=Caller("alice"))
+            fl.call(alice.token, "acquire_resource", {"scope": "gpu://lab/0"})
+            seen = fl.call(bob.token, "acquire_resource", {"scope": "src/a.py"})["ok"]["overlaps"]
+            self.assertEqual([(g["scope"], g["meta"]) for g in seen], [(".", {})])
+            self.assertEqual(fl.call(alice.token, "resources", {"scope": "."})["ok"][0]["meta"], {"root": "/home/alice/repo", "pid": 7})
+            # meta names a folder the daemon will read a file hash from, so only the daemon may set it
+            for extra in ({"meta": {"root": "/etc"}}, {"space": "other"}):
+                self.assertIn("set by the daemon", fl.call(bob.token, "acquire_resource", {"scope": "hosts", **extra})["refused"])
+
+    def test_a_plain_claim_takes_a_place_in_a_quota(self) -> None:
+        with Fleet("g3", home=self.tmp) as fl:
+            self.assertEqual(fl.acquire_resource("gpu://0", mode="quota", capacity=1, _caller=Caller("alice"))["status"], "granted")
+            full = fl.acquire_resource("gpu://0", _caller=Caller("bob"))
+            self.assertEqual((full["status"], full["reason"]), ("busy", "quota (1) full"))
+
+    def _two_repos(self) -> tuple[str, str]:
+        r1, r2 = os.path.join(self.tmp, "r1"), os.path.join(self.tmp, "r2")
+        for r in (r1, r2):
+            os.makedirs(os.path.join(r, ".git"))
+        return r1, r2
+
+    def test_exclusive_stays_inside_its_repo_and_survives_a_new_intent(self) -> None:
+        r1, r2 = self._two_repos()
+        store = LeaseStore("two", home=self.tmp)
+        self.assertTrue(store.acquire("ada", None, ["a.py"], "x", r1, exclusive=True)["ok"])
+        other = store.acquire("bob", None, ["a.py"], "y", r2)  # the same path in another repo is another file
+        self.assertEqual((other["ok"], other["overlaps"]), (True, []))
+        again = store.acquire("ada", None, ["a.py"], "a new intent", r1)  # no mode named: it stays exclusive
+        self.assertEqual(again["lease"]["mode"], "exclusive")
+        busy = store.acquire("cy", None, ["a.py"], "z", r1)
+        self.assertEqual((busy["ok"], busy["reason"], busy["holder"]), (False, "exclusive conflict", "ada"))
+        self.assertEqual(store.acquire("ada", None, ["a.py"], "share it", r1, mode="advisory")["lease"]["mode"], "advisory")
+
+    def test_an_edit_keeps_every_claim_of_the_seat_live(self) -> None:
+        r1, _ = self._two_repos()
+        store = LeaseStore("keep", home=self.tmp)
+        store.acquire("ada", None, ["a.py", "b.py"], "two files", r1, ttl=0.6)
+        for _ in range(6):  # the edit hook touches a.py only, for twice the TTL
+            time.sleep(0.2)
+            store.acquire("ada", None, ["a.py"], "edit", r1, soft=True, ttl=0.6)
+        live = sorted(p for r in store.reap()["leases"].values() if r["status"] == "live" for p in r["paths"])
+        self.assertEqual(live, ["a.py", "b.py"])
+
+    def test_a_retry_keeps_its_grant_and_a_policy_sets_the_ttl(self) -> None:
+        with Fleet("pol", home=self.tmp) as fl:
+            fl.resource_policy("gpu://lab", mode="exclusive", default_ttl_ms=600_000)
+        store = LeaseStore("pol", home=self.tmp)
+        first = store.acquire("hal", None, ["gpu://lab/1"], "seed 11", self.tmp, observe_files=False, request_id="seed11-gpu")
+        again = store.acquire("hal", None, ["gpu://lab/1"], "seed 11 retry", self.tmp, observe_files=False, request_id="seed11-gpu")
+        self.assertEqual((again["lease"]["lease_id"], again["lease"]["mode"], again["lease"]["ttl"]), (first["lease"]["lease_id"], "exclusive", 600.0))
+        busy = store.acquire("ivy", None, ["gpu://lab/1"], "mine", self.tmp, observe_files=False)  # the retry did not drop hal's grant
+        self.assertEqual((busy["ok"], busy["holder"]), (False, "hal"))
+        self.assertEqual(store.acquire("hal", None, ["gpu://lab/2"], "short", self.tmp, observe_files=False, ttl=30)["lease"]["ttl"], 30.0)
+        from tz.daemon.worker import ttl_seconds
+
+        for bad in (0, 99, 86_400_001, 1.5):
+            with self.assertRaisesRegex(Exception, "ttl_ms must be 100..86400000"):
+                ttl_seconds(bad)
+        self.assertEqual(ttl_seconds(600_000), 600.0)
+
+    def test_done_frees_a_claim_taken_before_the_upgrade(self) -> None:
+        r1, _ = self._two_repos()
+        store = LeaseStore("up", home=self.tmp)
+        os.makedirs(store.folder)
+        old = {"seat": "ada", "pid": None, "paths": ["a.py", "b.py"], "intent": "old", "root": r1, "cwd": r1, "updated_t": time.time(), "ttl": 600, "status": "live"}
+        with open(os.path.join(store.folder, "leases.json"), "w", encoding="utf-8") as handle:
+            json.dump({"leases": {"L1": old}}, handle)
+        self.assertEqual([o["seat"] for o in store.acquire("bob", None, ["a.py"], "y", r1)["overlaps"]], ["ada"])
+        self.assertEqual(store.release("ada", ["a.py"], root=r1)["released"], ["old-L1"])
+        self.assertEqual(store.reap()["leases"]["old-L1"]["paths"], ["b.py"])
+        self.assertEqual(store.release("ada")["released"], ["old-L1"])
+        self.assertEqual(store.acquire("cy", None, ["a.py", "b.py"], "z", r1, exclusive=True)["ok"], False)  # bob still holds a.py
+        self.assertEqual([r["seat"] for r in store.reap()["leases"].values()], ["bob"])
+
+    def test_store_with_no_daemon_writes_the_log_and_no_lease_file(self) -> None:
+        store = LeaseStore("solo", home=self.tmp)
+        first = store.acquire("alice", None, ["src/a.py", "src/b.py"], "edit", self.tmp, ttl=600)
+        self.assertEqual(len(first["lease"]["grants"]), 2)
+        busy = store.acquire("bob", None, ["src/z.py", "src/a.py"], "mine", self.tmp, exclusive=True)
+        self.assertEqual((busy["ok"], busy["holder"], busy["reason"]), (False, "alice", "exclusive conflict"))
+        self.assertEqual([r["seat"] for r in store.reap()["leases"].values()], ["alice", "alice"])  # bob's first path was rolled back
+        self.assertEqual(store.renew("alice"), 0)  # not a quarter TTL old: no log line
+        self.assertEqual(store.renew("alice", every=0), 2)
+        self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "solo"))), ["log.jsonl", "log.jsonl.lease"])
+
+
+@unittest.skipUnless(__import__("shutil").which("git"), "git is not on PATH")
+class TestClaimModesOnADaemon(base.WorldTest):
+    def test_an_input_moved_in_another_worktree_reaches_the_claim_built_on_it(self) -> None:
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+        wt = os.path.join(self.tmp, "wt-b")
+        base._git(repo, "worktree", "add", "-q", "-b", "b", wt)
+
+        def tz(agent: str, where: str, *args: str) -> subprocess.CompletedProcess[str]:
+            env = {**self._env(home, agent), "TZ_HOME": home}
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=where, env=env, capture_output=True, text=True, encoding="utf-8", timeout=20)
+
+        self.assertEqual(tz("alice", repo, "claim", "a.txt", "api").returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        self.assertEqual(tz("alice", repo, "done", "a.txt", "--etag", "v1", "api v1").returncode, 0)
+        built = tz("bob", wt, "claim", "b.txt", "--depends-on", os.path.join(repo, "a.txt") + "=v1", "uses api v1")  # typed as a path into the other checkout
+        self.assertEqual(built.returncode, 0, built.stdout + built.stderr)
+        tz("alice", repo, "claim", "a.txt", "api v2")
+        tz("alice", repo, "done", "a.txt", "--etag", "v2", "api v2")
+        mail = tz("bob", wt, "recv", "--all")
+        self.assertIn("alice changed a.txt, now v2. Your claim on b.txt was built on v1. Read a.txt again, then: tz claim b.txt --depends-on a.txt=v2", mail.stdout)
+        tz("alice", repo, "claim", "a.txt", "no change")
+        tz("alice", repo, "done", "a.txt", "--etag", "v2", "same version")
+        self.assertNotIn("alice changed", tz("bob", wt, "recv", "--all").stdout)  # a done that leaves the version as it was mails nobody
+        again = tz("bob", wt, "claim", "b.txt", "--depends-on", "a.txt=v1", "still v1")
+        self.assertEqual(again.returncode, 3)
+        self.assertIn("stale input: a.txt is now v2 (by alice), you built on v1", again.stdout)
+
+    def test_exclusive_wait_etag_depends_on_and_a_named_resource(self) -> None:
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+
+        def tz(agent: str, *args: str) -> subprocess.CompletedProcess[str]:
+            env = {**self._env(home, agent), "TZ_HOME": home}
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=repo, env=env, capture_output=True, text=True, encoding="utf-8", timeout=20)
+
+        held = tz("alice", "claim", "a.txt", "--mode", "exclusive", "own it")
+        self._track(resolve_repo_fleet(repo)[0], home)
+        self.assertEqual((held.returncode, "exclusive agent=alice" in held.stdout), (0, True), held.stdout + held.stderr)
+        refused = tz("bob", "claim", "a.txt", "me too")
+        self.assertEqual(refused.returncode, 3)
+        self.assertIn("exclusive conflict: a.txt held by alice. Try: tz wait --scope a.txt", refused.stderr)
+        both = tz("bob", "claim", "b.txt", "a.txt", "two files")  # only the held path is named, and nothing is taken
+        self.assertIn("exclusive conflict: a.txt held by alice. Try: tz wait --scope a.txt", both.stderr)
+        waiter = subprocess.Popen([sys.executable, "-m", "tz", "wait", "--scope", "a.txt", "--timeout", "15"], cwd=repo, env={**self._env(home, "bob"), "TZ_HOME": home},
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        time.sleep(0.5)
+        done = tz("alice", "done", "a.txt", "--etag", "v7", "--produces", "artifact://bundle")
+        self.assertEqual((done.returncode, done.stdout.splitlines()[:2]), (0, ["ok done a.txt released", "etag a.txt artifact://bundle v7"]), done.stderr)
+        out, err = waiter.communicate(timeout=20)
+        self.assertEqual((waiter.returncode, out.splitlines()[:2]), (0, ["ok wait a.txt is free", "etag a.txt v7"]), err)
+        stale = tz("bob", "claim", "a.txt", "--depends-on", "artifact://bundle=v6", "build on it")
+        self.assertEqual(stale.returncode, 3, stale.stdout + stale.stderr)
+        self.assertIn("stale input: artifact://bundle is now v7 (by alice), you built on v6", stale.stdout)
+        self.assertEqual(tz("bob", "claim", "a.txt", "--depends-on", "artifact://bundle=v7", "build on it").returncode, 0)
+        self.assertEqual(tz("alice", "claim", "gpu://lab/0", "--mode", "quota", "train").returncode, 0)
+        full = tz("bob", "claim", "gpu://lab/0", "--mode", "quota", "train too")
+        self.assertEqual(full.returncode, 3)
+        self.assertIn("quota (1) full: gpu://lab/0 held by alice", full.stderr)
+        first = tz("alice", "claim", "experiment://l2", "--mode", "quota", "--capacity", "2", "--request-id", "run-1")
+        again = tz("alice", "claim", "experiment://l2", "--mode", "quota", "--capacity", "2", "--request-id", "run-1")
+        self.assertEqual((first.returncode, again.returncode), (0, 0), first.stderr + again.stderr)
+        self.assertEqual(first.stdout.split("lease=")[1].split()[0], again.stdout.split("lease=")[1].split()[0])  # a retry is the same grant
+        joined = tz("bob", "claim", "experiment://l2", "--mode", "quota", "--capacity", "9")  # a free place is a clean claim, and 9 cannot widen alice's 2
+        self.assertEqual(joined.returncode, 0, joined.stdout + joined.stderr)
+        self.assertTrue(joined.stdout.rstrip().endswith(". Also holding a place: alice"), joined.stdout)
+        self.assertIn("next: use experiment://l2, then tz done experiment://l2.", joined.stderr)
+        third = tz("cy", "claim", "experiment://l2", "--mode", "quota")
+        self.assertEqual(third.returncode, 3)
+        self.assertIn("quota (2) full: experiment://l2", third.stderr)
+        freed = tz("bob", "done", "experiment://l2")  # a named resource keeps both slashes in the printed line
+        self.assertEqual((freed.returncode, freed.stdout.splitlines()[:1]), (0, ["ok done experiment://l2 released"]), freed.stderr)
+        self.assertEqual(tz("bob", "done", "all of it", "--etag", "v8").returncode, 2)  # a version names one path
+        auto = tz("bob", "done", "a.txt")  # no --etag: the file's own hash is the version
+        self.assertEqual(auto.returncode, 0, auto.stderr)
+        etags = LeaseStore(resolve_repo_fleet(repo)[0], home=home).etags()
+        self.assertTrue(etags["a.txt"].startswith("sha256:") and len(etags["a.txt"]) == 71, etags)
+        self.assertFalse(os.path.exists(os.path.join(home, resolve_repo_fleet(repo)[0], "leases.json")))
+
+    def test_done_closes_the_claim_of_this_worktree_not_the_other(self) -> None:
+        repo, wt, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "wt2"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        base._git(repo, "worktree", "add", "-q", "-b", "side", wt)
+        os.makedirs(home)
+
+        def tz(where: str, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=where, env={**self._env(home, "ada"), "TZ_HOME": home}, capture_output=True, text=True, encoding="utf-8", timeout=20)
+
+        self.assertEqual(tz(repo, "claim", "a.txt", "here").returncode, 0)
+        name = resolve_repo_fleet(repo)[0]
+        self._track(name, home)
+        self.assertEqual(tz(wt, "claim", "a.txt", "and there").returncode, 0)
+        done = tz(repo, "done", "a.txt")
+        self.assertEqual((done.returncode, done.stdout.splitlines()[:1]), (0, ["ok done a.txt released"]), done.stderr)
+        left = [os.path.realpath(r["root"]) for r in LeaseStore(name, home=home).reap()["leases"].values() if r["status"] == "live"]
+        self.assertEqual(left, [os.path.realpath(wt)])
+
+    def test_done_with_several_paths_releases_each_and_keeps_the_rest(self) -> None:
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+        for name in ("b.txt", "c.txt", "d.txt"):
+            with open(os.path.join(repo, name), "w", encoding="utf-8") as handle:
+                handle.write(name)
+
+        def tz(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=repo, env={**self._env(home, "ada"), "TZ_HOME": home}, capture_output=True, text=True, encoding="utf-8", timeout=20)
+
+        self.assertEqual(tz("claim", "a.txt", "b.txt", "c.txt", "d.txt", "four files").returncode, 0)
+        fleet = resolve_repo_fleet(repo)[0]
+        self._track(fleet, home)
+        done = tz("done", "a.txt", "b.txt", "c.txt", "three are finished")
+        self.assertEqual((done.returncode, done.stdout.splitlines()[:3]), (0, ["ok done a.txt released", "ok done b.txt released", "ok done c.txt released"]), done.stderr)
+        self.assertIn("three are finished", tz("history", "b.txt").stdout)  # the text after the paths is kept, under each path it names
+        self.assertNotIn("three are finished", tz("history", "d.txt").stdout)
+        self.assertEqual([r["paths"] for r in LeaseStore(fleet, home=home).reap()["leases"].values() if r["status"] == "live"], [["d.txt"]])
+        stray = tz("done", "d.txt", "typo.txt")  # a path left over is refused, never stored as the why
+        self.assertEqual((stray.returncode, "not typo.txt" in stray.stderr, "typo.txt" in tz("history", "d.txt").stdout), (2, True, False), stray.stderr)
+
+    def test_get_on_a_file_shows_who_holds_read_interest_in_it(self) -> None:
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(os.path.join(repo, "src"))
+        os.makedirs(home)
+        for name in (os.path.join("src", "b.py"), "odd:name.txt"):
+            with open(os.path.join(repo, name), "w", encoding="utf-8") as handle:
+                handle.write(name)
+
+        def tz(seat: str, *args: str) -> tuple[int, list[str], str]:
+            ran = subprocess.run([sys.executable, "-m", "tz", *args], cwd=repo, env={**self._env(home, seat), "TZ_HOME": home}, capture_output=True, text=True, encoding="utf-8", timeout=20)
+            return ran.returncode, ran.stdout.splitlines(), ran.stderr
+
+        self.assertEqual(tz("bob", "claim", "--mode", "advisory", "--", "read:a.txt", "pi read: the header")[0], 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        self.assertEqual(tz("bob", "claim", "--mode", "advisory", "--", "read:src/b.py", "pi read: the parser")[0], 0)
+        self.assertEqual(tz("bob", "claim", "odd:name.txt", "a real file with a colon in its name")[0], 0)
+        self.assertEqual(tz("ada", "get", "a.txt")[:2], (0, ["claim/bob/read:a.txt\tpi read: the header"]))  # a top-level file has no "/" in it
+        self.assertEqual(tz("ada", "get", "src/b.py")[:2], (0, ["claim/bob/read:src/b.py\tpi read: the parser"]))
+        self.assertEqual(tz("ada", "get", "name.txt")[0], 1)  # `odd:name.txt` is its own file, not interest in `name.txt`
+        self.assertEqual(tz("bob", "done", "read:a.txt", "read:src/b.py", "read it")[0], 0)
+        code, lines, err = tz("ada", "get", "src/b.py")
+        self.assertEqual((code, lines), (1, []))
+        self.assertIn("nothing matches src/b.py. Try: tz world --screen", err)  # the file is there and nobody is on it: the fleet screen is next
+        self.assertIn("nothing matches nope/x.py. Try: tz get\n", tz("ada", "get", "nope/x.py")[2])
+
+    def test_a_view_prints_its_stamp_and_head_checks_it_after_more_writes(self) -> None:
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+
+        def tz(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=repo, env={**self._env(home, "ada"), "TZ_HOME": home}, capture_output=True, text=True, encoding="utf-8", timeout=20)
+
+        put = tz("put", "contract/api", "POST /login returns 201")
+        self.assertEqual(put.returncode, 0, put.stderr)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        self.assertNotIn("at: ", put.stderr)  # a write names the record it made; only a view is stamped
+        got = tz("get", "contract/api")
+        stamps = [line[4:] for line in got.stderr.splitlines() if line.startswith("at: ")]
+        self.assertEqual((got.returncode, len(stamps)), (0, 1), got.stderr)
+        self.assertRegex(stamps[0], r"^\d+:[0-9a-f]{16}$")
+        self.assertEqual(tz("put", "contract/later", "a later fact").returncode, 0)
+        check = tz("head", "--at", stamps[0])
+        self.assertEqual((check.returncode, check.stdout.startswith(f"ok head {stamps[0]} is part of this log")), (0, True), check.stderr)
+        seq, _, head = stamps[0].partition(":")
+        wrong = tz("head", "--at", f"{seq}:{'0' * 16 if head != '0' * 16 else '1' * 16}")
+        self.assertEqual(wrong.returncode, 2)
+
+        # `tz get k 2>&1 | grep -q x`: grep leaves on the match, so the stamp meets a closed pipe. The view still exits 0
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        try:
+            piped = subprocess.run([sys.executable, "-m", "tz", "get", "contract/api"], cwd=repo, env={**self._env(home, "ada"), "TZ_HOME": home}, stdout=subprocess.PIPE, stderr=write_end, text=True, encoding="utf-8", timeout=60)
+        finally:
+            os.close(write_end)
+        self.assertEqual((piped.returncode, "POST /login returns 201" in piped.stdout), (0, True))
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class TestTheDoorTrustsNoClient(unittest.TestCase):
+    def test_the_door_refuses_more_paths_than_a_client_may_send(self) -> None:
+        from tz.daemon.leases import apply
+
+        with tempfile.TemporaryDirectory() as tmp, Fleet("door", home=tmp) as fl:
+            with self.assertRaisesRegex(ValueError, "1..64 valid paths"):
+                apply(fl, {"op": "acquire", "seat": "ada", "paths": [f"f{i}.py" for i in range(3000)]})
+            self.assertEqual(fl.state.resources.grants, {})
+            self.assertTrue(apply(fl, {"op": "acquire", "seat": "ada", "paths": ["a.py"]})["ok"])
+
+    def test_a_request_id_follows_its_paths_not_their_order(self) -> None:
+        from tz.daemon.leases import apply
+
+        with tempfile.TemporaryDirectory() as tmp, Fleet("door2", home=tmp) as fl:
+            ask = lambda seat, paths, **kw: apply(fl, {"op": "acquire", "seat": seat, "paths": paths, "request_id": "R", **kw})  # noqa: E731
+            ids = lambda: sorted(g["id"] for g in fl.state.resources.active())  # noqa: E731
+            ask("ada", ["a.py", "b.py", "c.py"])
+            first = ids()
+            ask("ada", ["c.py", "a.py", "b.py"])  # the same call in another order is the same request
+            self.assertEqual(ids(), first)
+            apply(fl, {"op": "release", "seat": "ada"})
+            self.assertTrue(ask("ada", ["b.py", "a.py"])["ok"])  # after tz done the id is free
+            # a refused path leaves nothing behind: the one-path id R holds x.py, so [y.py] under R is refused
+            apply(fl, {"op": "release", "seat": "ada"})
+            ask("ada", ["x.py"])
+            for other in ({"paths": ["y.py"]}, {"paths": ["x.py"], "root": "/another/repo"}):  # another file, and the same name in another repo
+                with self.assertRaisesRegex(Refused, "holds 'x.py'"):
+                    apply(fl, {"op": "acquire", "seat": "ada", "request_id": "R", **other})
+            self.assertEqual([g["scope"] for g in fl.state.resources.active()], ["x.py"])
+
+    def test_drift_is_about_another_seat_and_a_folder_holder_is_named_as_one(self) -> None:
+        from tz.cli.output import drift_line, overlap_line
+        from tz.daemon.leases import apply
+
+        with tempfile.TemporaryDirectory() as tmp, Fleet("door3", home=tmp) as fl:
+            ask = lambda seat, paths, sha, **kw: apply(fl, {"op": "acquire", "seat": seat, "paths": paths, "root": "/r", "hashes": {p: sha for p in paths}, **kw})  # noqa: E731
+            ask("ada", ["f.js"], "old", ttl=0.1)
+            ask("bob", ["g.js"], "old", ttl=0.1)
+            time.sleep(0.15)  # both claims lapse, never closed
+            drifts = lambda res: [(o["seat"], o["path"], o.get("own", False)) for o in res["overlaps"] if o.get("kind") == "drift"]  # noqa: E731
+            first = ask("ada", ["f.js"], "new", ttl=0.1)
+            self.assertEqual(drifts(first), [("ada", "f.js", True)])  # the change may be someone else's, so she is told
+            self.assertIn("drift: f.js changed since you claimed it, and that claim lapsed", drift_line(next(o for o in first["overlaps"] if o.get("kind") == "drift")))
+            self.assertNotIn("git diff", drift_line(next(o for o in first["overlaps"] if o.get("kind") == "drift"), git=False))  # outside a repo there is no diff to run
+            time.sleep(0.15)
+            self.assertEqual(drifts(ask("ada", ["f.js"], "new")), [])  # told once: the old claim was closed, and was: on every later claim
+            self.assertEqual(drifts(ask("ada", ["g.js"], "new")), [("bob", "g.js", False)])
+            ask("cy", ["tests"], "x", intent="sweep")
+            ask("cy", ["a.py"], "x", intent="one file")
+            rows = [overlap_line(o) for o in ask("dee", ["a.py", "tests/core/t.py"], "x")["overlaps"] if o.get("seat") == "cy"]
+            self.assertEqual([r.split(". Active")[0].split(", active")[0] for r in rows], ["overlap: cy is editing a.py (one file)", "overlap: cy holds the folder tests/ (sweep), which covers tests/core/t.py"])  # was: one row, the folder under the file's intent
+            ask("eve", ["lib/x.py"], "x", intent="one")
+            self.assertIn("overlap: eve is editing lib/x.py (one)", overlap_line(next(o for o in ask("fay", ["lib"], "y")["overlaps"] if o.get("seat") == "eve")))  # was: eve is editing lib
+
+    def test_two_spellings_of_one_home_name_one_socket(self) -> None:
+        from tz.daemon.auth import MAX_SUN_PATH, sock_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            real_tmp = os.path.realpath(tmp)
+            long = os.path.join(real_tmp, "r" * max(1, MAX_SUN_PATH + 4 - len(os.path.join(real_tmp, "", "fleets", "f", "face", "sock"))), "fleets", "f")
+            os.makedirs(long)
+            os.symlink(os.path.dirname(os.path.dirname(long)), os.path.join(real_tmp, "s"))
+            short = os.path.join(real_tmp, "s", "fleets", "f")  # this spelling fits a socket path, the real one does not
+            self.assertLess(len(os.path.join(short, "face", "sock")), MAX_SUN_PATH)
+            self.assertEqual(sock_path(short), sock_path(long))

@@ -1,0 +1,506 @@
+"""Path leases as resource grants in the one log. There is no `leases.json`.
+
+    tz claim ──┐
+    edit hook ─┼─► daemon socket ─► apply() ─► Fleet ─► log.jsonl  (resource.tx)
+    worker MCP ┘    (no daemon: this process takes the log for one call)
+
+One grant per path. `meta` holds what only this machine knows: checkout root, repo, pid, file hash, label.
+Reads fold the log and need no daemon.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import socket
+import time
+from typing import Any
+
+from ..core.log import read_log
+from ..core.resources import ResourceStore, _hits
+from ..core.types import PROGRAM_CALLER, Busy, Caller, Refused
+from .paths import fleet_dir, fleet_log_path
+from ..core.types import valid_name
+from .autostart import _file_sha, _paths_hit, _pid_alive, worktree_root
+from .auth import TicketError, sock_path, verify_ticket
+
+_LEASE_PATHS = 64
+_STALE_KEEP_S = 86_400.0  # a lapsed grant nobody closed stops showing after a day
+_KINDS = ("resource.policy", "resource.tx")
+MODES = ("advisory", "exclusive", "quota")
+
+
+class LeaseFileError(OSError):
+    """The lease log could not be read or written. Overlap is unknown, so callers must not treat it as clear."""
+
+
+class LogBusyError(LeaseFileError):
+    """No daemon listens and another process holds the log, so this call recorded nothing."""
+
+
+class OldDaemonError(LeaseFileError):
+    """A 2.0 daemon holds the log. It cannot record a grant, and this process may not write past it."""
+
+    overlaps: list[dict[str, Any]] = []
+
+
+def legacy_rows(folder: str, now: float | None = None) -> dict[str, dict[str, Any]]:
+    """Live leases a 2.0 daemon left in `leases.json`. Read only, for the hours after an upgrade: nothing writes that file now."""
+    try:
+        with open(os.path.join(folder, "leases.json"), "rb") as handle:
+            leases = json.loads(handle.read(1_048_577)).get("leases")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    clock = time.time() if now is None else now
+    out: dict[str, dict[str, Any]] = {}
+    for lid, rec in leases.items() if isinstance(leases, dict) else ():
+        if not isinstance(rec, dict) or rec.get("status") == "stale" or not isinstance(rec.get("seat"), str) or not isinstance(rec.get("paths"), list):
+            continue
+        ttl, updated, pid = rec.get("ttl"), rec.get("updated_t"), rec.get("pid")
+        if not all(type(n) in (int, float) for n in (ttl, updated)) or clock - updated > ttl or (pid is not None and not _pid_alive(pid)):
+            continue
+        out[f"old-{lid}"] = {**rec, "paths": [p for p in rec["paths"] if isinstance(p, str)], "status": "live"}
+    return out
+
+
+def legacy_drop(folder: str, seat: str, paths: list[str] | None, root: str | None) -> list[str]:
+    """Close this seat's pre-upgrade leases in `leases.json`, so `tz done` frees them now and not at the old TTL."""
+    path = os.path.join(folder, "leases.json")
+    try:
+        with open(path, "rb") as handle:
+            data = json.loads(handle.read(1_048_577))
+        leases = data["leases"]
+        assert isinstance(leases, dict)
+    except (OSError, ValueError, KeyError, TypeError, AssertionError):
+        return []
+    want = None if paths is None else {_norm(p) for p in paths}
+    keep: dict[str, Any] = {}
+    gone: list[str] = []
+    for lid, rec in leases.items():
+        rec_root = rec.get("root") if isinstance(rec, dict) else None
+        if not isinstance(rec, dict) or rec.get("seat") != seat or not isinstance(rec.get("paths"), list) or (root and isinstance(rec_root, str) and os.path.realpath(rec_root) != os.path.realpath(root)):
+            keep[lid] = rec
+            continue
+        left = [] if want is None else [p for p in rec["paths"] if not isinstance(p, str) or _norm(p) not in want]
+        if len(left) == len(rec["paths"]):
+            keep[lid] = rec
+            continue
+        gone.append(f"old-{lid}")
+        if left:
+            keep[lid] = {**rec, "paths": left}
+    if gone:
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as handle:
+            json.dump({**data, "leases": keep}, handle)
+        os.replace(tmp, path)
+    return gone
+
+
+def repo_id(root: str | None) -> str | None:
+    """The shared `.git` folder of a checkout, so two worktrees of one repo compare equal. Stat and read only."""
+    if not root:
+        return None
+    dot = os.path.join(root, ".git")
+    try:
+        if os.path.isdir(dot):
+            return os.path.realpath(dot)
+        with open(dot, encoding="utf-8") as handle:
+            gitdir = handle.read(4096).strip().removeprefix("gitdir:").strip()
+        gitdir = gitdir if os.path.isabs(gitdir) else os.path.join(root, gitdir)
+        with open(os.path.join(gitdir, "commondir"), encoding="utf-8") as handle:
+            return os.path.realpath(os.path.join(gitdir, handle.read(4096).strip()))
+    except (OSError, UnicodeDecodeError):
+        return os.path.realpath(root)
+
+
+def _norm(scope: str) -> str:
+    return scope if "://" in scope else os.path.normpath(scope)
+
+
+def _alive(grant: dict[str, Any], now_ms: int) -> bool:
+    pid = (grant.get("meta") or {}).get("pid")
+    return grant["released_seq"] is None and grant["expires_ms"] > now_ms and (pid is None or _pid_alive(pid))
+
+
+def lease_rows(grants: Any, now: float | None = None) -> dict[str, dict[str, Any]]:
+    """Open grants as lease records, one per grant. `live` holds the path now; `stale` lapsed and was never closed."""
+    clock = time.time() if now is None else now
+    out: dict[str, dict[str, Any]] = {}
+    for g in sorted(grants, key=lambda row: row["fence"]):
+        if g["released_seq"] is not None or clock - g["expires_ms"] / 1000 > _STALE_KEEP_S:
+            continue
+        meta, scope, ttl = g.get("meta") or {}, g["scope"], g["ttl_ms"] / 1000
+        rec: dict[str, Any] = {
+            "seat": g["holder"],
+            "pid": meta.get("pid"),
+            "paths": [scope],
+            "intent": g.get("note") or "",
+            "updated_t": g["expires_ms"] / 1000 - ttl,
+            "ttl": ttl,
+            "file_hashes": {scope: meta["sha"]} if isinstance(meta.get("sha"), str) else {},
+            "status": "live" if _alive(g, int(clock * 1000)) else "stale",
+            "mode": g["mode"],
+        }
+        if isinstance(meta.get("root"), str):
+            rec["root"], rec["cwd"] = meta["root"], meta.get("cwd") or meta["root"]
+        else:
+            rec["any_root"] = True  # a daemon-side scope names no checkout, so it meets every repo
+        if isinstance(meta.get("label"), str):
+            rec["labels"] = {scope: meta["label"]}
+        if g["mode"] == "exclusive":
+            rec["exclusive"] = [scope]
+        out[g["id"]] = rec
+    return out
+
+
+def rows_from_events(fleet: str, events: Any, now: float | None = None) -> dict[str, dict[str, Any]]:
+    """Lease records folded from log events already in hand."""
+    store = ResourceStore(fleet)
+    for ev in events:
+        if ev.get("kind") in _KINDS:
+            store.fold(ev)
+    return lease_rows(store.grants.values(), now)
+
+
+def _caller(fl: Any, seat: str) -> Caller:
+    role = fl.state.seats.agents.get(seat, {}).get("role")
+    return Caller(seat, role=role, rights=fl.state.rights(seat, role))
+
+
+def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, Any]:
+    rs, seat = fl.state.resources, who.agent
+    paths, labels, hashes = req["paths"], req.get("labels") or {}, req.get("hashes") or {}
+    root, repo, intent, soft = req.get("root"), req.get("repo"), str(req.get("intent") or "")[:200], bool(req.get("soft"))
+    mode, deps, ttl_ms = req.get("mode"), req.get("depends_on") or {}, int(float(req["ttl"]) * 1000) if req.get("ttl") else None  # None: the scope's policy sets it
+    mine = {g["scope"]: g for g in rs.active(now_ms=now) if g["holder"] == seat and (g["meta"].get("root") == root)}
+    space = hashlib.sha256((repo or root).encode()).hexdigest()[:16] if (repo or root) else None  # one repo is one space: the same path in another repo is another file
+    made: list[str] = []
+    grants: list[dict[str, Any]] = []
+    stale_inputs: list[dict[str, Any]] = []
+    by_holder: dict[tuple[str, str | None], dict[str, Any]] = {}
+    drift: list[dict[str, Any]] = []
+    lapsed: list[Any] = []
+    for path in paths:
+        old = mine.get(path)
+        others = [g for g in rs.active(path, now_ms=now) if g["holder"] != seat]
+        if old is not None and mode in (None, old["mode"]) and not deps and (soft or not intent or intent == old["note"]):
+            keep = max(ttl_ms or 0, old["ttl_ms"])  # a hook's 120 s must not cut a longer claim short
+            moved = {"sha": hashes[path]} if hashes.get(path) and hashes[path] != old["meta"].get("sha") else None  # the holder's own edit is the new baseline
+            if not soft or moved or now - (old["expires_ms"] - old["ttl_ms"]) >= old["ttl_ms"] / 4:
+                old = fl.renew_resource(old["id"], ttl_ms=keep, now_ms=now, meta=moved, _caller=who)
+            grants.append(old)
+        else:
+            meta = {"root": root, "repo": repo, "cwd": req.get("cwd") if req.get("cwd") != root else None, "pid": req.get("pid"), "sha": hashes.get(path), "label": labels.get(path)}
+            rid = req.get("request_id")
+            keep_mode = mode or (old["mode"] if old is not None else None)  # a new intent on a held path keeps its mode unless one is named
+            try:
+                res = fl.acquire_resource(path, mode=keep_mode, capacity=req.get("capacity") or (old["capacity"] if old is not None and keep_mode == old["mode"] else None), space=space, request_id=(rid if len(paths) == 1 else f"{rid}-{hashlib.sha256(path.encode()).hexdigest()[:8]}") if rid else None, ttl_ms=ttl_ms if ttl_ms is not None or old is None else old["ttl_ms"], depends_on=deps or None, note=intent, meta={k: v for k, v in meta.items() if v is not None}, now_ms=now, _caller=who)
+            except Exception:  # a refused path must not leave the earlier ones held
+                for gid in made:
+                    fl.release_resource(gid, note="rolled back", _caller=who)
+                raise
+            if res["status"] == "busy":
+                for gid in made:  # all or nothing
+                    fl.release_resource(gid, note="rolled back", _caller=who)
+                holders = res.get("holders") or []
+                return {"ok": False, "holder": holders[0]["holder"] if holders else "others", "paths": [labels.get(path, path)], "outcome": "busy", "reason": res.get("reason") or "busy"}
+            if not res.get("idempotent"):  # a retry with the same request id got its own live grant back: nothing new to roll back or replace
+                made.append(res["grant"]["id"])
+            grants.append(res["grant"])
+            stale_inputs.extend(res.get("stale_inputs") or [])
+            if old is not None and old["id"] != res["grant"]["id"]:
+                fl.release_resource(old["id"], _caller=who)  # the new grant replaces it
+        for other in others:
+            om = other["meta"]
+            if root is not None and om.get("root") is not None and (om.get("repo") or om["root"]) != (repo or root):
+                continue  # the same relative path in another repo is another file
+            hit = other["scope"] if other["scope"] != "." and (path == "." or other["scope"].startswith(path.rstrip("/") + "/")) else path  # a claim on a folder meets the file the holder has, not the folder
+            label = om["label"] if hit == other["scope"] and isinstance(om.get("label"), str) else labels.get(hit, hit)
+            off_board = other["board"] is not None and not (who.agent in (m := fl.state._boards.get(other["board"], frozenset())) or who.role in m)  # the seat learns who holds the file, not a board's note
+            base = other["scope"][:-2] if other["scope"].endswith("/*") else other["scope"].rstrip("/")
+            covers = not off_board and "://" not in base and base != path and (base == "." or path.startswith(base + "/"))  # the holder claimed a folder above this path
+            above = None if not covers else "." if base == "." else om["label"] if isinstance(om.get("label"), str) and not other["scope"].endswith("/*") else base
+            row = by_holder.setdefault((other["holder"], om.get("root"), above), {"seat": other["holder"], "pid": om.get("pid"), "paths": [], "intent": "" if off_board else other.get("note") or "", "root": om.get("root"), "elsewhere": om.get("root") != root, "updated_t": (other["expires_ms"] - other["ttl_ms"]) / 1000})
+            if above is not None:
+                row["within"] = above
+            if label not in row["paths"]:
+                row["paths"].append(label)
+        now_hash = hashes.get(path)
+        for g in rs.grants.values() if now_hash else ():
+            was = g["meta"].get("sha")
+            live = _alive(g, now)
+            if g["released_seq"] is not None or g["meta"].get("root") != root or not isinstance(was, str):
+                continue  # another worktree's hash is from its own checkout, so it says nothing about drift here
+            own = g["holder"] == seat and not live
+            if (g["scope"] == path or _hits(g["scope"], path)) and g["id"] not in made:
+                if was != now_hash:
+                    drift.append({"kind": "drift", "path": labels.get(path, path), "was": was, "now": now_hash, "seat": g["holder"], "intent": g.get("note") or "", "stale": not live, **({"own": True} if own else {})})
+                if own:
+                    lapsed.append(g["id"])  # said once: the seat has the file again, so its old claim is closed and does not warn on every later claim
+    for gid in dict.fromkeys(lapsed):
+        fl.release_resource(gid, note="lapsed, claimed again", _caller=who)
+    if soft:
+        _renew(fl, who, {}, now)  # an edit keeps every claim of the seat live, not only the file it touched
+    lease = {"lease_id": grants[0]["id"], "grants": [g["id"] for g in grants], "seat": seat, "paths": list(paths), "ttl": max(g["ttl_ms"] for g in grants) / 1000, "mode": grants[0]["mode"], "fence": grants[0]["fence"]}
+    return {"ok": True, "lease": lease, "overlaps": [*by_holder.values(), *drift], "stale_inputs": stale_inputs}
+
+
+def _release(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, Any]:
+    want_root = os.path.realpath(req["root"]) if isinstance(req.get("root"), str) else None
+    selected = None if req.get("paths") is None else {_norm(p) for p in req["paths"]}
+    gone: list[str] = []
+    etags: dict[str, str] = {}
+    moved: dict[tuple[str | None, str], str] = {}
+    for g in list(fl.state.resources.grants.values()):
+        root = g["meta"].get("root")
+        if g["released_seq"] is not None or g["holder"] != who.agent:
+            continue
+        if want_root is not None and isinstance(root, str) and os.path.realpath(root) != want_root:
+            continue
+        if selected is not None and _norm(g["scope"]) not in selected:
+            continue
+        etag = req.get("etag")
+        if etag is None and isinstance(root, str) and (sha := _file_sha(root, g["scope"])):
+            etag = f"sha256:{sha}"  # the file as it stands at done: the version later work can depend on
+        made = [g["scope"], *(req.get("produces") or ())]
+        was = {sc: (fl.state.resources.etags.get((g["board"], sc)) or {}).get("etag") for sc in made}
+        fl.release_resource(g["id"], etag=etag, produces=req.get("produces") or (), _caller=who)
+        gone.append(g["id"])
+        if etag:
+            etags[g["scope"]] = etag
+            moved.update({_dep_key(g.get("space"), sc): etag for sc in made if was[sc] != etag})  # a done that leaves the version as it was moves nothing
+    _tell_dependents(fl, who, moved, now)
+    return {"ok": True, "released": gone, "etags": etags}
+
+
+def _dep_key(space: str | None, scope: str) -> tuple[str | None, str]:
+    return (None if "://" in scope else space, scope)  # a named resource is one thing in every repo; a path is a file of one repo
+
+
+def _tell_dependents(fl: Any, who: Caller, moved: dict[tuple[str | None, str], str], now: int) -> None:
+    """A live claim built on an input that just moved: tell its holder now, not at its next claim. Same repo only, any worktree."""
+    told: set[tuple[str, str]] = set()
+    for g in fl.state.resources.active(now_ms=now) if moved else ():
+        for dep, had in (g.get("depends_on") or {}).items():
+            new = moved.get(_dep_key(g.get("space"), dep))
+            if new is None or new == had or g["holder"] == who.agent or (g["holder"], dep) in told:
+                continue
+            told.add((g["holder"], dep))
+            try:
+                fl.send(g["holder"], f"{who.agent} changed {dep}, now {new}. Your claim on {g['scope']} was built on {had}. Read {dep} again, then: tz claim {g['scope']} --depends-on {dep}={new}", _caller=who)
+            except Refused:
+                pass  # mail is a courtesy here; the next claim still warns
+
+
+def _renew(fl: Any, who: Caller, req: dict[str, Any], now: int) -> int:
+    ttl = req.get("ttl")
+    mine = [g for g in fl.state.resources.active(now_ms=now) if g["holder"] == who.agent]
+    if ttl is None and not req.get("force") and not any(now - (g["expires_ms"] - g["ttl_ms"]) >= g["ttl_ms"] / 4 for g in mine):
+        return 0  # a quarter TTL between log lines: the heartbeat must not flood the log
+    by_ttl: dict[int, list[str]] = {}
+    for g in mine:
+        by_ttl.setdefault(int(float(ttl) * 1000) if ttl is not None else g["ttl_ms"], []).append(g["id"])
+    for ttl_ms, ids in by_ttl.items():
+        fl.renew_resource(ids[0], ttl_ms=ttl_ms, now_ms=now, also=ids[1:], _caller=who)
+    return len(mine)
+
+
+def apply(fl: Any, req: dict[str, Any], *, key: bytes | None = None) -> Any:
+    """Run one lease request on an open fleet, under its lock. With `key`, a ticket that is sent must name the seat."""
+    op, seat = req.get("op"), req.get("seat")
+    with fl._lock:
+        now = int(round(time.time() * 1000))
+        rs = fl.state.resources
+        if op == "drop":  # forget lapsed grants that have nothing left to hand over
+            for gid in req.get("ids") or []:
+                g = rs.grants.get(gid)
+                if g is not None and g["released_seq"] is None and not _alive(g, now):
+                    fl.release_resource(gid, note="lapsed", _caller=PROGRAM_CALLER)
+            return True
+        if not (isinstance(seat, str) and valid_name(seat)) or op not in ("acquire", "release", "renew"):
+            raise ValueError("lease request needs a valid seat and op")
+        if op == "acquire" and not (isinstance(ps := req.get("paths"), list) and 1 <= len(ps) <= _LEASE_PATHS and all(isinstance(p, str) and p.strip() and len(p) <= 512 for p in ps)):
+            raise ValueError(f"lease requires 1..{_LEASE_PATHS} valid paths")  # the client checks this too. The door must not trust it: 3,000 paths held every caller for 9 s
+        if key is not None and req.get("ticket") is not None and verify_ticket(key, req["ticket"], fl.name, check_exp=True)["agent"] != seat:
+            raise ValueError("agent mismatch")
+        for g in rs.active(now_ms=now):  # a holder whose process died stops holding now, not at its TTL
+            if not _alive(g, now):
+                fl.expire_resource(g["id"], now_ms=now, _caller=PROGRAM_CALLER)
+        return {"acquire": _acquire, "release": _release, "renew": _renew}[op](fl, _caller(fl, seat), req, now)
+
+
+def _ask(path: str, req: dict[str, Any], timeout: float) -> dict[str, Any] | None:
+    """One line each way on the daemon socket. None when no daemon listens. TimeoutError when one is there but slow."""
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    sock.settimeout(timeout)
+    try:
+        try:
+            sock.connect(path)
+        except OSError:
+            return None
+        sock.sendall((json.dumps(req, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
+        buf = bytearray()
+        while len(buf) < 1_048_576 and (chunk := sock.recv(65536)):
+            buf.extend(chunk)
+            if b"\n" in chunk:
+                break
+    except socket.timeout:
+        raise TimeoutError("the daemon did not answer the lease call in time") from None
+    except OSError:
+        return None
+    finally:
+        sock.close()
+    try:
+        reply = json.loads(bytes(buf).split(b"\n", 1)[0].decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        return None
+    return reply if isinstance(reply, dict) else None
+
+
+class LeaseStore:
+    """Leases of one fleet. `live` is an open Fleet (inside the daemon); without it writes go to the daemon socket."""
+
+    def __init__(self, fleet: str, home: str | None = None, *, live: Any = None, timeout: float = 5.0) -> None:
+        if not valid_name(fleet):
+            raise ValueError(f"invalid fleet name: {fleet!r}")
+        self.fleet, self.home, self.live, self.timeout = fleet, home, live, timeout
+        self.folder = fleet_dir(fleet, home)
+        self.path = fleet_log_path(fleet, home)
+
+    def grants(self) -> list[dict[str, Any]]:
+        if self.live is not None:
+            with self.live._lock:
+                return [dict(g) for g in self.live.state.resources.grants.values()]
+        if not os.path.isfile(self.path):
+            return []
+        store = ResourceStore(self.fleet)
+        try:
+            for ev in read_log(self.path)[0]:
+                if ev.get("kind") in _KINDS:
+                    store.fold(ev)
+        except (OSError, ValueError, KeyError, TypeError) as err:
+            raise LeaseFileError(f"{self.path} is unreadable ({err}); run tz doctor") from None
+        return list(store.grants.values())
+
+    def etags(self) -> dict[str, str]:
+        """The version each scope was left at by its last `done`."""
+        if self.live is not None:
+            with self.live._lock:
+                return {scope: row["etag"] for (board, scope), row in self.live.state.resources.etags.items() if board is None}
+        store = ResourceStore(self.fleet)
+        for ev in read_log(self.path)[0] if os.path.isfile(self.path) else ():
+            if ev.get("kind") in _KINDS:
+                store.fold(ev)
+        return {scope: row["etag"] for (board, scope), row in store.etags.items() if board is None}
+
+    def reap(self) -> dict[str, Any]:
+        """Every open lease, live or stale. Reads only."""
+        return {"leases": {**legacy_rows(self.folder), **lease_rows(self.grants())}}
+
+    def _do(self, req: dict[str, Any]) -> Any:
+        try:
+            if self.live is not None:
+                return apply(self.live, req)
+            if req.get("seat") and req.get("ticket") is None:
+                from ..cli.client import held_ticket
+
+                req = {**req, "ticket": held_ticket(self.fleet, agent=req["seat"]).get("ticket")}
+            reply = _ask(sock_path(self.folder), {"tz": 2, "lease": req}, self.timeout)
+            if reply is not None:
+                if reply.get("lease") is not True:
+                    raise OldDaemonError("the running daemon is older than this tz and cannot record leases. Stop it, and the next call starts the new one")
+                if not reply.get("ok"):
+                    raise LeaseFileError(str(reply.get("error") or "the daemon refused the lease call"))
+                return reply.get("result")
+            from ..core import Fleet
+
+            req = {k: v for k, v in req.items() if k != "ticket"}
+            tries = 1 if self.timeout < 1 else 20  # no daemon: take the log for this one call. A hook does not wait for it
+            for left in range(tries - 1, -1, -1):
+                try:
+                    fl = Fleet(self.fleet, home=os.path.dirname(self.folder))
+                    break
+                except Busy as err:  # another one-call writer; it is gone in well under a second
+                    if not left:
+                        raise LogBusyError(f"{err}. Try again, or run tz doctor") from None
+                    time.sleep(0.05)
+                except (OSError, ValueError) as err:
+                    raise LeaseFileError(f"{self.path} is unreadable ({err}); run tz doctor") from None
+            try:
+                return apply(fl, req)
+            finally:
+                fl.log.close()
+        except (Refused, TicketError) as err:
+            raise LeaseFileError(str(err)) from None
+
+    def acquire(
+        self,
+        seat: str,
+        pid: int | None,
+        paths: list[str],
+        intent: str,
+        cwd: str,
+        *,
+        ttl: float | None = None,
+        sync: bool = True,
+        labels: dict[str, str] | None = None,
+        exclusive: bool = False,
+        observe_files: bool = True,
+        mode: str | None = None,
+        depends_on: dict[str, str] | None = None,
+        soft: bool = False,
+        ticket: str | None = None,
+        capacity: int | None = None,
+        request_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Hold `paths` for `seat`. `mode` None follows the fleet's policy for the scope, else advisory.
+
+        `observe_files` False names no checkout (a worker or a URI scope). `soft` is the hook: it renews quietly.
+        """
+        clean = list(dict.fromkeys(paths))
+        if not clean or len(clean) > _LEASE_PATHS or not all(isinstance(p, str) and p.strip() and len(p) <= 512 for p in clean):
+            raise ValueError("lease requires 1..64 valid paths")
+        if mode is not None and mode not in MODES:
+            raise ValueError(f"mode must be one of {', '.join(MODES)}")
+        req: dict[str, Any] = {"op": "acquire", "seat": seat, "pid": pid, "paths": clean, "intent": (intent or "")[:200], "ttl": None if ttl is None else float(ttl),
+                               "mode": "exclusive" if exclusive else mode, "soft": soft, "ticket": ticket, "capacity": capacity, "request_id": request_id,
+                               "labels": {k: v for k, v in (labels or {}).items() if isinstance(k, str) and isinstance(v, str) and v and v != k},
+                               "depends_on": dict(depends_on or {})}
+        if observe_files:
+            base = os.path.abspath(cwd or os.getcwd())
+            root = worktree_root(base)
+            req.update(cwd=base, root=root, repo=repo_id(root), hashes={p: sha for p in clean if (sha := _file_sha(base, p))})
+        old: list[dict[str, Any]] = []
+        for rec in legacy_rows(self.folder).values():  # claims taken before the upgrade still count until they lapse
+            rec_root = rec.get("root") if isinstance(rec.get("root"), str) else None
+            apart = req.get("root") and rec_root and not rec.get("any_root") and repo_id(rec_root) != req.get("repo")
+            if rec["seat"] == seat or apart or not (hit := _paths_hit(clean, rec["paths"])):
+                continue
+            shown = [req["labels"].get(p, p) for p in hit]
+            if req["mode"] == "exclusive" or _paths_hit(clean, [p for p in rec.get("exclusive") or [] if isinstance(p, str)]):
+                return {"ok": False, "holder": rec["seat"], "paths": shown, "outcome": "busy", "reason": "exclusive conflict"}
+            old.append({"seat": rec["seat"], "pid": rec.get("pid"), "paths": shown, "intent": rec.get("intent") or "", "root": rec_root, "elsewhere": rec_root != req.get("root"), "updated_t": rec.get("updated_t")})
+        try:
+            res = self._do(req)
+        except OldDaemonError as err:
+            err.overlaps = old
+            raise
+        if res.get("ok"):
+            res["overlaps"] = [*old, *res["overlaps"]]
+        return res
+
+    def release(self, seat: str, paths: list[str] | None = None, *, root: str | None = None, etag: str | None = None, produces: list[str] | None = None) -> dict[str, Any]:
+        """Close this seat's leases, stale ones too. With `paths`, only those. A file's hash becomes its etag unless one is given."""
+        old = legacy_drop(self.folder, seat, paths, root)
+        res = self._do({"op": "release", "seat": seat, "paths": paths, "root": root, "etag": etag, "produces": list(produces or ())})
+        res["released"] = [*old, *res["released"]]
+        return res
+
+    def renew(self, seat: str, *, every: float | None = None, ttl: float | None = None) -> int:
+        """Keep this seat's live leases. Writes only when one is a quarter TTL old, or when `ttl` or `every=0` forces it."""
+        return int(self._do({"op": "renew", "seat": seat, "ttl": ttl, "force": every == 0}))
+
+    def drop(self, lids: list[str]) -> None:
+        """Forget stale leases that have nothing left to hand over."""
+        if lids:
+            self._do({"op": "drop", "ids": list(lids)})

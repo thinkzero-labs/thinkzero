@@ -1,0 +1,51 @@
+import json
+import os
+import subprocess
+import sys
+import time
+
+from tz.daemon.autostart import resolve_repo_fleet
+
+from . import test_world_cli as base  # a class imported by name would run its tests twice
+
+
+class GetOnADaemon(base.WorldTest):
+    def test_about_narrows_a_key_never_word_searches_and_lapsed_claims_say_so(self) -> None:
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+
+        def tz(agent: str, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=repo, env={**self._env(home, agent), "TZ_HOME": home}, capture_output=True, text=True, encoding="utf-8", timeout=20)
+
+        self.assertEqual(tz("alice", "claim", "a.txt", "edit a", "--ttl", "1").returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        self.assertEqual(tz("bob", "put", "contract/app", "POST /x", "--about", "a.txt").returncode, 0)
+        self.assertEqual(tz("bob", "put", "contract/db", "schema v2 txt", "--about", "b.txt").returncode, 0)
+
+        both = tz("bob", "get", "contract/", "--about", "a.txt")
+        self.assertEqual([line.split("\t")[0] for line in both.stdout.splitlines()], ["contract/app"])
+        missing = tz("bob", "get", "--about", "future.txt")  # a top-level file not on disk: still a file, not the words "future" and "txt"
+        self.assertEqual((missing.returncode, missing.stdout), (1, ""), missing.stderr)
+
+        time.sleep(2)  # alice's lease lapses; her claim record stays until tz done
+        self.assertEqual(tz("carol", "claim", "a.txt", "edit a too").returncode, 0)
+        rows = {r["key"]: r for r in map(json.loads, tz("bob", "get", "a.txt", "--jsonl").stdout.splitlines())}
+        self.assertEqual((rows["claim/alice/a.txt"].get("lapsed"), rows["claim/alice/a.txt"].get("held_by")), (True, ["carol"]))
+        self.assertNotIn("lapsed", rows["claim/carol/a.txt"])
+        self.assertIn("(lapsed; carol holds it now. Wait: tz wait a.txt)", tz("bob", "get", "a.txt").stdout)  # tz claim would exit 3 while carol holds it
+        self.assertIn("(lapsed: tz claim b.txt to take it again)", self._lapse(tz, "b.txt"))
+
+        worker = [sys.executable, "-c", "import os; from tz.cli.verbs import _rpc; _rpc(os.environ['TZ_FLEET'], os.environ['TZ_HOME'], [('acquire_resource', {'scope': 'exp://l3', 'note': 'gpu run', 'ttl_ms': 60000})])"]
+        env = {**self._env(home, "worker"), "TZ_HOME": home, "TZ_FLEET": resolve_repo_fleet(repo)[0]}
+        self.assertEqual(subprocess.run(worker, cwd=repo, env=env, capture_output=True, timeout=20).returncode, 0)
+        uri = tz("bob", "get", "exp://l3")  # a worker's grant has no claim/ record, and it is no key
+        self.assertEqual(uri.returncode, 0, uri.stderr)
+        self.assertIn("worker holds exp://l3 (advisory grant, no claim record", uri.stdout)
+
+    def _lapse(self, tz, path: str) -> str:  # type: ignore[no-untyped-def]
+        with open(os.path.join(self.tmp, "repo", path), "w", encoding="utf-8") as fh:
+            fh.write("x\n")
+        self.assertEqual(tz("erin", "claim", path, "short", "--ttl", "1").returncode, 0)
+        time.sleep(2)
+        return tz("bob", "get", path).stdout

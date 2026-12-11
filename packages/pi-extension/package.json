@@ -1,0 +1,38 @@
+{
+  "name": "@thinkzero/pi",
+  "version": "2.1.0",
+  "description": "Official Thinkzero (tz) Pi extension: claims each file Pi edits, shows the agent who else holds it, and blocks an edit of an exclusively held file.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "index.js",
+  "types": "index.d.ts",
+  "bin": {
+    "tz-pi-install": "./bin/install.js"
+  },
+  "files": [
+    "index.js",
+    "index.d.ts",
+    "bin/install.js",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {},
+  "keywords": [
+    "thinkzero",
+    "tz",
+    "pi",
+    "mcp",
+    "multi-agent",
+    "coordination",
+    "shared-world"
+  ],
+  "homepage": "https://thinkzero.ai",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thinkzero-labs/thinkzero",
+    "directory": "packages/pi-extension"
+  }
+}

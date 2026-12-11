@@ -1,0 +1,757 @@
+"""Repo-scoped auto-daemon, zero-join local seats, and self-healing TTL leases."""
+
+from __future__ import annotations
+
+import contextlib
+import contextvars
+import errno
+import fcntl
+import hashlib
+import json
+import os
+import socket
+import stat
+import sys
+import threading
+import time
+from typing import Any, Iterator
+
+from ..core.types import overlap_scope, valid_name
+from .paths import default_home, fleet_dir, session_id
+from .process import git_common_dir, popen_detached
+from .auth import sock_path as _face_sock
+
+DEFAULT_TTL = 120.0
+LOCAL_ROLE = "local"
+_HASH_CAP = 2_000_000
+_LEASE_READ_CAP = 16 * 1_048_576  # an older build's unpruned file still loads, then prunes
+_LEASE_WRITE_CAP = 1_048_576
+_LEASE_PATHS = 64
+_STALE_KEEP_S = 86_400.0
+
+
+def _agent_name(raw: str) -> str | None:
+    cleaned = "".join(c if c.isalnum() or c in "._-" else "-" for c in raw.strip())
+    cleaned = cleaned.strip(".-_")[:64]
+    if not cleaned or not cleaned[0].isalnum():
+        cleaned = ("a" + cleaned)[:64]
+    return cleaned if valid_name(cleaned) else None
+
+
+_CONS, _VOWELS = "bdfghjklmnprstvz", "aeiou"
+_NOT_NAMES = frozenset(("penis", "semen", "nazis", "rapes", "homos", "pubes", "negro", "kikes"))
+
+
+def _five(raw: str, n: int) -> str:
+    """Pure. The n-th 5 letter name for an id, consonant and vowel in turn so it can be said aloud."""
+    h = hashlib.sha256(f"{raw}\n{n}".encode()).digest()
+    return "".join((_CONS if i % 2 == 0 else _VOWELS)[h[i] % len(_CONS if i % 2 == 0 else _VOWELS)] for i in range(5))
+
+
+def assigned_name(raw: str, home: str | None = None) -> str:
+    """The 5 letter seat name of a session id: the same id gets the same name on every fleet of this machine.
+
+    `<home>/.names/<name>` holds the id's hash, so a second id that lands on a taken name gets its next one.
+    With no folder to write to, the first name is used as it is.
+    """
+    owner, folder = hashlib.sha256(raw.encode()).hexdigest(), os.path.join(os.path.abspath(home if home is not None else default_home()), ".names")
+    first = None
+    for n in range(32):
+        name = _five(raw, n)
+        if name in _NOT_NAMES:
+            continue
+        first, spot = first or name, os.path.join(folder, name)
+        try:
+            with open(spot, encoding="utf-8") as f:
+                if f.read().strip() == owner:
+                    return name
+            continue  # another id owns it
+        except FileNotFoundError:
+            pass
+        except OSError:
+            continue
+        tmp = f"{spot}.{os.getpid()}.{threading.get_ident()}.tmp"
+        try:
+            os.makedirs(folder, mode=0o700, exist_ok=True)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(owner)
+            try:
+                os.link(tmp, spot)  # the name appears with its owner already in it, so no reader sees it empty
+                return name
+            finally:
+                os.unlink(tmp)
+        except FileExistsError:
+            try:
+                with open(spot, encoding="utf-8") as f:
+                    if f.read().strip() == owner:
+                        return name
+            except OSError:
+                pass
+        except OSError:
+            return name  # no folder to write to: this name is free as far as can be seen
+    return f"{first}{int(owner[:6], 16) % 1000}"  # every name tried is another id's: a longer one, still the same for this id
+
+
+def auto_session_name(session: str | None = None, home: str | None = None) -> str:
+    """The local seat name, with no join code. `$TZ_AGENT` wins. A session id gets its 5 letter name. A shell with neither is `sh<pid>`."""
+    if (raw := os.environ.get("TZ_AGENT")) and raw.strip() and (name := _agent_name(raw)):
+        return name
+    if (raw := session if isinstance(session, str) and session.strip() else session_id()):
+        return assigned_name(raw.strip(), home)
+    return _agent_name(f"sh{os.getppid()}") or "local"
+
+
+def session_seat(fleet: str, session: str | None = None, home: str | None = None) -> str:
+    """The seat a harness session acts as, the same for its hook and its shell.
+
+    `$TZ_AGENT` wins. A hook rarely has it, so next comes the seat the session's CLI or MCP relay joined as.
+    """
+    sess = session or session_id()
+    if not os.environ.get("TZ_AGENT") and sess:
+        from ..cli.client import session_agent
+
+        if (saved := session_agent(fleet, sess)) and (name := _agent_name(saved)):
+            return name
+    return auto_session_name(session, home)
+
+
+def harness_pid() -> int | None:
+    """`$TZ_HARNESS_PID` when it names a live long-lived harness, else None.
+
+    An agent's shell call or hook is one-shot, so its parent PID dies when the call returns.
+    Such leases live by TTL alone, renewed by any `tz` call or hook from the same seat.
+    """
+    raw = os.environ.get("TZ_HARNESS_PID", "")
+    pid = int(raw) if raw.isdigit() else 0
+    return pid if pid > 1 and _pid_alive(pid) else None
+
+
+def git_top(path: str) -> str | None:
+    """Nearest folder holding `.git` at or above a file or folder, or None. Stat only, no git call.
+
+    Every door spells a file relative to this folder, so the hook and `tz claim` agree from any cwd.
+    """
+    here = os.path.realpath(path)
+    if not os.path.isdir(here):
+        here = os.path.dirname(here)
+    while True:
+        if os.path.lexists(os.path.join(here, ".git")):
+            return here
+        up = os.path.dirname(here)
+        if up == here:
+            return None
+        here = up
+
+
+def worktree_root(path: str | None) -> str:
+    """Nearest folder holding `.git` (a worktree top), else the path itself."""
+    start = os.path.realpath(path or os.getcwd())
+    return git_top(start) or start
+
+
+def _pid_alive(pid: object) -> bool:
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+_FLEET_OWNER = "repo-owner"  # in the fleet folder: `<inode> <path>` of the git dir (or plain folder) the fleet belongs to
+_FLEET_MARK = "tz-fleet"  # in the git common dir: `<fleet name> <inode of that dir>`
+
+
+def marked_fleet(common: str) -> str | None:
+    """The fleet name a repo was first given, if the mark still belongs to this git dir.
+
+    A moved repo keeps its inode, so it keeps its fleet. A copy gets a new inode, so it gets its own.
+    """
+    try:
+        with open(os.path.join(common, _FLEET_MARK), encoding="utf-8") as fh:
+            name, _, ino = fh.read(200).strip().partition(" ")
+        return name if valid_name(name) and ino == str(os.stat(common).st_ino) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _repo_names(common: str) -> tuple[str, str]:
+    """The fleet name from the path alone, and the one used when another repo already owns that name."""
+    try:
+        ino = os.stat(common).st_ino
+    except OSError:
+        ino = 0
+    plain, fresh = (hashlib.sha256(text.encode("utf-8")).hexdigest()[:12] for text in (common, f"{common}\0{ino}"))
+    return f"repo-{plain}", f"repo-{fresh}"
+
+
+def fleet_owner(name: str, home: str | None = None) -> tuple[str, str]:
+    """`(inode, path)` of the folder a fleet was made for, or `("", "")` when it has no owner record."""
+    try:
+        with open(os.path.join(fleet_dir(name, home), _FLEET_OWNER), encoding="utf-8") as fh:
+            ino, _, path = fh.read(4200).strip().partition(" ")
+        return ino, path
+    except (OSError, ValueError):
+        return "", ""
+
+
+def _owned_by_other(name: str, common: str, home: str | None = None) -> bool:
+    """True when the fleet folder says a different git dir (by inode) took this name first."""
+    try:
+        owner = fleet_owner(name, home)[0]
+        return bool(owner) and owner != str(os.stat(common).st_ino)
+    except OSError:
+        return False
+
+
+def _keep(path: str, text: str) -> None:
+    """Write `text` to `path` unless it is there already or the folder is missing. Fail open."""
+    tmp = f"{path}.{os.getpid()}"
+    try:
+        if not os.path.isdir(os.path.dirname(path)):
+            return
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as fh:
+                if fh.read(len(text) + 1) == text:
+                    return
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        os.replace(tmp, path)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+
+
+def mark_fleet(common: str, name: str, home: str | None = None, *, named_init: bool = False) -> None:
+    """Remember this repo's fleet: the mark in the git dir, the owner inode in the fleet folder.
+
+    Fail open: a read-only git dir just keeps the path-derived name.
+    """
+    try:
+        ino = os.stat(common).st_ino
+        owner = os.path.join(fleet_dir(name, home), _FLEET_OWNER)
+    except (OSError, ValueError):
+        return
+    if named_init or name in _repo_names(common):
+        _keep(os.path.join(common, _FLEET_MARK), f"{name} {ino}\n")
+    elif name != f"dir-{hashlib.sha256(common.encode('utf-8')).hexdigest()[:12]}" and marked_fleet(common) != name:
+        return  # a named fleet, not this folder's own
+    if not named_init and not _owned_by_other(name, common, home):  # first folder to use the name owns it; a move updates the path
+        _keep(owner, f"{ino} {common}\n")
+
+
+def follow_move(fleet: str, cwd: str | None, home: str | None = None) -> None:
+    """After the repo moved, point the fleet folder at its new path. A read and a stat when nothing moved."""
+    ino, path = fleet_owner(fleet, home)
+    try:
+        if not path or str(os.stat(path).st_ino) == ino:
+            return
+    except OSError:
+        pass
+    if common := git_common_dir(os.path.realpath(cwd or os.getcwd())):
+        mark_fleet(common, fleet, home)  # writes only when this git dir is the owner by inode
+
+
+def _named_fleet(parts: object) -> str | None:
+    """The value after `--fleet` in a command line or argv list, if it is a valid fleet name."""
+    import shlex
+
+    try:
+        argv = shlex.split(parts) if isinstance(parts, str) else [str(p) for p in parts] if isinstance(parts, list) else []
+    except ValueError:
+        return None
+    name = argv[argv.index("--fleet") + 1] if "--fleet" in argv[:-1] else None
+    return name if name and valid_name(name) and not name.startswith(("repo-", "dir-")) else None
+
+
+def _search_folders(here: str) -> list[str]:
+    """Folders from `here` (and its git common repo) upward, stopping before `$HOME` and system temp roots."""
+    import tempfile
+    from .._home import user_home
+
+    stops = {os.path.realpath(p) for p in (os.environ.get("HOME"), tempfile.gettempdir(), "/tmp", "/var/tmp") if p}
+    with contextlib.suppress(Exception):
+        stops.add(os.path.realpath(user_home()))
+    seeds = [here, worktree_root(here)]
+    if common := git_common_dir(here):
+        seeds.append(os.path.dirname(os.path.realpath(common)))
+    seen: list[str] = []
+    for start in seeds:
+        cur = os.path.realpath(start)
+        while cur and cur not in stops and os.path.dirname(cur) != cur:
+            if cur not in seen:
+                seen.append(cur)
+            cur = os.path.dirname(cur)
+    return seen
+
+
+def wired_fleet(cwd: str | None = None) -> str | None:
+    """The named fleet `tz init` wired this folder, its worktree top, or an enclosing workspace to.
+
+    A baked `repo-`/`dir-` name is skipped: the folder's own name is derived fresh, so a copied repo gets its own.
+    """
+    here = os.path.realpath(cwd or os.getcwd())
+    for folder in _search_folders(here):
+        for rel in (".mcp.json", os.path.join(".claude", "settings.local.json")):
+            try:
+                with open(os.path.join(folder, rel), encoding="utf-8") as fh:
+                    data = json.loads(fh.read(1_048_576))
+            except (OSError, ValueError):
+                continue
+            if not isinstance(data, dict):
+                continue
+            if rel == ".mcp.json":
+                spec = (data.get("mcpServers") or {}).get("tz") if isinstance(data.get("mcpServers"), dict) else None
+                if isinstance(spec, dict):
+                    env = spec.get("env") if isinstance(spec.get("env"), dict) else {}
+                    name = _named_fleet(["--fleet", env["TZ_FLEET"]]) if isinstance(env.get("TZ_FLEET"), str) else _named_fleet(spec.get("args"))
+                    if name:
+                        return name
+                continue
+            hooks = data.get("hooks") if isinstance(data.get("hooks"), dict) else {}
+            for entry in hooks.get("PreToolUse") or []:
+                for h in (entry.get("hooks") or []) if isinstance(entry, dict) else []:
+                    cmd = h.get("command") if isinstance(h, dict) else None
+                    if isinstance(cmd, str) and " hook --fleet " in cmd and (name := _named_fleet(cmd)):
+                        return name
+    return None
+
+
+def resolve_repo_fleet(cwd: str | None = None, *, fleet: str | None = None, wired: bool = True) -> tuple[str, str]:
+    """Return `(fleet_name, identity_root)`.
+
+    Worktrees of one repo share `repo-<sha12>` of the git common dir, kept in a mark
+    there so a moved repo keeps its fleet. Outside git, the name is `dir-<sha12>` of
+    the cwd. An explicit `fleet` argument wins, then `$TZ_FLEET`, then the fleet
+    `tz init` wired this folder to (skip that with `wired=False`).
+    """
+    here = os.path.realpath(cwd or os.getcwd())
+    common = git_common_dir(here)
+    root = common or here
+    override = fleet if fleet else os.environ.get("TZ_FLEET")
+    if override:
+        if not valid_name(override):
+            raise ValueError(f"invalid fleet name: {override!r}")
+        return override, root
+    if wired and (name := wired_fleet(here)):
+        return name, root
+    if common and (kept := marked_fleet(common)):
+        return kept, root
+    if common:
+        plain, fresh = _repo_names(common)
+        return (fresh if _owned_by_other(plain, common) else plain), root  # a moved repo keeps the old path's name
+    return f"dir-{hashlib.sha256(root.encode('utf-8')).hexdigest()[:12]}", root
+
+
+def _pkg_parent() -> str:
+    return os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _child_env() -> dict[str, str]:
+    env = dict(os.environ)
+    parent = _pkg_parent()
+    parts = [p for p in env.get("PYTHONPATH", "").split(os.pathsep) if p]
+    if parent not in parts:
+        env["PYTHONPATH"] = os.pathsep.join([parent, *parts])
+    return env
+
+
+def _check_socket_access(path: str, folder: str) -> None:
+    """Raise an actionable EnvError when a sandbox or directory permissions block the stand socket."""
+    from .checks import EnvError
+
+    try:
+        st = os.lstat(path)
+    except PermissionError as err:
+        raise EnvError(
+            f"sandbox or permissions blocked access to the stand socket {path} ({err.strerror}). "
+            f"Allow {folder} in your sandbox, or run tz outside the sandbox (a different TZ_HOME opens separate state)"
+        ) from None
+    except OSError:
+        return
+    if not stat.S_ISSOCK(st.st_mode):
+        return
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    probe.settimeout(0.05)
+    try:
+        probe.connect(path)
+    except PermissionError as err:
+        raise EnvError(
+            f"sandbox or permissions blocked access to the live stand socket {path} ({err.strerror}). "
+            f"Allow {folder} in your sandbox, or run tz outside the sandbox (a different TZ_HOME opens separate state)"
+        ) from None
+    except OSError:
+        return
+    finally:
+        probe.close()
+
+
+def _socket_alive(path: str, timeout: float = 0.05) -> bool:
+    if not os.path.exists(path):
+        return False
+    try:
+        from ..hooks.install import check_socket_health
+    except Exception:
+        return False
+    try:
+        ok, _ms = check_socket_health(path, timeout=timeout)
+    except Exception:
+        return False
+    return bool(ok)
+
+
+def _drop_stale_socket(path: str) -> None:
+    """Unlink a dead AF_UNIX socket. Live sockets and non-sockets stay put."""
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return
+    if not stat.S_ISSOCK(st.st_mode):
+        return
+    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    probe.settimeout(0.05)
+    try:
+        probe.connect(path)
+    except OSError as err:
+        if err.errno in (errno.ECONNREFUSED, errno.ENOENT) or isinstance(err, ConnectionRefusedError):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+    finally:
+        probe.close()
+
+
+def kick_daemon(fleet: str, home: str | None = None) -> bool:
+    """Start this repo's stand again without waiting for it. For the hook, after an idle exit.
+
+    Only for a fleet that an earlier call made for a repo (it has an owner record). Never raises.
+    """
+    try:
+        from .lifecycle import daemon_status
+
+        folder = fleet_dir(fleet, home)
+        if not fleet_owner(fleet, home)[1] or daemon_status(fleet, home=home).get("running"):
+            return False
+        lock_fd = os.open(os.path.join(folder, "daemon.lock"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            popen_detached(daemon_command(fleet, home, check=False), os.path.join(folder, "stand.log"), _child_env())
+            return True
+        finally:
+            os.close(lock_fd)
+    except Exception:
+        return False
+
+
+def _idle_seconds() -> str:
+    """`$TZ_IDLE_EXIT` in seconds, 0 to keep the stand up. Default 900."""
+    try:
+        return f"{max(0.0, float(os.environ.get('TZ_IDLE_EXIT', '900'))):g}"
+    except ValueError:
+        return "900"
+
+
+def serve_auto_stand(fleet: str, *, home: str | None = None, grace: float = 120.0, idle: float = 900.0) -> None:
+    """Foreground stand for one repo fleet: CollisionRules, score on, local steer role."""
+    from ..core.sync import CollisionRules
+    from .lifecycle import Program, Daemon
+
+    if not valid_name(fleet):
+        raise ValueError(f"invalid fleet name: {fleet!r}")
+    opts = {**_AUTO_OPTIONS, "rules": CollisionRules()}
+    Daemon(Program(path="<stand-serve>", name=fleet, fleet=opts), home=home, grace=grace, idle=idle, auto=True).run()
+
+
+_AUTO_OPTIONS: dict[str, Any] = {"captains": ["lead"], "score": True, "rights": {LOCAL_ROLE: ["view", "steer"]}}
+
+
+def daemon_command(fleet: str, home: str | None = None, *, check: bool = True) -> list[str]:
+    """The command that starts this fleet's stand: `tz up <its program>` when it was started from one, else the auto stand.
+
+    A fleet started from a program file pins options the auto stand does not have, so the auto stand
+    would refuse its log. With `check`, that case fails here with the command to run.
+    """
+    from .lifecycle import ConfigMismatchError, check_pinned_config, recorded_program
+    from .checks import EnvError
+
+    folder = fleet_dir(fleet, home)
+    prog = recorded_program(folder)
+    if prog and os.path.isfile(prog):
+        cmd = [sys.executable, "-P", "-m", "tz", "up", prog, "--grace", "120", "--expect", fleet]
+    else:
+        if check or prog:
+            try:
+                check_pinned_config(os.path.join(folder, "log.jsonl"), _AUTO_OPTIONS)
+            except ConfigMismatchError:
+                why = f"its program file {prog} is gone" if prog else "was started from a program file, so tz cannot start it on its own yet"
+                raise EnvError(
+                    f"fleet {fleet!r} is down and {why}. Start it once: tz up <its program.py> --daemon. After that tz starts it again by itself"
+                ) from None
+            except Exception:
+                pass  # an unreadable log is the stand's to report
+        cmd = [sys.executable, "-P", "-m", "tz", "stand-serve", "--fleet", fleet, "--grace", "120", "--idle", _idle_seconds()]
+    if home is not None:
+        cmd += ["--home", os.path.abspath(home)]
+    return cmd
+
+
+def ensure_daemon(fleet: str, *, home: str | None = None, timeout: float = 3.0) -> dict[str, Any]:
+    """Return a live stand for `fleet`, respawning when the socket is dead."""
+    from .lifecycle import daemon_status
+
+    if not valid_name(fleet):
+        raise ValueError(f"invalid fleet name: {fleet!r}")
+    folder = fleet_dir(fleet, home)
+    sock = _face_sock(folder)
+    from .checks import EnvError, check_state
+
+    lock_path = os.path.join(folder, "daemon.lock")
+    try:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except OSError as err:
+        raise EnvError(f"cannot create the state folder {folder} or its lock file ({err.strerror}). Fix its permissions, or set TZ_HOME to another folder") from None
+    try:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        except OSError:
+            check_state(folder)  # names a filesystem with no working locks
+            raise
+        status = daemon_status(fleet, home=home)
+        wait_until = time.monotonic() + 10.0  # a stand holds its lock while it starts and while it writes its last backup
+        while status.get("running") and not _socket_alive(sock) and time.monotonic() < wait_until:
+            time.sleep(0.05)
+            status = daemon_status(fleet, home=home)
+        if status.get("running") and _socket_alive(sock):
+            return {"ok": True, "fleet": fleet, "pid": status.get("pid"), "socket": sock, "spawned": False, "dir": folder}
+        if not status.get("running"):
+            _drop_stale_socket(sock)
+        check_state(folder)  # a full disk, a read-only mount or a lock-less filesystem fails here by name
+        log_out = os.path.join(folder, "stand.log")
+        cmd = daemon_command(fleet, home)
+        try:
+            log_from = os.path.getsize(log_out)
+        except OSError:
+            log_from = 0
+        proc = popen_detached(cmd, log_out, _child_env())
+        deadline = time.monotonic() + max(0.2, float(timeout)) * (10 if "up" in cmd[:5] else 1)  # a program may import and run START
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                break
+            info = daemon_status(fleet, home=home)
+            if info.get("running") and _socket_alive(sock):
+                threading.Thread(target=proc.wait, name=f"tz-reap-{fleet}", daemon=True).start()
+                return {"ok": True, "fleet": fleet, "pid": info.get("pid"), "socket": sock, "spawned": True, "dir": folder}
+            time.sleep(0.03)
+        if proc.poll() is None:
+            threading.Thread(target=proc.wait, name=f"tz-reap-{fleet}", daemon=True).start()
+        tail = ""
+        try:
+            with open(log_out, "rb") as logf:
+                logf.seek(log_from)  # only what this start wrote, not an older stand's lines
+                tail = logf.read().decode("utf-8", "replace")[-400:]
+        except OSError:
+            pass
+        raise TimeoutError(f"stand for {fleet!r} did not become ready ({tail.strip()})")
+    finally:
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        os.close(lock_fd)
+
+
+# (seat file, ticket, agent, role) of the joined seat an MCP relay runs a day-0 verb as, or None.
+# While it is set no local seat is minted: the call acts as that seat or is refused.
+PINNED_SEAT: contextvars.ContextVar[tuple[str, str, str, str | None] | None] = contextvars.ContextVar("tz_pinned_seat", default=None)
+
+
+def joined_seat_lost(seat_file: str | None, ticket: str | None, agent: str | None, role: str | None) -> str | None:
+    """Why a relay's joined seat may not act through `seat_file` any more, as a refusal with the way out, or None."""
+    from ..cli.client import _load_cli_seat, _stale_seat
+
+    saved = _load_cli_seat(seat_file) if seat_file else {}
+    if not seat_file or saved.get("ticket") != ticket:
+        why = f"its seat file {seat_file or '(none)'} is gone or holds another seat"
+    elif _stale_seat(saved, time.time()):
+        why = "its ticket expired"
+    else:
+        return None
+    return f"{agent} can no longer act through this MCP server: {why}. Nothing was done. Ask a captain for a new code (tz invite {agent}{f' --role {role}' if role else ''}), restart this MCP server and call join with it"
+
+
+def _refuse_if_pinned() -> None:
+    if pin := PINNED_SEAT.get():
+        from .auth import TicketError
+
+        raise TicketError(joined_seat_lost(*pin) or joined_seat_lost(pin[0], None, pin[2], pin[3]))  # never mint here, whatever the file says now
+
+
+def ensure_local_seat(fleet: str, home: str | None = None) -> dict[str, Any]:
+    """Mint or reuse a localhost ticket signed by this fleet's own key. Refused while a relay pins its joined seat."""
+    from ..cli.client import _load_cli_seat, _save_cli_seat, _state_path
+    from .auth import ensure_key, issue_ticket, resolve_fleet_dir, verify_ticket
+
+    _refuse_if_pinned()
+    if not valid_name(fleet):
+        raise ValueError(f"invalid fleet name: {fleet!r}")
+    fdir = resolve_fleet_dir(fleet, home=home)
+    os.makedirs(fdir, mode=0o700, exist_ok=True)
+    path = _state_path(fleet)
+    saved = _load_cli_seat(path)
+    sess = session_id()
+    kept = saved.get("agent") if sess and not os.environ.get("TZ_AGENT") and saved.get("fleet") == fleet else None  # a session that joined before names were assigned keeps the one it has
+    agent = kept if isinstance(kept, str) and valid_name(kept) else auto_session_name(home=home)
+    key = ensure_key(fdir)
+    ticket = saved.get("ticket")
+    if (
+        saved.get("fleet") == fleet
+        and saved.get("agent") == agent
+        and isinstance(ticket, str)
+    ):
+        try:
+            payload = verify_ticket(key, ticket, fleet)
+            if payload.get("role") == LOCAL_ROLE:
+                return saved
+        except Exception:
+            pass
+    ticket = issue_ticket(key, fleet, agent, role=LOCAL_ROLE)
+    data: dict[str, Any] = {"fleet": fleet, "agent": agent, "role": LOCAL_ROLE, "ticket": ticket}
+    if saved.get("fleet") == fleet and saved.get("agent") == agent and isinstance(saved.get("seat"), str):
+        data["seat"] = saved["seat"]
+    _save_cli_seat(path, data)
+    return data
+
+
+def auto_join(fleet: str | None = None, home: str | None = None, cwd: str | None = None) -> str:
+    """Resolve the fleet, make sure its stand is up and this session holds a seat. Return the fleet name.
+
+    The CLI verbs and the MCP relay call this before they talk to the stand. `tz init` and the hook
+    only need the name, so they call `resolve_repo_fleet` (the hook must not spawn or mint).
+    A seat joined with a code (`tz join`, `--ticket-file`, `$TZ_JOIN_CODE`) is kept, not replaced.
+    """
+    from ..cli.client import _load_cli_seat, _state_path
+
+    name, root = resolve_repo_fleet(cwd, fleet=fleet)
+    mark_fleet(root, name, home)  # this repo's own fleet: remember it, so a later move keeps it
+    if (pin := PINNED_SEAT.get()) and (lost := joined_seat_lost(*pin)):
+        from .auth import TicketError
+
+        raise TicketError(lost)  # the joined seat is gone: refuse, never fall back to a local seat
+    if os.environ.get("TZ_JOIN_CODE") or os.environ.get("TZ_TICKET_FILE"):
+        return name
+    saved = _load_cli_seat(_state_path(name))
+    if saved.get("fleet") == name and isinstance(saved.get("ticket"), str) and saved.get("role") != LOCAL_ROLE:
+        renew_seat(name, str(saved.get("agent") or ""), home)
+        return name  # a joined seat wins over $TZ_AGENT; never respawn its stand as an auto stand
+    folder = fleet_dir(name, home)
+    sock = _face_sock(folder)
+    if not _socket_alive(sock):
+        _check_socket_access(sock, folder)
+        ensure_daemon(name, home=home)
+        mark_fleet(root, name, home)  # the fleet folder exists now, so the owner record can land
+    renew_seat(name, str(ensure_local_seat(name, home).get("agent") or ""), home)
+    return name
+
+
+def renew_seat(fleet: str, seat: str, home: str | None = None) -> int:
+    """Any `tz` call or hook from a seat keeps its leases live. Fail-open; returns leases renewed."""
+    if not seat or not os.path.isdir(fleet_dir(fleet, home)):
+        return 0
+    try:
+        from .leases import LeaseStore
+
+        return LeaseStore(fleet, home=home, timeout=0.25).renew(seat) if os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")) else 0
+    except (OSError, ValueError):
+        return 0
+
+
+def _file_sha(cwd: str, rel: str) -> str | None:
+    path = rel if os.path.isabs(rel) else os.path.normpath(os.path.join(cwd, rel))
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    if not stat.S_ISREG(st.st_mode) or st.st_size > _HASH_CAP:
+        return None
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            while chunk := handle.read(65536):
+                digest.update(chunk)
+    except OSError:
+        return None
+    return digest.hexdigest()
+
+
+def _paths_hit(left: list[str], right: list[str]) -> list[str]:
+    hits: list[str] = []
+    for path in left:
+        for other in right:
+            if path == other or "." in (path, other) or overlap_scope(path, other):
+                hits.append(other if path == "." and other != "." else path)
+                break
+    return list(dict.fromkeys(hits))
+
+
+def hook_touch(
+    fleet: str,
+    path: str | None,
+    *,
+    home: str | None = None,
+    session: str | None = None,
+    cwd: str | None = None,
+    agent: str | None = None,
+) -> str | None:
+    """Refresh a 120s soft lease (or, with no path, renew the seat). Return a warning line, or None when clear."""
+    from .leases import LeaseFileError, LeaseStore, LogBusyError, OldDaemonError
+
+    if not os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")):
+        return None
+    seat = (_agent_name(agent) if agent else None) or session_seat(fleet, session, home)
+    if not path:
+        renew_seat(fleet, seat, home)
+        return None
+    try:
+        res = LeaseStore(fleet, home=home, timeout=0.25).acquire(seat, harness_pid(), [path], "edit", cwd or os.getcwd(), soft=True, ttl=DEFAULT_TTL)
+    except (TimeoutError, LogBusyError):
+        return None  # a busy daemon or log must not stall the edit
+    except OldDaemonError:
+        return "lease: the tz daemon is older than this tz, so edits are not leased. Run tz stop"
+    except LeaseFileError:
+        return "lease: the lease log is unreadable, overlap unknown"
+    except (OSError, ValueError):
+        return None
+    if not res.get("ok"):
+        return f"exclusive: {res['holder']} holds {path}. Run tz wait {path}."
+    bits: list[str] = []
+    for item in res.get("overlaps") or []:
+        if item.get("kind") == "drift":
+            bits.append(f"drift {item.get('path')} was {str(item.get('was') or '')[:8]}")
+        elif item.get("seat") and item.get("seat") != seat:
+            held = ("the repo" if item["within"] == "." else f"folder {item['within']}") if isinstance(item.get("within"), str) else ",".join(str(p) for p in (item.get("paths") or [])[:2])
+            where = f" in {os.path.basename(str(item.get('root') or ''))}" if item.get("elsewhere") else ""
+            bits.append(f"{item.get('seat')} holds {held}{where}")
+    if not bits:
+        return None
+    return "lease: " + "; ".join(list(dict.fromkeys(bits))[:3])
+
+
+# Old names, kept so code written for 2.0 still imports.
+stand_command = daemon_command
+
+
+def __getattr__(name: str) -> Any:
+    """2.0 kept the lease store in this module. It lives in `leases` now; this keeps `from tz.face.auto import LeaseStore` working."""
+    if name in ("LeaseStore", "LeaseFileError"):
+        from . import leases
+
+        return getattr(leases, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

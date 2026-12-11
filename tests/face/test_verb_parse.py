@@ -1,0 +1,68 @@
+import time
+import unittest
+
+from tz.__main__ import build_parser
+
+
+class OptionBetweenArgs(unittest.TestCase):
+    """Python 3.12.3 refused an option placed before the last optional positional. Every verb of that shape must take it."""
+
+    def parse(self, *argv):
+        return build_parser().parse_args(list(argv))
+
+    def test_claim(self):
+        a = self.parse("claim", "a.txt", "--mode", "exclusive", "own it")
+        self.assertEqual((a.target, a.mode, a.intent), ("a.txt", "exclusive", ["own it"]))
+
+    def test_claim_many_paths(self):
+        a = self.parse("claim", "a.txt", "b.txt", "--ttl", "5", "own it")
+        self.assertEqual((a.target, a.ttl, a.intent), ("a.txt", 5.0, ["b.txt", "own it"]))
+
+    def test_send(self):
+        a = self.parse("send", "bob", "--ask", "hello")
+        self.assertEqual((a.to, a.ask, a.body), ("bob", True, "hello"))
+
+    def test_put(self):
+        a = self.parse("put", "k", "--about", "x.py", "the fact")
+        self.assertEqual((a.key, a.about, a.fact), ("k", ["x.py"], ["the fact"]))
+
+    def test_done(self):
+        a = self.parse("done", "a.txt", "--etag", "e1", "made it")
+        self.assertEqual((a.etag, a.summary), ("e1", ["a.txt", "made it"]))
+
+    def test_remainder_verbs_still_pass_the_rest_through(self):
+        a = self.parse("link", "--host", "h", "--remote-dir", "/r", "--", "tz", "brief")
+        self.assertEqual(a.far[-2:], ["tz", "brief"])
+
+
+class ReportWindow(unittest.TestCase):
+    def test_durations_count_back_from_now(self):
+        from tz.cli.log_report import _parse_ts
+
+        now = time.time()
+        for text, secs in (("90m", 5400), ("24h", 86400), ("7d", 604800)):
+            self.assertAlmostEqual(_parse_ts(text), now - secs, delta=5)
+
+    def test_iso_time_still_works(self):
+        from tz.cli.log_report import _parse_ts
+
+        self.assertEqual(_parse_ts("2026-12-10T00:00:00Z"), 1796860800.0)
+
+    def test_bad_time_names_the_forms(self):
+        from tz.cli.log_report import _parse_ts
+
+        with self.assertRaisesRegex(ValueError, "90m, 24h, 7d"):
+            _parse_ts("soon")
+
+
+class ReplyTarget(unittest.TestCase):
+    def test_short_id_as_recv_prints_it(self):
+        from tz.__main__ import _msg_address
+
+        self.assertEqual(_msg_address("tz", "m592"), "tz://tz/msg/m592")
+        self.assertEqual(_msg_address("tz", "tz://tz/msg/m592"), "tz://tz/msg/m592")
+        self.assertEqual(_msg_address("tz", "other"), "other")
+
+
+if __name__ == "__main__":
+    unittest.main()

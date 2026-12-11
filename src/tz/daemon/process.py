@@ -1,0 +1,83 @@
+"""Detached-process and git helpers. Kept out of `tz.face` so the socket layer stays subprocess-free."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+from typing import Any
+
+
+def git_text(cwd: str, args: list[str], *, timeout: float = 2.0) -> str:
+    try:
+        proc = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return proc.stdout if proc.returncode == 0 else ""
+
+
+def git_common_dir(cwd: str) -> str | None:
+    """Absolute realpath of `git rev-parse --git-common-dir`, or None outside a repo."""
+    for args in (
+        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        ["rev-parse", "--git-common-dir"],
+    ):
+        try:
+            proc = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=2)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        raw = proc.stdout.strip()
+        if proc.returncode != 0 or not raw:
+            continue
+        if os.path.isabs(raw):
+            return os.path.realpath(raw)
+        top = git_text(cwd, ["rev-parse", "--show-toplevel"]).strip()
+        return os.path.realpath(os.path.join(top or cwd, raw))
+    return None
+
+
+def git_dirty_or_none(cwd: str, *, timeout: float = 2.0) -> list[str] | None:
+    """Paths with uncommitted changes, or None when git could not say (failed, timed out, missing)."""
+    try:
+        proc = subprocess.run(["git", "-C", cwd, "-c", "core.quotePath=false", "status", "--porcelain", "-z"], capture_output=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    paths: list[str] = []
+    skip = False
+    for entry in proc.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        if skip or len(entry) < 4:
+            skip = False
+            continue
+        paths.append(entry[3:])
+        skip = entry[0] in "RC" or entry[1] in "RC"  # a rename or copy is followed by its old path
+    return paths
+
+
+def git_dirty_paths(cwd: str) -> list[str]:
+    paths: list[str] = []
+    for line in git_text(cwd, ["status", "--porcelain"]).splitlines():
+        if len(line) < 4:
+            continue
+        path = line[3:].strip()
+        if " -> " in path:
+            path = path.split(" -> ", 1)[1].strip()
+        if path.startswith('"') and path.endswith('"'):
+            path = path[1:-1]
+        if path:
+            paths.append(path)
+    return paths
+
+
+def popen_detached(cmd: list[str], log_path: str, env: dict[str, str]) -> Any:
+    """Start `cmd` in a new session with stdout/stderr appended to `log_path`."""
+    with open(log_path, "ab") as logf:
+        return subprocess.Popen(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=logf,
+            stderr=logf,
+            env=env,
+            start_new_session=True,
+            close_fds=True,
+        )

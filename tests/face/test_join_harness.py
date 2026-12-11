@@ -1,0 +1,176 @@
+"""A seat join records the harness the agent runs in (claude, codex, pi or unknown), and a relay acts as the seat it joined."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+import tz
+from tz import Fleet
+from tz.core.fleet import State
+from tz.core.log import read_log
+from tz.face import make_invite, run_join_relay, serve
+from tz.cli.client import _mcp_ticket_path, _tmp_file, call_cli, sweep_seat_files
+from tz.daemon.paths import SESSION_VARS
+from tz.mcp.detect_harness import detect_harness
+
+from .test_face import RelayHarness
+
+_MARKERS = ("TZ_HARNESS", "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CURSOR_AGENT", "CURSOR_CONVERSATION_ID")
+
+
+def _clean_env(**extra: str) -> dict[str, str]:
+    return {**{k: v for k, v in os.environ.items() if k not in _MARKERS}, **extra}
+
+
+class TestJoinHarness(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.mkdtemp(prefix="tzh-", dir=tempfile.gettempdir())
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _joins(self, fleet: Fleet) -> list[dict]:
+        return [ev["body"] for ev in read_log(fleet.path)[0] if ev["kind"] == "seat.join"]
+
+    def test_mcp_join_records_client_harness(self) -> None:
+        with Fleet("demo", home=self.tmp) as fleet, serve(fleet, home=self.tmp), mock.patch.dict(os.environ, _clean_env(CLAUDECODE="1"), clear=True):
+            code = make_invite(os.path.join(self.tmp, "demo"), "demo", "alice")["code"]
+            h = RelayHarness(run_join_relay, "demo", home=self.tmp)
+            try:
+                h.rpc(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "codex-mcp-client", "version": "0.172.0"}})
+                body, err = h.tool(2, "join", {"code": code})
+                self.assertFalse(err, body)
+            finally:
+                h.close()
+            self.assertEqual([j.get("harness") for j in self._joins(fleet)], ["codex"])  # client name beats env markers
+            self.assertEqual([a.get("harness") for a in fleet.agents()], ["codex"])
+
+    def test_cli_join_records_env_harness_and_override(self) -> None:
+        with Fleet("demo", home=self.tmp) as fleet, serve(fleet, home=self.tmp):
+            fdir = os.path.join(self.tmp, "demo")
+            for agent, env, want in (("bob", {"CODEX_THREAD_ID": "t1"}, "codex"), ("carol", {"CLAUDECODE": "1", "TZ_HARNESS": "pi"}, "pi"), ("dan", {}, "unknown")):
+                code = make_invite(fdir, "demo", agent)["code"]
+                with mock.patch.dict(os.environ, _clean_env(**env), clear=True):
+                    call_cli("demo", [("tasks", {})], home=self.tmp, code=code, seat_file=os.path.join(self.tmp, f"{agent}.seat"))
+            self.assertEqual([j.get("harness") for j in self._joins(fleet)], ["codex", "pi", "unknown"])
+
+    def test_day0_tools_after_join_act_as_the_joined_seat_with_its_role(self) -> None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TZ_") and k not in SESSION_VARS} | {"TMPDIR": self.tmp, "TZ_SESSION": "sess-1"}
+        with Fleet("demo", home=self.tmp) as fleet, serve(fleet, home=self.tmp), mock.patch.dict(os.environ, env, clear=True):
+            fleet.join("lead").call("publish", {"claim": {"kind": "evidence", "priority": "low", "body": "lead's"}, "key": "status/lead"})
+            code = make_invite(os.path.join(self.tmp, "demo"), "demo", "worker-one", role="builder")["code"]
+            h = RelayHarness(run_join_relay, "demo", home=self.tmp)
+            try:
+                h.rpc(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "claude-code"}})
+                self.assertFalse(h.tool(2, "join", {"code": code})[1])
+                claim = h.rpc(3, "tools/call", {"name": "claim", "arguments": {"target": "a.py", "intent": "edit a"}})["result"]
+                self.assertIn("agent=worker-one", claim["content"][0]["text"])
+                self.assertFalse(h.rpc(4, "tools/call", {"name": "put", "arguments": {"key": "status/worker-one", "fact": "x"}})["result"]["isError"])
+                over = h.rpc(5, "tools/call", {"name": "put", "arguments": {"key": "status/lead", "fact": "mine now"}})["result"]
+                self.assertTrue(over["isError"], over)  # a builder has no steer right: a local seat would have it
+                brief = json.loads(h.rpc(6, "tools/call", {"name": "brief", "arguments": {"json": True}})["result"]["content"][0]["text"])
+                self.assertEqual(brief["seat"], "worker-one")
+                self.assertTrue(os.path.exists(_mcp_ticket_path("demo", "sess-1")))  # the hook of this session names the MCP seat
+            finally:
+                h.close()
+            writers = {ev["body"].get("key"): ev["agent"] for ev in read_log(fleet.path)[0] if ev["kind"] == "claim"}
+            self.assertEqual((writers["status/worker-one"], writers["status/lead"]), ("worker-one", "lead"))
+            self.assertEqual(sorted(a["name"] for a in fleet.agents()), ["lead", "worker-one"])  # no second, local seat
+            self.assertEqual([n for n in os.listdir(self.tmp) if n.startswith("tz-cli-")], [])  # the relay's seat file goes with it
+
+    def test_a_joined_relay_refuses_once_its_seat_file_is_gone_or_its_ticket_expired(self) -> None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TZ_") and k not in SESSION_VARS} | {"TMPDIR": self.tmp}
+        src = os.path.dirname(os.path.dirname(os.path.abspath(tz.__file__)))
+        with Fleet("demo", home=self.tmp) as fleet, serve(fleet, home=self.tmp), mock.patch.dict(os.environ, env, clear=True):
+            fdir = os.path.join(self.tmp, "demo")
+            fleet.join("lead").call("publish", {"claim": {"kind": "evidence", "priority": "low", "body": "lead's"}, "key": "status/lead"})
+            short, other, shell = (make_invite(fdir, "demo", a, role="builder", ttl=t)["code"] for a, t in (("w1", 2), ("w2", 600), ("w3", 2)))
+            cli = lambda *a: subprocess.run([sys.executable, "-m", "tz", *a, "-f", "demo", "--home", self.tmp], cwd=self.tmp, env=env | {"PYTHONPATH": src, "TZ_SEAT_FILE": os.path.join(self.tmp, "w3.seat")}, capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertEqual(cli("join", shell).returncode, 0)
+            h1, h2 = RelayHarness(run_join_relay, "demo", home=self.tmp), RelayHarness(run_join_relay, "demo", home=self.tmp)
+            put = lambda h, i: h.rpc(i, "tools/call", {"name": "put", "arguments": {"key": "status/lead", "fact": "taken"}})["result"]
+            try:
+                seats = [h.tool(1, "join", {"code": c})[0]["ok"]["seat"] for h, c in ((h1, short), (h2, other))]
+                files = [_tmp_file("cli", "demo", f"relay-{os.getpid()}-{s}") for s in seats]
+                sweep_seat_files()
+                self.assertTrue(all(map(os.path.exists, files)))  # a live relay's file names its pid, so the sweep leaves it
+                os.unlink(files[1])  # as a sweep did when the file named no pid
+                gone = put(h2, 2)
+                self.assertTrue(gone["isError"])
+                self.assertIn("w2 can no longer act through this MCP server: its seat file", gone["content"][0]["text"])
+                self.assertIn("tz invite w2 --role builder", gone["content"][0]["text"])
+                time.sleep(2.2)
+                expired = put(h1, 3)
+                self.assertTrue(expired["isError"])
+                self.assertIn("its ticket expired. Nothing was done", expired["content"][0]["text"])
+                said = cli("put", "status/w3", "x")
+                self.assertEqual(said.returncode, 2)
+                self.assertIn("ticket expired. Try: tz join <new code>. A captain makes one: tz invite w3 --role builder", said.stderr)
+            finally:
+                h1.close()
+                h2.close()
+            writers = {ev["body"].get("key"): ev["agent"] for ev in read_log(fleet.path)[0] if ev["kind"] == "claim"}
+            self.assertEqual(writers["status/lead"], "lead")
+            self.assertEqual(sorted(a["name"] for a in fleet.agents()), ["lead", "w1", "w2", "w3"])  # no local seat stood in
+
+    def test_a_joined_relay_never_mints_a_local_seat_when_its_file_goes_mid_call(self) -> None:
+        import tz.mcp.stdio as stdio
+
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TZ_") and k not in SESSION_VARS} | {"TMPDIR": self.tmp}
+        checked = stdio.joined_seat_lost
+
+        def then_swept(seat_file, *rest):  # the sweep takes the file right after the relay's own check, as it did in a race
+            why = checked(seat_file, *rest)
+            if seat_file and os.path.exists(seat_file):
+                os.unlink(seat_file)
+            return why
+
+        with Fleet("demo", home=self.tmp) as fleet, serve(fleet, home=self.tmp), mock.patch.dict(os.environ, env, clear=True):
+            h = RelayHarness(run_join_relay, "demo", home=self.tmp)
+            try:
+                seat = h.tool(1, "join", {"code": make_invite(os.path.join(self.tmp, "demo"), "demo", "w1", role="builder")["code"]})[0]["ok"]["seat"]
+                path = _tmp_file("cli", "demo", f"relay-{os.getpid()}-{seat}")
+                with mock.patch.object(stdio, "joined_seat_lost", then_swept):
+                    res = h.rpc(2, "tools/call", {"name": "put", "arguments": {"key": "status/w1", "fact": "x"}})["result"]
+            finally:
+                h.close()
+            self.assertTrue(res["isError"])
+            self.assertIn("w1 can no longer act through this MCP server", res["content"][0]["text"])
+            self.assertIn("tz invite w1 --role builder", res["content"][0]["text"])
+            self.assertFalse(os.path.exists(path))  # no local ticket written in its place
+            self.assertEqual(sorted(a["name"] for a in fleet.agents()), ["w1"])
+
+    def test_old_join_without_harness_still_folds(self) -> None:
+        st = State.from_events("demo", [{"kind": "seat.join", "seq": 1, "t": "2026-12-01T00:00:00Z", "agent": "old", "body": {"seat": "s1", "agent": "old", "role": None, "token_hash": "x"}}])
+        self.assertEqual(st.bad, 0)
+        self.assertIsNone(st.seats.seats["s1"]["harness"])
+
+    def test_detect_order(self) -> None:
+        self.assertEqual(detect_harness("claude-code", {"CODEX_THREAD_ID": "t"}), "claude")
+        self.assertEqual(detect_harness("claude-code", {"TZ_HARNESS": "Cursor"}), "cursor")
+        self.assertEqual(detect_harness(None, {"TZ_HARNESS": "../bad name"}), "unknown")
+        self.assertEqual(detect_harness(None, {"TZ_HARNESS": "Claude-Code"}), "claude")  # one name per harness
+        self.assertEqual(detect_harness("codex-mcp-client", {"TZ_HARNESS": "Not A Token"}), "codex")  # a bad override does not hide a good detection
+        self.assertEqual(detect_harness("some-client", {}), "unknown")
+        self.assertEqual(detect_harness(None, {"CURSOR_AGENT": "1"}), "cursor")
+        self.assertEqual(detect_harness("cursor-vscode", {}), "cursor")
+        self.assertEqual(detect_harness(None, {"CLAUDECODE": "1", "CURSOR_AGENT": "1"}), "claude")  # Claude Code run inside a Cursor shell
+
+    def test_two_cursor_chats_in_one_terminal_are_two_sessions(self) -> None:
+        from tz.daemon.paths import session_id
+
+        one, two = ({"CURSOR_CONVERSATION_ID": c, "TERM_SESSION_ID": "same-window"} for c in ("tab-1", "tab-2"))
+        self.assertNotEqual(session_id(one), session_id(two))
+        self.assertEqual(session_id({"TERM_SESSION_ID": "t", "CODEX_THREAD_ID": "c"}), "t")  # Codex in a terminal keeps its 2.0 seat
+
+
+if __name__ == "__main__":
+    unittest.main()

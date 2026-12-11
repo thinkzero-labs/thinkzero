@@ -1,0 +1,139 @@
+"""`tz leave` and `tz close`: a seat closed on purpose, the asks it owed, and its return."""
+
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+
+from tz.cli.agents import pick, render, render_tree, seat_rows
+from tz.core.fleet import Fleet, State
+from tz.core.types import Refused
+from tz.face import make_invite, run_join_relay, serve
+from tz.ui.top import Snap
+
+from .test_face import RelayHarness
+
+
+class SeatClose(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_leaving_returns_owed_asks_and_refuses_new_mail_until_the_seat_is_back(self) -> None:
+        with Fleet("close", home=self.tmp.name) as f:
+            alice, bob = f.join("alice"), f.join("bob")
+            ask = alice.call("send", {"to": "bob", "body": "which port?", "ask": True})["ok"]
+            record = alice.call("publish", {"claim": {"kind": "question", "body": "which port?"}, "key": "ask/bob/alice-1"})["ok"]
+            self.assertEqual(bob.call("leave", {"why": "task done"})["ok"], {"agent": "bob", "closed": "left: task done", "asks_returned": 1, "asks_cancelled": 0})
+            mail = alice.call("recv", {})["ok"]
+            self.assertEqual((mail["from"], mail["re"]), ("_tz", ask))
+            self.assertIn("bob is closed (left: task done)", mail["body"])
+            self.assertFalse(f.state.messages.open_asks.get("bob"))
+            self.assertFalse(f.state.claims.claims[record.rsplit("/", 1)[1]]["active"])
+            self.assertIn("agent bob is closed", alice.call("send", {"to": "bob", "body": "hello?"})["refused"])
+            self.assertIn("ok", bob.call("agents", {}))  # its next call on the same connection opens it again
+            self.assertEqual((f.state.seats.agents["bob"]["phase"], f.state.seats.agents["bob"]["closed"]), ("idle", None))
+            self.assertIn("ok", alice.call("send", {"to": "bob", "body": "welcome back"}))
+            f.gone(bob, "the daemon gave up on it")
+            with self.assertRaisesRegex(Refused, "is gone"):  # not closed on purpose: stays gone
+                bob.call("agents", {})
+            f.leave("bob", "tidy")  # closing a connection that was already gone does not open it again
+            with self.assertRaisesRegex(Refused, "is gone"):
+                bob.call("agents", {})
+
+    def test_leaving_cancels_the_asks_it_sent_and_returns_asks_on_tasks_it_holds(self) -> None:
+        with Fleet("close", home=self.tmp.name, captains=("lead",)) as f:
+            lead, alice, bob = f.join("lead"), f.join("alice"), f.join("bob")
+            bob.call("send", {"to": "alice", "body": "which db?", "ask": True})
+            mine = bob.call("publish", {"claim": {"kind": "question", "body": "which db?"}, "key": "ask/alice/bob-1"})["ok"]
+            task = lead.call("spawn", {"objective": "ship it", "agent": "bob"})["ok"]
+            bob.call("take", {})
+            on_task = lead.call("send", {"to": task, "body": "status?", "ask": True})["ok"]
+            self.assertEqual(len(f.state.messages.owed("alice")), 1)
+            left = bob.call("leave", {})["ok"]
+            self.assertEqual((left["asks_returned"], left["asks_cancelled"]), (1, 1))
+            self.assertEqual((f.state.messages.owed("alice"), f.state.messages.owed("bob")), ([], []))
+            self.assertFalse(f.state.claims.claims[mine.rsplit("/", 1)[1]]["active"])
+            self.assertEqual(lead.call("recv", {})["ok"]["re"], on_task)
+
+    def test_only_the_seat_itself_or_a_captain_closes_it(self) -> None:
+        with Fleet("close", home=self.tmp.name, captains=("lead",)) as f:
+            lead, alice = f.join("lead"), f.join("alice")
+            f.join("bob")
+            self.assertIn("steer right", alice.call("leave", {"agent": "bob"})["refused"])
+            self.assertEqual(lead.call("leave", {"agent": "bob", "why": "session archived"})["ok"]["closed"], "closed by lead: session archived")
+            self.assertIn("no agent named ghost", lead.call("leave", {"agent": "ghost"})["refused"])
+            self.assertIn("no agent named (empty)", lead.call("leave", {"agent": ""})["refused"])  # an empty name is not "me"
+            row = next(r for r in lead.call("agents", {"all": True})["ok"] if r["name"] == "bob")
+            self.assertEqual((row["phase"], row["closed"]), ("gone", "closed by lead: session archived"))
+
+    def test_a_reply_over_mcp_closes_only_the_ask_it_answers_and_close_clears_records_with_no_mail(self) -> None:
+        with Fleet("close", home=self.tmp.name, captains=("lead",)) as f, serve(f, home=self.tmp.name):
+            lead, alice, carol = f.join("lead"), f.join("alice"), f.join("carol")
+            live = lambda addr: f.state.claims.claims[addr.rsplit("/", 1)[1]]["active"]
+
+            def ask(body: str, n: int) -> tuple[str, str]:  # as tz ask does it: the mail, then a record that cites it
+                mail = alice.call("send", {"to": "bob", "body": body, "ask": True})["ok"]
+                return mail, alice.call("publish", {"claim": {"kind": "question", "body": body, "cites": [mail]}, "key": f"ask/bob/alice-{n}"})["ok"]
+
+            (m1, r1), (m2, r2) = ask("which port?", 1), ask("which db?", 2)
+            h = RelayHarness(run_join_relay, "close", home=self.tmp.name, profile="full")
+            try:
+                self.assertFalse(h.tool(1, "join", {"code": make_invite(os.path.join(self.tmp.name, "close"), "close", "bob")["code"]})[1])
+                self.assertFalse(h.tool(2, "send", {"to": "alice", "body": "brb, lunch"})[1])  # the message layer counts it as the answer to the oldest ask
+                self.assertEqual((live(r1), live(r2), [m["address"] for m in f.state.messages.owed("bob")]), (False, True, [m2]))
+                self.assertFalse(h.tool(3, "send", {"to": "alice", "body": "postgres", "re": m2})[1])
+                self.assertFalse(live(r2))
+            finally:
+                h.close()
+            stale = carol.call("publish", {"claim": {"kind": "question", "body": "old"}, "key": "ask/bob/carol-1"})["ok"]  # a record with no mail behind it
+            self.assertEqual(f.state.messages.owed("bob"), [])
+            lead.call("leave", {"agent": "bob"})
+            self.assertFalse(live(stale))  # nobody is left to answer it
+        self.assertEqual(State.from_log("close", f.path), f.state)  # the closes are log events: replay gives the same state
+
+    def test_cancelling_an_ask_over_mcp_closes_its_record(self) -> None:
+        with Fleet("cancel", home=self.tmp.name) as f, serve(f, home=self.tmp.name):
+            bob = f.join("bob")
+            h = RelayHarness(run_join_relay, "cancel", home=self.tmp.name, profile="full")
+            try:
+                self.assertFalse(h.tool(1, "join", {"code": make_invite(os.path.join(self.tmp.name, "cancel"), "cancel", "alice")["code"]})[1])
+                mail = h.tool(2, "send", {"to": "bob", "body": "which port?", "ask": True})[0]["ok"]
+                rec = h.tool(3, "publish", {"claim": {"kind": "question", "body": "which port?", "cites": [mail]}, "key": "ask/bob/alice-1"})[0]["ok"]
+                other = h.tool(4, "send", {"to": "bob", "body": "which db?", "ask": True})[0]["ok"]
+                kept = h.tool(5, "publish", {"claim": {"kind": "question", "body": "which db?", "cites": [other]}, "key": "ask/bob/alice-2"})[0]["ok"]
+                self.assertFalse(h.tool(6, "cancel", {"item": mail})[1])
+            finally:
+                h.close()
+            live = lambda addr: f.state.claims.claims[addr.rsplit("/", 1)[1]]["active"]
+            self.assertEqual((live(rec), live(kept), [m["address"] for m in f.state.messages.owed("bob")]), (False, True, [other]))  # no reply can come, so only its record closes
+            bob.call("send", {"to": "alice", "body": "postgres"})
+            self.assertEqual((live(rec), live(kept)), (False, False))
+        self.assertEqual(State.from_log("cancel", f.path), f.state)
+
+    def test_a_closed_seat_is_off_the_list_unless_it_holds_and_is_never_stale(self) -> None:
+        snap = Snap(fleet="close", now=1000.0)
+        snap.heard = {"bob": 100.0, "alice": 990.0, "carol": 100.0}
+        core = [{"name": "bob", "inbox_unread": 3, "closed": "left"}, {"name": "alice", "inbox_unread": 0}, {"name": "carol", "holds": 1, "closed": "left"}]
+        rows = seat_rows(snap, core, 1000.0)
+        bob = next(r for r in rows if r["seat"] == "bob")
+        self.assertEqual((bob["closed"], bob["stale"]), ("left", False))
+        self.assertEqual([r["seat"] for r in pick(rows)], ["alice", "carol"])
+        self.assertIn("+1 closed: tz agents --all", render(pick(rows), "close", 9, [bob]))
+        self.assertIn("+1 closed: tz agents --tree --all", render_tree(pick(rows), "close", 9, 1, 1))
+        self.assertIn("closed (left)", render(rows, "close", 9, []))
+
+    def test_a_name_that_never_joined_is_marked_as_no_seat(self) -> None:
+        snap = Snap(fleet="close", now=1000.0)
+        snap.heard = {"alice": 990.0, "ghost": 100.0}  # ghost took a resource lock and never joined
+        rows = seat_rows(snap, [{"name": "alice", "inbox_unread": 0}], 1000.0)
+        self.assertEqual({r["seat"]: r["joined"] for r in rows}, {"alice": True, "ghost": False})
+        out = render(rows, "close", 9, [])
+        self.assertEqual([ln.endswith("no seat") for ln in out.splitlines() if ln.startswith(("alice", "ghost"))], [False, True])
+        self.assertIn("nothing to close", out)
+        self.assertIn("no seat", next(ln for ln in render_tree(rows, "close", 9, 0, 0).splitlines() if ln.lstrip().startswith("ghost")))
+
+
+if __name__ == "__main__":
+    unittest.main()

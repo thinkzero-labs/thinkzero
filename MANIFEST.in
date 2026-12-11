@@ -1,0 +1,7 @@
+include LICENSE README.md server.json
+graft tests
+graft docs
+graft packages
+graft .claude-plugin
+graft skills
+global-exclude __pycache__ *.py[cod]

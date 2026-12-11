@@ -1,0 +1,34 @@
+{
+  "name": "thinkzero",
+  "owner": {
+    "name": "Thinkzero",
+    "url": "https://thinkzero.ai"
+  },
+  "metadata": {
+    "description": "A queryable world for agent fleets.",
+    "version": "2.1.0"
+  },
+  "plugins": [
+    {
+      "name": "tz",
+      "source": "./",
+      "description": "A queryable world for agent fleets (CLI + MCP).",
+      "version": "2.1.0",
+      "author": {
+        "name": "Thinkzero",
+        "url": "https://thinkzero.ai"
+      },
+      "homepage": "https://thinkzero.ai",
+      "repository": "https://github.com/thinkzero-labs/thinkzero",
+      "license": "Apache-2.0",
+      "category": "development",
+      "tags": [
+        "multi-agent",
+        "coordination",
+        "mcp",
+        "shared-world",
+        "fleet"
+      ]
+    }
+  ]
+}

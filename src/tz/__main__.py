@@ -1,0 +1,1339 @@
+"""Unified Thinkzero v2 CLI (`tz`). Zero legacy commands, stdlib only."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+
+
+def _cmd_up(args: argparse.Namespace) -> int:
+    from .daemon.lifecycle import ConfigMismatchError, Daemon, DaemonBusyError, DaemonError, load_program, start_daemon
+
+    if not args.program:
+        from .daemon.autostart import ensure_daemon, resolve_repo_fleet
+
+        try:
+            fleet, _root = resolve_repo_fleet(fleet=args.fleet)
+            info = ensure_daemon(fleet, home=args.home)
+        except Exception as err:
+            print(f"tz up: {err}", file=sys.stderr)
+            return 2
+        print(info.get("pid") or "")
+        return 0
+
+    if args.daemon:
+        try:
+            pid = start_daemon(
+                args.program,
+                home=args.home,
+                grace=args.grace,
+                log_file=args.log_file,
+                allow_config_change=args.allow_config_change,
+            )
+            print(pid)
+            return 0
+        except (DaemonBusyError, ConfigMismatchError, DaemonError) as err:
+            print(f"tz up -d: {err}", file=sys.stderr)
+            return 2
+
+    try:
+        prog = load_program(args.program)
+        if args.expect and prog.name != args.expect:
+            raise DaemonError(f"{args.program} now names fleet {prog.name!r}, not {args.expect!r}. Start {args.expect!r} from its own program file: tz up <program.py> --daemon")
+        stand = Daemon(
+            prog,
+            home=args.home,
+            grace=args.grace,
+            allow_config_change=args.allow_config_change,
+        )
+        stand.run()
+        return 0
+    except (DaemonBusyError, ConfigMismatchError, DaemonError) as err:
+        print(f"tz up: refused: {err}", file=sys.stderr)
+        return 2
+
+
+def _cmd_status(args: argparse.Namespace) -> int:
+    from .daemon.lifecycle import daemon_status
+
+    info = daemon_status(args.fleet, home=args.home)
+    if not info.get("running"):
+        print(f"tz status: fleet {args.fleet} is not up", file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(info, ensure_ascii=False))
+    else:
+        print(info["pid"])  # stdout keeps the bare pid for scripts; the sentence goes to stderr
+        print(f"tz status: the daemon of fleet {info.get('fleet') or args.fleet or 'this repo'} is up, pid {info['pid']}. More: tz doctor", file=sys.stderr)
+    return 0
+
+
+def _cmd_stop(args: argparse.Namespace) -> int:
+    from .daemon.lifecycle import DaemonError, daemon_stop
+
+    try:
+        info = daemon_stop(args.fleet, home=args.home, wait=args.wait)
+    except (DaemonError, TimeoutError) as err:
+        print(f"tz stop: {err}. Check it: tz doctor", file=sys.stderr)
+        return 1
+    name = info.get("fleet") or "this fleet"
+    if info.get("stopped"):
+        print(f"tz stop: stopped the daemon of fleet {name} (pid {info['pid']}). The log is kept. Views like tz brief, tz agents, tz doctor and a bare tz do not start it again. tz claim, put, get, send and the other verbs that ask it do, or start it now: tz up", file=sys.stderr)
+        return 0
+    print(f"tz stop: fleet {name} has no running daemon. Check it: tz doctor", file=sys.stderr)
+    return 1
+
+
+def _cmd_invite(args: argparse.Namespace) -> int:
+    from .daemon.auth import MAX_CLI_TTL, TicketError, make_invite, resolve_fleet_dir
+
+    try:
+        fdir = resolve_fleet_dir(args.fleet, home=args.home)
+        ttl = MAX_CLI_TTL if args.ttl > MAX_CLI_TTL else args.ttl
+        info = make_invite(fdir, args.fleet, args.agent, role=args.role, ttl=ttl)
+    except (TicketError, ValueError) as err:
+        print(f"tz invite: refused: {err}", file=sys.stderr)
+        return 2
+    print(info["code"])
+    print(
+        f"tz invite: code for {info['agent']}"
+        + (f" ({info['role']})" if info.get("role") else "")
+        + f" of fleet {args.fleet}, until {info['until']}",
+        file=sys.stderr,
+    )
+    return 0
+
+
+def _cmd_relay(args: argparse.Namespace) -> int:
+    from .mcp.stdio import run_join_relay, run_ticket_relay
+
+    if args.profile == "worker" or args.url:
+        from .mcp.worker_stdio import run_relay
+        if args.profile in ("core", "full") and args.url:
+            raise ValueError(f"--url serves the worker profile; drop --url to run the local {args.profile} relay")
+        return run_relay(args)
+    if args.ticket_file:
+        if not args.socket:
+            print("tz relay: --ticket-file requires --socket", file=sys.stderr)
+            return 2
+        return run_ticket_relay(args.socket, args.ticket_file)
+    return run_join_relay(args.fleet, home=args.home, socket_path=args.socket, profile=args.profile or "core")
+
+
+def _cmd_peek(args: argparse.Namespace) -> int:
+    from .hooks.urgent import run_peek
+
+    return run_peek(
+        args.fleet,
+        home=args.home,
+        agent=args.agent,
+        seat=args.seat,
+        hook_json=args.claude_hook,
+        socket_path=args.socket,
+        session=args.session,
+    )
+
+
+def _cmd_hook(args: argparse.Namespace) -> int:
+    from .hooks.install import run_hook
+
+    return run_hook(
+        args.fleet,
+        home=args.home,
+        repo=args.repo,
+        socket_path=args.socket, block=args.block, exit_2=args.exit_2,
+    )
+
+
+def _cmd_init(args: argparse.Namespace) -> int:
+    from .hooks.install import run_init, run_init_remove
+
+    try:
+        if args.remove:
+            run_init_remove(directory=args.dir, fleet=args.fleet, home=args.home)
+            return 0
+        run_init(
+            directory=args.dir,
+            fleet=args.fleet,
+            home=args.home,
+            no_daemon=args.no_daemon,
+        )
+        return 0
+    except Exception as err:
+        print(f"tz init: {err}", file=sys.stderr)
+        return 2
+
+
+def _cmd_board(args: argparse.Namespace) -> int:
+    from .daemon.paths import fleet_log_path
+    from .cli.status_table import build_board, render_board_markdown, update_board_markers
+
+    log_path = args.log or fleet_log_path(args.fleet, home=args.home)
+    if not os.path.isfile(log_path):
+        print(f"tz board: no log at {log_path}", file=sys.stderr)
+        return 1
+    data = build_board(log_path)
+    if args.json:
+        print(json.dumps(data, indent=2, ensure_ascii=False))
+        return 0
+    if args.update_file:
+        update_board_markers(args.update_file, data)
+    print(render_board_markdown(data))
+    return 0
+
+
+def _cmd_dogfood(args: argparse.Namespace) -> int:
+    from .daemon.paths import fleet_log_path
+    from .cli.daily_stats import daily_stats
+
+    path = args.log or fleet_log_path(args.fleet, home=args.home)
+    if not os.path.isfile(path):
+        print(f"tz dogfood: no log at {path}", file=sys.stderr)
+        return 1
+    try:
+        for row in daily_stats(path):
+            print(json.dumps(row))
+    except (OSError, ValueError) as err:
+        print(f"tz dogfood: {err}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _cmd_stats(args: argparse.Namespace) -> int:
+    import shlex
+
+    from .cli.output import fail
+    from .daemon.paths import fleet_log_path
+
+    named = args.log  # a path or a fleet name; with none given, the fleet main() resolved
+    if named and args.fleet:
+        return fail("stats", "takes a log path or a fleet name, or --fleet, not both", f"tz stats {shlex.quote(named)}")
+    again = "tz stats" + (f" {shlex.quote(named)}" if named else f" -f {shlex.quote(args.fleet)}" if args.fleet else "")
+    if named and os.path.isfile(named):
+        log_path = named
+    else:
+        try:
+            log_path = fleet_log_path(named or args.fleet, home=args.home)
+        except ValueError:
+            return fail("stats", f"{named} is not a log file or a fleet name", "tz stats <path to log.jsonl>", code=1)
+    if not os.path.isfile(log_path):
+        return fail("stats", f"no log at {log_path}", "tz doctor", code=1)
+    if args.daily:
+        from .cli.daily_stats import daily_stats
+
+        if args.since or args.until:
+            return fail("stats", "--daily prints every day in the log, so it takes no --since or --until", f"{again} --daily")
+        try:
+            for row in daily_stats(log_path):
+                print(json.dumps(row))
+        except (OSError, ValueError) as err:
+            return fail("stats", err, "tz doctor")
+        return 0
+    from .cli.log_report import analyze_log, format_report
+
+    try:
+        rep = analyze_log(log_path, from_ts=args.since, to_ts=args.until)
+    except ValueError as err:
+        return fail("stats", err, f"{again} --since 24h")
+    print(json.dumps(rep, indent=2, ensure_ascii=False) if args.json else format_report(rep))
+    return 0
+
+
+def _cmd_check_seat(args: argparse.Namespace) -> int:
+    from .runner.check import run_check_seat
+
+    return run_check_seat(
+        list_file=args.list,
+        ticket_file=args.ticket_file,
+        socket_path=args.socket,
+        home=args.home,
+        repo=args.repo,
+        cores=args.cores,
+        nice=args.nice,
+        idle=args.idle,
+        timeout=args.timeout,
+    )
+
+
+def _cmd_link(args: argparse.Namespace) -> int:
+    from .runner.check import run_link
+
+    far = list(args.far)
+    if far and far[0] == "--":
+        far = far[1:]
+    return run_link(
+        host=args.host,
+        remote_dir=args.remote_dir,
+        socket_path=args.socket,
+        fleet=args.fleet,
+        home=args.home,
+        ssh=args.ssh,
+        far=far,
+    )
+
+
+def _cmd_git_hook(args: argparse.Namespace) -> int:
+    from .hooks.git_commit import emit_post_commit, install_post_commit_hook
+
+    if args.install:
+        path = install_post_commit_hook(args.repo, args.fleet, home=args.home)
+        print(path)
+        return 0
+    emit_post_commit(args.fleet, args.repo, home=args.home)
+    return 0
+
+
+def _cli_call_helper(args: argparse.Namespace, calls: list[tuple[str, dict]], *, code: str | None = None, return_ack: bool = False, timeout: float = 30.0) -> Any:
+    from .daemon.autostart import auto_join
+    from .cli.client import call_cli
+    from .daemon.auth import TicketError
+
+    try:
+        if code is None and not args.socket and not getattr(args, "ticket_file", None):
+            auto_join(args.fleet, args.home)
+        return call_cli(
+            args.fleet,
+            calls,
+            home=args.home,
+            socket_path=args.socket,
+            code=code,
+            ticket_file=getattr(args, "ticket_file", None),
+            return_ack=return_ack,
+            timeout=timeout,
+        )
+    except (TicketError, RuntimeError, OSError, ValueError) as err:
+        if "ticket expired" not in str(err):
+            print(f"tz {args.cmd}: {err}", file=sys.stderr)
+            raise SystemExit(2) from None
+        from .cli.output import fail
+        from .cli.verbs import _way_out
+
+        raise SystemExit(fail(args.cmd, err, _way_out(err, "tz doctor", args.fleet, args.home))) from None
+
+
+def _cmd_join(args: argparse.Namespace) -> int:
+    from .cli.client import emit_output
+
+    ack, replies = _cli_call_helper(args, [("tasks", {}), ("find", {"kind": "claim", "limit": 200})], code=args.code, return_ack=True)
+    tasks_res, find_res = replies[0], replies[1]
+    if "refused" in tasks_res:
+        emit_output(tasks_res, jsonl=False)
+        return 1
+    open_tasks = len(tasks_res.get("ok") or ())
+    standing = (
+        len(tasks_res["brief"].get("standing") or ())
+        if isinstance(tasks_res.get("brief"), dict)
+        else sum(1 for c in (find_res.get("ok") or ()) if isinstance(c, dict) and c.get("priority") == "standing")
+    )
+    if args.jsonl:
+        payload = {"ok": {"fleet": args.fleet, "agent": ack["agent"], "seat": ack["seat"], "role": ack.get("role"), "open_tasks": open_tasks, "standing_claims": standing}}
+        for k in ("brief", "news", "inbox_unread", "inbox_preview"):
+            if k in tasks_res:
+                payload[k] = tasks_res[k]
+        emit_output(payload, jsonl=True)
+    else:
+        print(f"Joined fleet {args.fleet} as {ack['agent']} — {open_tasks} open tasks, {standing} standing claims")
+    return 0
+
+
+def _body_arg(words: list[str] | str | None, path: str | None, verb: str) -> str:
+    """The text of a put or send: `--file PATH`, `-` for stdin, else the words typed."""
+    text = words if isinstance(words, str) else " ".join(words or [])
+    if path:
+        if text and text != "-":
+            raise ValueError(f"give the text or --file, not both. Try: tz {verb} ... --file {path}")
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    elif text == "-":
+        text = sys.stdin.read()
+    if not text.strip():
+        raise ValueError(f"nothing to {verb}: give the text, --file PATH, or - for stdin")
+    return text.strip()
+
+
+def _cmd_find(args: argparse.Namespace) -> int:
+    from .cli.client import emit_output
+
+    recent = getattr(args, "sort", None) == "recent"
+    fargs: dict[str, object] = {"limit": max(args.limit, 100) if recent else args.limit, "since": args.since}
+    if args.query:
+        fargs["query"] = args.query
+    for k in ("kind", "key", "about", "agent", "status"):
+        if getattr(args, k, None):
+            fargs[k] = getattr(args, k)
+    if "about" in fargs:
+        from .cli.file_versions import repo_scope
+        fargs["about"] = repo_scope(str(fargs["about"]), os.getcwd())
+    res = _cli_call_helper(args, [("find", fargs)])[0]
+    if "refused" in res:
+        emit_output(res, jsonl=False)
+        return 2
+    rows = res.get("ok", [])
+    if recent and isinstance(rows, list):  # newest first, then cut: relevance alone puts week-old rows on top
+        rows = sorted(rows, key=lambda r: -int(r.get("seq") or 0) if isinstance(r, dict) else 0)[: args.limit]
+    emit_output(rows, jsonl=args.jsonl)
+    return 0 if rows else 1
+
+
+def _cmd_read(args: argparse.Namespace) -> int:
+    from .cli.client import emit_output
+
+    addrs = list(args.addresses)
+    piped = not addrs and not sys.stdin.isatty()
+    if piped:
+        raw_in = sys.stdin.read()
+        if raw_in.lstrip().startswith("["):
+            try:
+                arr = json.loads(raw_in)
+                if isinstance(arr, list):
+                    for obj in arr:
+                        if isinstance(obj, dict) and isinstance(obj.get("address"), str):
+                            addrs.append(obj["address"])
+                        elif isinstance(obj, str) and obj.strip():
+                            addrs.append(obj.strip())
+                    raw_in = ""
+            except ValueError:
+                pass
+        for raw in raw_in.splitlines():
+            s = raw.strip()
+            if not s:
+                continue
+            if s.startswith("{"):
+                try:
+                    obj = json.loads(s)
+                    if isinstance(obj, dict) and isinstance(obj.get("address"), str):
+                        addrs.append(obj["address"])
+                        continue
+                except ValueError:
+                    pass
+            addrs.append(s)
+    if not addrs:
+        if piped:
+            print("tz read: nothing to read", file=sys.stderr)
+            return 1
+        print("tz read: provide one or more addresses as args or via stdin pipe", file=sys.stderr)
+        return 2
+    calls = [("read", {"address": a, "offset": args.offset, "limit": args.limit}) for a in addrs]
+    replies = _cli_call_helper(args, calls)
+    from .cli.file_versions import freshness
+    items = [freshness(r.get("ok", r), os.getcwd()) for r in replies]
+    emit_output(items if len(items) > 1 or args.jsonl else items[0], jsonl=args.jsonl)
+    return 0 if all("refused" not in r for r in replies) else 2
+
+
+def _cmd_take(args: argparse.Namespace) -> int:
+    from .cli.client import emit_output
+
+    res = _cli_call_helper(args, [("take", {})])[0]
+    emit_output(res.get("ok") if args.jsonl and "ok" in res else res, jsonl=args.jsonl)
+    return 0 if "refused" not in res else 1
+
+
+def _cmd_note(args: argparse.Namespace) -> int:
+    from .cli.client import emit_output
+
+    nargs: dict[str, object] = {"text": args.text}
+    if args.task:
+        nargs["task"] = args.task
+    if args.writes:
+        nargs["writes"] = list(args.writes)
+    if args.reads:
+        nargs["reads"] = list(args.reads)
+    if args.sha:
+        nargs["sha"] = args.sha
+    res = _cli_call_helper(args, [("note", nargs)])[0]
+    emit_output(res, jsonl=args.jsonl)
+    return 0 if "refused" not in res else 1
+
+
+def _cmd_publish(args: argparse.Namespace) -> int:
+    from .cli.client import emit_output
+
+    body: object = args.body
+    if body == "-" and not sys.stdin.isatty():
+        body = sys.stdin.read()
+    try:
+        parsed = json.loads(str(body))
+    except ValueError:
+        parsed = body
+    claim: dict[str, object] = {"kind": args.kind, "priority": args.priority, "body": parsed}
+    if args.cites:
+        claim["cites"] = list(args.cites)
+    pargs: dict[str, object] = {"claim": claim}
+    if args.board:
+        pargs["board"] = args.board
+    if args.key:
+        pargs["key"] = args.key
+    if args.about:
+        from .cli.file_versions import pin_scopes
+        pargs["about"] = pin_scopes(claim, list(args.about), os.getcwd())
+    if args.if_seq is not None:
+        pargs["if_seq"] = args.if_seq
+    res = _cli_call_helper(args, [("publish", pargs)])[0]
+    emit_output(res, jsonl=args.jsonl)
+    return 0 if "refused" not in res else 1
+
+
+def _msg_address(fleet: str, ref: str) -> str:
+    """tz recv prints a message as m592. Give the daemon the address it checks: tz://<fleet>/msg/m592."""
+    ref = ref.strip()
+    if re.fullmatch(r"m\d+", ref):
+        return f"tz://{fleet}/msg/{ref}"
+    return ref
+
+
+def _cmd_send(args: argparse.Namespace) -> int:
+    from .cli.client import emit_output
+    from .cli.verbs import asks_from
+
+    from .cli.output import fail
+
+    try:
+        text = _body_arg(args.body, args.file, "send")
+    except (OSError, ValueError) as err:
+        return fail("send", err, "tz send -h")
+    sargs: dict[str, object] = {"to": args.to, "body": text, "ask": args.ask, "wake": args.wake}
+    if args.re:
+        sargs["re"] = _msg_address(args.fleet, args.re)
+    if args.key:
+        sargs["key"] = args.key
+    answers = [] if args.ask or "/" in args.to else (asks_from(args.fleet, args.home, args.to) or [])  # the daemon closes the one this reply answers
+    res = _cli_call_helper(args, [("send", sargs)])[0]
+    if "refused" in res and not args.jsonl:  # one line and the way out, not the raw reply
+        why = str(res["refused"])
+        return fail("send", why, "tz agents" if "/" not in args.to and re.search(r"agent|seat|program|role", why) else "tz send -h")
+    emit_output(res, jsonl=args.jsonl)
+    if "refused" not in res and not args.to.startswith("#") and "/" not in args.to and not (args.socket or args.ticket_file):  # an explicit socket or ticket may be another fleet
+        from .daemon.autostart import resolve_repo_fleet
+        from .cli.verbs import _held_agent, warn_reach
+
+        name = resolve_repo_fleet(None, fleet=args.fleet)[0]
+        delivery = None
+        if args.wake and isinstance(res.get("ok"), str):
+            from .mcp.worker_stdio import local_transport, rpc
+            try:
+                delivery = rpc(local_transport(name, args.home), "tz/reach", {"message": res["ok"]})["delivery"]
+                print(f"wake {args.to}: {delivery}", file=sys.stderr)
+            except (OSError, ValueError):
+                pass  # Older daemons still report the existing reachability hint.
+        if delivery in (None, "queued_no_driver"):
+            warn_reach(name, args.home, args.to, _held_agent(name, args.home), "send")
+    still = asks_from(args.fleet, args.home, args.to) if answers and "refused" not in res else None
+    for key in sorted(set(answers) - set(still)) if still is not None else ():
+        print(f"closed {key}", file=sys.stderr)
+    return 0 if "refused" not in res else 2
+
+
+def _cmd_recv(args: argparse.Namespace) -> int:
+    import time as _time
+    from .cli.client import emit_output
+
+    want_answered = bool(getattr(args, "answered", False))
+    wait_budget = max(0.0, float(args.wait or 0))
+    deadline = _time.monotonic() + wait_budget if wait_budget > 0 else None
+
+    def _pull(limit: int, *, all_flag: bool = False) -> dict[str, object]:
+        rem_wait = max(0.0, deadline - _time.monotonic()) if deadline is not None else 0.0
+        rargs: dict[str, object] = {"wait": rem_wait}
+        if args.board:
+            rargs["board"] = args.board
+        if all_flag:
+            rargs["all"] = True
+        elif limit != 1:
+            rargs["limit"] = limit
+        out = _cli_call_helper(args, [("recv", rargs)], timeout=max(30.0, rem_wait + 10.0))[0]  # the socket must outlive the wait
+        if out.get("ok"):
+            try:  # the daemon marks mail read on the seat's next call, so a one-shot recv makes that call itself; peek and the hook then count it read
+                _cli_call_helper(args, [("agents", {})])
+            except Exception:
+                pass
+        return out
+
+    if args.all:
+        res = _pull(args.limit, all_flag=True)
+        if "refused" not in res and not want_answered and isinstance(res.get("ok"), list):
+            res["ok"] = [m for m in res["ok"] if not (isinstance(m, dict) and m.get("answered_by"))]
+    elif want_answered:
+        res = _pull(args.limit)
+    else:
+        picked: list[object] = []
+        res = _pull(args.limit)
+        while "refused" not in res and res.get("ok"):
+            got_now = res["ok"]
+            batch = got_now if isinstance(got_now, list) else [got_now]
+            fresh = [m for m in batch if not (isinstance(m, dict) and m.get("answered_by"))]
+            picked.extend(fresh)
+            if len(picked) >= args.limit or len(fresh) == len(batch):
+                break
+            res = _pull(args.limit - len(picked))
+        if "refused" not in res:
+            res["ok"] = picked[: args.limit] if args.limit > 1 else (picked[0] if picked else None)
+
+    if isinstance(res.get("news"), list) and res["news"]:  # the seat's `tz sub` filter also applies to the news a recv carries
+        try:
+            from .cli.client import held_ticket
+            from .cli.inbox import _wanted, load_seen
+
+            me = os.environ.get("TZ_AGENT") or str(held_ticket(args.fleet).get("agent") or "")
+            sub = load_seen(args.fleet, args.home, me).get("sub") or {}
+            if me and sub:
+                res["news"] = [n for n in res["news"] if not isinstance(n, dict) or not n.get("key") or _wanted(str(n["key"]), [a for a in n.get("about") or [] if isinstance(a, str)], me, sub)]
+        except Exception:
+            pass
+    if args.jsonl and isinstance(res.get("ok"), list):
+        emit_output(res["ok"], jsonl=True)
+    elif args.jsonl or res.get("ok") or "ok" not in res or not args.wait:  # an empty wait prints one line on stderr, not a null
+        emit_output(res, jsonl=args.jsonl)
+    got = res.get("ok")
+    askers = sorted({str(m.get("from")) for m in (got if isinstance(got, list) else [got]) if isinstance(m, dict) and m.get("ask") and not m.get("answered_by") and m.get("from")})
+    if askers:  # an ask stays owed until its target answers the asker
+        from .cli.output import next_step
+
+        next_step("; ".join(f'tz send {who} "<your answer>"' for who in askers) + " (the reply closes the ask)")
+    if args.wait and "ok" in res and not got:  # a wait that ends empty is a miss, like tz wait
+        print(f"no mail in {args.wait:g}s", file=sys.stderr)
+        return 1
+    return 0 if "refused" not in res else 2
+
+
+def _cmd_cancel(args: argparse.Namespace) -> int:
+    from .cli.client import emit_output
+
+    res = _cli_call_helper(args, [("cancel", {"item": args.item})])[0]
+    if "refused" in res and "/" in args.item and not args.item.startswith("tz://") and not (args.socket or args.ticket_file):  # a key like ask/bob/alice-1 or a claimed path: withdraw it as tz done does
+        import io
+
+        from .cli.verbs import close_one
+
+        code = close_one(args.fleet, args.home, args.item, out=(buf := io.StringIO()))
+        if code == 0:
+            emit_output({"ok": args.item}, jsonl=True) if args.jsonl else print(buf.getvalue(), end="")
+            return 0
+        if code is not None and "no open key or claim" not in buf.getvalue():  # a better reason than core's, like "is a task, not a key"
+            print(buf.getvalue(), end="", file=sys.stderr)
+            return code
+    emit_output(res, jsonl=args.jsonl)
+    return 0 if "refused" not in res else 1
+
+
+def _cmd_finish(args: argparse.Namespace) -> int:
+    from .cli.client import emit_output
+
+    fargs: dict[str, object] = {"result": args.result}
+    if args.task:
+        fargs["task"] = args.task
+    if args.sha:
+        fargs["sha"] = args.sha
+    res = _cli_call_helper(args, [("finish", fargs)])[0]
+    emit_output(res, jsonl=args.jsonl)
+    return 0 if "refused" not in res else 1
+
+
+def _cmd_tasks(args: argparse.Namespace) -> int:
+    from .cli.client import emit_output
+
+    targs: dict[str, object] = {"all": args.all}
+    if args.agent:
+        targs["agent"] = args.agent
+    if args.status:
+        targs["status"] = args.status
+    res = _cli_call_helper(args, [("tasks", targs)])[0]
+    emit_output(res.get("ok", []), jsonl=args.jsonl)
+    return 0 if "refused" not in res else 1
+
+
+def _cmd_stand_serve(args: argparse.Namespace) -> int:
+    from .daemon.autostart import serve_auto_stand
+
+    try:
+        serve_auto_stand(args.fleet, home=args.home, grace=args.grace, idle=args.idle)
+    except Exception as err:
+        print(f"tz stand-serve: {err}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def _cmd_world(args: argparse.Namespace) -> int:
+    from .cli.verbs import run_screen, run_world
+
+    if args.screen:
+        return run_screen(args.fleet, args.home)
+    return run_world(args.fleet, args.home, agent=args.agent, json_out=args.json, animate=not args.no_anim)
+
+
+def _cmd_claim(args: argparse.Namespace) -> int:
+    from .cli.verbs import run_claim_argv
+
+    return run_claim_argv(args.fleet, args.home, [args.target, *args.intent], ttl=args.ttl, exclusive=args.block, mode=args.mode, depends_on=args.depends_on, capacity=args.capacity, request_id=args.request_id)
+
+
+def _cmd_put(args: argparse.Namespace) -> int:
+    from .cli.output import fail
+    from .cli.verbs import run_put
+
+    try:
+        text = _body_arg(args.fact, args.file, "put")
+    except (OSError, ValueError) as err:
+        return fail("put", err, "tz put -h")
+    return run_put(
+        args.fleet,
+        args.home,
+        args.key,
+        text,
+        about=list(args.about) if args.about else None,
+        notify=list(args.notify) if args.notify else None,
+        if_seq=args.if_seq,
+        kind=args.kind,
+        priority=args.priority,
+        cites=list(args.cites) if args.cites else None,
+    )
+
+
+def _cmd_brief(args: argparse.Namespace) -> int:
+    from .cli.verbs import run_brief
+
+    return run_brief(args.fleet, args.home, keep=args.keep, json_out=args.json)
+
+
+def _cmd_sub(args: argparse.Namespace) -> int:
+    from .cli.verbs import run_sub
+
+    return run_sub(args.fleet, args.home, about=list(args.about or []), keys=list(args.key or []), clear=args.clear)
+
+
+def _cmd_renew(args: argparse.Namespace) -> int:
+    from .cli.verbs import run_renew
+
+    return run_renew(args.fleet, args.home, args.ttl)
+
+
+def _cmd_get(args: argparse.Namespace) -> int:
+    from .cli.verbs import run_get
+
+    return run_get(args.fleet, args.home, args.target, about=args.about, full=args.full, jsonl=args.jsonl)
+
+
+def _cmd_ask(args: argparse.Namespace) -> int:
+    from .cli.verbs import run_ask
+
+    return run_ask(args.fleet, args.home, args.target, " ".join(args.question))
+
+
+def _cmd_wait(args: argparse.Namespace) -> int:
+    from .cli.verbs import run_wait
+
+    return run_wait(args.fleet, args.home, args.topic, timeout=args.timeout, kind=args.wait_kind)
+
+
+def _cmd_done(args: argparse.Namespace) -> int:
+    from .cli.verbs import run_done
+
+    return run_done(args.fleet, args.home, " ".join(args.summary), words=list(args.summary), etag=args.etag, produces=args.produces)
+
+
+def _cmd_gym(args: argparse.Namespace) -> int:
+    from .gym.scenarios import main as gym_main
+
+    argv = ["--scenario", args.scenario, "--harness", args.harness, "--timeout", str(args.timeout)]
+    if args.model:
+        argv += ["--model", args.model]
+    if args.out:
+        argv += ["--out", args.out]
+    return gym_main(argv)
+
+
+def _cmd_bench(args: argparse.Namespace) -> int:
+    from .gym.ablation import main as bench_main
+
+    argv = [args.target, "--arms", args.arms, "--harness", args.harness, "--timeout", str(args.timeout)]
+    if args.model:
+        argv += ["--model", args.model]
+    if args.budget is not None:
+        argv += ["--budget", str(args.budget)]
+    if args.strict_budget:
+        argv.append("--strict-budget")
+    if args.subagent_tz:
+        argv.append("--subagent-tz")
+    if args.out:
+        argv += ["--out", args.out]
+    if args.json:
+        argv.append("--json")
+    return bench_main(argv)
+
+
+_FLEET_HELP = "Fleet name (default: $TZ_FLEET, then the fleet tz init wired, then this repo's fleet)"
+# Verbs whose fleet is resolved up front by `resolve_repo_fleet`. `hook` resolves from the hook
+# payload's cwd and `init` from --dir; the day-0 verbs resolve in face/world_cli.py.
+_RESOLVE_FLEET = {
+    "status", "dogfood", "stop", "invite", "board", "stats", "report", "peek", "git-hook", "relay", "join",
+    "find", "read", "take", "note", "publish", "send", "broadcast", "recv", "cancel", "finish", "tasks", "head",
+}
+
+
+_STAMPED = {"find", "read", "tasks", "get", "brief"}  # verbs that show shared state end with an `at:` line on stderr
+
+
+def _resolve_fleet(args: argparse.Namespace) -> None:
+    from .daemon.autostart import resolve_repo_fleet
+
+    if args.cmd == "relay" and (args.ticket_file or args.url):
+        return
+    if args.cmd in ("stats", "report") and args.log:  # an explicit log or fleet needs no fleet of its own
+        return
+    cwd = args.repo if args.cmd == "git-hook" else None
+    args.fleet = resolve_repo_fleet(cwd, fleet=args.fleet or getattr(args, "fleet_pos", None))[0]
+
+
+class _VerbParser(argparse.ArgumentParser):
+    """A verb that reads an option between its positionals: tz claim a.txt --mode exclusive "own it".
+
+    Python 3.12.3 (Ubuntu 24.04's stock python3) refuses that with "unrecognized arguments". Newer 3.12 patch
+    releases accept it. Intermixed parsing gives the same answer on every patch release. Verbs that pass the
+    rest of the line through (nargs=REMAINDER) keep the plain parser, which intermixed parsing rejects.
+    """
+
+    _plain = False
+
+    def parse_known_args(self, args=None, namespace=None):
+        if self._plain or any(a.nargs == argparse.REMAINDER for a in self._actions):
+            return super().parse_known_args(args, namespace)
+        self._plain = True  # parse_known_intermixed_args calls back into this method for its two passes
+        try:
+            return self.parse_known_intermixed_args(args, namespace)
+        finally:
+            self._plain = False
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="tz", description="Thinkzero v2: multi-agent fleet kernel & CLI")
+    p.add_argument("--version", action="version", version=f"tz {__import__('tz').__version__}")
+    sub = p.add_subparsers(dest="cmd", required=True, parser_class=_VerbParser)
+
+    u = sub.add_parser("up", help="Start a standing fleet daemon from a program.py file, or the repo fleet")
+    u.add_argument("program", nargs="?", help="Path to fleet program Python file (omit to auto-start the repo fleet)")
+    u.add_argument("--fleet", "-f", default=None, help="Fleet when no program is given (default: $TZ_FLEET, then the fleet tz init wired, then this repo's fleet)")
+    u.add_argument("--daemon", "-d", action="store_true", help="Detach into background session (start_new_session=True)")
+    u.add_argument("--log-file", help="Daemon stdout/stderr log path when -d is set")
+    u.add_argument("--home", help="Base fleets state directory")
+    u.add_argument("--grace", type=float, default=120.0, help="Reconnect grace period in seconds")
+    u.add_argument("--allow-config-change", action="store_true", help="Allow boards/rights/captains changes on reopen")
+    u.add_argument("--expect", help=argparse.SUPPRESS)  # restart path: refuse a program that no longer names this fleet
+    u.set_defaults(fn=_cmd_up)
+
+    default_fleet = None  # resolved in main(): --fleet, then $TZ_FLEET, then this repo's fleet
+
+    st = sub.add_parser("status", help="Check if a standing fleet is running")
+    st.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
+    st.add_argument("--home", help="Base fleets state directory")
+    st.add_argument("--json", action="store_true", help="Emit full status JSON")
+    st.set_defaults(fn=_cmd_status)
+
+    sp = sub.add_parser("stop", help="Cleanly stop a standing fleet daemon")
+    sp.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
+    sp.add_argument("--home", help="Base fleets state directory")
+    sp.add_argument("--wait", type=float, default=30.0, help="Seconds to wait for shutdown")
+    sp.set_defaults(fn=_cmd_stop)
+
+    inv = sub.add_parser("invite", help="Mint a one-time join code for an agent")
+    inv.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
+    inv.add_argument("agent", help="Agent name")
+    inv.add_argument("--role", help="Optional role pool name")
+    inv.add_argument("--ttl", type=int, default=2_592_000, help="Ticket TTL in seconds (default 30d). The code itself works once")
+    inv.add_argument("--home", help="Base fleets state directory")
+    inv.set_defaults(fn=_cmd_invite)
+
+    rel = sub.add_parser("relay", help="Run stdio MCP relay (join mode or ticket mode)")
+    rel.add_argument("--fleet", "-f", default=None, help=_FLEET_HELP)
+    rel.add_argument("--home", help="Base fleets state directory")
+    rel.add_argument("--socket", help="Explicit Unix socket path")
+    rel.add_argument("--ticket-file", help="Explicit ticket file path (ticket mode)")
+    rel.add_argument(
+        "--profile", choices=("core", "worker", "full"),
+        help="core (default): brief, claim, put, get, done. worker: four hosted worker tools. full: every operator tool and join",
+    )
+    rel.add_argument("--url", help="Worker endpoint: unix:///path, https://host/world or wss://host/world")
+    rel.add_argument("--auth-env", default="TZ_RELAY_TOKEN", help="Environment variable containing the hosted credential")
+    rel.set_defaults(fn=_cmd_relay)
+    driver = sub.add_parser("wake-driver", help="Run one operator-supplied local command per wake batch")
+    driver.add_argument("--fleet", "-f", default=default_fleet)
+    driver.add_argument("--home")
+    driver.add_argument("--once", action="store_true")
+    driver.add_argument("command", nargs=argparse.REMAINDER)
+    driver.set_defaults(fn=lambda a: __import__("tz.runner.worker_driver", fromlist=["run_driver"]).run_driver(a))
+
+    pk = sub.add_parser("peek", help="Sub-millisecond urgent-update check for PreToolUse hooks")
+    pk.add_argument("fleet_pos", nargs="?", metavar="fleet", help="Optional positional fleet name")
+    pk.add_argument("--fleet", "-f", default=None, help=_FLEET_HELP)
+    pk.add_argument("--home", help="Base fleets state directory")
+    pk.add_argument("--socket", help="Explicit Unix socket path")
+    pk.add_argument("--agent", help="Agent name")
+    pk.add_argument("--seat", help=argparse.SUPPRESS)  # connection id; hooks pass it, people use --agent
+    pk.add_argument("--session", help="Session id")
+    pk.add_argument("--claude-hook", action="store_true", help="Emit Claude Code PreToolUse JSON")
+    pk.set_defaults(fn=_cmd_peek)
+
+    hk = sub.add_parser("hook", help="Automatic PreToolUse and PostToolUse radar (collisions, claims, asks)")
+    hk.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
+    hk.add_argument("--home", help="Base fleets state directory")
+    hk.add_argument("--repo", help="Repository root for normalizing file paths")
+    hk.add_argument("--socket", help="Explicit Unix socket path")
+    hk.add_argument("--block", action="store_true", help="Require a conflict-free write; fail closed on unknown writes")
+    hk.add_argument("--exit-2", action="store_true", help="Report a blocking hook decision on stderr with exit 2")
+    hk.set_defaults(fn=_cmd_hook)
+
+    ini = sub.add_parser("init", help="Zero-config workspace setup: files, hooks, plugin manifest, stand & invite")
+    ini.add_argument("--dir", default=".", help="Workspace directory (default: .)")
+    ini.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
+    ini.add_argument("--home", help="Base fleets state directory")
+    ini.add_argument("--no-daemon", action="store_true", help="Write workspace files and invite without starting daemon")
+    ini.add_argument("--remove", action="store_true", help="Undo tz init here: restore the files it changed, drop the ones it made")
+    ini.set_defaults(fn=_cmd_init)
+
+    bd = sub.add_parser("board", help="Render single-source-of-truth markdown/JSON board from log")
+    bd.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
+    bd.add_argument("--log", help="Direct path to log.jsonl")
+    bd.add_argument("--home", help="Base fleets state directory")
+    bd.add_argument("--json", action="store_true", help="Emit JSON")
+    bd.add_argument("--update-file", help="Update <!-- tz:board:start --> markers in file")
+    bd.set_defaults(fn=_cmd_board)
+
+    daily = sub.add_parser("dogfood", help="Print one UTC daily stats row per observed day")
+    daily.add_argument("--log", help="Path to log.jsonl (default: the selected fleet)")
+    daily.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
+    daily.add_argument("--home", help="Base fleets state directory")
+    daily.set_defaults(fn=_cmd_dogfood)
+
+    rp = sub.add_parser("stats", aliases=["report"], help="Lag, collisions and tokens from the log. --daily: one row per day")
+    rp.add_argument("log", nargs="?", help="Path to log.jsonl or a fleet name (default: this repo's fleet)")
+    rp.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
+    rp.add_argument("--home", help="Base fleets state directory")
+    rp.add_argument("--since", help="Start of the window: 90m, 24h, 7d back from now, or an ISO time")
+    rp.add_argument("--until", help="End of the window, same forms as --since")
+    rp.add_argument("--json", action="store_true", help="Emit JSON")
+    rp.add_argument("--daily", action="store_true", help="One JSON row per UTC day: warnings, clobbers, asks, answers, findings, joins")
+    rp.set_defaults(fn=_cmd_stats)
+
+    cs = sub.add_parser("check-agent", aliases=["check-seat"], help="Run the walled deterministic check agent")
+    cs.add_argument("--list", required=True, help="JSON check definitions file")
+    cs.add_argument("--ticket-file", required=True, help="Ticket file path")
+    cs.add_argument("--socket", required=True, help="Unix socket path")
+    cs.add_argument("--home", default=os.path.expanduser("~/tz/check"), help="Check agent work home")
+    cs.add_argument("--repo", required=True, help="Bare git repo path")
+    cs.add_argument("--cores", help="Optional CPU core list for taskset")
+    cs.add_argument("--nice", type=int, default=10, help="Nice priority")
+    cs.add_argument("--idle", type=float, default=60.0, help="Idle wait seconds")
+    cs.add_argument("--timeout", type=float, default=3600.0, help="Per-check timeout seconds")
+    cs.set_defaults(fn=_cmd_check_seat)
+
+    lk = sub.add_parser("link", help="Keep SSH Unix-socket forward and remote agent alive")
+    lk.add_argument("--host", required=True, help="SSH user@host")
+    lk.add_argument("--remote-dir", required=True, help="Remote directory for forwarded socket")
+    lk.add_argument("--socket", help="Local Unix socket path")
+    lk.add_argument("--fleet", "-f", help="Fleet name (resolves local socket)")
+    lk.add_argument("--home", help="Base fleets state directory")
+    lk.add_argument("--ssh", default="ssh", help="SSH binary")
+    lk.add_argument("far", nargs=argparse.REMAINDER, help="Remote command after --")
+    lk.set_defaults(fn=_cmd_link)
+
+    gh = sub.add_parser("git-hook", help="Install or emit event-driven post-commit head/* claims")
+    gh.add_argument("--fleet", "-f", default=None, help=_FLEET_HELP)
+    gh.add_argument("--repo", default=".", help="Git repository or worktree path")
+    gh.add_argument("--home", help="Base fleets state directory")
+    gh.add_argument("--install", action="store_true", help="Install post-commit hook")
+    gh.set_defaults(fn=_cmd_git_hook)
+
+    def _add_client_flags(sp_cmd: argparse.ArgumentParser) -> None:
+        sp_cmd.add_argument("--fleet", "-f", default=None, help=_FLEET_HELP)
+        sp_cmd.add_argument("--home", help="Base fleets state directory")
+        sp_cmd.add_argument("--socket", help="Explicit Unix socket path")
+        sp_cmd.add_argument("--ticket-file", help="Explicit ticket file")
+        sp_cmd.add_argument("--jsonl", action="store_true", help="Compact 1-line JSONL output for UNIX piping")
+
+    jn = sub.add_parser("join", help="Join a fleet from shell and cache the agent's credentials")
+    jn.add_argument("code", help="One-time join code (xxxx-xxxx-xxxx)")
+    _add_client_flags(jn)
+    jn.set_defaults(fn=_cmd_join)
+
+    fn = sub.add_parser("find", help="Search claims, tasks, messages, and commits (pipeable to `tz read`)")
+    fn.add_argument("query", nargs="?", help="Optional BM25 full-text query")
+    fn.add_argument("--kind", help="Filter by kind (decision, evidence, finding, question, task, msg)")
+    fn.add_argument("--key", help="Filter by claim/task key")
+    fn.add_argument("--about", help="Filter by file/symbol scope overlap (e.g. src/auth/)")
+    fn.add_argument("--agent", help="Filter by author/holder agent")
+    fn.add_argument("--status", help="Filter task status")
+    fn.add_argument("--since", type=int, default=0, help="Only events with seq > since")
+    fn.add_argument("--limit", type=int, default=20, help="Max results")
+    fn.add_argument("--sort", choices=("relevance", "recent"), default="relevance", help="recent: newest first (default: best match first)")
+    _add_client_flags(fn)
+    fn.set_defaults(fn=_cmd_find)
+
+    rd = sub.add_parser("read", help="Read full items by address (accepts addresses or `tz find --jsonl` on stdin!)")
+    rd.add_argument("addresses", nargs="*", help="Item addresses (or pipe from stdin)")
+    rd.add_argument("--offset", type=int, default=0, help="Byte/char offset for large values")
+    rd.add_argument("--limit", type=int, default=65_536, help="Max bytes/chars")
+    _add_client_flags(rd)
+    rd.set_defaults(fn=_cmd_read)
+
+    tk = sub.add_parser("take", help="Claim next ready task for this agent or role pool")
+    _add_client_flags(tk)
+    tk.set_defaults(fn=_cmd_take)
+
+    nt = sub.add_parser("note", help="Update task status and live read/write file footprint")
+    nt.add_argument("text", help="Short status line")
+    nt.add_argument("--task", help="Explicit task address")
+    nt.add_argument("--writes", action="append", default=[], help="File/symbol write scope (repeatable)")
+    nt.add_argument("--reads", action="append", default=[], help="File/symbol read scope (repeatable)")
+    nt.add_argument("--sha", help="Current git commit SHA")
+    _add_client_flags(nt)
+    nt.set_defaults(fn=_cmd_note)
+
+    pb = sub.add_parser("publish", help="Publish a keyed claim/contract/question with optional CAS")
+    pb.add_argument("body", help="Claim body string/JSON (or '-' for stdin)")
+    pb.add_argument("--kind", default="evidence", choices=("evidence", "finding", "row", "decision", "question"))
+    pb.add_argument("--priority", default="low", choices=("low", "high", "standing"))
+    pb.add_argument("--key", help="Singleton topic key (auto-replaces prior claim on board)")
+    pb.add_argument("--about", action="append", default=[], help="File/symbol scope (repeatable)")
+    pb.add_argument("--cites", action="append", default=[], help="Cited address (repeatable)")
+    pb.add_argument("--board", help="Optional private board name")
+    pb.add_argument("--if-seq", type=int, help="Atomic CAS precondition seq")
+    _add_client_flags(pb)
+    pb.set_defaults(fn=_cmd_publish)
+
+    sy = sub.add_parser("broadcast", help="Tell every active seat one thing, as plain messages from your seat. --all: every open seat")
+    sy.add_argument("text", help="What to tell them")
+    sy.add_argument("--all", dest="every", action="store_true", help="Every open seat that joined, not only those tz agents shows")
+    _add_client_flags(sy)
+    sy.set_defaults(fn=lambda a: __import__("tz.cli.broadcast", fromlist=["run_broadcast"]).run_broadcast(a, a.text, every=a.every))
+    sd = sub.add_parser("send", help="Send a direct, role, task, or board message")
+    sd.add_argument("to", help="Recipient (agent, role, tz://.../task/tN, #board, or _tz to answer an ask the program sent)")
+    sd.add_argument("body", nargs="?", help="Message text, or - for stdin")
+    sd.add_argument("--file", help="Send the text of this file")
+    sd.add_argument("--ask", action="store_true", help="Mark as owed question")
+    sd.add_argument("--wake", action="store_true", help="Request immediate host wake")
+    sd.add_argument("--re", help="Reply to message address")
+    sd.add_argument("--key", help="Idempotency key")
+    _add_client_flags(sd)
+    sd.set_defaults(fn=_cmd_send)
+
+    rv = sub.add_parser("recv", help="Read and acknowledge unread inbox message(s)")
+    rv.add_argument("--board", help="Optional board filter")
+    rv.add_argument("--wait", type=float, default=0.0, help="Long-poll wait seconds")
+    rv.add_argument("--all", action="store_true", help="Drain all unread inbox messages in one call")
+    rv.add_argument("--answered", action="store_true", help="Include messages that already have an answer")
+    rv.add_argument("--limit", type=int, default=1, help="Max messages to receive (default: 1)")
+    _add_client_flags(rv)
+    rv.set_defaults(fn=_cmd_recv)
+
+    cn = sub.add_parser("cancel", help="Cancel an open task, message, or withdraw a claim")
+    cn.add_argument("item", help="Task/message/claim address (or task id/key)")
+    _add_client_flags(cn)
+    cn.set_defaults(fn=_cmd_cancel)
+
+    fin = sub.add_parser("finish", help="Complete task and release write footprint leases")
+    fin.add_argument("result", help="Task result summary")
+    fin.add_argument("--task", help="Explicit task address")
+    fin.add_argument("--sha", help="Result git commit SHA")
+    _add_client_flags(fin)
+    fin.set_defaults(fn=_cmd_finish)
+
+    tls = sub.add_parser("tasks", help="List compact task rows")
+    tls.add_argument("--all", action="store_true", help="Include completed/failed/cancelled tasks")
+    tls.add_argument("--agent", help="Filter by agent")
+    tls.add_argument("--status", help="Filter by status")
+    _add_client_flags(tls)
+    tls.set_defaults(fn=_cmd_tasks)
+
+    gm = sub.add_parser("gym", help="Run CoordGym v2 3-scenario messy-horizon benchmark suite")
+    gm.add_argument(
+        "--scenario", default="all", choices=("all", "disjoint_noise", "hidden_coupling", "shift_handover", "same_work"),
+        help="`all` is the first three. `same_work` runs only when named",
+    )
+    gm.add_argument("--harness", default="claude", choices=("claude", "codex", "pi"))
+    gm.add_argument("--model", help="Optional model override")
+    gm.add_argument("--timeout", type=float, default=180.0, help="Per-scenario timeout seconds")
+    gm.add_argument("--out", help="Write JSON results summary to path")
+    gm.set_defaults(fn=_cmd_gym)
+
+    bn = sub.add_parser("bench", help="Run matched-budget multi-arm benchmark ablation")
+    bn.add_argument("target", help="Harbor/CoordGym task or suite directory, or CoordGym scenario ('coordgym' / name)")
+    bn.add_argument("--arms", default="all", help="Comma-separated arms: solo,native_subagents,blind_parallel,plain_chat,tz_collision, or 'all' for those five. Run only when named: shared_blind, pi_tz_ext (--harness pi only), native_subagents_tz")
+    bn.add_argument("--subagent-tz", action="store_true", help="Give the native_subagents arm a shared scratch tz fleet: it runs as native_subagents_tz. Off by default")
+    bn.add_argument("--harness", default="codex", choices=("codex", "pi", "claude", "script"), help="Agent harness (default: codex)")
+    bn.add_argument("--model", help="Optional model override (default: gpt-5.4 for codex)")
+    bn.add_argument("--budget", type=int, help="Optional equal_token_budget override")
+    bn.add_argument("--strict-budget", action="store_true", help="Enforce strict budget cap on pass_within_budget")
+    bn.add_argument("--timeout", type=float, default=240.0, help="Per-arm trial timeout seconds")
+    bn.add_argument("--out", help="Write JSON scorecard to path")
+    bn.add_argument("--json", action="store_true", help="Emit raw JSON scorecard only")
+    bn.set_defaults(fn=_cmd_bench)
+
+    ss = sub.add_parser("stand-serve", help="Internal repo-scoped stand (CollisionRules, score on)")
+    ss.add_argument("--fleet", "-f", required=True)
+    ss.add_argument("--home")
+    ss.add_argument("--grace", type=float, default=120.0)
+    ss.add_argument("--idle", type=float, default=900.0)
+    ss.set_defaults(fn=_cmd_stand_serve)
+
+    def _world_flags(cmd: argparse.ArgumentParser) -> None:
+        cmd.add_argument("--fleet", "-f", default=None, help=_FLEET_HELP)
+        cmd.add_argument("--home", help="Base fleets state directory")
+
+    wd = sub.add_parser("world", help="Same as a bare tz: the banner and the fleet screen on a terminal, the JSON snapshot when piped")
+    _world_flags(wd)
+    wd.add_argument("--no-anim", action="store_true", help=argparse.SUPPRESS)
+    wd.add_argument("--agent", action="store_true", help="Emit the compact agent snapshot")
+    wd.add_argument("--screen", action="store_true", help="Print the fleet screen as plain text: work, asks, handbacks, log. Joins nothing and moves no cursor")
+    wd.add_argument("--json", action="store_true", help="Emit the compact agent snapshot")
+    wd.set_defaults(fn=_cmd_world)
+
+    cl = sub.add_parser("claim", help="Auto-join and take a TTL lease on a path or topic; any tz call from the agent renews it")
+    cl.add_argument("target")
+    cl.add_argument("--ttl", type=float, default=None, help="Seconds the lease lives with no call from this agent (default: the policy of the scope, else 120)")
+    cl.add_argument("intent", nargs="*", default=[], help="More paths that exist, then one quoted intent")
+    _world_flags(cl)
+    cl.add_argument("--block", "--exclusive", dest="block", action="store_true", help="Same as --mode exclusive")
+    cl.add_argument("--mode", choices=("advisory", "exclusive", "quota"), default=None, help="advisory warns on overlap, exclusive refuses it, quota admits up to the scope's capacity (default: the fleet's policy for the scope, else advisory)")
+    cl.add_argument("--capacity", type=int, default=None, help="With --mode quota and no fleet policy: how many agents may hold the scope at once (default 1). A later caller can only ask for less")
+    cl.add_argument("--request-id", default=None, help="A key for safe retries: the same id returns the same live grant")
+    cl.add_argument("--depends-on", action="append", default=[], metavar="PATH=ETAG", help="A version this work was built on; the claim warns when that input has moved. Repeatable")
+    cl.set_defaults(fn=_cmd_claim)
+
+    pu = sub.add_parser("put", help="Upsert a keyed claim; kind and priority follow the key prefix")
+    pu.add_argument("key")
+    pu.add_argument("fact", nargs="*", help="The text, or - for stdin")
+    pu.add_argument("--file", help="Store the text of this file")
+    pu.add_argument("--notify", action="append", help="Message the named agent about it (repeatable). handback/ and proposal/ keys tell the fleet captains unasked; --notify none turns that off")
+    pu.add_argument("--about", action="append")
+    pu.add_argument("--if-seq", type=int)
+    pu.add_argument("--kind", choices=("evidence", "finding", "row", "decision", "question"))
+    pu.add_argument("--priority", choices=("low", "high", "standing"))
+    pu.add_argument("--cites", action="append", help="Address this rests on (repeatable). A finding needs one")
+    _world_flags(pu)
+    pu.set_defaults(fn=_cmd_put)
+
+    ag = sub.add_parser("agents", help="One row per seat: when it last acted, events it has not been told, unread mail, asks it owes, claims and tasks it holds")
+    _world_flags(ag)
+    ag.add_argument("--all", dest="every", action="store_true", help="Every seat, not only those active in the last day or with work waiting")
+    ag.add_argument("--tree", action="store_true", help="Who started whom, with each seat's harness, model, worktree, branch and plan from its card")
+    ag.add_argument("--json", action="store_true")
+    ag.set_defaults(fn=lambda a: __import__("tz.cli.agents", fromlist=["run_agents"]).run_agents(a.fleet, a.home, every=a.every, json_out=a.json, as_tree=a.tree))
+    li = sub.add_parser("live", help="The fleet screen, kept current: seats as a tree, trends for the last hour, holds, asks and a log you can filter. Keys: q f c t a. Piped, --once or TERM=dumb: one frame")
+    _world_flags(li)
+    li.add_argument("--filter", default="", metavar="TEXT", help="Start with this log filter: seat=<name>, kind=claim,ask (any of claim overlap ask done put msg task join refused commit), other words match the text")
+    li.add_argument("--all", dest="every", action="store_true", help="Every seat, not only those that acted in the last hour")
+    li.add_argument("-n", "--every", dest="every_s", type=lambda v: __import__("tz.cli.live", fromlist=["seconds"]).seconds(v), default=2.0, metavar="SECONDS", help="Seconds between redraws, 0.2 to 3600 (default 2)")
+    li.add_argument("--once", action="store_true", help="Print one frame and stop, also on a terminal")
+    li.set_defaults(fn=lambda a: __import__("tz.cli.live", fromlist=["run_live"]).run_live(a.fleet, a.home, every_s=a.every_s, text=a.filter, all_seats=a.every, once=a.once))
+    hi = sub.add_parser("history", help="What landed, newest first, one lane per seat, like git log for the fleet. Give paths to see what happened to those files")
+    _world_flags(hi)
+    hi.add_argument("paths", nargs="*", metavar="PATH", help="Files or folders: show their claims, releases and done records")
+    hi.add_argument("--seat", default="", help="Only this seat, matched by its start")
+    hi.add_argument("--since", type=lambda v: __import__("tz.cli.history", fromlist=["since_seconds"]).since_seconds(v), default=None, metavar="SPAN", help="Only this recent: 30m, 6h, 2d or 1w")
+    hi.add_argument("-n", type=int, default=30, metavar="N", help="Rows to show, newest first (default 30)")
+    hi.add_argument("--all", dest="every", action="store_true", help="Also claims, asks, puts, messages and joins, not only what landed")
+    hi.add_argument("--jsonl", action="store_true", help="One JSON object a row, for scripts")
+    hi.set_defaults(fn=lambda a: __import__("tz.cli.history", fromlist=["run_history"]).run_history(a.fleet, a.home, a.paths, seat=a.seat, since_s=a.since, limit=a.n, every=a.every, jsonl=a.jsonl))
+    for verb, text in (("leave", "Close this seat: you are done here. Asks it owes go back to the asker. Your next tz call brings it back"), ("close", "Close another seat whose session is over. Takes the steer right: a captain, or any seat on a fleet tz started on its own")):
+        lv = sub.add_parser(verb, help=text)
+        _world_flags(lv)
+        if verb == "close":
+            lv.add_argument("seat", help="The seat to close, as tz agents --all names it")
+        lv.add_argument("why", nargs="?", default="", help="Why, in a few words. Askers and tz agents --all show it")
+        lv.add_argument("--json", action="store_true")
+        lv.set_defaults(fn=lambda a: __import__("tz.cli.agents", fromlist=["run_leave"]).run_leave(a.fleet, a.home, getattr(a, "seat", None), a.why, json_out=a.json))
+    me = sub.add_parser("me", help="Print this seat's card: harness, model, parent, worktree, branch, plan. tz me key=value sets a field, any key is allowed")
+    _world_flags(me)
+    me.add_argument("sets", nargs="*", metavar="key=value", help='A field to set, such as model=<model id>, plan="what you are doing" or touches=src/area/. key= drops it')
+    me.add_argument("--json", action="store_true")
+    me.set_defaults(fn=lambda a: __import__("tz.cli.cards", fromlist=["run_me"]).run_me(a.fleet, a.home, a.sets, json_out=a.json))
+    bf = sub.add_parser("brief", help="Only what changed for this agent since its last look: unread, news, overlaps, lapsed claims")
+    bf.add_argument("--keep", action="store_true", help="Do not move the cursor: the next brief shows the same news")
+    bf.add_argument("--json", action="store_true")
+    _world_flags(bf)
+    bf.set_defaults(fn=_cmd_brief)
+
+    sb = sub.add_parser("sub", help="Set the paths and key prefixes this agent wants news about")
+    sb.add_argument("--about", action="append", help="A path or folder (repeatable)")
+    sb.add_argument("--key", action="append", help="A key prefix like contract/api (repeatable)")
+    sb.add_argument("--clear", action="store_true", help="Drop the filter: all news again")
+    _world_flags(sb)
+    sb.set_defaults(fn=_cmd_sub)
+
+    rn = sub.add_parser("renew", help="Keep this agent's live leases; --ttl sets a longer life for a long run")
+    rn.add_argument("--ttl", type=float, default=None, help="New seconds of life with no call from this agent")
+    _world_flags(rn)
+    rn.set_defaults(fn=_cmd_renew)
+
+    gt = sub.add_parser("get", help="Read what is stored under a key, a key prefix or a file path. With no target: list the stored keys")
+    gt.add_argument("target", nargs="?", help="A key (contract/jwt), a prefix (note/), a path (src/auth.py) or a word to search for")
+    gt.add_argument("--about", help="Only what is about this file or folder, alone or beside a key. Never a word search")
+    gt.add_argument("--full", action="store_true")
+    gt.add_argument("--jsonl", action="store_true")
+    _world_flags(gt)
+    gt.set_defaults(fn=_cmd_get)
+
+    ak = sub.add_parser("ask", help="Ask an agent or ask about a path. The agent reads it with tz recv and answers with tz send <you> \"...\"; you read the answer with tz recv")
+    ak.add_argument("target")
+    ak.add_argument("question", nargs="+")
+    _world_flags(ak)
+    ak.set_defaults(fn=_cmd_ask)
+
+    wt = sub.add_parser("wait", help="Block until a matching key changes seq or a path lease is released")
+    wt.add_argument("topic")
+    kinds = wt.add_mutually_exclusive_group()
+    kinds.add_argument("--scope", action="store_const", dest="wait_kind", const="free")
+    kinds.add_argument("--key", action="store_const", dest="wait_kind", const="changed")
+    wt.add_argument("--timeout", type=float, default=30.0)
+    _world_flags(wt)
+    wt.set_defaults(fn=_cmd_wait)
+
+    dn = sub.add_parser("done", help="Record HEAD, release your claims, finish a held task. tz done <key> withdraws one key, tz done <path> releases one claim")
+    dn.add_argument("summary", nargs="*", default=[])
+    dn.add_argument("--etag", default=None, help="With one path: name the version you made (default: the file's sha256)")
+    dn.add_argument("--produces", action="append", default=[], metavar="SCOPE", help="With one path: another scope this work also sets to that version. Repeatable")
+    _world_flags(dn)
+    dn.set_defaults(fn=_cmd_done)
+
+    dr = sub.add_parser("doctor", help="Show the fleet the cli, hook and MCP each use, the daemon, machine checks, and what init would change")
+    _world_flags(dr)
+    dr.add_argument("--prune", action="store_true", help="Move fleet folders whose repo is gone or moved, quiet for a week, to <home>-trash. Nothing is deleted")
+    dr.set_defaults(fn=lambda a: __import__("tz.cli.output", fromlist=["run_doctor"]).run_doctor(a.fleet, a.home, prune=a.prune))
+    op = sub.add_parser("optimize", help="Inspect and fix fleet friction from the log: dead sh<pid> seats, stale pinned notes, overlap hotspots, and TTL lapses")
+    _world_flags(op)
+    op.add_argument("--apply", action="store_true", help="Close dead sh<pid> seats, withdraw superseded/orphaned keys, and apply recommended file:// TTL policy")
+    op.add_argument("--json", action="store_true", help="Emit JSON report")
+    op.set_defaults(fn=lambda a: __import__("tz.cli.optimize", fromlist=["run_optimize"]).run_optimize(a.fleet, a.home, apply=a.apply, json_out=a.json))
+    hd = sub.add_parser("head", help="Print seq:hash, the name of the log's whole history. --at checks a stamp from a reply")
+    _world_flags(hd)
+    hd.add_argument("--at", metavar="SEQ:HASH", help="The `at` value of a reply. Exit 0 if this log still holds that history, 1 if it has not reached that seq, 2 if it differs")
+    hd.set_defaults(fn=lambda a: __import__("tz.cli.output", fromlist=["run_head"]).run_head(a.fleet, a.home, a.at))
+    na_ = sub.add_parser("narrate", help="Post a plain summary of what the fleet did since the last one (status/digest). Runs Claude on your subscription, never an API key")
+    _world_flags(na_)
+    na_.add_argument("--every", type=float, default=0, help="Seconds between runs; 0 runs once (try 900)")
+    na_.add_argument("--model", default="haiku", help="Claude model to ask (default haiku)")
+    na_.add_argument("--hours", type=float, default=24, help="How far back the first summary looks (default 24)")
+    na_.add_argument("--least", type=int, default=5, help="Skip the run when fewer new events than this (default 5)")
+    na_.add_argument("--dry-run", action="store_true", help="Print the prompt and stop. Nothing is sent to Claude or posted")
+    na_.set_defaults(
+        fn=lambda a: __import__("tz.runner.narrate", fromlist=["run"]).run(
+            a.fleet or __import__("tz.daemon.autostart", fromlist=["resolve_repo_fleet"]).resolve_repo_fleet()[0],
+            every=a.every, model=a.model, hours=a.hours, least=a.least, dry=a.dry_run, home=a.home,
+        )
+    )
+    hp = sub.add_parser("help", help="Show this list. --all adds setup, tasks, plumbing and bench verbs. tz help <verb>: that verb's help")
+    hp.add_argument("verb", nargs="?", help="Show the help of this verb, same as tz <verb> -h")
+    hp.add_argument("--all", action="store_true", help="Every verb")
+
+    tr = sub.add_parser("try", help="See a collision in a throwaway repo")
+    tr.set_defaults(fn=lambda a: __import__("tz.runner.try_demo", fromlist=["run_try"]).run_try())
+
+    at = sub.add_parser("audit-tasks", help="Run every audit gate on mined benchmark task bundles")
+    at.add_argument("path", help="Task directory (with task.toml) or suite folder of tasks")
+    at.add_argument("--schema-only", action="store_true", help="Check Gates 1-2 only (skip shell execution)")
+    at.add_argument("--json", action="store_true", help="Emit JSON report")
+    at.set_defaults(
+        fn=lambda a: __import__("tz.gym.audit_tasks", fromlist=["main"]).main(
+            [a.path, *(["--schema-only"] if a.schema_only else []), *(["--json"] if a.json else [])]
+        )
+    )
+
+    from .cli.output import polish_help
+
+    return polish_help(p)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the CLI. A closed stdout (`tz find | head`) ends quietly with 141, like any Unix filter."""
+    for name in ("stdout", "stderr"):  # `tz world >&-` starts Python with no stream at all
+        if getattr(sys, name) is None:
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+    for stream in (sys.stdout, sys.stderr):  # tz prints JSON and a few non-ASCII marks; a C or Latin-1 locale must not crash it
+        if (getattr(stream, "encoding", None) or "").lower().replace("-", "") != "utf8" and hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
+    try:
+        os.getcwd()
+    except FileNotFoundError:  # every verb reads paths and the repo from here, so none can run; say so once, not as a crash per verb
+        given = list(sys.argv[1:] if argv is None else argv)
+        if not {"hook", "-h", "--help", "--version"} & set(given):  # a hook runs as before: quiet and 0, but --block still denies
+            print("tz: the folder you are in was deleted, so tz cannot tell which repo or file you mean. Try: cd ~, or any folder that exists", file=sys.stderr)
+            return 2
+    try:
+        try:
+            code = _main(argv)
+        finally:  # argparse leaves through SystemExit on --help, so flush on every way out
+            sys.stdout.flush()
+        return code
+    except BrokenPipeError:
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())  # so the exit flush cannot raise again
+        except (OSError, ValueError):
+            pass
+        return 141
+
+
+def _stamp(at: str) -> None:
+    """Print the log position a view was read at. Check it later: tz head --at <it>."""
+    try:
+        print(f"at: {at}", file=sys.stderr, flush=True)
+    except OSError:  # the reader left (tz get k 2>&1 | grep -q x). The view was served, so its exit code stands
+        try:
+            os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stderr.fileno())  # so the exit flush cannot fail and turn 0 into 120
+        except (OSError, ValueError):
+            pass
+
+
+def _main(argv: list[str] | None = None) -> int:
+    effective = list(sys.argv[1:] if argv is None else argv)
+    if (odd := next((a for a in effective if any(0xDC80 <= ord(c) <= 0xDCFF for c in a)), None)) is not None:
+        from .cli.output import fail
+
+        # the name came in as raw bytes this locale cannot read; stored that way it would never meet the same file claimed from a UTF-8 shell
+        verb, show = (effective[0] if not effective[0].startswith("-") else "world"), lambda a: a.encode("utf-8", "backslashreplace").decode()  # noqa: E731
+        try:
+            real = [os.fsencode(a).decode("utf-8") for a in (odd, *effective[:2])]
+        except UnicodeDecodeError:  # no locale reads these bytes, so no setting helps
+            return fail(verb, f"{show(odd)} is not UTF-8, and tz keeps names and text as UTF-8", "give it as UTF-8 (rename the file if it is a file), then run this again")
+        return fail(verb, f"this shell's locale cannot read {real[0]!r}", "PYTHONUTF8=1 tz " + " ".join(real[1:]) + " ...")
+    if not effective:
+        effective = ["world"]
+    elif effective[0].startswith("-") and effective[0] not in ("-h", "--help", "--version"):
+        effective = ["world", *effective]
+    parser = build_parser()
+    from .cli.output import did_you_mean
+
+    if (miss := did_you_mean(parser, effective)) is not None:
+        return miss
+    if effective[0] == "note" and "-h" not in effective and "--help" not in effective:
+        from .cli.output import note_misuse
+
+        if (misuse := note_misuse(parser, effective)) is not None:
+            return misuse
+    args = parser.parse_args(effective)
+    from .cli.output import fail, warn_new_fleet
+
+    try:
+        if args.cmd in _RESOLVE_FLEET:
+            _resolve_fleet(args)
+        if args.cmd in ("claim", "put", "ask", "done"):
+            warn_new_fleet(args.cmd, args.fleet, args.home)
+        code = int(args.fn(args))
+        if args.cmd in _STAMPED and (at := getattr(sys.modules.get("tz.cli.client"), "LAST_AT", None)):
+            _stamp(at)
+        return code
+    except KeyboardInterrupt:
+        return 130
+    except BrokenPipeError:
+        raise
+    except OSError as err:  # a full disk, a read-only mount, a wrong owner: name what failed and where
+        if not (err.filename and err.strerror):
+            return fail(args.cmd, err, f"tz {args.cmd} -h")
+        return fail(args.cmd, f"{err.strerror}: {err.filename}", "tz doctor")
+    except Exception as err:  # one line, never a traceback
+        return fail(args.cmd, err, "tz doctor" if isinstance(err, ValueError) else f"tz {args.cmd} -h")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

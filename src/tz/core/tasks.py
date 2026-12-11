@@ -1,0 +1,185 @@
+"""Strict/any task DAG, role pools, live footprints, write-collision detection, and seat task ops."""
+from __future__ import annotations
+import bisect
+from typing import TYPE_CHECKING, Any, Iterable
+from .search import SearchIndex
+from .seats import SeatStore
+from .types import SYSTEM, FINAL_STATUSES, NOT_YOURS, OPEN_STATUSES, Caller, about_list, head_line, make_address, parse_address, require, scopes_intersect, valid_key, valid_name
+
+if TYPE_CHECKING:
+    from .fleet import Fleet
+
+class TaskStore:
+    def __init__(self, fleet_name: str, seats: SeatStore, search: SearchIndex) -> None:
+        self.fleet_name, self.seats, self.search, self.seq_id = fleet_name, seats, search, 0
+        self.tasks, self.open_ids, self.by_key, self.dependents, self.children = {}, {}, {}, {}, {}
+        self.open_held, self.active_writes, self.collisions, self.cancelled_seqs = {}, {}, {}, {}
+
+    def resolve_id(self, ref: str, caller: Caller | None = None) -> str | None:
+        if (p := parse_address(self.fleet_name, ref)) is not None:
+            return p[1] if p[0] == "task" and p[1] in self.tasks else None
+        return ref if ref in self.tasks else ((caller and (self.by_key.get((caller.agent, ref)) or self.by_key.get((SYSTEM, ref)))) or self.by_key.get((None, ref)))
+
+    def _deps(self, fleet: Fleet, refs: Iterable[str], caller: Caller) -> list[str]:
+        require(not isinstance(refs, str), "dependencies must be a list of task references")
+        out: list[str] = []
+        for r in refs:
+            require(isinstance(r, str) and bool(tid := self.resolve_id(r, caller)) and fleet._sees(caller, self.tasks[tid]["address"]), f"unknown dependency {r!r}" if not (isinstance(r, str) and self.resolve_id(r, caller)) else NOT_YOURS)  # type: ignore[index]
+            out.extend((tid,) if tid not in out else ())  # type: ignore[arg-type]
+        return out
+
+    def readiness(self, needs: list[str], needs_any: list[str]) -> tuple[str, str | None]:
+        if bad := next((u for u in needs if self.tasks[u]["status"] in ("failed", "cancelled")), None):
+            return "blocked", f"upstream {self.tasks[bad]['status']}: {self.tasks[bad]['address']}"
+        return ("ready", None) if (all(self.tasks[u]["status"] == "completed" for u in needs) and all(self.tasks[u]["status"] in FINAL_STATUSES for u in needs_any)) else ("blocked", "waiting on upstream")
+
+    def spawn(self, fleet: Fleet, caller: Caller, objective: object, needs: Iterable[str] = (), needs_any: Iterable[str] = (), agent: str | None = None, key: str | None = None, about: Iterable[str] = ()) -> str:
+        require((agent is None or valid_name(agent)) and valid_key(key), f"invalid spawn args agent={agent!r}, key={str(key)[:80]!r}")
+        about_l, space = about_list(about), (SYSTEM if caller.may("steer") else caller.agent)
+        if key is not None and (ex_id := self.by_key.get((space, key)) or self.by_key.get((SYSTEM, key)) or (self.by_key.get((None, key)) if caller.may("steer") else None)) and (ex := self.tasks[ex_id])["status"] in ("completed", *OPEN_STATUSES):
+            if ex["status"] in OPEN_STATUSES and agent is not None and agent != ex["agent"]:
+                require(caller.may("steer"), "handing over an open task requires steer right")
+                fleet._append("task.hand", {"task": ex_id, "from": ex["holder"] or ex["agent"], "to": agent}, agent=caller.agent, task=ex_id)
+            else:
+                require(fleet._sees(caller, ex["address"]), NOT_YOURS)
+            return ex["address"]
+        pid = pid if (pid := (self.seats.seats[caller.seat]["last_task"] if caller.seat else None)) and self.tasks[pid]["status"] in OPEN_STATUSES else None
+        depth, lim = ((self.tasks[pid]["depth"] + 1) if pid else 0), fleet.state.limits
+        for name, cur, strict in (("tasks", len(self.tasks), False), ("depth", depth, True), ("children", len(self.children.get(pid or "", ())) if pid else 0, False)):
+            require((cap := lim.get(name)) is None or (cur <= cap if strict else cur < cap), f"task {name} limit ({lim.get(name)}) reached")
+        tid = f"t{self.seq_id + 1}"
+        fleet._append("task.add", {"id": tid, "objective": fleet._stash(objective, caller), "agent": agent, "key": key, "space": space, "about": about_l, "needs": self._deps(fleet, needs, caller), "needs_any": self._deps(fleet, needs_any, caller), "parent": pid, "depth": depth}, agent=caller.agent, task=tid)
+        return self.tasks[tid]["address"]
+
+    def take(self, fleet: Fleet, caller: Caller) -> dict[str, Any] | None:
+        require((mr := fleet.state.limits.get("running")) is None or sum(1 for i in self.open_ids if self.tasks[i]["status"] == "running") < mr, f"running task limit ({mr}) reached")
+        tid = (next((i for i in self.open_ids if self.tasks[i]["status"] in ("ready", "waiting") and caller.agent in (self.tasks[i]["agent"], self.tasks[i]["holder"])), None)
+               or next((i for i in self.open_ids if caller.role and self.tasks[i]["status"] == "ready" and self.tasks[i]["holder"] is None and self.tasks[i]["agent"] == caller.role), None)
+               or next((i for i in self.open_ids if self.tasks[i]["status"] == "ready" and self.tasks[i]["holder"] is None and self.tasks[i]["agent"] is None), None))
+        if not tid:
+            return None
+        fleet._append("task.take", {"agent": caller.agent, "seat": caller.seat, "role": caller.role}, agent=caller.agent, task=tid)
+        return {k: v for k, v in self.tasks[tid].items() if k in ("id", "address", "objective", "status", "holder") or (k in ("key", "agent", "about", "needs", "needs_any", "parent", "note", "reads", "writes", "sha") and v)}
+
+    def _target(self, fleet: Fleet, caller: Caller, task: str | None) -> dict[str, Any]:
+        tid = self.resolve_id(task, caller) if task is not None else ((self.seats.seats[caller.seat]["last_task"] if caller.seat else None) or next((i for i in self.open_ids if self.tasks[i]["status"] == "running" and self.tasks[i]["holder"] == caller.agent), None))
+        require(bool(tid) and (task is None or fleet._sees(caller, self.tasks[tid]["address"])), NOT_YOURS if task is not None else "no task taken by this agent. Get one: tz take. Status without a task: tz put status/<name> \"...\"")  # type: ignore[index]
+        t = self.tasks[tid]  # type: ignore[index]
+        require(t["status"] not in FINAL_STATUSES and (caller.may("steer") or caller.agent in (t["holder"], t["agent"])), f"{t['address']} is {t['status']}" if t["status"] in FINAL_STATUSES else f"you do not hold {t['address']}")
+        return t
+
+    def note(self, fleet: Fleet, caller: Caller, text: object, task: str | None = None, reads: Iterable[str] = (), writes: Iterable[str] = (), sha: str | None = None) -> dict[str, Any]:
+        require(not isinstance(reads, str) and not isinstance(writes, str), "reads and writes must be lists of strings")
+        t = self._target(fleet, caller, task)
+        r_l, w_l, holder = [s.strip() for s in reads if isinstance(s, str) and s.strip()], [s.strip() for s in writes if isinstance(s, str) and s.strip()], t["holder"] or caller.agent
+        overlaps = [{"task": t["address"], "other_task": o["address"], "agent": holder, "other_agent": o["holder"], "scopes": sh} for otid, ow in self.active_writes.items() if t["status"] == "running" and w_l and otid != t["id"] and (o := self.tasks[otid])["holder"] and o["holder"] != holder and (sh := scopes_intersect(w_l, ow))]
+        fleet._append("task.note", {"text": fleet._stash(text, caller), "reads": r_l, "writes": w_l, "sha": sha, "overlaps": overlaps}, agent=caller.agent, task=t["id"])
+        return {"address": t["address"], "writes": list(t["writes"]), **({"overlaps": overlaps} if overlaps else {})}
+
+    def finish(self, fleet: Fleet, caller: Caller, result: object, task: str | None = None, artifacts: Iterable[str] = (), sha: str | None = None) -> dict[str, Any]:
+        require(not isinstance(artifacts, str), "artifacts must be a list of strings")
+        t = self._target(fleet, caller, task)
+        fleet._append("task.end", {"status": "completed", "result": fleet._stash(result, caller), "artifacts": list(artifacts), "sha": sha}, agent=caller.agent, task=t["id"])
+        return {"address": t["address"], "status": "completed"}
+
+    def fail(self, fleet: Fleet, caller: Caller, note: object, task: str | None = None) -> dict[str, Any]:
+        fleet._append("task.end", {"status": "failed", "note": fleet._stash(note, caller)}, agent=caller.agent, task=(t := self._target(fleet, caller, task))["id"])
+        return {"address": t["address"], "status": "failed"}
+
+    def open_descendants(self, tid: str) -> list[str]:
+        out, stack = [], [tid]
+        while stack and ((cur := stack.pop()) or True):
+            if cur in self.open_ids:
+                out.append(cur)
+                stack.extend(reversed(self.children.get(cur, ())))
+        return out
+
+    def has_recent_cancel(self, agent: str, state_mark: int) -> bool: return bool(s := self.cancelled_seqs.get(agent)) and bisect.bisect_right(s, state_mark) < len(s)
+
+    def _release(self, tid: str, holder: str | None) -> None:
+        self.active_writes.pop(tid, None)
+        for cols in self.collisions.values():
+            for pair in [k for k in cols if self.tasks[tid]["address"] in k]:
+                cols.pop(pair, None)
+        if holder and holder in self.open_held:
+            self.open_held[holder].discard(tid)
+            if not self.open_held[holder] and (ag := self.seats.agents.get(holder)) and ag["phase"] != "gone":
+                ag["phase"] = "idle"
+                if (sid := ag["seat"]) and self.seats.seats.get(sid, {}).get("phase") != "gone":
+                    self.seats.seats[sid]["phase"] = "idle"
+
+    def _propagate(self, uid: str, seq: int) -> None:
+        for dep_id in self.dependents.get(uid, ()):
+            if (dep := self.tasks[dep_id])["status"] == "blocked":
+                new_st, dep["why"] = self.readiness(dep["needs"], dep["needs_any"])
+                if new_st == "ready":
+                    dep.update(status="ready", ready_seq=seq)
+                    self.seats.emit(seq, "task.ready", dep["address"], "high", f"unblocked: {head_line(dep['objective'])}", "high", agent=dep["agent"], task=dep_id)
+
+    def fold(self, ev: dict[str, Any]) -> None:
+        kind, body, seq = ev["kind"], ev["body"], ev["seq"]
+        if kind == "task.add":
+            tid, needs, needs_any = body["id"], list(body.get("needs", ())), list(body.get("needs_any", ()))
+            self.seq_id, (st, why) = max(self.seq_id, int(tid[1:]) if tid[1:].isdigit() else self.seq_id + 1), self.readiness(needs, needs_any)
+            addr, ab, head = make_address(self.fleet_name, "task", tid), list(body.get("about", ())), head_line(body["objective"])
+            rec = self.tasks[tid] = {"id": tid, "address": addr, "key": body.get("key"), "space": body.get("space", SYSTEM), "objective": body["objective"], "agent": body.get("agent"), "holder": None, "seat": None, "creator": ev["agent"], "parent": body.get("parent"), "depth": body.get("depth", 0), "needs": needs, "needs_any": needs_any, "about": ab, "status": st, "why": why, "note": None, "reads": [], "writes": [], "sha": None, "result": None, "artifacts": [], "seq": seq, "updated_seq": seq, "ready_seq": seq if st == "ready" else None}
+            self.open_ids[tid] = None
+            if rec["key"]:
+                self.by_key[(rec["space"], rec["key"])] = self.by_key[(None, rec["key"])] = tid
+            [self.dependents.setdefault(u, []).append(tid) for u in dict.fromkeys((*needs, *needs_any))]
+            self.children.setdefault(rec["parent"], []).append(tid) if rec["parent"] else None
+            self.search.put(addr, "task", "task", seq, rec["agent"] or ev["agent"], rec["key"], ab, st, head, rec["objective"])
+            self.seats.emit(seq, "task.add", addr, "low", head, agent=rec["agent"], creator=ev["agent"], task=tid) if st == "ready" else None
+            return
+        tid, t = ev["task"], self.tasks[ev["task"]]
+        addr, t["updated_seq"] = t["address"], seq
+        if kind == "task.take":
+            holder, sid = body["agent"], body.get("seat")
+            t.update(status="running", holder=holder, seat=sid)
+            self.open_held.setdefault(holder, set()).add(tid)
+            if t["writes"]:
+                self.active_writes[tid] = list(t["writes"])
+            self.seats.seats[sid].update(last_task=tid, phase="working") if sid in self.seats.seats else None
+            if holder in self.seats.agents:
+                self.seats.agents[holder]["phase"] = "working"
+            self.search.touch(addr, status="running", agent=holder)
+        elif kind == "task.note":
+            t.update(note=body["text"], **({"sha": body["sha"]} if body.get("sha") is not None else {}), **{k: sorted(set(t[k]) | set(body[k])) for k in ("reads", "writes") if body.get(k)})
+            if t["status"] == "running" and t["writes"]:
+                self.active_writes[tid] = list(t["writes"])
+            self.search.touch(addr, body["text"], body.get("reads") or (), add_about=body.get("writes") or (), head=head_line(body["text"]), seq=seq)
+            if overlaps := body.get("overlaps"):
+                for ov in overlaps:
+                    for ag in (ov["agent"], ov["other_agent"]):
+                        self.collisions.setdefault(ag, {})[tuple(sorted((ov["task"], ov["other_task"])))] = {"seq": seq, **ov}
+                    self.seats.emit(seq, "collision", addr, "high", f"write collision on {', '.join(ov['scopes'])} ({ov['agent']} vs {ov['other_agent']})", "collision", "high", agents=[ov["agent"], ov["other_agent"]], task=tid, other_task=ov["other_task"], scopes=ov["scopes"])
+            else:
+                self.seats.emit(seq, "task.note", addr, "low", head_line(body["text"]), agent=ev["agent"], task=tid)
+        elif kind == "task.hand":
+            old_h = t["holder"]
+            self._release(tid, old_h)
+            t.update(agent=body["to"], holder=None, seat=None, **({"status": "ready"} if t["status"] in ("running", "waiting") else {}))
+            self.search.touch(addr, agent=body["to"], status=t["status"])
+            self.seats.emit(seq, "task.hand", addr, "high", f"handed to {body['to']}: {head_line(t['objective'])}", "high", agent=body["to"], from_agent=old_h or body.get("from"), task=tid)
+        elif kind in ("task.end", "task.cancel"):
+            old_h = t["holder"]
+            self.open_ids.pop(tid, None)
+            self._release(tid, old_h)
+            if kind == "task.end":
+                st, val = body["status"], body.get("result") if body["status"] == "completed" else body.get("note")
+                t.update(status=st, **({"result": val, "artifacts": list(body.get("artifacts", ())), **({"sha": body["sha"]} if body.get("sha") is not None else {})} if st == "completed" else {"note": val}))
+                self.search.touch(addr, val, status=st, **({"head": head_line(val)} if val is not None else {}))
+                dep_ags = sorted({d["agent"] for did in self.dependents.get(tid, ()) if (d := self.tasks.get(did)) and d.get("agent")})
+                self.seats.emit(seq, "task.end", addr, "high", head_line(val or ""), "high", agent=old_h or ev["agent"], creator=t["creator"], dep_agents=dep_ags, task=tid, status=st)
+            else:
+                holder = old_h or t["agent"]
+                t.update(status="cancelled", why=body.get("reason", "cancelled"))
+                if holder:
+                    self.cancelled_seqs.setdefault(holder, []).append(seq)
+                self.search.touch(addr, status="cancelled")
+                self.seats.emit(seq, "task.cancel", addr, "high", f"cancelled: {head_line(t['objective'])}", "high", agent=holder, task=tid)
+            self._propagate(tid, seq)
+
+    def compact_row(self, t: dict[str, Any]) -> dict[str, Any]:
+        txt = t["result"] if t["status"] == "completed" and t["result"] is not None else (t["note"] or t["objective"])
+        return {"address": t["address"], "key": t["key"], "agent": t["agent"], "holder": t["holder"], "status": t["status"], "writes": list(t["writes"]), "head": head_line(txt)}

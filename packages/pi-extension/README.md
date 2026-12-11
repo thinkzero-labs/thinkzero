@@ -1,0 +1,140 @@
+# `@thinkzero/pi`
+
+Pi has no way for two sessions to share a repo. This extension makes [`tz`](https://thinkzero.ai) that layer. It has no npm dependencies.
+
+## What it does
+
+```
+ Pi session                      tz                 what the agent gets
+ ----------                      --                 -------------------
+ run starts     ──► tz brief ──► news               a message, or nothing
+ read a.txt     ──► tz claim ──► nobody else        nothing is added
+  (first time)      read:a.txt   someone is on it   the read result says who, and if they read or edit
+ edit a.txt     ──► tz claim ──► free               the edit runs
+                                 shared             the edit runs, the tool result says who holds it
+                                 exclusive hold     the edit is blocked, the reason says who holds it
+ other tool     ──► tz renew                        claims stay alive between edits
+ session ends   ──► tz done  ──► files freed
+```
+
+| Pi event | `tz` call | Result |
+|---|---|---|
+| `before_agent_start` | `tz brief` and `tz peek` | The agent reads what changed since its last look, asks it owes and unread mail. Nothing new means nothing is added. |
+| `tool_call` on `read`, first read of a file | `tz claim --mode advisory --ttl 60 read:<path> "pi read: <intent>"` | The read runs at once. If another agent is on the file, the read result says who. See Read interest. |
+| `tool_call` on `edit` or `write` | `tz claim <path> "<intent>"`, then a mark on `read:<path>` | See the three cases above. |
+| `tool_call` on any other tool | `tz renew`, once a claim is half way to lapsing | Nothing is shown. |
+| `tool_result` | none | Adds the conflict text from the claim to the result of that read or edit. |
+| `session_shutdown` | `tz done` | Every file this session claimed or read is free. Files of another session with the same seat name stay held. |
+
+It also registers the `tz` MCP server (`tz relay`, `exposure: "direct"`, `timeout: 120`), so the agent can call `tz` tools.
+
+## Conflict
+
+The text comes from `tz claim`, word for word. It names the holder, their intent and the next command.
+
+A shared file. The edit runs and this is added to its tool result:
+
+```
+tz conflict on a.txt. This edit was applied. Read this before the next edit:
+overlap: alice is editing a.txt (pi: rewrite the greeting), active 0s ago. Wait: tz wait a.txt  Ask: tz ask alice 'are you done with a.txt?'
+not exclusive: alice holds a.txt, which meets your claim. It is shared (agent=bob lease=94b6257756207d9b ttl=120s). Do not edit those until they are done or say yes
+```
+
+An exclusive hold. Nothing is written and this is the block reason:
+
+```
+tz blocked this edit of b.txt. Nothing was written.
+tz claim: exclusive conflict: b.txt held by xena. Try: tz wait --scope b.txt
+```
+
+A claim is exclusive when the fleet's policy for the path says so, or when the holder asked for it.
+
+## Read interest
+
+An agent reads a file, plans, and only then edits. A claim at edit time comes after the plan. So the first read of a file says "I am looking at this" on the fleet, and a second agent learns of the first before it plans.
+
+A second reader gets one line added to its read result:
+
+```
+tz: amy is reading a.txt (fix the header), 4s ago. More: tz get a.txt
+```
+
+If amy has edited the file, the line says `amy is editing a.txt`. If she works in another worktree, it says where.
+
+The line states facts. It gives no advice. What to do next is the agent's call.
+
+`More: tz get a.txt` is there only when an agent has put a note on record about the file. With no note the line ends at `4s ago.`, so the pointer never adds a command that only repeats the line.
+
+`tz get a.txt` works at any time, for any agent. It lists who is reading or editing the file and every note about it. It exits `1` when nobody is on the file and nothing is stored about it.
+
+- It is weaker than a claim. It lives on the name `read:<path>`, not on the file, so it never holds off an edit, not even an exclusive one.
+- A read that meets nobody adds no text.
+- The read itself is never held. Its result waits for `tz` for at most 300 ms. An answer that comes later is added to the next tool result.
+- It lives 60 seconds if the file is not edited. The next tool call after that gives it back.
+- It covers files in the repo that exist. A read of a folder or of a missing file records nothing. It covers only Pi sessions with this extension. An agent that claimed the file with plain `tz claim` shows up at edit time, as before.
+
+## Install
+
+Install `tz` first (`uv tool install thinkzero`). Then run the installer from a clone:
+
+```sh
+node bin/install.js                              # writes ~/.pi/agent/extensions/tz.js
+node bin/install.js --mode exclusive             # this Pi's claims block other agents
+node bin/install.js --dir /tmp/pi-scratch-agent  # a scratch Pi agent folder
+```
+
+Run Pi with the path the installer prints:
+
+```sh
+pi -e builtin:mcp -e ~/.pi/agent/extensions/tz.js
+```
+
+The npm package `@thinkzero/pi` is deferred. Use the clone installer.
+
+## Try it
+
+1. Open two terminals in one repo and start Pi in each.
+2. Ask the first to edit a file.
+3. Ask the second to edit the same file. Its tool result names the first session and what it is doing.
+4. Quit the first. Its files are free.
+
+## Limits
+
+- Each `tz` call before an edit or a run gets 300 ms. If `tz` is slow or missing, the edit runs unclaimed. The first claim in a repo also starts the daemon and can miss the deadline. `tz done` at exit gets 1 second.
+- A shared claim does not stop the edit. Only an exclusive hold does.
+- Only `edit` and `write` are claimed. A file changed by a `bash` command is not. Only the `read` tool records read interest. A `cat` in `bash` does not.
+- The extension runs one `tz` call at a time. A daemon before 2.1 keeps one connection per seat, and a second call from the same seat cuts the first. When the agent runs `tz` in `bash`, the extension makes no call of its own for that tool call.
+- Several reads sent at once are asked about one after the other. From about the third, the answer misses the 300 ms and rides on the next tool result.
+- A claim lives 120 seconds with no `tz` call. Tool calls renew it. It lapses if the session sits idle, or one tool call runs, for longer than that. The next edit claims the file again.
+- Other agents see your intent. It is the first line of your prompt, cut to 80 characters. Set `TZ_CLAIM_INTENT` to send fixed text.
+- A session is the seat `pi-<pid>` unless `TZ_AGENT` is set. The extension sets `TZ_AGENT` in Pi's own environment, so a `tz ask` from Pi's `bash` tool comes from the seat that holds the claims. A Pi started from another Pi's `bash` tool gets its own seat.
+- If Pi is killed, its claims end with the process.
+
+## Options
+
+```js
+import thinkzeroExtension from "@thinkzero/pi";
+
+export default function (pi) {
+  thinkzeroExtension(pi, {
+    claimMode: "exclusive",
+    timeoutMs: 300,
+  });
+}
+```
+
+| Option | Variable | Default | Purpose |
+|---|---|---|---|
+| `fleet` | `TZ_FLEET` | this repo's fleet | Fleet name |
+| `agent` | `TZ_AGENT` | `pi-<pid>` | Seat name |
+| `bin` | `TZ_BIN` | `tz`, `thinkzero`, then `python3.12 -P -m tz` | Path to `tz`. A Python older than 3.12 is skipped and the fix is printed |
+| `home` | `TZ_HOME` | default state folder | Where fleets keep state |
+| `socket` | `TZ_SOCKET` | auto | Socket for `tz relay` and `tz peek` |
+| `claimMode` | `TZ_CLAIM_MODE` | the fleet's policy, else `advisory` | `exclusive` makes this session's claims block others |
+| `intent` | `TZ_CLAIM_INTENT` | first line of the prompt | The intent other agents see |
+| `trackWrites` | `TZ_TRACK_WRITES` | on | `false` or `0` turns claims off |
+| `trackReads` | `TZ_TRACK_READS` | on | `false` or `0` turns read interest off. It is also off when `trackWrites` is off |
+| `readTtl` | `TZ_READ_TTL` | `60` | Seconds a read interest lives when the file is not edited |
+| `claimTtl` | none | the fleet's policy, else 120 | Seconds a claim lives with no `tz` call |
+| `timeoutMs` | none | `300` | Deadline for each `tz` call before an edit or a run, in ms |
+| `briefMaxChars` | none | `2000` | Longest `tz brief` text added to a run |

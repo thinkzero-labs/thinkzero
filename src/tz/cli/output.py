@@ -1,0 +1,535 @@
+"""Errors, exit codes and the next-step lines the CLI prints."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import shlex
+import sys
+import time
+from typing import Any, TextIO
+
+EXIT_OK = 0
+EXIT_MISS = 1  # nothing found, or a wait timed out
+EXIT_ERR = 2  # refused or failed
+EXIT_OVERLAP = 3  # the claim landed, but another seat holds the same file
+
+
+_KIND_RULES = (
+    ("rule/", "decision", "standing"),
+    ("contract/", "evidence", "high"),
+    ("dead-end/", "evidence", "low"),
+    ("frontier/", "evidence", "low"),
+    ("ask/", "question", "high"),
+    ("done/", "evidence", "low"),
+)  # key prefix, kind, priority. Here, not in verbs, so building the help does not load every verb
+
+
+def tz_command() -> str:
+    """How to call this tz from a shell: `tz` when that is on PATH, else the one that is running now."""
+    import shutil
+
+    if shutil.which("tz"):
+        return "tz"
+    me = os.path.abspath(sys.argv[0] or "")
+    return shlex.quote(me) if os.path.basename(me) == "tz" and os.access(me, os.X_OK) else f"{shlex.quote(sys.executable)} -m tz"
+
+
+def fail(verb: str, reason: object, hint: str = "tz doctor", out: TextIO | None = None, code: int = EXIT_ERR) -> int:
+    """Print `tz <verb>: <reason>. Try: <command>` on one line and return `code`."""
+    text = " ".join(str(reason).split()).rstrip(".") or "failed"
+    sys.stdout.flush()
+    print(f"tz {verb}: {text}. Try: {hint}", file=out or sys.stderr)
+    return code
+
+
+def warn_new_fleet(verb: str, fleet: str | None, home: str | None) -> None:
+    """A named fleet with no state yet is most often a typo, so say so before it is made."""
+    from ..core.types import valid_name
+    from ..daemon.paths import fleet_dir
+
+    name = fleet or os.environ.get("TZ_FLEET")
+    if name and valid_name(name) and not os.path.isdir(fleet_dir(name, home)):
+        print(f"tz {verb}: fleet {name!r} is new, so no other agent is on it. Try: tz doctor", file=sys.stderr)
+
+
+def ago(seconds: object) -> str:
+    """`14s`, `3m`, `2h`, `4d`."""
+    try:
+        sec = max(0, int(float(seconds)))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return "?"
+    for size, unit in ((86_400, "d"), (3_600, "h"), (60, "m")):
+        if sec >= size:
+            return f"{sec // size}{unit}"
+    return f"{sec}s"
+
+
+def _clean(value: object, cap: int = 60) -> str:
+    """Another seat wrote this, so keep it to one printable line."""
+    text = " ".join("".join(c if c.isprintable() else " " for c in str(value or "")).split())
+    return text if len(text) <= cap else text[: cap - 3] + "..."
+
+
+def overlap_line(item: dict[str, Any], now: float | None = None) -> str:
+    """One sentence: who, which file, how long ago, and the next command."""
+    seat = _clean(item.get("seat"), 40) or "?"
+    paths = [_clean(p, 120) for p in (item.get("paths") or []) if isinstance(p, str)][:4] or ["?"]
+    when = item.get("updated_t")
+    age = ago((now or time.time()) - float(when)) + " ago" if isinstance(when, (int, float)) else "recently"
+    intent = f" ({_clean(item.get('intent'))})" if item.get("intent") else ""
+    where = f" in {item.get('root')}" if item.get("elsewhere") and item.get("root") else ""
+    path = paths[0]
+    ask = shlex.quote(f"are you done with {path}?")
+    if isinstance(item.get("within"), str):  # name the folder, or the holder looks like it edits a file it never opened
+        folder = "the whole repo" if item["within"] == "." else f"the folder {_clean(item['within'], 120).rstrip('/')}/"
+        return f"overlap: {seat} holds {folder}{where}{intent}, which covers {', '.join(paths)}. Active {age}. Wait: tz wait {shlex.quote(path)}  Ask: tz ask {shlex.quote(seat)} {ask}"
+    return f"overlap: {seat} is editing {', '.join(paths)}{where}{intent}, active {age}. Wait: tz wait {shlex.quote(path)}  Ask: tz ask {shlex.quote(seat)} {ask}"
+
+
+def drift_line(item: dict[str, Any], git: bool = True) -> str:
+    """The warning that a claimed file changed. `git` is False outside a repo, where `git diff` has nothing to say."""
+    path = _clean(item.get("path"), 120) or "?"
+    intent = f" ({_clean(item.get('intent'))})" if item.get("intent") else ""
+    check = f" Check: git diff {shlex.quote(path)}" if git else ""
+    if item.get("own"):  # the seat's own claim ran out, so the change may be its own edit or someone else's
+        return f"drift: {path} changed since you claimed it{intent}, and that claim lapsed.{check}".rstrip()
+    return f"drift: {path} changed since {_clean(item.get('seat'), 40) or '?'} claimed it{intent}.{check}".rstrip()
+
+
+def next_step(command: str) -> None:
+    """The next command, on stderr so pipes stay clean."""
+    sys.stdout.flush()
+    print(f"next: {command}", file=sys.stderr, flush=True)
+
+
+def _door_fleet(command: object, fallback: str) -> tuple[str, str]:
+    """The `--fleet` a hook or relay command names, else the fleet it resolves from its cwd."""
+    parts = shlex.split(command) if isinstance(command, str) else [str(p) for p in command] if isinstance(command, list) else []
+    if "--fleet" in parts[:-1]:
+        return parts[parts.index("--fleet") + 1], "--fleet"
+    return fallback, "from the repo"
+
+
+def init_plan(directory: str, fleet: str | None, home: str | None) -> list[str]:
+    """What `tz init` would write here, without writing it."""
+    import copy
+
+    from ..hooks import install as ih
+    from ..daemon.lifecycle import daemon_status
+    from ..daemon.autostart import resolve_repo_fleet, wired_fleet
+
+    named = bool(fleet or os.environ.get("TZ_FLEET") or wired_fleet(directory))
+    name = resolve_repo_fleet(directory, fleet=fleet)[0]
+    abs_home = os.path.abspath(os.path.expanduser(home)) if home else None
+    hook_cmd = ih._hook_command(name, abs_home)
+    plan: list[str] = []
+    if named and not os.path.exists(os.path.join(directory, "fleet_program.py")) and not daemon_status(name, home=abs_home).get("running"):
+        plan.append("make fleet_program.py")
+    def relay(d: dict[str, Any]) -> None:
+        ih.set_tz_server(d, ih._mcp_server_spec(name if named else None, abs_home))
+
+    use_cursor = ih.wants_cursor(directory, ih.inspect_environment())
+    for rel, build in (
+        (".mcp.json", relay),
+        *([(ih.CURSOR_MCP, relay)] if use_cursor else []),
+        (".claude/settings.local.json", lambda d: [ih._merge_hook_list(d.setdefault("hooks", {}), ev, m, hook_cmd) for ev, m in (("PreToolUse", ih.HOOK_MATCHER), ("PostToolUse", ih.POST_HOOK_MATCHER))]),
+        (".claude-plugin/plugin.json", None),
+    ):
+        path = os.path.join(directory, rel)
+        try:
+            have = ih._load_json_dict(path)
+        except (OSError, ValueError):
+            plan.append(f"refuse {rel} (not a JSON object)")
+            continue
+        want = ih._plugin_manifest(name if named else None, hook_cmd, abs_home) if build is None else copy.deepcopy(have)
+        if build is not None:
+            build(want)
+        if want != have:
+            plan.append(f"{'change' if os.path.exists(path) else 'make'} {rel}")
+    if (shipped := ih.shipped_skill_path()) is not None:
+        spath = os.path.join(directory, ih.SKILL_REL)
+        if not os.path.exists(spath):
+            plan.append(f"make {ih.SKILL_REL}")
+        elif ih._is_tz_skill(spath) and os.path.realpath(spath) != shipped:
+            try:
+                with open(spath, "rb") as a, open(shipped, "rb") as b:
+                    if a.read() != b.read():
+                        plan.append(f"change {ih.SKILL_REL}")
+            except OSError:
+                pass
+    if use_cursor:
+        crule = os.path.join(directory, ih.CURSOR_RULE)
+        if not os.path.exists(crule):
+            plan.append(f"make {ih.CURSOR_RULE}")
+        elif ih._is_tz_cursor_rule(crule):
+            try:
+                with open(crule, encoding="utf-8") as fh:
+                    if fh.read() != ih.CURSOR_RULE_BODY:
+                        plan.append(f"change {ih.CURSOR_RULE}")
+            except OSError:
+                pass
+    return plan
+
+
+DEAD_AFTER_S = 7 * 86_400.0  # a fleet folder is dead when its repo is gone or moved and nothing wrote to it for a week
+
+
+def dead_fleets(home: str | None = None, *, min_age: float = DEAD_AFTER_S) -> list[tuple[str, str, str]]:
+    """`(name, folder, repo path)` of auto fleets whose repo is no longer at its path. Named fleets are never listed.
+
+    Any call from a moved repo rewrites its path (`follow_move`), so this lists a moved repo only when nothing
+    ran in it since the move. That is why the caller only moves these folders aside. A path whose parent folder is missing (a disk that is not mounted) is left alone.
+    """
+    from ..daemon.paths import default_home
+    from ..daemon.lifecycle import daemon_status
+    from ..daemon.autostart import fleet_owner
+
+    base = os.path.abspath(home if home is not None else default_home())
+    try:
+        names = sorted(os.listdir(base))
+    except OSError:
+        return []
+    out: list[tuple[str, str, str]] = []
+    for name in names:
+        folder = os.path.join(base, name)
+        try:
+            ino, path = fleet_owner(name, home)
+            if not path:
+                continue
+            try:
+                if str(os.stat(path).st_ino) == ino:
+                    continue
+            except OSError:
+                pass
+            if not os.path.isdir(os.path.dirname(os.path.dirname(path.rstrip(os.sep))) or os.sep):
+                continue  # the folder that held the repo is gone too: maybe a disk that is not mounted
+            newest = max(os.stat(os.path.join(folder, f)).st_mtime for f in os.listdir(folder))
+            if time.time() - newest >= min_age and not daemon_status(name, home=home).get("running"):
+                out.append((name, folder, path))
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def prune_fleets(home: str | None = None, *, min_age: float = DEAD_AFTER_S, out: TextIO | None = None) -> int:
+    """Move dead fleet folders to `<home>-trash/<date>-<name>`. Nothing is deleted."""
+    moved = 0
+    for name, folder, path in dead_fleets(home, min_age=min_age):
+        trash = os.path.dirname(folder).rstrip(os.sep) + "-trash"
+        dest = os.path.join(trash, f"{time.strftime('%Y-%m-%d')}-{name}")
+        try:
+            os.makedirs(trash, mode=0o700, exist_ok=True)
+            if os.path.exists(dest):
+                dest += f"-{os.getpid()}"
+            os.rename(folder, dest)
+            moved += 1
+            print(f"moved {name} (was {path}) to {dest}\n  put it back: mv {shlex.quote(dest)} {shlex.quote(folder)}", file=out or sys.stdout)
+        except OSError as err:
+            print(f"warn prune {name}: {err}", file=sys.stderr)
+    print(f"ok prune: {moved} dead fleet folder{'s' if moved != 1 else ''} moved", file=out or sys.stdout)
+    return 0
+
+
+def run_head(fleet: str | None, home: str | None, at: str | None = None, out: TextIO | None = None) -> int:
+    """Print `seq:hash` for the whole log, or say whether the log still holds the history a reply's `at` stamp names."""
+    from ..daemon.checks import head_at
+    from ..daemon.paths import fleet_dir
+
+    out, folder = out or sys.stdout, fleet_dir(fleet, home)
+    if at is None:
+        seq, head, _ = head_at(folder)
+        if head is None:
+            return fail("head", "no log yet", "tz claim <file> \"what you will change\"", code=EXIT_MISS)
+        print(f"{seq}:{head}", file=out)
+        return 0
+    num, _, want = at.partition(":")
+    if not (num.isdigit() and int(num) > 0 and len(want) >= 8 and all(c in "0123456789abcdef" for c in want)):
+        return fail("head", f"--at takes SEQ:HASH as a reply gives it, like 42:1b267d417d1c0a55, not {at!r}", "tz head")
+    seq, head, last = head_at(folder, int(num))
+    if head is None:
+        return fail("head", f"this log is at seq {last} and has not reached seq {seq}", "tz head", code=EXIT_MISS)
+    if not head.startswith(want):
+        return fail("head", f"this log has another history at seq {seq}: its hash there is {head[:len(want)]}, not {want}. The log was changed, or the stamp is from another fleet", "tz doctor")
+    print(f"ok head {at} is part of this log, now at seq {last}", file=out)
+    return 0
+
+
+def skill_row(root: str) -> str | None:
+    """How this folder's copy of the tz skill compares to the shipped skill (from wheel package data or checkout)."""
+    from ..hooks.install import shipped_skill_path
+
+    copy = os.path.join(root, ".claude", "skills", "tz", "SKILL.md")
+    shipped = shipped_skill_path()
+    if not shipped or not os.path.isfile(copy) or os.path.realpath(copy) == shipped:
+        return None
+    try:
+        with open(copy, "rb") as a, open(shipped, "rb") as b:
+            if a.read() == b.read():
+                return "ok: .claude/skills/tz/SKILL.md matches the shipped skill"
+    except OSError:
+        return None
+    return f"behind: .claude/skills/tz/SKILL.md differs from the shipped skill. Refresh it: cp {shlex.quote(shipped)} {shlex.quote(copy)} (or tz init)"
+
+
+def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, out: TextIO | None = None, prune: bool = False) -> int:
+    """Which fleet the CLI, the hook and the MCP door each use, the daemon, and what init would change."""
+    import json
+
+    from ..daemon.paths import fleet_dir
+    from ..daemon.lifecycle import code_stamp, daemon_stale, daemon_status, recorded_program
+
+    if prune:
+        return prune_fleets(home, out=out)
+    from ..daemon.autostart import follow_move, resolve_repo_fleet, session_seat, daemon_command, wired_fleet, worktree_root
+    from .client import live_relays
+
+    w = out or sys.stdout
+    here = os.path.abspath(cwd or os.getcwd())
+    root = worktree_root(here)
+    try:
+        cli, _ = resolve_repo_fleet(here, fleet=fleet)
+    except ValueError as err:
+        return fail("doctor", err, "tz doctor -f <name of letters, digits, . _ ->")
+    repo, _ = resolve_repo_fleet(here, fleet=None, wired=False) if not fleet else (cli, "")
+    why = "-f" if fleet else "$TZ_FLEET" if os.environ.get("TZ_FLEET") else "wired here by tz init" if cli == wired_fleet(here) else "this repo"
+    rows = [("cli", cli, why)]
+
+    def load(rel: str) -> dict[str, Any]:
+        try:
+            with open(os.path.join(root, rel), encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    from ..hooks.install import _is_tz_hook_entry
+
+    for door, rel in (("hook", ".claude/settings.local.json"), ("plugin", ".claude-plugin/plugin.json")):
+        entries = (load(rel).get("hooks") or {}).get("PreToolUse") or []
+        cmds = [h.get("command") for e in entries if _is_tz_hook_entry(e) for h in e["hooks"] if isinstance(h, dict)]
+        if cmds:
+            name, how = _door_fleet(cmds[0], repo)
+            rows.append((door, name, f"{rel}, {how}"))
+        elif door == "hook":
+            rows.append((door, "", "not wired"))
+    for door, rel in (("mcp", ".mcp.json"), ("cursor", ".cursor/mcp.json")):
+        spec = ((load(rel).get("mcpServers") or {}).get("tz")) or {}
+        if isinstance(spec, dict) and spec:
+            env_fleet = (spec.get("env") or {}).get("TZ_FLEET") if isinstance(spec.get("env"), dict) else None
+            name, how = (env_fleet, "env TZ_FLEET") if env_fleet else _door_fleet(spec.get("args") or [], repo)
+            rows.append((door, name, f"{rel}, {how}"))
+        elif door == "mcp":  # Cursor is optional: no row when it is not wired
+            rows.append((door, "", "not wired"))
+    for door, name, how in rows:
+        print(f"{door:<8} {name or '-':<20} {how}", file=w)
+    status = daemon_status(cli, home=home)
+    prog = recorded_program(fleet_dir(cli, home))
+    try:
+        from_prog = "--expect" in daemon_command(cli, home)
+        down = f"down, the next tz call starts it from {prog}" if from_prog else "down, the first tz claim starts it"
+    except ValueError as err:
+        down = str(err).partition(" is ")[2] or str(err)
+    print(f"{'daemon':<8} {'up, pid ' + str(status.get('pid')) if status.get('running') else down}", file=w)
+    stamp = code_stamp()
+    try:
+        if status.get("running") and daemon_stale(fleet_dir(cli, home)):
+            tz = tz_command()  # a bare `tz` that is not on PATH gave Sam "command not found" twice
+            print(f"{'':<8} it runs older code than this CLI. Restart it: {tz} stop -f {cli}, then {tz + ' up ' + prog + ' --daemon' if prog else 'run any tz call'}", file=w)
+    except (OSError, ValueError):
+        pass
+    if old := [str(pid) for pid, joined in live_relays(cli) if stamp > joined + 1.0]:
+        print(f"{'relay':<8} {len(old)} MCP relay{'s run' if len(old) != 1 else ' runs'} older code (pid {', '.join(old)}). Restart that session, or reconnect tz in its /mcp menu", file=w)
+    follow_move(cli, here, home)
+    if dead := dead_fleets(home):
+        print(f"{'dead':<8} {len(dead)} fleet folder{'s' if len(dead) != 1 else ''} whose repo is gone or moved, quiet for a week. Move aside: tz doctor --prune", file=w)
+    print(f"{'agent':<8} {session_seat(cli, None, home)}", file=w)
+    from ..daemon.checks import env_report
+
+    env_rows = env_report(fleet_dir(cli, home))
+    for name, good, detail in env_rows:
+        print(f"{name:<8} {'ok' if good else 'FAIL'}: {detail}", file=w)
+    if bad := [name for name, good, _detail in env_rows if not good]:
+        return fail("doctor", f"this machine fails {len(bad)} check{'s' if len(bad) != 1 else ''} ({', '.join(bad)}), see the FAIL lines", "fix them, then tz doctor")
+    if skill := skill_row(root):
+        print(f"{'skill':<8} {skill}", file=w)
+    plan = init_plan(root, fleet, home)
+    print(f"{'init':<8} {'; '.join(plan) if plan else 'nothing to change'}", file=w)
+    used = {name for _door, name, _how in rows if name}
+    if len(used) > 1:
+        odd = ", ".join(f"{door} uses {name}" for door, name, _how in rows if name and name != cli)
+        return fail("doctor", f"the cli uses {cli} but the {odd}", "tz init" if not fleet else f"tz init -f {cli}")
+    if any(not name for _door, name, _how in rows):
+        print(f"ok: the cli uses {cli}. Some doors are not wired.", file=w)
+        next_step("tz init")
+    else:
+        print(f"ok: every door uses {cli}.", file=w)
+    return 0
+
+
+_GROUPS = (
+    ("Look", ("live", "history", "agents", "world", "find", "read", "doctor", "try")),
+    ("Work", ("brief", "claim", "renew", "put", "get", "ask", "wait", "done", "sub", "send", "broadcast", "recv", "me", "leave", "close")),
+)
+_MORE = (  # `tz help --all`
+    ("Setup", ("init", "up", "stop", "join", "invite", "board", "stats", "optimize", "narrate")),
+    ("Tasks", ("take", "note", "finish", "tasks", "cancel", "publish")),
+    ("Plumbing", ("hook", "peek", "head", "relay", "git-hook", "link", "check-agent", "wake-driver")),
+    ("Bench", ("gym", "bench", "audit-tasks")),
+)
+_INTERNAL = ("stand-serve", "help")  # run by tz itself, or this very verb
+_HIDDEN = ("status", "dogfood")  # off the help, kept for scripts until Sam says remove them (finding/review-cli-ux-a2)
+_LIST_ONLY = {  # the verb list only: these verbs keep their full parser help on -h
+    "agents": "Every seat: last act, mail, asks owed, claims held. --tree: who started whom",
+    "me": "Show or set this seat's card: harness, model, plan",
+    "leave": "Close your seat when you are done",
+    "close": "Close another seat whose session is over",
+    "narrate": "Post a plain summary of what the fleet did (status/digest)",
+    "wake-driver": "Run one command per wake batch",
+}
+_SHORT = {  # the verb list and -h
+    "history": "What landed, newest first, a lane per seat. tz history <path>: what happened to it",
+    "live": "The fleet screen, kept current. Keys: q quit, f filter the log, c clear it, t tree or flat, a all seats",
+    "status": "Is the fleet daemon up?",
+    "claim": "Take a file before you edit it. Others see it",
+    "brief": "What changed for you since your last look",
+    "renew": "Keep your claims alive through a long run",
+    "sub": "Pick the paths and keys you want news about",
+    "put": "Store a fact under a key, like contract/api",
+    "get": "Read what is stored under a key or about a file",
+    "ask": "Ask an agent or a topic a question",
+    "wait": "Block until a key changes or a file is free",
+    "done": "Release your files and record HEAD",
+    "doctor": "Show the fleet each door uses, machine checks, and what init would change",
+    "try": "See a collision in a throwaway repo, in a few seconds",
+    "world": "Same as a bare tz. --screen: plain fleet screen, --agent: JSON snapshot",
+    "init": "Wire this repo's hook, MCP and plugin to its fleet. --remove undoes it",
+    "up": "Start a fleet daemon by hand (claim starts one for you)",
+    "stop": "Stop the fleet daemon",
+    "join": "Join a fleet with a one-time code",
+    "invite": "Make a one-time join code for an agent",
+    "find": "Search the log. Pipe into tz read",
+    "read": "Read whole items by address, or from tz find --jsonl",
+    "take": "Take the next ready task",
+    "note": "Set your task status and the files you touch",
+    "publish": "Store a claim with full options (put is the short form)",
+    "send": "Message an agent, a role or a board",
+    "broadcast": "Tell every active seat one thing, from your seat",
+    "recv": "Read your unread messages",
+    "cancel": "Cancel a task or message, or withdraw a claim",
+    "finish": "Finish your task and release its files",
+    "tasks": "List tasks",
+    "board": "Print the board as markdown or JSON",
+    "stats": "Lag, collisions and tokens from the log. --daily: one row per day",
+    "optimize": "Fold log friction into fleet hygiene, TTL tuning and dead-seat cleanup",
+    "hook": "The PreToolUse hook tz init wires in",
+    "peek": "Fast urgent-update check for hooks",
+    "head": "The log's seq:hash, or check the `at` stamp of a reply",
+    "relay": "The stdio MCP door",
+    "audit-tasks": "Run every audit gate on mined benchmark task bundles",
+}
+_EXAMPLES = """
+examples:
+  tz claim src/auth.py "rotate keys"           take a file before you edit it
+  tz put contract/api "POST /login returns 201"  tell every agent a fact
+  tz get contract/                             read what others stored
+  tz done "keys rotated"                       release your files, record HEAD
+
+A bare tz prints the banner and the fleet screen. Piped, it prints the JSON snapshot agents read.
+Exit codes: 0 ok, 1 nothing found or timed out, 2 refused or failed, 3 overlap."""
+
+
+def polish_help(parser: Any) -> Any:
+    """Group `tz --help` by use, add examples, and list the key prefixes on `put -h`."""
+    import argparse
+
+    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    helps = {a.dest: a.help or "" for a in sub._choices_actions}
+    for name, sp in sub.choices.items():
+        sp.description = sp.description or _SHORT.get(name) or helps.get(name)
+    sub._choices_actions.clear()
+    sub.metavar = "<verb>"
+    sub.help = argparse.SUPPRESS
+    width = max(len(n) for _g, names in (*_GROUPS, *_MORE) for n in names) + 2
+
+    def render(groups: tuple) -> list[str]:
+        out: list[str] = []
+        for group, names in groups:
+            out.append(f"{group.lower()}:")
+            out += [f"  {n:<{width}}{_SHORT.get(n) or _LIST_ONLY.get(n) or helps.get(n, '')}" for n in names if n in sub.choices]
+            out.append("")
+        return out
+
+    lines = render(_GROUPS) + ["more: tz help --all   (setup, tasks, plumbing, bench)", ""]
+    everything = "\n".join(render(_GROUPS + _MORE + (("Kept for scripts", _HIDDEN),))) + _EXAMPLES
+    hp = sub.choices.get("help")
+    if hp is not None:
+        def show(a: Any) -> int:
+            if a.verb is None:
+                print(everything if a.all else parser.format_help().rstrip())
+                return 0
+            if a.verb in sub.choices:
+                sub.choices[a.verb].print_help()
+                return 0
+            why, near, hint = _unknown(a.verb, sub)
+            return fail("help", f"no verb {a.verb}" + ("" if why == "unknown verb" else f", {why}"), hint or (f"tz help {near}" if near else "tz help --all"))
+
+        hp.set_defaults(fn=show)
+    parser.formatter_class = argparse.RawDescriptionHelpFormatter
+    parser.usage = "tz [<verb>] [options]   (tz <verb> -h for one verb)"
+    parser.description = "thinkzero: a queryable world for agent fleets."
+    parser.epilog = "\n".join(lines) + _EXAMPLES
+    put = sub.choices.get("put")
+    if put is not None:
+        put.formatter_class = argparse.RawDescriptionHelpFormatter
+        rules = "\n".join(f"  {p:<12} kind={k}, priority={pr}" for p, k, pr in _KIND_RULES)
+        put.epilog = f"key prefixes:\n{rules}\n  other        kind=evidence, priority=low\n\nexample:\n  tz put contract/api \"POST /login returns 201\""
+    return parser
+
+
+def note_misuse(parser: Any, argv: list[str]) -> int | None:
+    """`tz note <path> <text>` is a guess at a note on a file. `tz note` sets a task status line, so name the verb that stores one."""
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            ns, extra = parser.parse_known_args(argv)
+    except SystemExit:
+        return None  # a missing text or a bad option: argparse says so
+    words = [str(ns.text), *(w for w in extra if not w.startswith("-"))]  # option values were taken by the parser, so they are not text
+    if len(words) < 2:
+        return None  # only stray options: argparse names them
+    if not any(c.isspace() for c in words[0]) and ("/" in words[0] or os.path.exists(words[0])):  # a path first, then the text
+        return fail("note", "tz note sets the status line of your task. It does not attach a note to a file", f"tz put <key> {shlex.quote(' '.join(words[1:]))} --about {shlex.quote(words[0])}")
+    return fail("note", f"tz note takes one quoted text, not {len(words)} words", f"tz note {shlex.quote(' '.join(words))}")
+
+
+def _unknown(verb: str, sub: Any) -> tuple[str, str | None, str | None]:
+    """Why `verb` is not a verb, the visible verb it is closest to, and a whole hint command when one fits better."""
+    import difflib
+
+    if verb == "studio":
+        return "removed in 2.1. Read the fleet in the terminal", None, "tz world --screen"
+    if verb in ("who", "top", "log", "watch"):  # things people ask for that tz agents, live and history answer
+        return "unknown verb", None, {"who": "tz agents", "log": "tz history"}.get(verb, "tz live")
+    if verb in ("reply", "answer", "respond"):  # an agent that owes an ask types this first
+        return "unknown verb. Answer with tz send, naming the message tz recv showed", None, 'tz send <seat> "text" --re m123'
+    first: dict[int, str] = {}
+    for name, target in sub.choices.items():
+        first.setdefault(id(target), name)  # an alias shares its parser, and the current name comes first
+    shown = [n for n in first.values() if n not in _HIDDEN and n not in _INTERNAL]  # never point at a verb the help hides
+    near = difflib.get_close_matches(verb, shown, n=1)
+    return "unknown verb", near[0] if near else None, None
+
+
+def did_you_mean(parser: Any, argv: list[str]) -> int | None:
+    """An unknown verb gets one line with the closest verb, not argparse's list of 35."""
+    import argparse
+
+    if not argv or argv[0].startswith("-"):
+        return None
+    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    if argv[0] in sub.choices:
+        return None
+    why, near, hint = _unknown(argv[0], sub)
+    return fail(argv[0], why, hint or (f"tz {near}" if near else "tz --help"))
+
