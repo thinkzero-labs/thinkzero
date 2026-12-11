@@ -301,6 +301,32 @@ class TestClaimModesOnADaemon(base.WorldTest):
             os.close(write_end)
         self.assertEqual((piped.returncode, "POST /login returns 201" in piped.stdout), (0, True))
 
+    def test_get_of_one_key_prints_it_whole_and_a_cut_line_says_how_to_see_it_all(self) -> None:
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+
+        def tz(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=repo, env={**self._env(home, "ada"), "TZ_HOME": home}, capture_output=True, text=True, encoding="utf-8", timeout=20)
+
+        state = "state line one " * 50 + "\nthe last line"
+        self.assertEqual(tz("put", "contract/now", state).returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        # Reading it back and putting it again must not lose the tail
+        self.assertEqual(tz("get", "contract/now").stdout, f"contract/now\t{state}\n")
+        self.assertEqual(tz("put", "contract/old", state).returncode, 0)
+        cut = " ".join(state.split())[:597]
+        self.assertEqual(sorted(tz("get", "contract/").stdout.splitlines()), [f"{k}\t{cut}... (whole: tz get {k} --full)" for k in ("contract/now", "contract/old")])
+        # Over the 32 KB inline limit the record keeps only a 4 KB head. The whole value still comes back
+        big = "x" * 40_000 + " the end"
+        self.assertEqual(tz("put", "contract/big", big).returncode, 0)
+        self.assertEqual(tz("get", "contract/big").stdout, f"contract/big\t{big}\n")
+        address = json.loads(tz("get", "contract/big", "--jsonl").stdout)["address"]
+        self.assertIn(big, tz("get", address, "--full").stdout)
+        listed = [line for line in tz("get", "contract/").stdout.splitlines() if line.startswith("contract/big\t")]
+        self.assertRegex(listed[0], r"x\.\.\. \(whole: tz read tz://\S+\)$")  # a listing keeps the 4 KB head and says where the rest is
+        self.assertIn(" the end", tz("read", listed[0].rsplit(" ", 1)[1].rstrip(")")).stdout)  # and the hint runs
+
 
 if __name__ == "__main__":
     unittest.main()
