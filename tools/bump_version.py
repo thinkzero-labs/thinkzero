@@ -1,0 +1,71 @@
+"""Set the tz version everywhere it is written, or check that every copy matches.
+
+`src/tz/__init__.py` holds the version. The files below need their own copy, because a JSON manifest or a
+README cannot read Python. Edit the version only with this script.
+
+    python3 tools/bump_version.py 2.1.1    # write 2.1.1 into every copy
+    python3 tools/bump_version.py --check  # exit 1 and list each copy that differs from tz.__version__
+"""
+from __future__ import annotations
+
+import json
+import pathlib
+import re
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+INIT = "src/tz/__init__.py"
+INIT_RE = re.compile(r'^(__version__ = ")([^"]+)(")', re.M)
+# File, the pattern its version sits in, and how many copies the file holds.
+COPIES = (
+    ("server.json", re.compile(r'("version": ")([^"]+)(")'), 2),
+    (".claude-plugin/plugin.json", re.compile(r'("version": ")([^"]+)(")'), 1),
+    (".claude-plugin/marketplace.json", re.compile(r'("version": ")([^"]+)(")'), 2),
+    ("packages/pi-extension/package.json", re.compile(r'("version": ")([^"]+)(")'), 1),
+    ("README.md", re.compile(r"(tz --version +# tz )(\S+)()"), 1),
+)
+VERSION = re.compile(r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?")
+
+
+def current() -> str:
+    return INIT_RE.search((ROOT / INIT).read_text())[2]
+
+
+def mismatches(version: str) -> list[str]:
+    bad = []
+    for rel, pat, count in COPIES:
+        found = [m[2] for m in pat.finditer((ROOT / rel).read_text())]
+        if len(found) != count or any(v != version for v in found):
+            bad.append(f"{rel}: {found or 'no version found'}, want {count} x {version}")
+    return bad
+
+
+def write(version: str) -> None:
+    for rel, pat, _ in ((INIT, INIT_RE, 1), *COPIES):
+        path = ROOT / rel
+        text = pat.sub(lambda m: m[1] + version + m[3], path.read_text())
+        if rel.endswith(".json"):
+            json.loads(text)
+        path.write_text(text)
+
+
+def main(argv: list[str]) -> int:
+    if argv == ["--check"]:
+        bad = mismatches(current())
+        for line in bad:
+            print(line, file=sys.stderr)
+        return 1 if bad else 0
+    if len(argv) != 1 or not VERSION.fullmatch(argv[0]):
+        print("usage: bump_version.py X.Y.Z | --check", file=sys.stderr)
+        return 2
+    write(argv[0])
+    bad = mismatches(argv[0])
+    for line in bad:
+        print(line, file=sys.stderr)
+    if not bad:
+        print(f"tz {argv[0]} in {INIT} and {len(COPIES)} more files")
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

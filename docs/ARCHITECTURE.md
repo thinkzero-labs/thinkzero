@@ -439,6 +439,7 @@ What a shell agent can read and fake is in [Shell limits](PROTOCOL.md#shell-limi
 - **A new fleet tool.** Add a spec to `_TOOL_SPECS` and a branch in `Fleet.call` in `core/fleet.py`. Prefer building new features outside `core/`.
 - **State.** Never write the log from outside the daemon, except the one-call fallback in `daemon/leases.py` when no daemon runs. The git hook spools for this reason. New state must fold from events so replay rebuilds it.
 - **Tests.** Run `PYTHONPATH=src python3 -W error -m unittest discover -s tests` and `tools/gate_smoke.sh` in an isolated scratch environment (`HOME`, `TZ_HOME`, `XDG_STATE_HOME`, `TMPDIR`). Tests start real daemons in temp folders with no mocks of the socket or log, and need no network or API key.
+- **Release.** `src/tz/__init__.py` holds the version. Never edit a copy by hand: `tools/bump_version.py <version>` writes it into `server.json`, the plugin and marketplace manifests, the Pi `package.json` and the README, and a test fails if they differ. To ship, run the `release` workflow with the version. It opens the bump PR. Merging it drafts the GitHub release. Publishing the draft runs `publish.yml`, which waits for a reviewer on the `pypi` environment, then uploads to PyPI.
 - **Docs.** `tests/docs/test_docs.py` executes Python blocks and checks CLI commands in `README.md`, `docs/PROTOCOL.md`, `docs/ARCHITECTURE.md`, and `skills/tz/SKILL.md`.
 
 ## File map

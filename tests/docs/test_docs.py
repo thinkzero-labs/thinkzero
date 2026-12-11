@@ -16,6 +16,7 @@ import xml.etree.ElementTree as ET
 from collections.abc import Callable
 from unittest import mock
 
+import tz
 from tz import CollisionRules, Fleet
 from tz.__main__ import build_parser
 from tz.face import make_invite, serve
@@ -102,6 +103,11 @@ def _make_optional_shims() -> dict[str, types.ModuleType]:
 
 
 class TestPackagingAndManifests(unittest.TestCase):
+    def test_every_version_copy_matches_tz_version(self) -> None:
+        done = subprocess.run([sys.executable, os.path.join(REPO_ROOT, "tools", "bump_version.py"), "--check"],
+                              capture_output=True, text=True, timeout=30)
+        self.assertEqual(done.returncode, 0, "run python3 tools/bump_version.py <version>:\n" + done.stderr)
+
     def test_server_json_mcp_registry_schema(self) -> None:
         path = os.path.join(REPO_ROOT, "server.json")
         self.assertTrue(os.path.isfile(path), "missing root server.json")
@@ -109,7 +115,7 @@ class TestPackagingAndManifests(unittest.TestCase):
             data = json.load(fh)
 
         self.assertEqual(data["name"], "io.github.thinkzero-labs/tz")
-        self.assertEqual(data["version"], "2.1.0")
+        self.assertEqual(data["version"], tz.__version__)
         self.assertIsInstance(data["description"], str)
         self.assertLessEqual(len(data["description"]), 100, "MCP registry description must be <= 100 chars")
         self.assertGreater(len(data["description"]), 10)
@@ -135,7 +141,7 @@ class TestPackagingAndManifests(unittest.TestCase):
         with open(plugin_path, encoding="utf-8") as fh:
             plugin = json.load(fh)
         self.assertEqual(plugin["name"], "tz")
-        self.assertEqual(plugin["version"], "2.1.0")
+        self.assertEqual(plugin["version"], tz.__version__)
         self.assertEqual(plugin["license"], "Apache-2.0")
         tz_mcp = plugin["mcpServers"]["tz"]
         self.assertEqual(tz_mcp["command"], "tz")
@@ -171,7 +177,7 @@ class TestPackagingAndManifests(unittest.TestCase):
             pkg = json.load(fh)
 
         self.assertEqual(pkg["name"], "@thinkzero/pi")
-        self.assertEqual(pkg["version"], "2.1.0")
+        self.assertEqual(pkg["version"], tz.__version__)
         self.assertEqual(pkg["license"], "Apache-2.0")
         self.assertEqual(pkg["main"], "index.js")
         self.assertEqual(pkg["types"], "index.d.ts")

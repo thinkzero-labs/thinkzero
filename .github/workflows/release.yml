@@ -1,0 +1,74 @@
+name: release
+# Two steps, then a human click. See "Release" in docs/ARCHITECTURE.md.
+# 1. Run this workflow with a version: it bumps every copy, runs the suite and opens the bump PR.
+# 2. When that PR merges, the push to main drafts the GitHub release v<version>.
+# Publishing the draft starts publish.yml, which waits for a reviewer on the pypi environment.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "New version, like 2.1.1"
+        required: true
+  push:
+    branches: [main]
+    paths: [src/tz/__init__.py]
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  bump:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+      - name: Bump every copy
+        run: python tools/bump_version.py "$VERSION"
+        env:
+          VERSION: ${{ inputs.version }}
+      - name: Suite (a PR opened by this workflow does not start test.yml)
+        run: |
+          python -W error -m unittest discover -s tests -t .
+          python -W error -m tz.gym.replay
+        env:
+          PYTHONPATH: src
+      - name: Push the branch and open the PR
+        run: |
+          branch="release-v$VERSION"
+          git config user.name samdzero
+          git config user.email sam@thinkzero.ai
+          git switch -c "$branch"
+          git commit -am "Release $VERSION"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" --title "Release $VERSION" \
+            --body "Bumps every version copy to $VERSION. The suite ran in the release workflow. Merging drafts the v$VERSION release." \
+            || echo "::notice::Could not open the PR (Settings, Actions, General: allow GitHub Actions to create pull requests). Open it here: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/main...$branch"
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+
+  draft:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Draft the release for a new version
+        run: |
+          python tools/bump_version.py --check
+          version=$(PYTHONPATH=src python -c 'import tz; print(tz.__version__)')
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "v$version already has a release. Nothing to draft."
+            exit 0
+          fi
+          gh release create "v$version" --draft --target "$GITHUB_SHA" --title "Thinkzero $version" --generate-notes
+          echo "::notice::Drafted v$version. Publish it on the Releases page, then approve the pypi deployment."
+        env:
+          GH_TOKEN: ${{ github.token }}
