@@ -22,6 +22,13 @@ class HelpGroupTests(unittest.TestCase):
             self.assertNotEqual(sub.choices[name].description, line, name)
         self.assertIn("never an API key", sub.choices["narrate"].format_help())
 
+    def test_find_key_help_shows_exact_subtree_and_prefix_examples(self) -> None:
+        sub = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction))
+        help_text = " ".join(sub.choices["find"].format_help().split())
+        for example in ("status/agent", "finding/", "'finding/*'", "'finding/dogfood-*'"):
+            with self.subTest(example=example):
+                self.assertIn(example, help_text)
+
     def test_verbs_people_guess_point_at_the_one_that_answers(self) -> None:
         sub = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction))
         hints = {verb: _unknown(verb, sub)[2] for verb in ("reply", "answer", "log", "top", "who")}
