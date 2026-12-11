@@ -522,13 +522,18 @@ def _unknown(verb: str, sub: Any) -> tuple[str, str | None, str | None]:
     return "unknown verb", near[0] if near else None, None
 
 
-def did_you_mean(parser: Any, argv: list[str]) -> int | None:
-    """An unknown verb gets one line with the closest verb, not argparse's list of 35."""
+def verbs(parser: Any) -> Any:
+    """The parser's verb table: argparse keeps it in a private action, so only this reads it."""
     import argparse
 
+    return next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+
+
+def did_you_mean(parser: Any, argv: list[str]) -> int | None:
+    """An unknown verb gets one line with the closest verb, not argparse's list of 35."""
     if not argv or argv[0].startswith("-"):
         return None
-    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    sub = verbs(parser)
     if argv[0] in sub.choices:
         return None
     why, near, hint = _unknown(argv[0], sub)

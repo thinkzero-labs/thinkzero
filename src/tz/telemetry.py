@@ -19,6 +19,7 @@ import time
 from collections.abc import Callable, Mapping
 
 from ._home import user_home
+from .mcp.detect_harness import _ENV_MARKERS
 
 ENDPOINT = "https://t.thinkzero.ai/v1/events"
 FIELDS = ("v", "cmd", "exit", "err", "id", "hour", "n")
@@ -28,9 +29,8 @@ MAX_FAILS = 3  # failed tries in a row before the waiting events are dropped
 SPOOL_MAX = 128 * 1024  # bytes; a full spool takes no new events until it is sent
 MAX_BATCH = 200  # rows per send; the Worker stores at most this many
 POST_TIMEOUT_S = 5.0
-AGENT_VARS = (  # set in shells an agent runs: never ask there
-    "TZ_AGENT", "TZ_HARNESS", "TZ_SESSION", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID",
-    "CURSOR_AGENT", "CURSOR_CONVERSATION_ID", "PI_CODING_AGENT_DIR",
+AGENT_VARS = (  # set in shells an agent runs: never ask there. Harness markers live in mcp/detect_harness.py
+    "TZ_AGENT", "TZ_HARNESS", "TZ_SESSION", "CLAUDE_CODE_SESSION_ID", "PI_CODING_AGENT_DIR", *(name for name, _ in _ENV_MARKERS),
 )
 _ERR = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
 _CMD = re.compile(r"[a-z][a-z-]{0,23}")
@@ -72,7 +72,7 @@ def _read(path: str) -> dict:
 def _write(path: str, data: dict) -> None:
     os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
+    with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
         json.dump(data, fh)
     os.replace(tmp, path)
 
@@ -134,12 +134,10 @@ def event(version: str, cmd: str, code: int, err: str | None, install_id: str, n
 def record(cmd: str, code: int, err: str | None = None, *, env: Mapping[str, str] | None = None, now: float | None = None) -> bool:
     """Append one event to the spool when telemetry is on. Never raises, never waits on the network."""
     try:
-        if env_off(env) is not None:
-            return False
         tdir = folder(env)
-        cfg = load(tdir)
-        if cfg.get("on") is not True:
+        if not enabled(tdir, env):
             return False
+        cfg = load(tdir)
         t = time.time() if now is None else now
         from . import __version__
 
@@ -151,9 +149,6 @@ def record(cmd: str, code: int, err: str | None = None, *, env: Mapping[str, str
             os.write(fd, line.encode())
         finally:
             os.close(fd)
-        if load(tdir).get("on") is not True:  # `tz telemetry off` ran while this wrote: drop what it left
-            set_on(tdir, False)
-            return False
         return True
     except Exception:
         return False
@@ -205,10 +200,8 @@ def _post(rows: list[dict]) -> bool:
 
 def flush(tdir: str | None = None, *, env: Mapping[str, str] | None = None, now: float | None = None, post: Callable[[list[dict]], bool] | None = None) -> str:
     """Send the spool if telemetry is on and the last try is an hour old. One try, no loop. Returns what it did."""
-    if env_off(env) is not None:
-        return "off"
     tdir = folder(env) if tdir is None else tdir
-    if load(tdir).get("on") is not True:
+    if not enabled(tdir, env):
         return "off"
     import fcntl
 

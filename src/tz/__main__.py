@@ -1334,9 +1334,10 @@ def _main(argv: list[str] | None = None) -> int:
     elif effective[0].startswith("-") and effective[0] not in ("-h", "--help", "--version"):
         effective = ["world", *effective]
     parser = build_parser()
-    if effective[0] in next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction)).choices:
+    from .cli.output import did_you_mean, verbs
+
+    if effective[0] in verbs(parser).choices:
         _RAN["cmd"] = effective[0]  # a typo is never counted: it may be a file name
-    from .cli.output import did_you_mean
 
     if (miss := did_you_mean(parser, effective)) is not None:
         return miss
