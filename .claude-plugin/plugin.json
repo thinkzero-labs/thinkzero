@@ -1,6 +1,6 @@
 {
   "name": "tz",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Shared world for autonomous agents on Claude Code: MCP relay, trail collision alerts, keyed claims, and task DAGs.",
   "author": {
     "name": "Thinkzero",

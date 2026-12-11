@@ -3,7 +3,7 @@
   "name": "io.github.thinkzero-labs/tz",
   "title": "Thinkzero (tz)",
   "description": "A queryable world for agent fleets.",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "websiteUrl": "https://thinkzero.ai",
   "repository": {
     "url": "https://github.com/thinkzero-labs/thinkzero",
@@ -14,7 +14,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "thinkzero",
-      "version": "2.1.0",
+      "version": "2.1.1",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"
