@@ -981,7 +981,12 @@ def build_parser() -> argparse.ArgumentParser:
     fn = sub.add_parser("find", help="Search claims, tasks, messages, and commits (pipeable to `tz read`)")
     fn.add_argument("query", nargs="?", help="Optional BM25 full-text query")
     fn.add_argument("--kind", help="Filter by kind (decision, evidence, finding, question, task, msg)")
-    fn.add_argument("--key", help="Filter by claim/task key")
+    fn.add_argument(
+        "--key",
+        help="Match an exact key (status/agent), or its descendants if the key is absent. "
+        "Use finding/ for descendants, 'finding/*' to include the parent, "
+        "or 'finding/dogfood-*' for a text prefix. Quote patterns with *.",
+    )
     fn.add_argument("--about", help="Filter by file/symbol scope overlap (e.g. src/auth/)")
     fn.add_argument("--agent", help="Filter by author/holder agent")
     fn.add_argument("--status", help="Filter task status")
