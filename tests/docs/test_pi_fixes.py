@@ -22,8 +22,8 @@ class TestPiExtensionFixes(unittest.TestCase):
     def test_an_edit_claim_does_not_wait_behind_queued_reads(self) -> None:
         tmp, repo, env, tz = self._repo()
         shim = os.path.join(tmp, "slow_tz.py")
-        with open(shim, "w", encoding="utf-8") as fh:  # the real tz, 200ms slower per call
-            fh.write("import runpy, sys, time\ntime.sleep(0.2)\nsys.argv[0] = 'tz'\nrunpy.run_module('tz', run_name='__main__')\n")
+        with open(shim, "w", encoding="utf-8") as fh:  # the real tz, 1.5s slower per call
+            fh.write("import runpy, sys, time\ntime.sleep(1.5)\nsys.argv[0] = 'tz'\nrunpy.run_module('tz', run_name='__main__')\n")
         for name in ("c.txt", "d.txt", "e.txt", "f.txt"):
             with open(os.path.join(repo, name), "w", encoding="utf-8") as fh:
                 fh.write("x\n")
@@ -32,7 +32,7 @@ class TestPiExtensionFixes(unittest.TestCase):
 import assert from "node:assert/strict";
 import ext from {json.dumps("file://" + os.path.join(PI_DIR, "index.js"))};
 const hooks = new Map();
-ext({{ registerMcpServer() {{}}, on(e, fn) {{ hooks.set(e, fn); }} }}, {{ agent: "dora", command: {json.dumps(sys.executable)}, args: [{json.dumps(shim)}], timeoutMs: 400 }});
+ext({{ registerMcpServer() {{}}, on(e, fn) {{ hooks.set(e, fn); }} }}, {{ agent: "dora", command: {json.dumps(sys.executable)}, args: [{json.dumps(shim)}], timeoutMs: 3000 }});  // one call (1.5s + startup) fits; the edit gets 2x: the read in flight and its claim, never 5 calls
 const ctx = {{ cwd: process.cwd() }};
 await hooks.get("before_agent_start")({{ prompt: "go" }}, ctx);
 for (const [i, f] of ["c.txt", "d.txt", "e.txt", "f.txt"].entries()) await hooks.get("tool_call")({{ toolName: "read", toolCallId: "r" + i, input: {{ path: f }} }}, ctx);
