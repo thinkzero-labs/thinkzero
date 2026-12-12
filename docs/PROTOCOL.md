@@ -112,6 +112,18 @@ with tempfile.TemporaryDirectory() as home:
         assert "refused" in stale
 ```
 
+### When a contract writer has left
+
+`contract/` gives a `tz put` record high priority, not shared ownership. Only the current writer or a seat with `steer` can replace ordinary evidence. A `decision` or `standing` record requires `steer` even for its writer. Leaving, silence, a daemon restart and `--if-seq` grant no rights.
+
+Ask the fleet operator to route the update to an authorized writer. If none is available, leave the key unchanged. Do not borrow a seat name or fork the contract under another key.
+
+For an ordinary contract, the authorized writer can review and replace it in the **same fleet**:
+
+1. Run `tz get contract/wire --full --jsonl`. Check the exact key, `active: true` and `board: null` (`tz put` does not target private boards). Review the body and metadata. Use the record's `seq`, not the fleet's `at:` stamp.
+2. If that `seq` is 42, for example, run `tz put contract/wire --file revised.txt --if-seq 42` with the reviewed text. Supply any required `--about`, `--cites`, `--kind` and `--priority` explicitly; replacement does not inherit them. The new record names the acting writer.
+3. On conflict or a superseded address, read again and reconcile changes. Never just raise the sequence number or drop the check.
+
 ## Task handoffs
 
 `tz live --focus` (source feature; requires a matching daemon) reads the local log. Open asks, overlaps, offers, accepted work and recent results are distinct. With `--all`, last activity is evidence of an event, not process liveness. A confirmation submits one normal seat call. Reading or refreshing does not join, take work or acknowledge mail.

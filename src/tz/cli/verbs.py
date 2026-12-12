@@ -760,6 +760,25 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
     return 0
 
 
+def _contract_refusal(name: str, home: str | None, key: str, out: TextIO | None) -> int:
+    # find omits the board. A visible private claim can have the same key as the
+    # unboarded one put targets; a concurrent replacement can leave only a stub.
+    try:
+        rows = _find(name, home, {"kind": "claim", "key": key, "limit": 12})
+        items = _read_bodies(name, home, [r for r in rows if r.get("key") == key], full=False)
+        current = next(c for c in items if c.get("active") and c["board"] is None and c["key"] == key)
+        protected = current["kind"] == "decision" or current["priority"] == "standing"
+        who = "a seat with steer" if protected else f"{current['agent']} or a seat with steer"
+        review = f"tz get {current['address']} --full --jsonl"
+        seq = current["seq"]
+    except Exception:
+        return fail("put", f"cannot replace {key}; current fleet-wide record not confirmed",
+                    "ask the fleet operator to verify the record and who may update it", out)
+    return fail("put", f"only {who} can replace {key}. --if-seq checks freshness, not permission",
+                f"ask the fleet operator to route this review to an authorized writer: {review}, "
+                f"then update the same key with --if-seq {seq}. If none is available, leave it unchanged", out)
+
+
 def run_put(
     fleet: str | None,
     home: str | None,
@@ -806,6 +825,8 @@ def run_put(
         if cites and "not yours to read" in why:  # the daemon does not say which address, so show the ones that were sent
             return fail("put", f"{why}: --cites {' '.join(cites)}", f"tz find --key {key.split('/')[0]}/, for an address in this fleet", out)
         if "insufficient rights to replace" in why:  # the daemon calls every record a claim and does not say whose it is
+            if key.startswith("contract/"):
+                return _contract_refusal(name, home, key, out)
             try:
                 now = (_find(name, home, {"key": key, "limit": 1}) or [{}])[0]
             except Exception:
