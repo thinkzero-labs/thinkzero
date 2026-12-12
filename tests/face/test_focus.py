@@ -127,9 +127,26 @@ class FocusTests(unittest.TestCase):
     def test_block_reason_and_clipped_evidence_have_a_read_path(self):
         addr = self.f.spawn('dependent', agent='b', needs=[self.addr])
         self.lead.call('note', {'task': addr, 'text': 'observe ' + 'x' * 1200})
-        out = self.screen('b')
+        out = self.screen('seat=b')
         for word in ('BLOCKED', 'check upstream', 'waiting on upstream', 'observe', 'tz read ' + addr):
             self.assertIn(word, out)
+        self.assertLess(len(out), 800)
+
+    def test_text_search_does_not_change_when_a_seat_joins_and_leaves(self):
+        self.a.call('take', self.offer)
+        before = self.screen('client')
+        self.assertIn('TAKEN', before)
+        client = self.f.join('client')
+        self.f.gone(client)
+        self.assertEqual(self.screen('client'), before)
+        self.assertIn('No matching items', self.screen('seat=client'))
+
+    def test_stashed_evidence_links_directly_to_full_value(self):
+        self.a.call('take', self.offer)
+        self.a.call('note', {'text': 'large ' + 'x' * 36000})
+        ref = self.f.state.tasks.tasks['t2']['note']['$value']
+        out = self.screen('t2')
+        self.assertIn('tz read ' + ref, out)
         self.assertLess(len(out), 800)
 
     def test_result_author_can_differ_from_holder(self):

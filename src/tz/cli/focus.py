@@ -11,6 +11,7 @@ from ..core.fleet import State
 from ..core.log import read_log
 from ..core.resources import _hits
 from ..core.types import head_line, valid_name
+from ..core.values import is_ref
 from ..daemon.autostart import resolve_repo_fleet
 from ..daemon.leases import lease_rows
 from ..daemon.paths import fleet_dir
@@ -82,13 +83,14 @@ def _stage(t, state, now):
 def _task_rows(t, owner, stage, step, authors, context, detailed):
     tid = t['id']
     limit = 512 if detailed else 120
-    clipped = False
+    full = []
 
     def preview(value):
-        nonlocal clipped
         line = head_line(clean(value) if isinstance(value, str) else value, limit)
-        if line.endswith('...') or (isinstance(value, dict) and '$value' in value):
-            clipped = True
+        if is_ref(value):
+            full.append(value['$value'])
+        elif line.endswith('...'):
+            full.append(t['address'])
         return line
 
     def evidence(key):
@@ -112,8 +114,8 @@ def _task_rows(t, owner, stage, step, authors, context, detailed):
         for key in ('reads', 'writes', 'artifacts'):
             if t[key]:
                 rows.append(f"       {key}: {preview(', '.join(map(str, t[key])))}")
-    if clipped:
-        rows.append(f"       full: tz read {t['address']}")
+    for address in dict.fromkeys(full):
+        rows.append(f'       full: tz read {address}')
     return rows
 
 
@@ -136,7 +138,7 @@ def snapshot(name, home, every=False, text=''):
 
     query = text.casefold().strip()
     task_filter = query.startswith('task=') or re.fullmatch(r't[0-9]+', query)
-    seat_filter = query.startswith('seat=') or query in state.seats.agents
+    seat_filter = query.startswith('seat=')
     detailed = every or bool(query)
 
     def matches(lines, seats, tid=None):
