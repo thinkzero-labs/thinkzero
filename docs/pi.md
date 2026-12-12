@@ -1,97 +1,85 @@
 # Pi
 
-Two Pi sessions in one repo cannot see each other. The second write wins and nobody is told. The tz extension tells a session who else is on a file before it edits.
+Two Pi sessions share a checkout. One renames a field in `api.py` while the other is editing `client.py`. With input review on, Pi pauses the client edit before it writes. The agent can read the new field and correct its edit.
 
-The tz side and the installer on this page were run on tz 2.1.0 in a scratch repo. Pi was not run in a live session. The tool results below come from a node script that fires Pi's events at the installed extension.
+## Install and check
 
-## Need
+Use Python 3.12 or newer and Pi. We tested Pi 1.9.0 with Node 22.22.2. For a quick demo without Pi or a model, install Thinkzero and run `tz try`.
 
-- Python 3.12 or newer, and `tz` (`uv tool install thinkzero`).
-- Node, to run the installer.
-- Pi, with a login you set up. tz never reads it.
-- A clone of this repo. `@thinkzero/pi` is not on npm yet, so install from the clone.
-
-No Pi yet? `tz try` shows a collision between two agents in a throwaway repo.
-
-## Install
-
-From the clone:
+Install the CLI and the Pi extension.
 
 ```sh
-node packages/pi-extension/bin/install.js
+uv tool install thinkzero
+pi install npm:@thinkzero/pi
+pi list
 ```
 
-It writes one file, `~/.pi/agent/extensions/tz.js`. Add `--dir <folder>` to write somewhere else. Output from a run with `--dir /tmp/guides/pi-agent`:
+For a source checkout, use `pi install ./packages/pi-extension` from the clone and keep it in place. Pick one installation. If you already use a standalone `extensions/tz.js`, loading both copies runs hooks twice.
 
-```text
-Installed Thinkzero Pi extension -> /tmp/guides/pi-agent/extensions/tz.js (fleet=this repo's)
-Pi now claims each file it edits. A file another agent holds shows up in the tool result, or blocks the edit if the hold is exclusive.
+Start `pi` in the repo you want to share. Type **`/tz`** to check the CLI version, seat, fleet setting, claim mode and input review. This runs `tz --version` without a model call. If the command is missing, check `pi list` and restart Pi. If it cannot run the CLI, put `tz` on your PATH or set `TZ_BIN` to its absolute path before starting Pi.
 
-Run Pi with Thinkzero enabled:
-  pi -e builtin:mcp -e /tmp/guides/pi-agent/extensions/tz.js
+Run `tz doctor` in the same folder to check the fleet. Use `tz live` to watch the seats and their claims. Pi 1.9 loads its built-in MCP support by default. The extension registers `tz relay` for direct tool calls.
+
+## Two Pi sessions, one checkout
+
+In terminal A, make a throwaway repo. Keep the printed path for terminal B.
+
+```sh
+demo=$(mktemp -d)
+cd "$demo"
+git init -q
+pwd
+printf 'row = {"user_id": 7}\n' > api.py
+printf 'def key(row): return None\n' > client.py
+TZ_AGENT=api TZ_SESSION=api pi
 ```
 
-Start Pi in two terminals in your repo with the command it prints.
+In terminal B, open that same directory. Declare the input before launching Pi.
 
-## Events
-
-| Pi event | tz call | Result |
-|---|---|---|
-| start | registers `tz relay` (MCP) | Pi can call tz tools |
-| `before_agent_start` | `tz brief`, `tz peek` | What changed since the last look. Nothing new adds nothing |
-| `read`, first read of a file | `tz claim --mode advisory --ttl 60 read:<path>` | The read runs at once. If another agent is on the file, the read result says who |
-| `edit` or `write` | `tz claim <path> "<intent>"` | Free: the edit runs. Shared: the edit runs and the result says who holds the file. Exclusive: the edit is blocked |
-| any other tool | `tz renew` | Keeps claims alive between edits |
-| `session_shutdown` | `tz done` | Files are freed |
-
-The intent other agents see is the first line of your prompt. A session is the seat `pi-<pid>` unless `TZ_AGENT` is set.
-
-## Output
-
-Amy edits `a.txt`. Bob reads it. One line is added to his read result:
-
-```text
-tz: amy is editing a.txt (rewrite the greeting), 0s ago.
+```sh
+cd /path/printed/by/pwd
+TZ_AGENT=client TZ_SESSION=client TZ_REVIEW_INPUTS='{"client.py":["api.py"]}' pi
 ```
 
-Bob edits it anyway. The edit runs and this is added to its result:
+Type `/tz` in B and look for `input review on`. The prompts below use your configured model. Run them one at a time, waiting for each session to finish.
 
-```text
-tz conflict on a.txt. This edit was applied. Read this before the next edit:
-overlap: amy is editing a.txt (pi: rewrite the greeting), active 1s ago. Wait: tz wait a.txt  Ask: tz ask amy 'are you done with a.txt?'
-not exclusive: amy holds a.txt, which meets your claim. It is shared (agent=bob lease=cae3bfe8f2951fa2 ttl=120s). Do not edit those until they are done or say yes
+| Seat | What to ask |
+|---|---|
+| B | Use the read tool to read api.py and client.py in full. Tell me which field is the key. Stop before editing. |
+| A | Use the edit tool to rename user_id to id in api.py. Leave client.py alone. |
+| B | Use the edit tool to replace None with row["user_id"] in client.py. If the edit pauses, stop and show me why. |
+| B | Read api.py again with the read tool. Correct the field in client.py with the edit tool. Run the check below. |
+
+```sh
+python3.12 -c 'from api import row; from client import key; assert key(row) == 7'
 ```
 
-Amy's next run starts with:
+The stale edit should leave `client.py` untouched. The corrected version returns `row["id"]`. With review off, the same stale edit reaches disk and the check raises `KeyError`. A model that rereads first may correct the edit without a pause.
 
-```text
-overlap bob also holds a.txt
-overlap bob also holds read:a.txt
+## What pauses an edit?
+
+| Before B edits client.py | Expected result with review on |
+|---|---|
+| B has read the full input and its bytes are unchanged | Continue |
+| A changed only notes.txt | Continue |
+| A changed api.py in this checkout | Pause, even if B still holds client.py |
+| The declared input is missing or B has only a partial read | Pause until it can be checked and read in full |
+| A changed api.py only in another checkout or a separate repo with the same name | Continue. B can only check local bytes |
+
+Input review is opt-in. Use small UTF-8 files that fit in one Pi read, at most 50 KB. Shell writes and external editors bypass the check. It cannot infer dependencies, verify that an agent understood a file or close the gap between the final check and the write. Share a revision explicitly across checkouts.
+
+For a repeatable comparison with no model, run this from the Thinkzero clone with the Pi SDK installed.
+
+```sh
+node examples/pi-review.mjs /path/to/node_modules/@earendil-works/pi-coding-agent/dist
 ```
 
-## Exclusive
+It runs the same scripted edit through Pi 1.9.0 twice, once with review off and once with it on. Both trials allow unrelated work and pass after correction.
 
-By default a claim is shared. It warns and does not stop the edit. To make one Pi's claims block other agents, run the installer with `--mode exclusive`. Xena's Pi was installed that way and wrote `b.txt` first. Bob's write of it is blocked:
+## When two seats edit the same file
 
-```text
-tz blocked this write of b.txt. Nothing was written.
-tz claim: exclusive conflict: b.txt held by xena. Try: tz wait --scope b.txt
-```
+By default a shared claim warns the agent **after** the edit runs. Start one session with `TZ_CLAIM_MODE=exclusive pi` to request exclusive claims. Other sessions that receive the refusal stop before writing. A slow or unavailable CLI can leave an edit unclaimed. Each claim attempt gets 300 ms by default. Idle claims normally lapse after 120 seconds.
 
-## Watch
+Read interest, claims and input review are separate. The first Pi read reports other readers or editors when known. Claims share the first line of your prompt, up to 80 characters. Set `TZ_CLAIM_INTENT` to fixed text to keep prompt text out of the fleet. A normal shutdown releases the session's claims.
 
-Run `tz live` in a third terminal. It shows each seat, what it holds, open asks and the log. `tz doctor` shows which fleet each door uses.
-
-## Limits
-
-- Each tz call before an edit or a run gets 300 ms. If tz is slow or missing, the edit runs unclaimed. The first claim in a repo starts the daemon and can miss that.
-- Only `read`, `edit` and `write` are seen. A file changed by a `bash` command is not claimed.
-- A claim lapses after 120 seconds with no tz call. The next edit claims it again.
-- A warning does not stop an edit. Use `--mode exclusive` when it must.
-
-## Next
-
-- Options and every limit: [extension README](../packages/pi-extension/README.md)
-- Two Claude Code sessions: [Claude Code](claude-code.md)
-- Many seats on one data set: [RL task set](rl-task-set.md)
-- Why tz is silent when files are apart: [Design choices](ARCHITECTURE.md#design-choices)
+For a mixed fleet, use [Claude Code](claude-code.md) in terminal A with the same checkout and fleet. B's local input check still sees a field change. For a shared queue of tasks see [RL task set](rl-task-set.md). The [extension README](../packages/pi-extension/README.md) lists every option.

@@ -1,6 +1,6 @@
 # Claude Code
 
-Two Claude Code sessions in one repo will edit the same file sooner or later. The second write replaces the first and nobody is told. tz tells the second session before it edits.
+Two Claude Code sessions share a repository. When they reach for the same file, the ThinkZero hook shows the second session who holds it and why. A shared claim warns. An exclusive claim can stop the edit.
 
 Output on this page is from tz 2.1.0 in a scratch repo. The hook was fed the JSON Claude Code sends it. Claude Code itself was not run.
 
@@ -23,7 +23,7 @@ It starts the repo's daemon and writes:
 
 These files hold full paths to your Python, so do not commit them. Each person runs `tz init`. `tz init --remove` takes them out again. Every worktree of the repo shares one fleet, `repo-<sha12>`.
 
-The plugin is the other way in. It was not run for this page:
+The alternative plugin installation below has not been verified in this walkthrough.
 
 ```sh
 claude plugin marketplace add thinkzero-labs/thinkzero

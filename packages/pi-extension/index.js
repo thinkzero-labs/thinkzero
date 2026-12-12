@@ -243,6 +243,7 @@ function inputReview(config) {
     }
   };
   return {
+    enabled: rules.size > 0,
     start(event, cwd) {
       const input = extractReadPath(event, cwd);
       if (!watched.has(input) || event.toolCallId == null) return;
@@ -490,14 +491,33 @@ export default function thinkzeroExtension(pi, opts = {}) {
     return { message: { customType: "tz-alert", content: parts.join("\n"), display: true } };
   });
 
-  if (!trackWrites) return;
   let review = null;
-  if (opts.reviewInputs !== undefined) review = inputReview(opts.reviewInputs);
-  else if (env.TZ_REVIEW_INPUTS) {
+  if (trackWrites && opts.reviewInputs !== undefined) review = inputReview(opts.reviewInputs);
+  else if (trackWrites && env.TZ_REVIEW_INPUTS) {
     try { review = inputReview(env.TZ_REVIEW_INPUTS); }
     catch (e) { console.error(`[tz] TZ_REVIEW_INPUTS ignored: ${e.message}`); } // a bad env value must not drop claims
   }
 
+  pi.registerCommand?.("tz", {
+    description: "Check the Thinkzero CLI, seat and edit settings",
+    async handler(_args, ctx) {
+      const version = await tz(["--version"], ctx.cwd || workDir || process.cwd(), 2000);
+      if (version.code !== 0 || !/^tz \d+\./.test(version.stdout)) {
+        ctx.ui.notify("Could not verify Thinkzero with tz --version. Run uv tool install thinkzero or set TZ_BIN, then restart Pi.", "warning");
+        return;
+      }
+      const claims = trackWrites ? "claims " + (claimMode || "by fleet policy") : "claims off";
+      ctx.ui.notify([
+        version.stdout.split("\n")[0],
+        "seat " + (agent || "from seat file"),
+        "fleet " + (fleet || "from this repo"),
+        claims,
+        "input review " + (review?.enabled ? "on" : "off"),
+      ].join(" · "), "info");
+    },
+  });
+
+  if (!trackWrites) return;
   registerHook("tool_call", async (event, ctx) => {
     try {
       const cwd = ctx?.cwd || workDir || process.cwd();

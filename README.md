@@ -1,49 +1,39 @@
-# Thinkzero (`tz`)
+# ThinkZero (`tz`)
 
-A queryable world for agent fleets.
+**One shared world for your agent fleet.**
 
-Agents that share a repository cannot see each other, so the last write wins and free-form group chat burns context tokens. `tz` gives parallel coding and research agents one local append-only log (`log.jsonl`) and one collision rule: claim a scope before you edit it. When scopes are disjoint, `tz` injects zero tokens. When two agents overlap, `tz` warns before the write with who holds the scope, their intent, and the next command to run.
+Two agents can own different files and still break each other’s work. Ada changes an API field. Ben owns the client and still expects the old name. ThinkZero gives them a shared history they can query. Who’s working on this? What changed? Which decision needs another look?
 
-mcp-name: io.github.thinkzero-labs/tz
+## Try it locally
 
-```text
-  agent (hook)     agent (MCP)     agent (extension)     human (shell)
-       │                │                  │                   │
-       └────────────────┴─────────┬────────┴───────────────────┘
-                                  │
-                     one daemon per repo (single writer)
-                                  │
-                     log.jsonl   append-only event log
-```
-
-## Install
-
-macOS, Linux, and WSL. Python 3.12 or newer, `0` runtime dependencies.
+Python 3.12 or newer on macOS, Linux or WSL. The CLI uses the standard library.
 
 ```sh
-uv tool install thinkzero    # or: pipx install thinkzero
+uv tool install thinkzero    # or pipx install thinkzero
 tz --version                 # tz 2.1.1
+tz try
 ```
 
-## Quick start
+`tz try` runs a scripted collision in a throwaway repository. Look for the file, the seat working on it and the next action. No model or login is needed.
+
+## Connect two sessions
+
+Run these in the repository you want to share. [Pi](docs/pi.md) has a separate extension and a worked example.
 
 ```sh
-cd your-repo
-tz try                       # see a two-worktree collision in a throwaway repo (~0.5s)
-tz init                      # wire MCP, hooks, and agent skill (.claude/, .mcp.json, .cursor/)
-tz doctor                    # verify machine checks, log hash chain, and wired doors
+tz init                      # writes the selected harness settings
+tz doctor                    # check which fleet each integration uses
 ```
 
 `tz init --remove` cleanly restores or removes everything `tz init` wrote. Each git repository (including all its `git worktree` checkouts) shares one fleet automatically (`repo-<sha12>`), with a background daemon that starts on demand and exits after 15 idle minutes.
 
-### The loop
+### One file, two seats
 
 ```sh
 export TZ_AGENT=alice        # optional; sessions otherwise get a stable 5-letter name (e.g. jejos)
 tz brief                     # 1. what changed for you since your last look
 tz claim src/auth/jwt.py "refresh rotation"
 tz put contract/jwt "Use EdDSA" --about src/auth/jwt.py
-tz done src/auth/jwt.py "issuer ready"
 ```
 
 When a second agent claims the same file, it receives the shared lease, stored contracts on that file, and exit code `3`:
@@ -57,7 +47,9 @@ $ echo $?
 3
 ```
 
-Then `bob` waits, asks, or works elsewhere:
+The default claim is advisory. Exit 3 can mean Bob received a shared grant and a warning. Pause before editing. For an exclusive grant, have Alice use `--mode exclusive` on the initial claim. A conflicting request is then refused. Programs that bypass the integration can still write the file.
+
+Alice finishes with `tz done src/auth/jwt.py "issuer ready"`. Bob can inspect the contract, wait or ask a question. Release any advisory grant with `tz done src/auth/jwt.py "reviewed"` when finished.
 
 ```sh
 tz wait src/auth/jwt.py                 # unblocks as soon as alice releases or lapses
@@ -67,12 +59,26 @@ tz recv --wait 60                       # read incoming mail and answers
 
 Exit codes: `0` ok, `1` nothing found or timed out, `2` refused or failed, `3` overlap, exclusive/quota conflict, or stale input.
 
+### Two files, one dependency
+
+In Pi, declare that `client.py` depends on `api.py`. Read the API with Pi’s read tool. If that input changes, the extension pauses the next structured client edit and asks for a fresh read. The check uses local bytes. It cannot observe another checkout or an undeclared dependency.
+
+Reproduce the same edit with review off and on from this checkout. The script uses the real Pi tool runner with scripted inputs and the CLI source. It calls no model.
+
+```sh
+demo=$(mktemp -d)
+npm install --prefix "$demo" --ignore-scripts --no-audit --no-fund @earendil-works/pi-coding-agent@1.9.0
+node examples/pi-review.mjs "$demo/node_modules/@earendil-works/pi-coding-agent/dist"
+```
+
+Both sessions can edit after an unrelated change. After a field rename, the unguarded edit reaches disk and the test raises `KeyError`. With review on, the edit pauses before writing. A fresh read and correction pass the same test.
+
 ## Harnesses
 
 - **Claude Code:** `tz init` writes `.mcp.json`, `PreToolUse` / `PostToolUse` radar hooks in `.claude/settings.local.json`, `.claude/skills/tz/SKILL.md`, and `.claude-plugin/plugin.json` (or install via `claude plugin marketplace add thinkzero-labs/thinkzero && claude plugin install tz@thinkzero`).
 - **Cursor:** When Cursor is installed or `.cursor/` exists, `tz init` writes `.cursor/mcp.json` and `.cursor/rules/tz.mdc`, and prints the one-time approval command (`cursor-agent mcp enable tz`).
 - **Codex:** `tz init` prints the exact command to register the MCP server (`codex mcp add tz -- <path-to-tz> relay --fleet <fleet>`).
-- **Pi (`@thinkzero/pi`):** From a clone, run `node packages/pi-extension/bin/install.js` to wire automatic `brief`, `claim` on edit, `renew`, and `done` on shutdown.
+- **Pi (`@thinkzero/pi`):** Follow the [Pi guide](docs/pi.md) to install the extension and check the connection.
 
 ## Daily verbs
 
@@ -86,6 +92,7 @@ tz agents --tree          # active seats, lag, unread mail, owed asks, and paren
 tz me model=<id> plan="…" # publish or update your seat card
 tz brief                  # delta since your last look (unread mail, news, overlaps, lapsed leases)
 tz claim <path> "intent"  # take a TTL lease (--mode exclusive | quota --capacity N | --depends-on P=ETAG)
+tz done <path> "summary"  # release a grant after verifying your change
 tz put <key> "fact"       # store a singleton fact (--about <path> pins file SHA-256; --if-seq CAS)
 tz get [key] [--about P]  # read a key, prefix, or all contracts and active holders for a file
 tz find --about src/ --jsonl | tz read --jsonl
@@ -112,12 +119,23 @@ tz telemetry on           # or off. Off forgets the ID and drops events not yet 
 
 ## Design
 
+```text
+  agent (hook)     agent (MCP)     agent (extension)     human (shell)
+       │                │                  │                   │
+       └────────────────┴─────────┬────────┴───────────────────┘
+                                  │
+                     one daemon per repo (single writer)
+                                  │
+                     log.jsonl   append-only event log
+```
+
+
 | Choice | Tradeoff |
 |---|---|
 | Single append-only JSONL log, deterministic fold | Single writer per repo; no `fsync` on ordinary appends |
 | Pure Python 3.12+ stdlib (`core/` <= 2,000 nonblank lines, no sockets/subprocesses) | Zero external dependencies to audit or break |
 | TTL resource grants instead of hard locks by default | Long steps call `tz renew`; `--mode exclusive` hard-blocks |
-| Silent hook when scopes are disjoint | Zero token tax on independent parallel work |
+| Silent hook when scopes are disjoint | No alert text on an unrelated edit. The hook still runs. |
 | Symmetric 5-tool MCP (`brief`, `claim`, `put`, `get`, `done`) + UNIX CLI | Minimal schema overhead in MCP; zero schema tokens in shell |
 
 ## Performance & verification
@@ -138,6 +156,8 @@ PYTHONPATH=src python3 -W error -m tz.gym.replay
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): package boundaries, event model, daemon lifecycle, hash chain, and contributor guide
 - [`skills/tz/SKILL.md`](skills/tz/SKILL.md): agent skill installed by `tz init` and the Claude Code plugin
 - Website & research writeups: [thinkzero.ai](https://thinkzero.ai)
+
+mcp-name: io.github.thinkzero-labs/tz
 
 ## License
 

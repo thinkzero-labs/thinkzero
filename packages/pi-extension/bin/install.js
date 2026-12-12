@@ -19,7 +19,7 @@ function usage() {
     "  --fleet, -f <name>   Fleet name to bind (default: TZ_FLEET, else this repo's fleet)",
     "  --mode <mode>        advisory or exclusive. exclusive makes this Pi's claims block other agents",
     "                       (default: the fleet's policy, else advisory)",
-    "  --dir <path>         Pi agent directory (default: PI_AGENT_DIR or ~/.pi/agent)",
+    "  --dir <path>         Pi agent directory (default: PI_CODING_AGENT_DIR, PI_AGENT_DIR or ~/.pi/agent)",
     "  --dry-run            Print target path and exit without writing files",
     "  --print              Print generated extension source to stdout",
     "  --help, -h           Show this help text",
@@ -30,7 +30,7 @@ function parseArgs(argv) {
   const out = {
     fleet: process.env.TZ_FLEET || "",
     mode: "",
-    dir: process.env.PI_AGENT_DIR || path.join(os.homedir(), ".pi", "agent"),
+    dir: process.env.PI_CODING_AGENT_DIR || process.env.PI_AGENT_DIR || path.join(os.homedir(), ".pi", "agent"),
     dryRun: false,
     print: false,
     help: false,
@@ -97,10 +97,9 @@ function main() {
   process.stdout.write(
     [
       `Installed Thinkzero Pi extension -> ${target} (fleet=${opts.fleet || "this repo's"})`,
-      "Pi now claims each file it edits. A file another agent holds shows up in the tool result, or blocks the edit if the hold is exclusive.",
-      "",
-      "Run Pi with Thinkzero enabled:",
-      `  pi -e builtin:mcp -e ${target}`,
+      "Start Pi in your repo and type /tz to check the CLI and edit settings.",
+      "Pi 1.9 loads this file automatically when using this agent directory.",
+      "Use one installation per agent directory. Do not also load the npm package.",
     ].join("\n") + "\n",
   );
 }
