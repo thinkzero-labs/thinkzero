@@ -360,6 +360,78 @@ FLEET = {
         s_ok.stop(backup=True)
         self.assertGreater(read_log(log_file)[0][-1]["seq"], seq_before)
 
+    def test_real_fleet_refuses_unverified_operator_and_replays_original_acl(self) -> None:
+        from pathlib import Path
+
+        from tz.core import Refused
+
+        # Unlike FakeFleet, the real factory replays the existing fleet.open.
+        original = {"boards": {"private": ["member"]}, "captains": ["chief"]}
+
+        def daemon(options: dict[str, Any], allow: bool = False) -> Stand:
+            path = self._write_program("policy.py", f'NAME = "policy"\nFLEET = {options!r}\n')
+            return Stand(load_program(path), home=self.home, grace=-1, allow_config_change=allow,
+                         serve_factory=FakeDoor, say=lambda _: None)
+
+        first = daemon(original).start()
+        note = {"claim": {"kind": "evidence", "body": "original"}, "key": "contract/test"}
+        try:
+            writer = first.fleet.join("member")
+            public = writer.call("publish", note)["ok"]
+            private = writer.call("publish", dict(note, board="private"))["ok"]
+            self.assertIn("ok", writer.call("leave"))
+        finally:
+            first.stop(backup=False)
+
+        log = Path(first.log_file)
+        before = log.read_bytes()
+        requested = dict(original, rights={"operator": ["steer"]})
+        with self.assertRaises(ConfigMismatchError):
+            daemon(requested).start().stop(backup=False)
+        self.assertEqual(log.read_bytes(), before)
+        with self.assertRaisesRegex(Refused, "reopen options conflict with fleet.open"):
+            daemon(requested, allow=True).start().stop(backup=False)
+        self.assertEqual(log.read_bytes(), before)
+
+        # Restoring the program must suffice: no log repair or replacement fleet.
+        restored = daemon(original).start()
+        try:
+            fleet = restored.fleet
+            operator = fleet.join("operator", role="local")
+            self.assertIn("refused", operator.call("fleet.config", requested))
+            self.assertIn("insufficient rights", operator.call("publish", note)["refused"])
+            self.assertIn("refused", operator.call("read", {"address": private}))
+            peer = fleet.join("peer", role="chief")
+            self.assertIn("insufficient rights", peer.call("publish", note)["refused"])
+            member = fleet.join("member")
+            self.assertEqual(member.call("read", {"address": private})["ok"]["body"], "original")
+            chief = fleet.join("chief")
+            self.assertIn("refused", chief.call("read", {"address": private}))
+            replacement = chief.call("publish", note)["ok"]
+            self.assertEqual(fleet.read(replacement)["replaces"], public)
+        finally:
+            restored.stop(backup=False)
+
+    def test_recorded_program_tracks_last_start_not_original_owner(self) -> None:
+        from tz.daemon.lifecycle import recorded_program
+
+        for filename in ("first.py", "alternate.py"):
+            path = self._write_program(filename, 'NAME = "same"\n')
+            daemon = Stand(load_program(path), home=self.home, serve_factory=FakeDoor, say=lambda _: None)
+            daemon.start()
+            try:
+                self.assertEqual(recorded_program(daemon.folder), path)
+            finally:
+                daemon.stop(backup=False)
+
+    def test_rights_key_is_not_an_agent_only_grant(self) -> None:
+        from tz.core import Fleet
+
+        with Fleet("roles", home=self.home, rights={"operator": ["steer"]}) as fleet:
+            self.assertIn("steer", fleet.state.rights("operator", "local"))
+            self.assertIn("steer", fleet.state.rights("peer", "operator"))
+            self.assertNotIn("steer", fleet.state.rights("peer", "local"))
+
     def test_auto_stand_exits_when_idle_or_orphaned_and_a_named_one_stays(self) -> None:
         """An auto-started stand never exited, and one whose folder was thrown out could not be reached or stopped."""
         prog = load_program(self._write_program("idle.py", 'NAME = "idle"\nFLEET = {}\nTASKS = []\nJOBS = []\n'))
