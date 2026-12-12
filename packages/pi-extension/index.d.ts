@@ -66,6 +66,10 @@ export interface PiHookContext {
 }
 
 export interface PiExtensionApi {
+  registerCommand?(name: string, command: {
+    description: string;
+    handler(args: string, ctx: PiHookContext & { ui: { notify(text: string, level: "info" | "warning"): void } }): Promise<void>;
+  }): void;
   registerMcpServer(name: string, spec: McpServerSpec): void;
   on?(event: "before_agent_start", handler: (event?: { prompt?: string }, ctx?: PiHookContext) => Promise<BeforeAgentStartResult | undefined>): void;
   on?(event: "tool_call", handler: (event: ToolCallEvent, ctx?: PiHookContext) => Promise<ToolCallBlock | undefined>): void;

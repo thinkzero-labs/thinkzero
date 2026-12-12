@@ -1,6 +1,24 @@
 # `@thinkzero/pi`
 
-Pi has no way for two sessions to share a repo. This extension makes [`tz`](https://thinkzero.ai) that layer. It has no npm dependencies.
+Coordinate Pi sessions in the same repository with [Thinkzero](https://thinkzero.ai). A shared file claim warns the agent. An exclusive claim can block a conflicting edit. With input review enabled, Pi also pauses an edit when a file it depends on has changed.
+
+## Install and check
+
+Install the Thinkzero CLI with Python 3.12 or newer. Pi 1.9.0 needs Node 22.19 or newer. The extension has no npm dependencies.
+
+```sh
+uv tool install thinkzero
+pi install npm:@thinkzero/pi
+pi list
+```
+
+For a local installation, use `pi install ./packages/pi-extension` from the [Thinkzero clone](https://github.com/thinkzero-labs/thinkzero) in place of the registry command. Keep that directory in place.
+
+Start `pi` in your repo and type **`/tz`**. It runs `tz --version` and shows your seat, fleet setting, claims and input review without a model call. If the command is missing, check `pi list` and restart Pi. If the CLI is missing, set `TZ_BIN` to its absolute path before starting Pi. Run `tz doctor` from the same directory to check the fleet.
+
+Open a second Pi in the same checkout. Have the first edit a scratch file. Ask the second to edit that file while the first still holds it. The second tool result names the other seat. Run `tz live` in another terminal to watch. The [two-seat guide](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/pi.md) also walks through a field rename and correction.
+
+For a standalone copy, `node bin/install.js --dry-run` previews the destination and `node bin/install.js` writes `extensions/tz.js` in the Pi agent directory. Use `--dir` for a different directory or `--mode exclusive` to request exclusive claims. Choose one install method to avoid duplicate hooks.
 
 ## What it does
 
@@ -46,8 +64,8 @@ own environment or pass the same object as `reviewInputs` to the extension. Use
 small, non-sensitive UTF-8 text files that fit in a single Pi result. The extension
 checks up to 50 KB, the Pi read limit, and stores only hashes in session memory. A missing input,
 a symlink, a truncated result or a failed read cannot establish a new baseline.
-Use a smaller contract file if Pi truncates the input. An empty or invalid
-`TZ_REVIEW_INPUTS` turns the check off with a warning. Turning off write tracking
+Use a smaller contract file if Pi truncates the input. An empty map disables review. An invalid
+`TZ_REVIEW_INPUTS` value disables review with a warning. Turning off write tracking
 also turns off this check.
 
 The check compares local bytes. It cannot see another checkout, infer undeclared
@@ -100,41 +118,16 @@ The line states facts. It gives no advice. What to do next is the agent's call.
 - It lives 60 seconds if the file is not edited. The next tool call after that gives it back.
 - It covers files in the repo that exist. A read of a folder or of a missing file records nothing. It covers only Pi sessions with this extension. An agent that claimed the file with plain `tz claim` shows up at edit time, as before.
 
-## Install
-
-Install `tz` first (`uv tool install thinkzero`). Then run the installer from a clone:
-
-```sh
-node bin/install.js                              # writes ~/.pi/agent/extensions/tz.js
-node bin/install.js --mode exclusive             # this Pi's claims block other agents
-node bin/install.js --dir /tmp/pi-scratch-agent  # a scratch Pi agent folder
-```
-
-Run Pi with the path the installer prints:
-
-```sh
-pi -e builtin:mcp -e ~/.pi/agent/extensions/tz.js
-```
-
-The npm package `@thinkzero/pi` is deferred. Use the clone installer.
-
-## Try it
-
-1. Open two terminals in one repo and start Pi in each.
-2. Ask the first to edit a file.
-3. Ask the second to edit the same file. Its tool result names the first session and what it is doing.
-4. Quit the first. Its files are free.
-
 ## Limits
 
 - Each `tz` call before an edit or a run gets 300 ms. If `tz` is slow or missing, the edit runs unclaimed. The first claim in a repo also starts the daemon and can miss the deadline. `tz done` at exit gets 1 second.
-- A shared claim does not stop the edit. Only an exclusive hold does.
+- A shared claim allows the edit. An exclusive refusal, a full quota or an input review failure can stop it.
 - Only `edit` and `write` are claimed. A file changed by a `bash` command is not. Only the `read` tool records read interest. A `cat` in `bash` does not.
 - The extension runs one `tz` call at a time. A daemon before 2.1 keeps one connection per seat, and a second call from the same seat cuts the first. When the agent runs `tz` in `bash`, the extension makes no call of its own for that tool call.
 - Several reads sent at once are asked about one after the other. From about the third, the answer misses the 300 ms and rides on the next tool result.
 - A claim lives 120 seconds with no `tz` call. Tool calls renew it. It lapses if the session sits idle, or one tool call runs, for longer than that. The next edit claims the file again.
 - Other agents see your intent. It is the first line of your prompt, cut to 80 characters. Set `TZ_CLAIM_INTENT` to send fixed text.
-- A session is the seat `pi-<pid>` unless `TZ_AGENT` is set. The extension sets `TZ_AGENT` in Pi's own environment, so a `tz ask` from Pi's `bash` tool comes from the seat that holds the claims. A Pi started from another Pi's `bash` tool gets its own seat.
+- The default seat is `pi-<pid>`. If naming seats, give each a unique `TZ_AGENT` and matching `TZ_SESSION`. The extension sets `TZ_AGENT` in Pi's own environment, so a `tz ask` from Pi's `bash` tool comes from the seat that holds the claims. A Pi started from another Pi's `bash` tool gets its own seat.
 - If Pi is killed, its claims end with the process.
 
 ## Options
@@ -159,8 +152,9 @@ export default function (pi) {
 | `socket` | `TZ_SOCKET` | auto | Socket for `tz relay` and `tz peek` |
 | `claimMode` | `TZ_CLAIM_MODE` | the fleet's policy, else `advisory` | `exclusive` makes this session's claims block others |
 | `intent` | `TZ_CLAIM_INTENT` | first line of the prompt | The intent other agents see |
-| `trackWrites` | `TZ_TRACK_WRITES` | on | `false` or `0` turns claims off |
-| `trackReads` | `TZ_TRACK_READS` | on | `false` or `0` turns read interest off. It is also off when `trackWrites` is off |
+| `reviewInputs` | `TZ_REVIEW_INPUTS` | off | JSON map from each output to its required local input paths |
+| `trackWrites` | `TZ_TRACK_WRITES` | on | Set the option to `false` or the variable to `0` to turn claims off |
+| `trackReads` | `TZ_TRACK_READS` | on | Set the option to `false` or the variable to `0` to turn read interest off. It is also off when `trackWrites` is off |
 | `readTtl` | `TZ_READ_TTL` | `60` | Seconds a read interest lives when the file is not edited |
 | `claimTtl` | none | the fleet's policy, else 120 | Seconds a claim lives with no `tz` call |
 | `timeoutMs` | none | `300` | Deadline for each `tz` call before an edit or a run, in ms |

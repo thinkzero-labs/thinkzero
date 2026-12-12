@@ -61,9 +61,17 @@ def _state_path(fleet_name: str, explicit: str | None = None) -> str:
     if env:
         return os.path.abspath(env)
     sess = session_id()
-    if sess and (agent := (os.environ.get("TZ_AGENT") or "").strip()):
-        return agent_seat_path(fleet_name, sess, agent)  # several seats may share one session (subagents)
-    return session_seat_path(fleet_name, sess or "default")
+    agent = (os.environ.get("TZ_AGENT") or "").strip()
+    plain = session_seat_path(fleet_name, sess or "default")
+    if not agent:
+        return plain
+    if not sess:
+        # A pre-existing joined shell keeps its role. Local workers without a
+        # harness ID must not overwrite each other's identity between calls.
+        saved = _load_cli_seat(plain)
+        if saved.get("fleet") == fleet_name and saved.get("role") != "local":
+            return plain
+    return agent_seat_path(fleet_name, sess or "default", agent)
 
 
 def _seat_file(kind: str, fleet_name: str, session: str) -> str:

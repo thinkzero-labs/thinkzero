@@ -1076,6 +1076,10 @@ def run_ask(fleet: str | None, home: str | None, target: str, question: str, *, 
 def run_wait(fleet: str | None, home: str | None, topic: str, timeout: float = 30.0, *,
              cwd: str | None = None, kind: str | None = None) -> int:
     from ..mcp.worker_stdio import local_transport, rpc
+    flag = {"free": "--scope ", "changed": "--key "}.get(kind, "")
+    retry = f"tz wait {flag}{shlex.quote(topic)} --timeout"
+    if not 0 <= timeout <= 600:
+        return fail("wait", "--timeout takes 0 to 600 seconds", f"{retry} 60")
     name, _root = resolve_repo_fleet(cwd, fleet=fleet)
     try:
         work = os.path.realpath(cwd or os.getcwd())
@@ -1094,7 +1098,7 @@ def run_wait(fleet: str | None, home: str | None, topic: str, timeout: float = 3
     except Exception as err:
         return fail("wait", err)
     if result.get("status") != "ready":
-        return fail("wait", f"no change on {topic} in {timeout:g}s", f"tz wait {topic} --timeout {max(60, int(timeout) * 4)}", code=EXIT_MISS)
+        return fail("wait", f"no change on {topic} in {timeout:g}s", f"{retry} {min(600, max(60, int(timeout) * 4))}", code=EXIT_MISS)
     print(f"ok wait {topic} is free" if result.get("reason") == "free" else "ok wait seq")
     if result.get("reason") == "free" and (etag := LeaseStore(name, home=home).etags().get(value)):
         print(f"etag {value} {etag}")  # the version the last holder left: pass it to tz claim --depends-on

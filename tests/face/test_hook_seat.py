@@ -14,6 +14,32 @@ from tz.daemon.server import FaceServer
 SRC = str(Path(__file__).resolve().parents[2] / "src")
 
 
+class ShellSeatTests(unittest.TestCase):
+    def test_named_shells_do_not_share_the_default_slot(self):
+        from unittest.mock import patch
+        from tz.cli.client import _state_path, agent_seat_path, session_seat_path
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TMPDIR": tmp}, clear=True):
+            default = session_seat_path("demo", "default")
+            self.assertEqual(_state_path("demo"), default)
+            os.environ["TZ_AGENT"] = "ada"
+            first = _state_path("demo")
+            os.environ["TZ_AGENT"] = "ben"
+            self.assertNotEqual(first, _state_path("demo"))
+            self.assertNotEqual(first, default)
+            os.environ["TZ_SESSION"] = "named"
+            self.assertEqual(_state_path("demo"), agent_seat_path("demo", "named", "ben"))
+            self.assertEqual(_state_path("demo", tmp), tmp)
+
+    def test_preexisting_joined_default_keeps_precedence(self):
+        from unittest.mock import patch
+        from tz.cli.client import _state_path, session_seat_path
+
+        with patch.dict(os.environ, {"TZ_AGENT": "ben"}, clear=True), \
+                patch("tz.cli.client._load_cli_seat", return_value={"fleet": "demo", "role": "reader"}):
+            self.assertEqual(_state_path("demo"), session_seat_path("demo", "default"))
+
+
 class CommandSeatTests(unittest.TestCase):
     def test_only_a_leading_assignment_on_a_real_tz_call_names_the_seat(self):
         cases = {

@@ -72,6 +72,35 @@ class ReportWindow(unittest.TestCase):
             _parse_ts("soon")
 
 
+class WaitTimeout(unittest.TestCase):
+    def wait(self, seconds, kind="free"):
+        from unittest.mock import patch
+        from tz.cli.verbs import run_wait
+
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), patch("tz.mcp.worker_stdio.local_transport"), \
+                patch("tz.mcp.worker_stdio.rpc", return_value={"status": "timeout"}) as rpc:
+            code = run_wait("example", None, "a b", timeout=seconds, kind=kind)
+        return code, err.getvalue(), rpc
+
+    def test_bad_timeout_is_explained_before_connecting(self):
+        for seconds in (680, -1, float("inf"), float("nan")):
+            with self.subTest(seconds=seconds):
+                code, err, rpc = self.wait(seconds)
+                self.assertEqual(code, 2)
+                self.assertIn("--timeout", err)
+                self.assertIn("0 to 600 seconds", err)
+                self.assertIn("tz wait --scope 'a b' --timeout 60", err)
+                rpc.assert_not_called()
+
+    def test_timeout_hint_can_be_retried(self):
+        for seconds, retry in ((0, 60), (30, 120), (151, 600), (600, 600)):
+            code, err, rpc = self.wait(seconds, "changed")
+            self.assertEqual(code, 1)
+            self.assertEqual(rpc.call_args.args[2]["timeout_ms"], seconds * 1000)
+            self.assertIn(f"tz wait --key 'a b' --timeout {retry}", err)
+
+
 class ReplyTarget(unittest.TestCase):
     def test_short_id_as_recv_prints_it(self):
         from tz.__main__ import _msg_address

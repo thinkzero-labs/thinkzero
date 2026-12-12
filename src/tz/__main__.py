@@ -1212,7 +1212,7 @@ def build_parser() -> argparse.ArgumentParser:
     kinds = wt.add_mutually_exclusive_group()
     kinds.add_argument("--scope", action="store_const", dest="wait_kind", const="free")
     kinds.add_argument("--key", action="store_const", dest="wait_kind", const="changed")
-    wt.add_argument("--timeout", type=float, default=30.0)
+    wt.add_argument("--timeout", type=float, default=30.0, help="0 to 600 seconds (default: 30)")
     _world_flags(wt)
     wt.set_defaults(fn=_cmd_wait)
 

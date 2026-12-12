@@ -77,6 +77,16 @@ class ClaimGC(unittest.TestCase):
             fl.join("facade12")
             self.assertEqual(sweep(fl, _now() + HOUR_MS + 1_000)["closed"], [])
 
+    def test_duration_uses_the_grant_clock_even_if_the_log_is_late(self) -> None:
+        with Fleet("gc8", home=self.tmp.name) as fl:
+            start = _now() - 25
+            g = fl.acquire_resource("a.py", ttl_ms=600_000, now_ms=start, _caller=Caller("ada"))["grant"]
+            self.assertEqual(g["acquired_ms"], start)
+            row = apply(fl, {"op": "acquire", "seat": "bob", "paths": ["a.py"]})["overlaps"][0]
+            self.assertIn("lapses in 8m", overlap_line(row, now=start / 1000 + 120))
+            fl.renew_resource(g["id"], ttl_ms=600_000, now_ms=start + 120_000, _caller=Caller("ada"))
+            self.assertEqual(fl.state.resources.grants[g["id"]]["acquired_ms"], start)
+
     def test_overlap_and_busy_say_since_when_and_until(self) -> None:
         with Fleet("gc5", home=self.tmp.name) as fl:
             apply(fl, {"op": "acquire", "seat": "ada", "paths": ["a.py"], "intent": "refactor", "ttl": 600})
