@@ -93,6 +93,12 @@ Both sessions can edit after an unrelated change. After a field rename, the ungu
 
 If a response is lost, inspect the queue before repeating an offer. [Handoff rules](docs/PROTOCOL.md#task-handoffs).
 
+## Change direction without restarting a session
+
+In the API session, run `tz sub --key intent/api/`. In your terminal, run `tz put intent/api/goal "Keep v1 working until the client ships"`. Update that same key when the plan changes.
+
+The API session checks `tz brief` before editing and reads `tz get intent/api/goal --full` for the current decision. The prefix is yours to choose. Use `tz sub --clear --key intent/web/` to switch lanes, or `tz sub --clear` for default news. Rules and direct messages still get through. Subscriptions filter news, not access. They don't start a worker or prove it followed the instruction.
+
 ## Harnesses
 
 - **Claude Code:** `tz init` writes `.mcp.json`, `PreToolUse` / `PostToolUse` radar hooks in `.claude/settings.local.json`, `.claude/skills/tz/SKILL.md`, and `.claude-plugin/plugin.json` (or install via `claude plugin marketplace add thinkzero-labs/thinkzero && claude plugin install tz@thinkzero`).

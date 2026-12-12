@@ -1,4 +1,7 @@
+import json
 import unittest
+
+from . import test_world_cli as base
 
 from tz.cli.inbox import captains, news, unread
 from tz.cli.verbs import format_snapshot, token_count
@@ -56,6 +59,53 @@ class Feed(unittest.TestCase):
         got = {n["key"] for n in news(events, "lead", 0, {"about": ["docs"], "key": ["proposal/"]})}
         self.assertEqual(got, {"contract/docs", "contract/direction", "rule/x", "proposal/p1", "ask/lead/bob-1"})
 
+    def test_custom_topics_are_opt_in_and_keep_mandatory_news(self) -> None:
+        events = [claim(1, 'sam', 'intent/api/goal', body='old'),
+                  claim(2, 'sam', 'intent/api/goal', body='pause rollout'),
+                  claim(3, 'sam', 'intent/api2/goal'),
+                  claim(4, 'sam', 'rule/review'),
+                  claim(5, 'sam', 'contract/direction'),
+                  claim(6, 'sam', 'ask/api/check')]
+        sub = {'key': ['intent/api/']}
+        rows = news(events, 'api', 0, sub)
+        self.assertEqual([r['key'] for r in rows], ['ask/api/check', 'contract/direction', 'rule/review', 'intent/api/goal'])
+        self.assertEqual((rows[-1]['head'], rows[-1]['seq']), ('pause rollout', 2))
+        self.assertEqual(news(events, 'api', 0), rows[:-1])
+        self.assertEqual(news(events, 'api', 2, sub), rows[:-1])
+        self.assertEqual(news(events, 'web', 0, {'key': ['intent/web/']}), rows[1:3])
+
+    def test_board_namesakes_neither_surface_nor_erase_public_news(self) -> None:
+        events = [claim(1, 'sam', 'contract/shared'),
+                  ev(2, 'claim', 'sam', key='contract/shared', board='private', body=None),
+                  ev(3, 'claim', 'sam', key='contract/other', board='private', body='private'),
+                  ev(4, 'claim', 'sam', key='intent/api/goal', board='private', body='private')]
+        for sub in (None, {'key': ['contract/', 'intent/']}):
+            self.assertEqual([n['key'] for n in news(events, 'api', 0, sub)], ['contract/shared'])
+
+    def test_replacement_is_applied_before_interest_or_author_filter(self) -> None:
+        events = [claim(1, 'sam', 'contract/a', ['api']),
+                  claim(2, 'sam', 'contract/b', ['api']),
+                  claim(3, 'sam', 'contract/a', ['web']),
+                  claim(4, 'api', 'contract/b', ['api']),
+                  ev(5, 'claim', 'sam', id='renamed', key='contract/before', about=['api'], body='old'),
+                  ev(6, 'claim', 'sam', replaces='tz://f/claim/renamed', key='contract/after', about=['web'], body='new')]
+        self.assertEqual(news(events, 'api', 0, {'about': ['api']}), [])
+
+    def test_explicit_path_gets_custom_facts_but_not_operational_chatter(self) -> None:
+        events = [claim(i, 'sam', key, ['api/a.py']) for i, key in enumerate(
+            ('intent/x', 'claim/sam/api', 'ask/other/x', 'done/sam', 'seat/sam', 'head/api'), 1)]
+        self.assertEqual([n['key'] for n in news(events, 'api', 0, {'about': ['api']})], ['intent/x'])
+        self.assertEqual(news(events, 'api', 0, {'key': ['']}), [])
+
+    def test_withdrawal_reaches_explicit_key_subscribers_only(self) -> None:
+        events = [claim(1, 'sam', 'intent/api/goal'), claim(2, 'sam', 'intent/api/goal', body=None)]
+        sub = {'key': ['intent/api/']}
+        self.assertEqual(news(events, 'web', 1), [])
+        self.assertTrue(news(events, 'api', 1, sub)[0]['withdrawn'])
+        self.assertEqual(news(events, 'api', 2, sub), [])
+        events.append(claim(3, 'sam', 'intent/api/goal', body='replacement'))
+        self.assertEqual([n['head'] for n in news(events, 'api', 1, sub)], ['replacement'])
+
     def test_captains_reads_the_last_open_line_and_the_old_name(self) -> None:
         self.assertEqual(captains([ev(1, "fleet.open", "coach", captains=["lead"])]), ["lead"])
         self.assertEqual(captains([ev(1, "fleet.open", "coach", captains=["a"]), ev(2, "fleet.open", "coach", admins=["b"])]), ["b"])
@@ -69,8 +119,6 @@ class Feed(unittest.TestCase):
             "rules": [f"rule/long-rule-name-number-{i}" for i in range(40)],
             "contracts": ["contract/api bob 1m", "contract/b bob 2m"], "frontiers": [], "dead_ends": [], "stale_handovers": [],
         }
-        import json
-
         text = format_snapshot(snap)
         out = json.loads(text)
         self.assertLess(token_count(text), 150)
@@ -78,6 +126,34 @@ class Feed(unittest.TestCase):
         self.assertEqual(out["news"], snap["news"])
         self.assertTrue(out["contracts"][0].startswith("contract/api"))
         self.assertGreater(out["more"]["rules"], 0)
+
+
+class IntentDrill(base.WorldTest):
+    def test_retarget_a_running_session_without_replaying_old_work(self) -> None:
+        self._track('drill', self.tmp)
+
+        def tz(seat, verb, *args, code=0):
+            result = self._tz(self.tmp, verb, *args, '--fleet', 'drill', '--home', self.tmp, agent=seat)
+            self.assertEqual(result.returncode, code, result.stderr)
+            return result.stdout
+
+        tz('sam', 'tasks')
+        tz('api', 'sub', '--key', 'intent/api/')
+        tz('web', 'sub', '--key', 'intent/web/')
+        tz('sam', 'put', 'intent/api/goal', 'keep v1')
+        tz('sam', 'put', 'intent/web/goal', 'old web direction')
+        preview = json.loads(tz('api', 'brief', '--keep', '--json'))['news']
+        self.assertEqual([r['head'] for r in preview], ['keep v1'])
+        self.assertEqual(json.loads(tz('api', 'brief', '--json'))['news'], preview)
+        tz('api', 'brief', code=1)
+        tz('sam', 'cancel', 'intent/api/goal')
+        self.assertIn('withdrawn', tz('api', 'brief'))
+        tz('api', 'sub', '--clear', '--key', 'intent/web/')
+        tz('api', 'brief', code=1)
+        tz('sam', 'put', 'intent/web/goal', 'ship web')
+        tz('sam', 'put', 'intent/api/goal', 'hold API')
+        for seat in ('api', 'web'):
+            self.assertEqual([r['head'] for r in json.loads(tz(seat, 'brief', '--json'))['news']], ['ship web'])
 
 
 if __name__ == "__main__":

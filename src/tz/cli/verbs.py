@@ -53,17 +53,16 @@ def perception(fleet: str, home: str | None = None, agent: str | None = None) ->
     events = read_log(log_path)[0] if os.path.isfile(log_path) else []
     now = time.time()
     writers: set[str] = set()  # active = wrote inside the lease TTL, or holds a live lease
+    from .inbox import public_facts
+
     claims: dict[str, tuple[str, float]] = {}
     for ev in events:
-        kind, body = str(ev.get("kind") or ""), ev.get("body") if isinstance(ev.get("body"), dict) else {}
+        kind = str(ev.get("kind") or "")
         when = _event_time(ev.get("t"))
         if kind != "call" and not kind.startswith(("seat.", "fleet.")) and now - when <= DEFAULT_TTL and ev.get("agent") not in (None, *SYSTEM_NAMES):
             writers.add(str(ev["agent"]))
-        if kind == "claim" and isinstance(body.get("key"), str) and body["key"]:
-            if body.get("body") is None:
-                claims.pop(body["key"], None)
-            else:
-                claims[body["key"]] = (str(ev.get("agent") or "?"), when)
+    for ev in public_facts(events):
+        claims[ev['body']['key']] = (str(ev.get('agent') or '?'), _event_time(ev.get('t')))
     leases = {"leases": {}}
     folder = fleet_dir(fleet, home)
     if os.path.isdir(folder):
@@ -433,7 +432,7 @@ def _typed_here(rec: dict[str, Any], path: str) -> str:
 
 def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_out: bool = False, out: TextIO | None = None) -> int:
     """`tz brief`: only what changed for this seat since its last look. Exit 1 when nothing did."""
-    from .inbox import NEWS_PREFIXES, load_seen, news, news_rows, save_seen, unread, unread_rows
+    from .inbox import HOUSEKEEPING, NEWS_PREFIXES, load_seen, news, news_rows, public_facts, save_seen, unread, unread_rows
 
     w = out or sys.stdout
     name, _root = resolve_repo_fleet(fleet=fleet)
@@ -467,22 +466,19 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
     if json_out:
         w.write(json.dumps({"fleet": name, "seat": me, "since": since, "seq": tip, "unread": mail, "news": fresh, "leases_status": leases_status, "overlaps": overlaps_out, "lapsed": lapsed_out}, ensure_ascii=False, separators=(",", ":")) + "\n")
     else:
-        lines = [f"unread {row}" for row in unread_rows(mail)] + [f"news {row}: {n['head']}" for row, n in zip(news_rows(fresh), fresh)]
+        lines = [f"unread {row}" for row in unread_rows(mail)]
+        lines += [f"news {row}" if n.get('withdrawn') else f"news {row}: {n['head']}" for row, n in zip(news_rows(fresh), fresh)]
         if leases_status != "ok":
             lines.append("leases unavailable (overlap/lapsed unknown)")
         else:
             lines += [f"overlap {row}" for row in shared] + [f"lapsed {shown_here.get(p, p)} (tz claim {shown_here.get(p, p)} to take it again)" for p in lapsed]
-        if not since:  # a first look: other agents' notes sit under keys this agent cannot guess
-            skip = ("claim/", "ask/", "done/", "head/", "seat/", *NEWS_PREFIXES)  # seat cards are read with tz agents --tree
-            live: dict[str, str] = {}
-            for ev in events:
-                body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
-                key = body.get("key")
-                if ev.get("kind") == "claim" and isinstance(key, str) and key and not key.startswith(skip) and body.get("board") is None and ev.get("agent") != me:
-                    live.pop(key, None) if body.get("body") is None else live.__setitem__(key, str(ev.get("agent") or "?"))
+        if not since and not seen.get('sub'):  # discovery hints only on an unfiltered first look
+            skip = HOUSEKEEPING + NEWS_PREFIXES
+            live = {ev['body']['key']: str(ev.get('agent') or '?') for ev in public_facts(events)
+                    if not ev['body']['key'].startswith(skip) and ev.get('agent') != me}
             if live:
                 fresh = fresh or [{}]  # something to read: exit 0
-                keys = list(live)[-8:]
+                keys = list(live)[:8]
                 lines.append("stored " + ", ".join(f"{k} ({live[k]})" for k in keys) + (f" and {len(live) - 8} more" if len(live) > 8 else "") + ". Read one: tz get <key>. List all: tz get")
         w.write("\n".join(lines or [f"nothing new for {me} since seq {since}. Every stored key: tz get"]) + "\n")
     w.flush()
@@ -499,6 +495,8 @@ def run_sub(fleet: str | None, home: str | None, *, about: list[str], keys: list
 
     name, _root = resolve_repo_fleet(fleet=fleet)
     me = _held_agent(name, home)
+    if any(not k.strip() for k in keys or []):
+        return fail('sub', 'empty key prefix', 'tz sub --clear')
     sub = {} if clear else dict(load_seen(name, home, me).get("sub") or {})
     if about or keys or clear:
         if about:
