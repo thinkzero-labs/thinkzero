@@ -1,10 +1,12 @@
+import io
 import json
 import unittest
-
-from . import test_world_cli as base
+from unittest.mock import patch
 
 from tz.cli.inbox import captains, news, unread
-from tz.cli.verbs import format_snapshot, token_count
+from tz.cli.verbs import format_snapshot, run_world, token_count
+
+from . import test_world_cli as base
 
 
 def ev(seq: int, kind: str, agent: str, **body: object) -> dict:
@@ -128,6 +130,31 @@ class Feed(unittest.TestCase):
         self.assertGreater(out["more"]["rules"], 0)
 
 
+    def test_tight_snapshot_never_drops_the_withdrawn_marker(self) -> None:
+        row = 'intent/x sam 1m withdrawn'
+        for budget in range(12, 64):
+            snap = json.loads(format_snapshot({'news': [row]}, budget=budget))
+            if snap['news']:
+                self.assertEqual(snap['news'], [row])
+            else:
+                self.assertEqual(snap['more']['news'], 1)
+
+    def test_terminal_only_acknowledges_complete_news_at_rendered_revision(self) -> None:
+        snap = dict(seq=42, rules=[], contracts=[], frontiers=[], dead_ends=[], stale_handovers=[])
+        with (patch('tz.cli.verbs._held_agent', return_value='api'), patch('tz.cli.verbs.renew_seat'),
+              patch('tz.cli.verbs.perception', return_value=snap), patch('tz.ui.top.load'),
+              patch('tz.ui.top.frame', return_value=''), patch('tz.cli.inbox.save_seen') as save,
+              patch('sys.stdout', new_callable=io.StringIO) as out):
+            out.isatty = lambda: True
+            snap['news'] = [f'intent/{i}' for i in range(9)]
+            run_world('drill', None)
+            self.assertIn('tz brief', out.getvalue())
+            save.assert_not_called()
+            snap['news'] = ['intent/goal']
+            run_world('drill', None)
+            save.assert_called_once_with('drill', None, 'api', seq=42)
+
+
 class IntentDrill(base.WorldTest):
     def test_retarget_a_running_session_without_replaying_old_work(self) -> None:
         self._track('drill', self.tmp)
@@ -154,6 +181,21 @@ class IntentDrill(base.WorldTest):
         tz('sam', 'put', 'intent/api/goal', 'hold API')
         for seat in ('api', 'web'):
             self.assertEqual([r['head'] for r in json.loads(tz(seat, 'brief', '--json'))['news']], ['ship web'])
+
+        tz('sam', 'put', 'contract/direction', 'hold')
+        tz('sam', 'put', 'rule/do-not-ship-without-review', 'pause')
+        tz('sam', 'put', 'ask/web/now', 'ready?')
+        for i in range(7):
+            tz('sam', 'put', f'intent/web/{i}', 'update')
+        preview = json.loads(tz('web', 'world', '--agent'))
+        self.assertGreater(preview['more']['news'], 0)
+        self.assertIn('rule/do-not-ship-without-review', preview['rules'])
+        self.assertTrue(preview['contracts'][0].startswith('contract/direction'))
+        self.assertTrue(preview['news'][0].startswith('ask/web/now '))
+        pending = json.loads(tz('web', 'brief', '--json'))['news']
+        self.assertEqual(len(pending), 10)
+        self.assertEqual([r['head'] for r in pending[-3:]], ['ready?', 'pause', 'hold'])
+        tz('web', 'brief', code=1)
 
 
 if __name__ == "__main__":

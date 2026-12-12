@@ -132,10 +132,14 @@ def perception(fleet: str, home: str | None = None, agent: str | None = None) ->
 
     feed: dict[str, Any] = {}
     if agent:
-        from .inbox import load_seen, news, news_rows, unread, unread_rows
+        from .inbox import ALWAYS_KEYS, load_seen, news, news_rows, unread, unread_rows
 
         seen = load_seen(fleet, home, agent)
-        feed = {"unread": unread_rows(unread(events, agent)), "news": news_rows(news(events, agent, int(seen.get("seq") or 0), seen.get("sub") or {}), now)}
+        fresh = news(events, agent, int(seen.get("seq") or 0), seen.get("sub") or {})
+        # Only the preview is bounded. Preserve newest-first order within each priority.
+        mandatory = ALWAYS_KEYS + (f"ask/{agent}/",)
+        fresh.sort(key=lambda row: not row["key"].startswith(mandatory))
+        feed = {"unread": unread_rows(unread(events, agent)), "news": news_rows(fresh, now)}
     return {
         "fleet": fleet,
         "seq": int(events[-1]["seq"]) if events else 0,
@@ -192,10 +196,11 @@ def format_snapshot(snap: dict[str, Any], budget: int = 150) -> str:
         return json.dumps({**snap, **shown, **({"more": cut} if cut else {})}, ensure_ascii=False, separators=(",", ":"))
 
     open_keys = [k for k in rows if k != "rules"]
-    # first what is addressed to this seat, then one contract, then every rule key: a rule nobody sees binds nobody
-    first = [("unread", r) for r in rows.get("unread", [])[:5]] + [("news", r) for r in rows.get("news", [])[:6]]
+    # Do not let a burst of subscribed news crowd out standing rules and direction.
+    first = [("unread", r) for r in rows.get("unread", [])[:5]]
     rules = rows.get("rules", [])
-    first += [("rules", r) for r in rules[:1]] + [("contracts", r) for r in rows.get("contracts", [])[:1]] + [("rules", r) for r in rules[1:]]
+    first += [("rules", r) for r in rules[:1]] + [("contracts", r) for r in rows.get("contracts", [])[:1]]
+    first += [("news", r) for r in rows.get("news", [])[:6]] + [("rules", r) for r in rules[1:]]
     for key, row in first:
         # a contract may shrink to its key, an unread message to `id sender`: both must show even in a full snapshot
         for cand in dict.fromkeys((row, row.split(" ")[0])) if key == "contracts" else dict.fromkeys((row, row.split(":")[0])) if key == "unread" else (row,):
@@ -214,7 +219,8 @@ def format_snapshot(snap: dict[str, Any], budget: int = 150) -> str:
             if depth < len(shown[key]):
                 continue
             row = rows[key][depth]
-            for cand in dict.fromkeys((row, row.split(" ")[0])):  # full row, else the key without author and age
+            # A news row may end in 'withdrawn'. Never turn a retraction into a live key.
+            for cand in (row,) if key == "news" else dict.fromkeys((row, row.split(" ")[0])):
                 shown[key].append(cand)
                 if token_count(dump()) < budget:
                     break
@@ -352,13 +358,17 @@ def _expand_refs(fleet: str, home: str | None, items: list[dict[str, Any]]) -> l
     return items
 
 
-def render_tty(fleet: str, home: str | None, agent: str | None = None) -> int:
-    """`tz` on a terminal: the fleet screen, then the keys an agent would read first."""
+def render_tty(fleet: str, home: str | None, snap: dict[str, Any]) -> bool:
+    """Render the fleet screen. Return whether all news fit on it."""
     from ..ui.banner import banner, truecolor
     from ..ui.top import cut, frame, load, supports_style
 
-    snap = perception(fleet, home, agent)
-    extra: list[str] = [f"unread    {row}" for row in snap.get("unread", [])] + [f"news      {row}" for row in snap.get("news", [])[:8]]
+    cols = shutil.get_terminal_size((100, 30)).columns - 1
+    news = [f"news      {row}" for row in snap.get("news", [])]
+    complete = len(news) <= 8 and all(cut(line, cols) == line for line in news)
+    extra = [f"unread    {row}" for row in snap.get("unread", [])] + news[:8]
+    if not complete:
+        extra.append("tz brief  full news (preview clipped)")
     if snap["rules"]:
         extra.append("rules     " + ", ".join(snap["rules"][:4]))
     extra += [f"contract  {row}" for row in snap["contracts"]]  # every open one, with author and age
@@ -367,12 +377,11 @@ def render_tty(fleet: str, home: str | None, agent: str | None = None) -> int:
         extra.append("dead-end  " + ", ".join(snap["dead_ends"][:4]))
     if snap["stale_handovers"]:
         extra.append("stale     " + ", ".join(f"{s['seat']}:{s['path']}" for s in snap["stale_handovers"][:3]))
-    cols = shutil.get_terminal_size((100, 30)).columns - 1
     color = supports_style(sys.stdout)
     sys.stdout.write(banner(color=color, deep=truecolor(os.environ), width=cols) + "\n\n")
     sys.stdout.write(frame(load(fleet, home), cols, color=color) + "".join(f"\n{cut(line, cols)}" for line in ([""] + extra if extra else [])) + "\n")
     sys.stdout.flush()
-    return 0
+    return complete
 
 
 def run_screen(fleet: str | None, home: str | None) -> int:
@@ -390,27 +399,20 @@ def run_world(fleet: str | None, home: str | None, *, agent: bool = False, json_
     name, _root = resolve_repo_fleet(fleet=fleet)
     me = _held_agent(name, home)
     renew_seat(name, me, home)
-    want_json = agent or json_out or not sys.stdout.isatty()
-    if want_json:
-        snap = perception(name, home, me)
-        sys.stdout.write(format_snapshot(snap) + "\n")
+    snap = perception(name, home, me)
+    if agent or json_out or not sys.stdout.isatty():
+        text = format_snapshot(snap)
+        sys.stdout.write(text + "\n")
         sys.stdout.flush()
-        _mark_seen(name, home, me, snap["seq"])
-        return 0
-    code = render_tty(name, home, me)
-    _mark_seen(name, home, me, None)
-    return code
+        complete = not json.loads(text).get("more", {}).get("news")
+    else:
+        complete = render_tty(name, home, snap)
+    # Partial previews are repeatable. Never acknowledge events arriving during rendering.
+    if complete:
+        from .inbox import save_seen
 
-
-def _mark_seen(fleet: str, home: str | None, agent: str, seq: int | None) -> None:
-    """Move the seat's news cursor to `seq` (the log tip when None). The next look shows only what came after."""
-    from .inbox import save_seen
-
-    if seq is None:
-        log_path = fleet_log_path(fleet, home)
-        events = read_log(log_path)[0] if os.path.isfile(log_path) else []
-        seq = int(events[-1]["seq"]) if events else 0
-    save_seen(fleet, home, agent, seq=int(seq))
+        save_seen(name, home, me, seq=snap["seq"])
+    return 0
 
 
 def _typed_here(rec: dict[str, Any], path: str) -> str:
