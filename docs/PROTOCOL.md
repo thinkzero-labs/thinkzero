@@ -112,6 +112,16 @@ with tempfile.TemporaryDirectory() as home:
         assert "refused" in stale
 ```
 
+## Task handoffs
+
+`tz live --focus` (source feature; requires a matching daemon) reads the local log. Open asks, overlaps, offers, accepted work and recent results are distinct. With `--all`, last activity is evidence of an event, not process liveness. A confirmation submits one normal seat call. Reading or refreshing does not join, take work or acknowledge mail.
+
+- `offer NAME GOAL` uses unkeyed `spawn`. No wake, model call or automatic retry. A typo can leave an unaccepted offer. Check the name with `tz agents --tree`. Repeating a new offer creates another task.
+- `take ID` sends `take` with the task address and the observed `updated_seq` as `if_seq`. Only a ready offer to this agent, its role or the open pool qualifies. An empty `take` call still takes the next eligible task.
+- `hand ID NAME` sends `handoff(task, agent, if_seq)` to another known agent. A ready, unheld task requires steer. A running task requires the exact accepting seat. The daemon checks the revision and eligibility under the same lock as the event append. A changed task is refused; refresh before deciding again. The existing `task.hand` event retains task ID, dependencies, note, SHA and footprints, clears acceptance and requires another take. It does not transfer leases, files, running processes or external side effects.
+
+Get the revision from `read` on the task address, not the fleet cursor. Access rules on existing programmatic keyed `spawn` and explicit administrative task operations are unchanged. If the daemon predates these tools, upgrade it before using this view. Never substitute untargeted `take` for a refused targeted call.
+
 ## Conditional task DAGs (`needs`, `needs_any`, `first_pass`)
 
 For programmatic Python workflows, `Fleet` also includes a task DAG (`spawn`, `take`, `note`, `finish`, `fail`, `wait`, `cancel`) where `needs` unblocks only on `completed`, `needs_any` unblocks on any terminal status, and `wait(mode="first_pass")` cancels losing speculative siblings:

@@ -398,7 +398,7 @@ _LIST_ONLY = {  # the verb list only: these verbs keep their full parser help on
 }
 _SHORT = {  # the verb list and -h
     "history": "What landed, newest first, a lane per seat. tz history <path>: what happened to it",
-    "live": "The fleet screen, kept current. Keys: q quit, f filter the log, c clear it, t tree or flat, a all seats",
+    "live": "The fleet screen, kept current. --focus for task handoffs. Keys: q quit, f filter the log, c clear it, t tree or flat, a all seats",
     "status": "Is the fleet daemon up?",
     "claim": "Take a file before you edit it. Others see it",
     "brief": "What changed for you since your last look",
