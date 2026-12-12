@@ -15,8 +15,51 @@ def git_text(cwd: str, args: list[str], *, timeout: float = 2.0) -> str:
     return proc.stdout if proc.returncode == 0 else ""
 
 
+def _common_dir_from_files(cwd: str) -> str | None:
+    """The git common dir by stat and read only, the way git itself resolves it.
+
+    A `.git` folder is the common dir. A `.git` file names a gitdir, whose `commondir`
+    file points at the shared one; a submodule's gitdir has none and is its own.
+    """
+    here = os.path.realpath(cwd)
+    while True:
+        dot = os.path.join(here, ".git")
+        if os.path.lexists(dot):
+            break
+        up = os.path.dirname(here)
+        if up == here:
+            return None
+        here = up
+    try:
+        if os.path.isdir(dot):
+            return os.path.realpath(dot)
+        with open(dot, encoding="utf-8") as handle:
+            line = handle.read(4096).strip()
+        if not line.startswith("gitdir:"):
+            return None
+        gitdir = os.path.join(here, line.removeprefix("gitdir:").strip())
+        if not os.path.isdir(gitdir):
+            return None
+        try:
+            with open(os.path.join(gitdir, "commondir"), encoding="utf-8") as handle:
+                return os.path.realpath(os.path.join(gitdir, handle.read(4096).strip()))
+        except FileNotFoundError:
+            return os.path.realpath(gitdir)
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
 def git_common_dir(cwd: str) -> str | None:
-    """Absolute realpath of `git rev-parse --git-common-dir`, or None outside a repo."""
+    """Absolute realpath of the git common dir, or None outside a repo.
+
+    Read from `.git` files first, so a slow or missing git cannot move a checkout to
+    another fleet (one seat timing out once split two seats across two daemons).
+    Git is asked only when `GIT_DIR` is set, no `.git` is found (a bare repo), or
+    the files do not parse.
+    """
+    if not (os.environ.get("GIT_DIR") or os.environ.get("GIT_COMMON_DIR")):
+        if common := _common_dir_from_files(cwd):
+            return common
     for args in (
         ["rev-parse", "--path-format=absolute", "--git-common-dir"],
         ["rev-parse", "--git-common-dir"],

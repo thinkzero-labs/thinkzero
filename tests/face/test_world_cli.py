@@ -280,6 +280,35 @@ class TestRepoFleet(WorldTest):
         os.environ.pop("TZ_FLEET", None)
         self.assertTrue(resolve_repo_fleet(loose)[0].startswith("dir-"))
 
+    @unittest.skipIf(os.name == "nt", "fake git is a shell script")
+    def test_slow_git_keeps_both_seats_in_one_fleet(self) -> None:
+        # macOS CI, 12 Dec: seat a's first git call outran the 2s timeout, a joined
+        # dir-<sha> while b joined repo-<sha>, and b claimed app.py with no overlap.
+        repo, home, bin_dir = (os.path.join(self.tmp, p) for p in ("repo", "home", "slowbin"))
+        self._commit_repo(repo)
+        os.makedirs(home)
+        os.makedirs(bin_dir)
+        real_git = shutil.which("git")
+        assert real_git
+        slow = os.path.join(bin_dir, "git")
+        with open(slow, "w", encoding="utf-8") as handle:
+            handle.write(f'#!/bin/sh\ncase "$*" in *git-common-dir*) sleep 3;; esac\nexec {shlex.quote(real_git)} "$@"\n')
+        os.chmod(slow, 0o755)
+        fleet = resolve_repo_fleet(repo)[0]
+        self._track(fleet, home)
+
+        def tz(agent: str, path: str, *args: str) -> subprocess.CompletedProcess[str]:
+            env = {**self._env(home, agent), "TZ_HOME": home, "PATH": path}
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=repo, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30)
+
+        plain_path = os.environ.get("PATH", "")
+        first = tz("a", bin_dir + os.pathsep + plain_path, "claim", "a.txt", "seat a edits")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        second = tz("b", plain_path, "claim", "a.txt", "seat b edits")
+        self.assertEqual(second.returncode, 3, second.stdout + second.stderr)
+        self.assertIn("a is editing a.txt", second.stdout + second.stderr)
+        self.assertEqual(sorted(n for n in os.listdir(home) if n.startswith(("repo-", "dir-"))), [fleet])
+
 
 class TestWaitOnFreeFile(WorldTest):
     def test_wait_returns_at_once_when_the_holder_already_let_go(self) -> None:
