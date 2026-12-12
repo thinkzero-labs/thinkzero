@@ -151,6 +151,34 @@ class TestClaimModesOnADaemon(base.WorldTest):
         self.assertEqual(again.returncode, 3)
         self.assertIn("stale input: a.txt is now v2 (by alice), you built on v1", again.stdout)
 
+    def test_claim_outside_repo_suggests_a_fleet_scope_and_still_refuses_path(self) -> None:
+        repo = os.path.join(self.tmp, "repo")
+        home = os.path.join(self.tmp, "home")
+        outside = os.path.join(self.tmp, "release staging")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+        os.makedirs(outside)
+        self._track(resolve_repo_fleet(repo)[0], home)
+
+        def claim(agent: str, target: str, *options: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                [sys.executable, "-m", "tz", "claim", target, *options, "coordinate staging"],
+                cwd=repo, env={**self._env(home, agent), "TZ_HOME": home},
+                capture_output=True, text=True, encoding="utf-8", timeout=20,
+            )
+
+        refused = claim("alice", outside)
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn("outside this repo", refused.stderr)
+        self.assertIn("agreed fleet-wide URI", refused.stderr)
+        self.assertIn('tz claim release://team/staging "coordinate staging"', refused.stderr)
+        acquired = claim("alice", "release://team/staging", "--mode", "exclusive")
+        self.assertEqual(acquired.returncode, 0, acquired.stderr)
+        overlap = claim("bob", "release://team/staging")
+        self.assertEqual(overlap.returncode, 3)
+        self.assertIn("release://team/staging held by alice", overlap.stderr)
+        self.assertEqual(claim("bob", outside).returncode, 2)
+
     def test_exclusive_wait_etag_depends_on_and_a_named_resource(self) -> None:
         repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
         base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
