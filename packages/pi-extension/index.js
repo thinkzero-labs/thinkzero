@@ -211,7 +211,6 @@ export function readInterestText(stdout, target, notes = false) {
   return `${lines.join("\n")} More: tz get ${quoted}`;
 }
 
-/** The real path of `file`. A file that is not there yet gets the real path of its nearest folder that is. */
 // Explicit local inputs only. Keep fingerprints in this extension session, never in fleet mail.
 function inputReview(config) {
   const map = typeof config === "string" ? JSON.parse(config) : config;
@@ -233,7 +232,7 @@ function inputReview(config) {
       if (fs.realpathSync.native(file) !== file) return null;
       fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
       const stat = fs.fstatSync(fd);
-      if (!stat.isFile() || stat.size > 262144) return null;
+      if (!stat.isFile() || stat.size > 51200) return null; // Pi's read tool truncates past 50 KB
       const data = Buffer.alloc(stat.size + 1);
       if (fs.readSync(fd, data, 0, data.length, 0) !== stat.size) return null;
       return hash(data.subarray(0, stat.size));
@@ -270,7 +269,9 @@ function inputReview(config) {
         const state = JSON.stringify([input, prior, current]);
         const again = lastWarning.get(key) === state;
         lastWarning.set(key, state);
-        const why = prior && current ? input + " changed since your read." : "No verified full read of " + input + ".";
+        if (!current) return { block: true, reason: "tz paused this edit. tz cannot check " + input +
+          ". It is missing, a symlink or over 50 KB. Fix it or remove it from TZ_REVIEW_INPUTS." };
+        const why = prior ? input + " changed since your read." : "No verified full read of " + input + ".";
         const next = "Read " + input + " in full before editing " + target + ".";
         return { block: true, reason: again ? next : "tz paused this edit. " + why + " " + next };
       }
@@ -280,6 +281,7 @@ function inputReview(config) {
   };
 }
 
+/** The real path of `file`. A file that is not there yet gets the real path of its nearest folder that is. */
 function realPath(file) {
   const rest = [];
   let dir = path.resolve(file);
@@ -489,8 +491,12 @@ export default function thinkzeroExtension(pi, opts = {}) {
   });
 
   if (!trackWrites) return;
-  const inputs = opts.reviewInputs ?? env.TZ_REVIEW_INPUTS;
-  const review = inputs === undefined ? null : inputReview(inputs);
+  let review = null;
+  if (opts.reviewInputs !== undefined) review = inputReview(opts.reviewInputs);
+  else if (env.TZ_REVIEW_INPUTS) {
+    try { review = inputReview(env.TZ_REVIEW_INPUTS); }
+    catch (e) { console.error(`[tz] TZ_REVIEW_INPUTS ignored: ${e.message}`); } // a bad env value must not drop claims
+  }
 
   registerHook("tool_call", async (event, ctx) => {
     try {

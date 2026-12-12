@@ -44,9 +44,10 @@ your edit and run your project's test. Unrelated edits follow the usual claim ru
 This optional map uses relative paths under the Pi working directory. Set it in your
 own environment or pass the same object as `reviewInputs` to the extension. Use
 small, non-sensitive UTF-8 text files that fit in a single Pi result. The extension
-checks up to 256 KiB and stores only hashes in session memory. A missing input,
+checks up to 50 KB, the Pi read limit, and stores only hashes in session memory. A missing input,
 a symlink, a truncated result or a failed read cannot establish a new baseline.
-Use a smaller contract file if Pi truncates the input. Turning off write tracking
+Use a smaller contract file if Pi truncates the input. An empty or invalid
+`TZ_REVIEW_INPUTS` turns the check off with a warning. Turning off write tracking
 also turns off this check.
 
 The check compares local bytes. It cannot see another checkout, infer undeclared
