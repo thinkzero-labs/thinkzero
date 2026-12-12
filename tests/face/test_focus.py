@@ -58,6 +58,10 @@ class FocusTests(unittest.TestCase):
         request = dict(task=t['address'], agent='b', if_seq=t['updated_seq'])
         self.a.call('finish', {'result':'done'})
         self.assertIn('refused', self.a.call('handoff', request))
+        rows, tasks = focus.snapshot('demo', self.home)
+        self.assertEqual(tasks, {})
+        self.assertTrue(any('COMPLETED  t1' in row and 'done' in row for row in rows))
+        self.assertTrue(any('CANCELLED  t2' in row for row in rows))
 
     def test_snapshot_and_confirm(self):
         rows, tasks = focus.snapshot('demo', self.home)

@@ -47,6 +47,12 @@ def snapshot(name, home, every=False):
     if every:
         for who, ts in sorted(snap.heard.items(), key=lambda entry: -entry[1]):
             rows.append(f"SEEN   {who}  {age(now - ts)} ago  {cards.get(who, {}).get('plan', '')}")
+    # A direct `tz finish` writes task.end, not a done/ claim. Keep the receipt
+    # visible so a disappearing offer cannot be mistaken for success.
+    for t in sorted((t for t in state.tasks.tasks.values() if t['id'] not in tasks),
+                    key=lambda t: -t['updated_seq'])[:5]:
+        receipt = t['result'] if t['status'] == 'completed' else t['why'] or t['note']
+        rows.append(f"{t['status'].upper()}  {t['id']}  {head_line(t['objective'])} · {head_line(receipt)}")
     for who, text, _ in snap.done[:5]:
         rows.append(f'LANDED {who}  {text}')
     return [clean(row) for row in rows], tasks

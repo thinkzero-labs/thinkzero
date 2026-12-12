@@ -81,7 +81,7 @@ Both sessions can edit after an unrelated change. After a field rename, the ungu
 
 1. In the operator terminal, open `tz live --focus`. Type `offer ben Check the client against the renamed field` and confirm with `yes`. Note the task ID (for example `t1`). **OFFER** means assigned, not accepted. No agent is started.
 2. In Ben’s session, open the same view and type `take t1`. Confirm. Press Enter in the operator view: **TAKEN** means Ben accepted, not that his process is still alive.
-3. To change reviewers before acceptance, a seat with steer rights can use `hand t1 ada`. After acceptance, only the accepting seat can pass it in this view. Stop work, record `tz note "test failing on old field" --task t1 --sha HEAD_SHA`, release your file claims, then hand it over. Ada accepts the same ID and reads the note. No files or branches move.
+3. To change reviewers before acceptance, a seat with steer rights can use `hand t1 ada`. After acceptance, only the accepting seat can pass it in this view. Stop work. In the shell, record `tz note "test failing on old field" --task t1 --sha "$(git rev-parse HEAD)"`. Release each file with `tz done <path>` (a bare summary can finish the task). Then hand it over in the view. Ada accepts the same ID and reads the note. No files or branches move.
 4. Run the test. The holder records the result with `tz finish "client test passed" --task t1`. Refresh to see what landed.
 
 Use `/client` to narrow the list, `/` to clear, Enter to refresh, `q` to quit. `--all` includes recent activity by seat and non-overlapping claims. `tz live --focus --once` and piped output never prompt or act. If a response is lost, inspect the queue before repeating an offer. [Handoff rules](docs/PROTOCOL.md#task-handoffs).
