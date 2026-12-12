@@ -26,7 +26,8 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = tuple(_spec(*row) for row in (
     ("tasks", "List compact task rows.", {"all": _B, "agent": _SN, "status": _SN}), ("agents", "List per-agent sync and health rows (active/idle by default; all=true includes gone).", {"all": _B}),
     ("find", "Search claims, tasks, messages, commits, and checks (skips claim/* file leases unless key, about, or all=true).", {"query": _SN, "kind": _SN, "key": _SN, "about": {}, "agent": _SN, "status": _SN, "since": _I, "limit": _I, "all": _B}),
     ("read", "Read an item or slice a stashed value blob.", {"address": _S, "offset": _I, "limit": _I}, ("address",)), ("room", "Inspect fleet token spend and delivery stats."),
-    ("take", "Claim the next ready task for this agent or role pool."), ("fail", "Mark the current or specified task failed.", {"note": {}, "task": _SN}, ("note",)),
+    ("handoff", "Redirect a ready task with steer or pass your running task at the observed updated_seq.", {"task": _S, "agent": _S, "if_seq": _I}, ("task", "agent", "if_seq")),
+    ("take", "Claim the next ready task or specify task and if_seq together for an exact offer.", {"task": _S, "if_seq": _I}), ("fail", "Mark the current or specified task failed.", {"note": {}, "task": _SN}, ("note",)),
     ("note", "Update task status and live read/write footprints.", {"text": {}, "task": _SN, "reads": _SL, "writes": _SL, "sha": _SN}, ("text",)),
     ("finish", "Complete the current or specified task.", {"result": {}, "task": _SN, "artifacts": _SL, "sha": _SN}, ("result",)),
     ("resource_policy", "Set the mode, capacity and default TTL for a scope prefix (steer right).", {"scope": _S, "mode": _S, "capacity": _I, "default_ttl_ms": _I, "board": _SN}, ("scope",)),
@@ -392,7 +393,7 @@ class Fleet:
                 require("now_ms" not in raw, "now_ms is the daemon's clock, not set by a caller")
                 if tool in ("spawn", "wait", "cancel", "send", "publish", "tasks", "agents", "find", "read", "room", "leave", "resource_policy", "acquire_resource", "renew_resource", "expire_resource", "release_resource", "resources", "wait_resource"):
                     result = getattr(self, tool)(**raw, _caller=caller)
-                elif tool in ("take", "note", "finish", "fail"):
+                elif tool in ("take", "handoff", "note", "finish", "fail"):
                     result = getattr(self.state.tasks, tool)(self, caller, **raw)
                 elif tool in ("recv", "score"):
                     result = self.recv(**raw, _caller=caller, _inbox_cursor=(im, ia)) if tool == "recv" else self._score(caller)

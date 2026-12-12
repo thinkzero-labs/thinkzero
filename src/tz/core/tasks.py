@@ -51,11 +51,34 @@ class TaskStore:
         fleet._append("task.add", {"id": tid, "objective": fleet._stash(objective, caller), "agent": agent, "key": key, "space": space, "about": about_l, "needs": self._deps(fleet, needs, caller), "needs_any": self._deps(fleet, needs_any, caller), "parent": pid, "depth": depth}, agent=caller.agent, task=tid)
         return self.tasks[tid]["address"]
 
-    def take(self, fleet: Fleet, caller: Caller) -> dict[str, Any] | None:
+    def _observed(self, fleet: Fleet, caller: Caller, task: str, if_seq: int) -> dict[str, Any]:
+        tid = self.resolve_id(task, caller) if isinstance(task, str) else None
+        require(bool(tid) and fleet._sees(caller, self.tasks[tid]["address"]), NOT_YOURS)
+        t = self.tasks[tid]
+        require(type(if_seq) is int and t["updated_seq"] == if_seq, "task changed; refresh before acting")
+        return t
+
+    def handoff(self, fleet: Fleet, caller: Caller, task: str, agent: str, if_seq: int) -> str:
+        t = self._observed(fleet, caller, task, if_seq)
+        require(valid_name(agent) and agent in self.seats.agents and agent != (t["holder"] or t["agent"]), "choose a different known agent")
+        if t["status"] == "running":
+            require(t["holder"] == caller.agent and t["seat"] == caller.seat, "only the accepting seat can pass running work")
+        else:
+            require(t["status"] == "ready" and t["holder"] is None and caller.may("steer"), "redirect requires a ready task and steer right")
+        fleet._append("task.hand", {"task": t["id"], "from": t["holder"] or t["agent"], "to": agent}, agent=caller.agent, task=t["id"])
+        return t["address"]
+
+    def take(self, fleet: Fleet, caller: Caller, task: str | None = None, if_seq: int | None = None) -> dict[str, Any] | None:
         require((mr := fleet.state.limits.get("running")) is None or sum(1 for i in self.open_ids if self.tasks[i]["status"] == "running") < mr, f"running task limit ({mr}) reached")
-        tid = (next((i for i in self.open_ids if self.tasks[i]["status"] in ("ready", "waiting") and caller.agent in (self.tasks[i]["agent"], self.tasks[i]["holder"])), None)
-               or next((i for i in self.open_ids if caller.role and self.tasks[i]["status"] == "ready" and self.tasks[i]["holder"] is None and self.tasks[i]["agent"] == caller.role), None)
-               or next((i for i in self.open_ids if self.tasks[i]["status"] == "ready" and self.tasks[i]["holder"] is None and self.tasks[i]["agent"] is None), None))
+        if task is not None or if_seq is not None:
+            require(task is not None and if_seq is not None, "specify task and if_seq together")
+            t = self._observed(fleet, caller, task, if_seq)
+            require(t["status"] == "ready" and t["holder"] is None and t["agent"] in (None, caller.agent, caller.role), "not a ready offer for this seat")
+            tid = t["id"]
+        else:
+            tid = (next((i for i in self.open_ids if self.tasks[i]["status"] in ("ready", "waiting") and caller.agent in (self.tasks[i]["agent"], self.tasks[i]["holder"])), None)
+                   or next((i for i in self.open_ids if caller.role and self.tasks[i]["status"] == "ready" and self.tasks[i]["holder"] is None and self.tasks[i]["agent"] == caller.role), None)
+                   or next((i for i in self.open_ids if self.tasks[i]["status"] == "ready" and self.tasks[i]["holder"] is None and self.tasks[i]["agent"] is None), None))
         if not tid:
             return None
         fleet._append("task.take", {"agent": caller.agent, "seat": caller.seat, "role": caller.role}, agent=caller.agent, task=tid)
@@ -113,7 +136,7 @@ class TaskStore:
             if (dep := self.tasks[dep_id])["status"] == "blocked":
                 new_st, dep["why"] = self.readiness(dep["needs"], dep["needs_any"])
                 if new_st == "ready":
-                    dep.update(status="ready", ready_seq=seq)
+                    dep.update(status="ready", ready_seq=seq, updated_seq=seq)
                     self.seats.emit(seq, "task.ready", dep["address"], "high", f"unblocked: {head_line(dep['objective'])}", "high", agent=dep["agent"], task=dep_id)
 
     def fold(self, ev: dict[str, Any]) -> None:
@@ -157,6 +180,8 @@ class TaskStore:
                 self.seats.emit(seq, "task.note", addr, "low", head_line(body["text"]), agent=ev["agent"], task=tid)
         elif kind == "task.hand":
             old_h = t["holder"]
+            if (old_seat := self.seats.seats.get(t["seat"])) and old_seat["last_task"] == tid:
+                old_seat["last_task"] = None
             self._release(tid, old_h)
             t.update(agent=body["to"], holder=None, seat=None, **({"status": "ready"} if t["status"] in ("running", "waiting") else {}))
             self.search.touch(addr, agent=body["to"], status=t["status"])

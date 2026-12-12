@@ -8,7 +8,6 @@ import shutil
 import sys
 
 from .._home import NO_HOME
-from .process import git_text
 from .auth import MAX_SUN_PATH, sock_path
 
 MIN_GIT = (2, 5)  # `git rev-parse --git-common-dir`, which names one fleet for all worktrees of a repo
@@ -89,8 +88,20 @@ def check_git() -> str:
     need = ".".join(map(str, MIN_GIT))
     if not (git := shutil.which("git")):
         raise EnvError(f"git is not on PATH. tz names a repo's fleet with git. Install git {need} or newer")
-    if not (text := git_text(os.getcwd(), ["--version"]).strip()):
-        raise EnvError(f"git at {git} does not run")
+    # A cold macOS Git shim can exceed the hot-path 2s budget. Doctor is
+    # explicit and must distinguish a slow start from a broken executable.
+    import subprocess
+
+    try:
+        result = subprocess.run([git, "--version"], capture_output=True, text=True, errors="replace", timeout=10)
+    except subprocess.TimeoutExpired:
+        raise EnvError(f"{git} --version timed out after 10s. Check Git startup and retry tz doctor") from None
+    except OSError as exc:
+        raise EnvError(f"cannot run {git}: {exc.strerror}") from None
+    if result.returncode:
+        raise EnvError(f"{git} --version failed (exit {result.returncode})")
+    if not (text := result.stdout.strip()):
+        raise EnvError(f"{git} --version returned no version")
     digits = [int(p) for p in text.removeprefix("git version ").split(".")[:2] if p.isdigit()]
     if len(digits) == 2 and tuple(digits) < MIN_GIT:
         raise EnvError(f"{text} is too old. tz needs git {need} or newer")
