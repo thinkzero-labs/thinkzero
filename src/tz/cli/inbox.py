@@ -10,12 +10,14 @@ import json
 import os
 import re
 import time
+from collections.abc import Iterator
 from typing import Any
 
 from ..daemon.paths import fleet_dir
 from .output import ago
 
 NEWS_PREFIXES = ("contract/", "rule/", "handback/", "proposal/", "finding/", "dead-end/", "frontier/")
+HOUSEKEEPING = ('claim/', 'ask/', 'done/', 'head/', 'seat/')
 ALWAYS_KEYS = ("rule/", "contract/direction")
 _SAFE = re.compile(r"[^A-Za-z0-9._-]")
 
@@ -73,7 +75,7 @@ def unread(events: list[dict[str, Any]], agent: str) -> list[dict[str, Any]]:
 def _wanted(key: str, about: list[str], agent: str, sub: dict[str, Any]) -> bool:
     if key.startswith(ALWAYS_KEYS) or key.startswith(f"ask/{agent}/"):
         return True
-    keys = [k for k in sub.get("key") or [] if isinstance(k, str)]
+    keys = [k for k in sub.get("key") or [] if isinstance(k, str) and k]
     paths = [p.rstrip("/") for p in sub.get("about") or [] if isinstance(p, str)]
     if not keys and not paths:
         return True  # no filter set: everything in NEWS_PREFIXES is news
@@ -82,24 +84,47 @@ def _wanted(key: str, about: list[str], agent: str, sub: dict[str, Any]) -> bool
     return any(a == p or a.startswith(p + "/") or p.startswith(a.rstrip("/") + "/") for a in about for p in paths)
 
 
+def public_facts(events: list[dict[str, Any]], since: int = 0, *, withdrawals: tuple[str, ...] = ()) -> Iterator[dict[str, Any]]:
+    """Newest first. Resolve replacement before filtering by author or interest."""
+    keys: set[str] = set()
+    replaced: set[str] = set()
+    for ev in reversed(events):
+        if int(ev.get('seq') or 0) <= since:
+            break
+        body = ev.get('body')
+        if ev.get('kind') != 'claim' or not isinstance(body, dict) or body.get('board') is not None:
+            continue
+        if isinstance(old := body.get('replaces'), str):
+            replaced.add(old.rsplit('/', 1)[-1])
+        key = body.get('key')
+        if not isinstance(key, str) or not key or key in keys:
+            continue
+        keys.add(key)
+        if body.get('id') not in replaced and (body.get('body') is not None or key.startswith(withdrawals)):
+            yield ev
+
+
 def news(events: list[dict[str, Any]], agent: str, since: int, sub: dict[str, Any] | None = None) -> list[dict[str, Any]]:
-    """Keyed facts other seats stored after `since`, newest first, one row per key, filtered by the seat's interests."""
-    rows: dict[str, dict[str, Any]] = {}
-    for ev in events:
-        seq = int(ev.get("seq") or 0)
-        body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
-        key = body.get("key")
-        if ev.get("kind") != "claim" or seq <= since or not isinstance(key, str) or not key:
+    """Default topics are a noise filter, not a whitelist for explicit interests."""
+    sub = sub or {}
+    prefixes = tuple(k for k in sub.get('key') or [] if isinstance(k, str) and k)
+    mine = f'ask/{agent}/'
+    topics = NEWS_PREFIXES + prefixes + (mine,)
+    rows = []
+    for ev in public_facts(events, since, withdrawals=prefixes):
+        body = ev['body']
+        key = body['key']
+        if ev.get('agent') == agent or (key.startswith('ask/') and not key.startswith(mine)):
             continue
-        if body.get("body") is None:
-            rows.pop(key, None)
+        if not key.startswith(topics) and (not sub.get('about') or key.startswith(HOUSEKEEPING)):
             continue
-        if ev.get("agent") == agent or not (key.startswith(NEWS_PREFIXES) or key.startswith(f"ask/{agent}/")):
-            continue
-        about = [a for a in body.get("about") or [] if isinstance(a, str)]
-        if _wanted(key, about, agent, sub or {}):
-            rows[key] = {"key": key, "agent": str(ev.get("agent") or "?"), "seq": seq, "t": ev.get("t"), "head": _head(body.get("body"), 90)}
-    return sorted(rows.values(), key=lambda r: -r["seq"])
+        about = [a for a in body.get('about') or [] if isinstance(a, str)]
+        if _wanted(key, about, agent, sub):
+            row = {'key': key, 'agent': str(ev.get('agent') or '?'), 'seq': ev['seq'], 't': ev.get('t'), 'head': _head(body.get('body'), 90)}
+            if body.get('body') is None:
+                row.update(withdrawn=True, head='withdrawn')
+            rows.append(row)
+    return rows
 
 
 def captains(events: list[dict[str, Any]]) -> list[str]:
@@ -124,4 +149,4 @@ def news_rows(items: list[dict[str, Any]], now: float | None = None) -> list[str
     from .verbs import _event_time
 
     now = time.time() if now is None else now
-    return [f"{n['key']} {_short(n['agent'])} {ago(now - _event_time(n['t'])) if n.get('t') else '?'}" for n in items]
+    return [f"{n['key']} {_short(n['agent'])} {ago(now - _event_time(n['t'])) if n.get('t') else '?'}" + (' withdrawn' if n.get('withdrawn') else '') for n in items]
