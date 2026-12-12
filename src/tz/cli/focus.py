@@ -130,7 +130,7 @@ def snapshot(name, home, every=False, text=''):
     cards = cards_from(events)
     authors = {}
     for ev in events:
-        if ev['kind'] in ('task.note', 'task.end', 'task.cancel'):
+        if ev['kind'] in ('task.note', 'task.end', 'task.cancel') and not ev['body'].get('footprint_only'):
             for field in ('text', 'note', 'result', 'reason'):
                 if field in ev['body']:
                     key = {'text': 'note', 'reason': 'why'}.get(field, field)
@@ -205,7 +205,7 @@ def snapshot(name, home, every=False, text=''):
 def action(command, tasks):
     parts = command.split(maxsplit=2)
     if len(parts) == 3 and parts[0] == 'offer' and valid_name(parts[1]):
-        return 'spawn', {'agent': parts[1], 'objective': parts[2]}
+        return 'spawn', {'agent': parts[1], 'objective': parts[2], 'named': True}
     if len(parts) >= 2 and (t := tasks.get(parts[1])):
         target = {'task': t['address'], 'if_seq': t['updated_seq']}
         if len(parts) == 2 and parts[0] == 'take' and t['status'] == 'ready':
@@ -229,7 +229,7 @@ def confirm(name, home, command, tasks):
         elif verb == 'handoff' and t['holder']:
             print('Stop editing first. Passing work does not transfer claims or stop a process.')
     if 'agent' in params:
-        print('An offer is not acceptance. Check tz agents --tree. A role name such as local can offer to multiple seats.')
+        print('An offer is not acceptance. Check tz agents --tree. Only the named agent can accept.')
     print(clean(f'{name} · {command}'))
     if input('Confirm (yes / Enter cancels): ').strip() != 'yes':
         return

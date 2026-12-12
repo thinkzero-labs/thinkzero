@@ -18,7 +18,7 @@ def _spec(name: str, desc: str, props: dict[str, Any] | None = None, req: tuple[
 
 _S, _SN, _I, _N, _B, _SL = {"type": "string"}, {"type": ["string", "null"]}, {"type": "integer"}, {"type": "number"}, {"type": "boolean"}, {"type": "array", "items": {"type": "string"}}
 _TOOL_SPECS: tuple[dict[str, Any], ...] = tuple(_spec(*row) for row in (
-    ("spawn", "Add a task or hand over an open keyed task.", {"objective": {}, "needs": _SL, "needs_any": _SL, "agent": _SN, "key": _SN, "about": _SL}, ("objective",)),
+    ("spawn", "Add a task or hand over an open keyed task.", {"objective": {}, "needs": _SL, "needs_any": _SL, "agent": _SN, "key": _SN, "about": _SL, "named": _B}, ("objective",)),
     ("wait", "Wait for tasks or ask messages.", {"items": _SL, "mode": {"type": "string", "enum": list(WAIT_MODES)}, "k": _I, "timeout": {"type": ["number", "null"]}}, ("items",)),
     ("cancel", "Cancel an open task, message, or withdraw a claim.", {"item": _S}, ("item",)), ("recv", "Receive unread message(s).", {"board": _SN, "wait": _N, "all": _B, "limit": _I}),
     ("send", "Send a message to an agent, role, task, or #board.", {"to": _S, "body": {}, "re": _SN, "ask": _B, "wake": _B, "key": _SN, "expires": {"type": ["number", "null"]}, "notice": _B}, ("to", "body")),
@@ -27,9 +27,9 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = tuple(_spec(*row) for row in (
     ("find", "Search claims, tasks, messages, commits, and checks (skips claim/* file leases unless key, about, or all=true).", {"query": _SN, "kind": _SN, "key": _SN, "about": {}, "agent": _SN, "status": _SN, "since": _I, "limit": _I, "all": _B}),
     ("read", "Read an item or slice a stashed value blob.", {"address": _S, "offset": _I, "limit": _I}, ("address",)), ("room", "Inspect fleet token spend and delivery stats."),
     ("handoff", "Pass your running task or steer a ready offer. Recover exited holders with steer and if_gone_seq.", {"task": _S, "agent": _S, "if_seq": _I, "if_gone_seq": _I}, ("task", "agent", "if_seq")),
-    ("take", "Claim the next ready task or specify task and if_seq together for an exact offer.", {"task": _S, "if_seq": _I}), ("fail", "Mark the current or specified task failed.", {"note": {}, "task": _SN}, ("note",)),
-    ("note", "Update task status and live read/write footprints.", {"text": {}, "task": _SN, "reads": _SL, "writes": _SL, "sha": _SN}, ("text",)),
-    ("finish", "Complete the current or specified task.", {"result": {}, "task": _SN, "artifacts": _SL, "sha": _SN}, ("result",)),
+    ("take", "Claim the next ready task or specify task and if_seq together for an exact offer.", {"task": _S, "if_seq": _I}), ("fail", "Mark the current or specified task failed.", {"note": {}, "task": _SN, "if_seq": _I}, ("note",)),
+    ("note", "Update task status and live read/write footprints.", {"text": {}, "task": _SN, "reads": _SL, "writes": _SL, "sha": _SN, "if_seq": _I, "footprint_only": _B}, ("text",)),
+    ("finish", "Complete the current or specified task.", {"result": {}, "task": _SN, "artifacts": _SL, "sha": _SN, "if_seq": _I, "if_current": _S}, ("result",)),
     ("resource_policy", "Set the mode, capacity and default TTL for a scope prefix (steer right).", {"scope": _S, "mode": _S, "capacity": _I, "default_ttl_ms": _I, "board": _SN}, ("scope",)),
     ("acquire_resource", "Take a TTL grant on a scope: advisory, exclusive or quota.", {"scope": _S, "mode": _SN, "capacity": {"type": ["integer", "null"]}, "ttl_ms": {"type": ["integer", "null"]}, "request_id": _SN, "board": _SN, "depends_on": {"type": ["object", "null"]}, "note": _S}, ("scope",)),
     ("renew_resource", "Push out the expiry of a live grant.", {"grant_id": _S, "ttl_ms": {"type": ["integer", "null"]}}, ("grant_id",)),
@@ -265,8 +265,8 @@ class Fleet:
             c = self.state.claims.claims[iid]
             return {"address": item, "status": "withdrawn", "replaced_by": self.publish({"kind": c["kind"], "priority": c["priority"], "replaces": item, "body": None}, board=c["board"], key=c["key"], _caller=_caller)}
 
-    def spawn(self, objective: object, needs: Iterable[str] = (), needs_any: Iterable[str] = (), agent: str | None = None, key: str | None = None, about: Iterable[str] = (), *, _caller: Caller = PROGRAM_CALLER) -> str:
-        with self._lock: return self.state.tasks.spawn(self, _caller, objective, needs, needs_any, agent, key, about)
+    def spawn(self, objective: object, needs: Iterable[str] = (), needs_any: Iterable[str] = (), agent: str | None = None, key: str | None = None, about: Iterable[str] = (), *, named: bool = False, _caller: Caller = PROGRAM_CALLER) -> str:
+        with self._lock: return self.state.tasks.spawn(self, _caller, objective, needs, needs_any, agent, key, about, named)
     def send(self, to: str, body: object, re: str | None = None, ask: bool = False, wake: bool = False, key: str | None = None, expires: float | None = None, notice: bool = False, *, _caller: Caller = PROGRAM_CALLER) -> str:
         with self._lock:
             msgs = self.state.messages

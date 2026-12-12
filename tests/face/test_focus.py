@@ -36,7 +36,7 @@ class FocusTests(unittest.TestCase):
         dev.call('publish', {'key': 'seat/night-dev', 'claim': {'kind': 'evidence', 'body': 'branch: field-fix'}})
         dev.call('note', {'text': 'obsolete'})
         self.f.gone(dev)
-        self.lead.call('note', {'task': addr, 'text': 'new evidence\ndo not repeat', 'sha': 'abc123'})
+        self.lead.call('note', {'task': addr, 'if_seq': self.f.state.tasks.tasks[addr.split('/')[-1]]['updated_seq'], 'text': 'new evidence\ndo not repeat', 'sha': 'abc123'})
         apply(self.f, {'op': 'acquire', 'seat': 'night-dev', 'paths': ['client.py'], 'intent': 'repair field'})
         for text in ('night-', 'seat=night-dev', 't3', 'task=t3', 'NEW EVIDENCE', 'field-fix'):
             with self.subTest(text=text):
@@ -98,7 +98,7 @@ class FocusTests(unittest.TestCase):
     def test_quiet_holder_with_new_note_is_not_recoverable(self):
         self.a.call('take', self.offer)
         self.a.call('note', {'text': 'old', 'sha': 'oldsha'})
-        self.lead.call('note', {'task': self.addr, 'text': 'verify\x1b[2J\nfield', 'writes': ['client.py']})
+        self.lead.call('note', {'task': self.addr, 'if_seq': self.f.state.tasks.tasks['t2']['updated_seq'], 'text': 'verify\x1b[2J\nfield', 'writes': ['client.py']})
         with patch('tz.cli.focus.time.time', return_value=4102444800):
             out = self.screen('t2')
             _, tasks = focus.snapshot('demo', self.home, text='t2')
@@ -126,7 +126,7 @@ class FocusTests(unittest.TestCase):
 
     def test_block_reason_and_clipped_evidence_have_a_read_path(self):
         addr = self.f.spawn('dependent', agent='b', needs=[self.addr])
-        self.lead.call('note', {'task': addr, 'text': 'observe ' + 'x' * 1200})
+        self.lead.call('note', {'task': addr, 'if_seq': self.f.state.tasks.tasks[addr.split('/')[-1]]['updated_seq'], 'text': 'observe ' + 'x' * 1200})
         out = self.screen('seat=b')
         for word in ('BLOCKED', 'check upstream', 'waiting on upstream', 'observe', 'tz read ' + addr):
             self.assertIn(word, out)
@@ -151,7 +151,7 @@ class FocusTests(unittest.TestCase):
 
     def test_result_author_can_differ_from_holder(self):
         self.a.call('take', self.offer)
-        self.lead.call('finish', {'task': self.addr, 'result': 'late'})
+        self.lead.call('finish', {'task': self.addr, 'if_seq': self.f.state.tasks.tasks['t2']['updated_seq'], 'result': 'late'})
         out = self.screen('seat=a')
         self.assertIn('COMPLETED  t2  a', out)
         self.assertIn('result by lead: late', out)
@@ -243,7 +243,7 @@ class FocusTests(unittest.TestCase):
         self.f.gone(self.b)
         self.assertIn('refused', self.lead.call(*action))
         self.f.join('b')
-        self.lead.call('note', {'task': self.addr, 'text': 'do not repeat'})
+        self.lead.call('note', {'task': self.addr, 'if_seq': self.f.state.tasks.tasks['t2']['updated_seq'], 'text': 'do not repeat'})
         self.assertIn('refused', self.lead.call(*action))
 
     def test_leave_reopen_and_cancel_recovery(self):

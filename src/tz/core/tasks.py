@@ -33,7 +33,8 @@ class TaskStore:
             return "blocked", f"upstream {self.tasks[bad]['status']}: {self.tasks[bad]['address']}"
         return ("ready", None) if (all(self.tasks[u]["status"] == "completed" for u in needs) and all(self.tasks[u]["status"] in FINAL_STATUSES for u in needs_any)) else ("blocked", "waiting on upstream")
 
-    def spawn(self, fleet: Fleet, caller: Caller, objective: object, needs: Iterable[str] = (), needs_any: Iterable[str] = (), agent: str | None = None, key: str | None = None, about: Iterable[str] = ()) -> str:
+    def spawn(self, fleet: Fleet, caller: Caller, objective: object, needs: Iterable[str] = (), needs_any: Iterable[str] = (), agent: str | None = None, key: str | None = None, about: Iterable[str] = (), named: bool = False) -> str:
+        require(type(named) is bool and (not named or (agent is not None and key is None)), 'named offers require one agent and no key')
         require((agent is None or valid_name(agent)) and valid_key(key), f"invalid spawn args agent={agent!r}, key={str(key)[:80]!r}")
         about_l, space = about_list(about), (SYSTEM if caller.may("steer") else caller.agent)
         if key is not None and (ex_id := self.by_key.get((space, key)) or self.by_key.get((SYSTEM, key)) or (self.by_key.get((None, key)) if caller.may("steer") else None)) and (ex := self.tasks[ex_id])["status"] in ("completed", *OPEN_STATUSES):
@@ -48,7 +49,7 @@ class TaskStore:
         for name, cur, strict in (("tasks", len(self.tasks), False), ("depth", depth, True), ("children", len(self.children.get(pid or "", ())) if pid else 0, False)):
             require((cap := lim.get(name)) is None or (cur <= cap if strict else cur < cap), f"task {name} limit ({lim.get(name)}) reached")
         tid = f"t{self.seq_id + 1}"
-        fleet._append("task.add", {"id": tid, "objective": fleet._stash(objective, caller), "agent": agent, "key": key, "space": space, "about": about_l, "needs": self._deps(fleet, needs, caller), "needs_any": self._deps(fleet, needs_any, caller), "parent": pid, "depth": depth}, agent=caller.agent, task=tid)
+        fleet._append("task.add", {"id": tid, "objective": fleet._stash(objective, caller), "agent": agent, "key": key, "space": space, "about": about_l, **({'named': True} if named else {}), "needs": self._deps(fleet, needs, caller), "needs_any": self._deps(fleet, needs_any, caller), "parent": pid, "depth": depth}, agent=caller.agent, task=tid)
         return self.tasks[tid]["address"]
 
     def _observed(self, fleet: Fleet, caller: Caller, task: str, if_seq: int) -> dict[str, Any]:
@@ -78,7 +79,7 @@ class TaskStore:
             require(t["holder"] == caller.agent and t["seat"] == caller.seat, "only the accepting seat can pass running work")
         else:
             require(t["status"] == "ready" and t["holder"] is None and caller.may("steer"), "redirect requires a ready task and steer right")
-        fleet._append("task.hand", {"task": t["id"], "from": t["holder"] or t["agent"], "to": agent}, agent=caller.agent, task=t["id"])
+        fleet._append("task.hand", {"task": t["id"], "from": t["holder"] or t["agent"], "to": agent, "named": True}, agent=caller.agent, task=t["id"])
         return t["address"]
 
     def take(self, fleet: Fleet, caller: Caller, task: str | None = None, if_seq: int | None = None) -> dict[str, Any] | None:
@@ -86,40 +87,58 @@ class TaskStore:
         if task is not None or if_seq is not None:
             require(task is not None and if_seq is not None, "specify task and if_seq together")
             t = self._observed(fleet, caller, task, if_seq)
-            require(t["status"] == "ready" and t["holder"] is None and t["agent"] in (None, caller.agent, caller.role), "not a ready offer for this seat")
+            require(t["status"] == "ready" and t["holder"] is None and (t["agent"] in (None, caller.agent) or (not t.get('named') and t['agent'] == caller.role)), "not a ready offer for this seat")
             tid = t["id"]
         else:
             tid = (next((i for i in self.open_ids if self.tasks[i]["status"] in ("ready", "waiting") and caller.agent in (self.tasks[i]["agent"], self.tasks[i]["holder"])), None)
-                   or next((i for i in self.open_ids if caller.role and self.tasks[i]["status"] == "ready" and self.tasks[i]["holder"] is None and self.tasks[i]["agent"] == caller.role), None)
+                   or next((i for i in self.open_ids if caller.role and not self.tasks[i].get('named') and self.tasks[i]["status"] == "ready" and self.tasks[i]["holder"] is None and self.tasks[i]["agent"] == caller.role), None)
                    or next((i for i in self.open_ids if self.tasks[i]["status"] == "ready" and self.tasks[i]["holder"] is None and self.tasks[i]["agent"] is None), None))
         if not tid:
             return None
         fleet._append("task.take", {"agent": caller.agent, "seat": caller.seat, "role": caller.role}, agent=caller.agent, task=tid)
         return {k: v for k, v in self.tasks[tid].items() if k in ("id", "address", "objective", "status", "holder") or (k in ("key", "agent", "about", "needs", "needs_any", "parent", "note", "reads", "writes", "sha") and v)}
 
-    def _target(self, fleet: Fleet, caller: Caller, task: str | None) -> dict[str, Any]:
-        tid = self.resolve_id(task, caller) if task is not None else ((self.seats.seats[caller.seat]["last_task"] if caller.seat else None) or next((i for i in self.open_ids if self.tasks[i]["status"] == "running" and self.tasks[i]["holder"] == caller.agent), None))
+    def _target(self, fleet: Fleet, caller: Caller, task: str | None, if_seq: int | None) -> dict[str, Any]:
+        if if_seq is not None:
+            require(task is not None, 'an observed revision requires an explicit task')
+            t = self._observed(fleet, caller, task, if_seq)
+            tid = t['id']
+        elif task is not None:
+            tid = self.resolve_id(task, caller)
+        else:
+            require(not self.seats.agents[caller.agent].get('after_hand'), 'task handed off; specify --task or take a new task')
+            tid = self.seats.seats[caller.seat]['last_task'] if caller.seat else None
+            if not tid:
+                held = self.open_held.get(caller.agent, set())
+                require(len(held) <= 1, 'multiple tasks held; specify --task')
+                tid = next(iter(held), None)
         require(bool(tid) and (task is None or fleet._sees(caller, self.tasks[tid]["address"])), NOT_YOURS if task is not None else "no task taken by this agent. Get one: tz take. Status without a task: tz put status/<name> \"...\"")  # type: ignore[index]
         t = self.tasks[tid]  # type: ignore[index]
-        require(t["status"] not in FINAL_STATUSES and (caller.may("steer") or caller.agent in (t["holder"], t["agent"])), f"{t['address']} is {t['status']}" if t["status"] in FINAL_STATUSES else f"you do not hold {t['address']}")
+        require(t['status'] not in FINAL_STATUSES, f"{t['address']} is {t['status']}")
+        # Local workers also have steer. A normal worker call must never imply an override.
+        owns = t['holder'] == caller.agent and (not t.get('named') or t['seat'] == caller.seat)
+        require(owns or (if_seq is not None and caller.may('steer')), f"you do not hold {t['address']}; refresh before acting")
         return t
 
-    def note(self, fleet: Fleet, caller: Caller, text: object, task: str | None = None, reads: Iterable[str] = (), writes: Iterable[str] = (), sha: str | None = None) -> dict[str, Any]:
+    def note(self, fleet: Fleet, caller: Caller, text: object, task: str | None = None, reads: Iterable[str] = (), writes: Iterable[str] = (), sha: str | None = None, if_seq: int | None = None, footprint_only: bool = False) -> dict[str, Any]:
+        require(type(footprint_only) is bool and not (footprint_only and sha is not None), 'footprints cannot change evidence')
         require(not isinstance(reads, str) and not isinstance(writes, str), "reads and writes must be lists of strings")
-        t = self._target(fleet, caller, task)
+        t = self._target(fleet, caller, task, if_seq)
         r_l, w_l, holder = [s.strip() for s in reads if isinstance(s, str) and s.strip()], [s.strip() for s in writes if isinstance(s, str) and s.strip()], t["holder"] or caller.agent
         overlaps = [{"task": t["address"], "other_task": o["address"], "agent": holder, "other_agent": o["holder"], "scopes": sh} for otid, ow in self.active_writes.items() if t["status"] == "running" and w_l and otid != t["id"] and (o := self.tasks[otid])["holder"] and o["holder"] != holder and (sh := scopes_intersect(w_l, ow))]
-        fleet._append("task.note", {"text": fleet._stash(text, caller), "reads": r_l, "writes": w_l, "sha": sha, "overlaps": overlaps}, agent=caller.agent, task=t["id"])
+        fleet._append("task.note", {"text": fleet._stash(text, caller), "reads": r_l, "writes": w_l, "sha": sha, "overlaps": overlaps, **({'footprint_only': True} if footprint_only else {})}, agent=caller.agent, task=t["id"])
         return {"address": t["address"], "writes": list(t["writes"]), **({"overlaps": overlaps} if overlaps else {})}
 
-    def finish(self, fleet: Fleet, caller: Caller, result: object, task: str | None = None, artifacts: Iterable[str] = (), sha: str | None = None) -> dict[str, Any]:
+    def finish(self, fleet: Fleet, caller: Caller, result: object, task: str | None = None, artifacts: Iterable[str] = (), sha: str | None = None, if_seq: int | None = None, if_current: str | None = None) -> dict[str, Any]:
         require(not isinstance(artifacts, str), "artifacts must be a list of strings")
-        t = self._target(fleet, caller, task)
+        t = self._target(fleet, caller, task, if_seq)
+        require(if_current is None or (task is None and t['address'] == if_current and len(self.open_held.get(caller.agent, ())) == 1), 'current task changed; check tz tasks')
         fleet._append("task.end", {"status": "completed", "result": fleet._stash(result, caller), "artifacts": list(artifacts), "sha": sha}, agent=caller.agent, task=t["id"])
         return {"address": t["address"], "status": "completed"}
 
-    def fail(self, fleet: Fleet, caller: Caller, note: object, task: str | None = None) -> dict[str, Any]:
-        fleet._append("task.end", {"status": "failed", "note": fleet._stash(note, caller)}, agent=caller.agent, task=(t := self._target(fleet, caller, task))["id"])
+    def fail(self, fleet: Fleet, caller: Caller, note: object, task: str | None = None, if_seq: int | None = None) -> dict[str, Any]:
+        t = self._target(fleet, caller, task, if_seq)
+        fleet._append("task.end", {"status": "failed", "note": fleet._stash(note, caller)}, agent=caller.agent, task=t["id"])
         return {"address": t["address"], "status": "failed"}
 
     def open_descendants(self, tid: str) -> list[str]:
@@ -159,6 +178,8 @@ class TaskStore:
             self.seq_id, (st, why) = max(self.seq_id, int(tid[1:]) if tid[1:].isdigit() else self.seq_id + 1), self.readiness(needs, needs_any)
             addr, ab, head = make_address(self.fleet_name, "task", tid), list(body.get("about", ())), head_line(body["objective"])
             rec = self.tasks[tid] = {"id": tid, "address": addr, "key": body.get("key"), "space": body.get("space", SYSTEM), "objective": body["objective"], "agent": body.get("agent"), "holder": None, "seat": None, "creator": ev["agent"], "parent": body.get("parent"), "depth": body.get("depth", 0), "needs": needs, "needs_any": needs_any, "about": ab, "status": st, "why": why, "note": None, "reads": [], "writes": [], "sha": None, "result": None, "artifacts": [], "seq": seq, "updated_seq": seq, "ready_seq": seq if st == "ready" else None}
+            if body.get('named'):
+                rec['named'] = True
             self.open_ids[tid] = None
             if rec["key"]:
                 self.by_key[(rec["space"], rec["key"])] = self.by_key[(None, rec["key"])] = tid
@@ -177,13 +198,16 @@ class TaskStore:
                 self.active_writes[tid] = list(t["writes"])
             self.seats.seats[sid].update(last_task=tid, phase="working") if sid in self.seats.seats else None
             if holder in self.seats.agents:
+                self.seats.agents[holder].pop('after_hand', None)
                 self.seats.agents[holder]["phase"] = "working"
             self.search.touch(addr, status="running", agent=holder)
         elif kind == "task.note":
-            t.update(note=body["text"], **({"sha": body["sha"]} if body.get("sha") is not None else {}), **{k: sorted(set(t[k]) | set(body[k])) for k in ("reads", "writes") if body.get(k)})
+            if not body.get('footprint_only'):
+                t['note'] = body['text']
+            t.update(**({"sha": body["sha"]} if body.get("sha") is not None else {}), **{k: sorted(set(t[k]) | set(body[k])) for k in ("reads", "writes") if body.get(k)})
             if t["status"] == "running" and t["writes"]:
                 self.active_writes[tid] = list(t["writes"])
-            self.search.touch(addr, body["text"], body.get("reads") or (), add_about=body.get("writes") or (), head=head_line(body["text"]), seq=seq)
+            self.search.touch(addr, body["text"], body.get("reads") or (), add_about=body.get("writes") or (), head=head_line(t['note'] or t['objective']), seq=seq)
             if overlaps := body.get("overlaps"):
                 for ov in overlaps:
                     for ag in (ov["agent"], ov["other_agent"]):
@@ -193,6 +217,12 @@ class TaskStore:
                 self.seats.emit(seq, "task.note", addr, "low", head_line(body["text"]), agent=ev["agent"], task=tid)
         elif kind == "task.hand":
             old_h = t["holder"]
+            if old_h in self.seats.agents:
+                self.seats.agents[old_h]['after_hand'] = True
+            if body.get('named'):
+                t['named'] = True
+            else:
+                t.pop('named', None)
             if (old_seat := self.seats.seats.get(t["seat"])) and old_seat["last_task"] == tid:
                 old_seat["last_task"] = None
             self._release(tid, old_h)
