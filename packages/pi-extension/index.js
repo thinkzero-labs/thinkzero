@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -211,6 +212,74 @@ export function readInterestText(stdout, target, notes = false) {
 }
 
 /** The real path of `file`. A file that is not there yet gets the real path of its nearest folder that is. */
+// Explicit local inputs only. Keep fingerprints in this extension session, never in fleet mail.
+function inputReview(config) {
+  const map = typeof config === "string" ? JSON.parse(config) : config;
+  const valid = (s) => typeof s === "string" && s.length > 0 && !path.isAbsolute(s) &&
+    !s.split("/").some((p) => !p || p === "." || p === "..") && !/[\\\x00-\x1f]/.test(s);
+  if (!map || Array.isArray(map) || typeof map !== "object") throw new Error("TZ_REVIEW_INPUTS expects a JSON object");
+  const rules = new Map(Object.entries(map));
+  for (const [file, inputs] of rules) {
+    if (!valid(file) || !Array.isArray(inputs) || !inputs.length || inputs.length > 16 || !inputs.every(valid)) {
+      throw new Error("Use a relative output path and 1–16 relative input paths per TZ_REVIEW_INPUTS entry");
+    }
+  }
+  const watched = new Set([...rules.values()].flat());
+  const pending = new Map(), observed = new Map(), lastWarning = new Map();
+  const hash = (data) => createHash("sha256").update(data).digest("hex");
+  const version = (file) => {
+    let fd;
+    try {
+      if (fs.realpathSync.native(file) !== file) return null;
+      fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK);
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile() || stat.size > 262144) return null;
+      const data = Buffer.alloc(stat.size + 1);
+      if (fs.readSync(fd, data, 0, data.length, 0) !== stat.size) return null;
+      return hash(data.subarray(0, stat.size));
+    } catch {
+      return null;
+    } finally {
+      if (fd !== undefined) fs.closeSync(fd);
+    }
+  };
+  return {
+    start(event, cwd) {
+      const input = extractReadPath(event, cwd);
+      if (!watched.has(input) || event.toolCallId == null) return;
+      const file = path.join(realPath(cwd), input);
+      pending.set(event.toolCallId, { file, before: version(file) });
+    },
+    finish(event) {
+      const read = pending.get(event.toolCallId);
+      if (!read) return;
+      pending.delete(event.toolCallId);
+      const text = event.content?.length === 1 && event.content[0]?.type === "text" ? event.content[0].text : null;
+      if (!event.isError && typeof text === "string" && read.before && hash(text) === read.before &&
+          version(read.file) === read.before) observed.set(read.file, read.before);
+    },
+    check(target, cwd) {
+      if (!rules.has(target)) return;
+      const root = realPath(cwd);
+      for (const input of rules.get(target)) {
+        const file = path.join(root, input);
+        const prior = observed.get(file);
+        const current = version(file);
+        if (prior && prior === current) continue;
+        const key = path.join(root, target);
+        const state = JSON.stringify([input, prior, current]);
+        const again = lastWarning.get(key) === state;
+        lastWarning.set(key, state);
+        const why = prior && current ? input + " changed since your read." : "No verified full read of " + input + ".";
+        const next = "Read " + input + " in full before editing " + target + ".";
+        return { block: true, reason: again ? next : "tz paused this edit. " + why + " " + next };
+      }
+      lastWarning.delete(path.join(root, target));
+    },
+    clear() { pending.clear(); observed.clear(); lastWarning.clear(); },
+  };
+}
+
 function realPath(file) {
   const rest = [];
   let dir = path.resolve(file);
@@ -420,12 +489,15 @@ export default function thinkzeroExtension(pi, opts = {}) {
   });
 
   if (!trackWrites) return;
+  const inputs = opts.reviewInputs ?? env.TZ_REVIEW_INPUTS;
+  const review = inputs === undefined ? null : inputReview(inputs);
 
   registerHook("tool_call", async (event, ctx) => {
     try {
       const cwd = ctx?.cwd || workDir || process.cwd();
       workDir = cwd;
       const target = extractWritePath(event, cwd);
+      if (!target) review?.start(event, cwd);
       const now = Date.now();
       const intentOf = () => `${String(typeof fixedIntent === "function" ? fixedIntent(event, ctx) : fixedIntent || intent || "").replace(/\s+/g, " ").trim()}`;
       // Read interest is short. One that outlived its ttl with no edit is given back, so a file read a while ago does not look taken.
@@ -481,6 +553,9 @@ export default function thinkzeroExtension(pi, opts = {}) {
         }
         return undefined;
       }
+      // A live write lease says nothing about changes to the files this edit relies on.
+      const paused = review?.check(target, cwd);
+      if (paused) return paused;
       const last = claims.get(target);
       if (last && last.state === "held" && now - Math.max(last.at, lastCall) < ((last.ttl || 120) * 1000) / 2) return undefined;
 
@@ -496,7 +571,7 @@ export default function thinkzeroExtension(pi, opts = {}) {
           const slow = readClaim(res);
           if (slow.state === "refused" || (slow.state === "shared" && slow.text)) late.push(say({ target, state: slow.state, text: slow.text }));
         });
-        return undefined; // tz is slow, missing or refused for another reason: the edit goes on
+        return review?.check(target, cwd); // a local change can still arrive during the timeout
       }
       if (claim.state !== "refused") renewed(now);
       claims.set(target, { at: now, ttl: claim.ttl, state: claim.state });
@@ -508,6 +583,8 @@ export default function thinkzeroExtension(pi, opts = {}) {
       if (claim.state === "refused") {
         return { block: true, reason: `tz blocked this ${event.toolName || "edit"} of ${target}. Nothing was written.\n${claim.text}` };
       }
+      const changed = review?.check(target, cwd);
+      if (changed) return changed;
       if (claim.text) unread.set(event.toolCallId ?? `${target}@${now}`, { target, state: claim.state, text: claim.text });
     } catch {
       // never block an edit because the hook broke
@@ -517,6 +594,7 @@ export default function thinkzeroExtension(pi, opts = {}) {
 
   registerHook("tool_result", (event) => {
     if (!event) return undefined;
+    review?.finish(event);
     const patched = (text) => {
       if (!text) return undefined;
       const content = Array.isArray(event.content) ? event.content : [];
@@ -540,6 +618,7 @@ export default function thinkzeroExtension(pi, opts = {}) {
   });
 
   registerHook("session_shutdown", async (_event, ctx) => {
+    review?.clear();
     if (!touched) return;
     touched = false;
     const files = [...claims].filter(([, c]) => c.state !== "refused").map(([file]) => file); // the leases this session got

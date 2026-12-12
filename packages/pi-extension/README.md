@@ -28,6 +28,32 @@ Pi has no way for two sessions to share a repo. This extension makes [`tz`](http
 
 It also registers the `tz` MCP server (`tz relay`, `exposure: "direct"`, `timeout: 120`), so the agent can call `tz` tools.
 
+## Pause an edit when its input changes
+
+For two seats in the same checkout, tell Pi which files a particular edit depends on.
+Run this from the project directory with the extension loaded.
+
+```sh
+TZ_REVIEW_INPUTS='{"client.py":["api.py"]}' pi
+```
+
+Read all of `api.py` with the Pi read tool, then edit `client.py`. If the input changes,
+the next edit pauses even if you still hold the file. Read the input again, revise
+your edit and run your project's test. Unrelated edits follow the usual claim rules.
+
+This optional map uses relative paths under the Pi working directory. Set it in your
+own environment or pass the same object as `reviewInputs` to the extension. Use
+small, non-sensitive UTF-8 text files that fit in a single Pi result. The extension
+checks up to 256 KiB and stores only hashes in session memory. A missing input,
+a symlink, a truncated result or a failed read cannot establish a new baseline.
+Use a smaller contract file if Pi truncates the input. Turning off write tracking
+also turns off this check.
+
+The check compares local bytes. It cannot see another checkout, infer undeclared
+dependencies, guard shell commands or prevent a change after the final comparison.
+The usual fleet claim timeout behavior still applies. Use `tz claim --depends-on`
+and published versions for cross-worktree handoffs.
+
 ## Conflict
 
 The text comes from `tz claim`, word for word. It names the holder, their intent and the next command.

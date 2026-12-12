@@ -96,6 +96,8 @@ export interface ThinkzeroOptions {
   trackWrites?: boolean;
   /** `false` turns off read interest on `read` (default `true`, or `TZ_TRACK_READS=0`). */
   trackReads?: boolean;
+  /** Output path -> complete text inputs required before an edit. Local to the current directory. */
+  reviewInputs?: Record<string, string[]>;
   /** Seconds a read interest lives when the file is not edited (default 60, or `TZ_READ_TTL`). */
   readTtl?: number;
   /** `exclusive` makes this session's claims block other agents. Default: the fleet's policy, else advisory. Or `TZ_CLAIM_MODE`. */
