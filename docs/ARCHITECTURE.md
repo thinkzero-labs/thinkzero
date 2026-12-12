@@ -354,7 +354,7 @@ Every door stores a file path relative to the nearest folder at or above the fil
 
 - **Unread.** A direct message to the agent is unread until a `call` event of that agent lists it in `told_inbox`.
 - **News.** Keyed facts from other agents with `seq` above the agent's cursor, one row per key, newest first. Default prefixes: `contract/`, `rule/`, `handback/`, `proposal/`, `finding/`, `dead-end/`, `frontier/`, and asks to the agent. The local feed resolves replacement before filtering and only considers unboarded records. Explicit `tz sub --key` prefixes also select custom keys, including withdrawal notices (`withdrawn: true`). A path subscription also selects custom facts about that path, but not housekeeping such as grants and seat cards. Filters never suppress direct mail, asks to this seat, rules or `contract/direction`. They do not retroactively move the cursor or wake a process.
-- **Cursor and filter.** `<fleet dir>/seen/<agent>.json` holds `seq` and the `tz sub` filter. One file per agent. A bare `tz` and `tz brief` move the cursor. A lost file only means old news shows again.
+- **Cursor and filter.** `<fleet dir>/seen/<agent>.json` holds `seq` and the `tz sub` filter. One file per agent. `tz brief` advances the cursor unless given `--keep`. Bare `tz` advances only through the snapshot it rendered, and only if every news row fit in full. A clipped preview may repeat; use `tz brief` to read the complete delta. A lost file only means old news shows again.
 - **Notice.** `tz put handback/...` and `tz put proposal/...` message the captains named on the last `fleet.open` line.
 
 ## Daemon
