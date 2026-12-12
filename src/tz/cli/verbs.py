@@ -734,10 +734,10 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
         tasks = _ok(_rpc(name, home, [("tasks", {})])[0])
     except Exception:
         tasks = []
-    held = next((row for row in tasks or [] if isinstance(row, dict) and row.get("status") == "running" and agent in (row.get("holder"), row.get("agent"))), None)
-    if isinstance(held, dict) and held.get("address"):
+    running = [row for row in tasks or [] if isinstance(row, dict) and row.get('status') == 'running' and row.get('holder') == agent]
+    if len(running) == 1 and (held := running[0]).get('address'):
         try:
-            _rpc(name, home, [("note", {"text": intent or "claim", "writes": targets, "task": held["address"]})])
+            _rpc(name, home, [("note", {"text": intent or "claim", "writes": targets, "task": held["address"], "footprint_only": True})])
         except Exception:
             pass
     seen: set[str] = set()
@@ -758,6 +758,25 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
         return EXIT_OVERLAP
     next_step((f'edit {shown}, then tz done "what changed"' if files else f"use {shown}, then tz done {targets[0]}") + f'. The claim lapses after {float(lease["ttl"]):g}s with no tz call from this agent. Long run: tz renew --ttl 900')
     return 0
+
+
+def _contract_refusal(name: str, home: str | None, key: str, out: TextIO | None) -> int:
+    # find omits the board. A visible private claim can have the same key as the
+    # unboarded one put targets; a concurrent replacement can leave only a stub.
+    try:
+        rows = _find(name, home, {"kind": "claim", "key": key, "limit": 12})
+        items = _read_bodies(name, home, [r for r in rows if r.get("key") == key], full=False)
+        current = next(c for c in items if c.get("active") and c["board"] is None and c["key"] == key)
+        protected = current["kind"] == "decision" or current["priority"] == "standing"
+        who = "a seat with steer" if protected else f"{current['agent']} or a seat with steer"
+        review = f"tz get {current['address']} --full --jsonl"
+        seq = current["seq"]
+    except Exception:
+        return fail("put", f"cannot replace {key}; current fleet-wide record not confirmed",
+                    "ask the fleet operator to verify the record and who may update it", out)
+    return fail("put", f"only {who} can replace {key}. --if-seq checks freshness, not permission",
+                f"ask the fleet operator to route this review to an authorized writer: {review}, "
+                f"then update the same key with --if-seq {seq}. If none is available, leave it unchanged", out)
 
 
 def run_put(
@@ -806,6 +825,8 @@ def run_put(
         if cites and "not yours to read" in why:  # the daemon does not say which address, so show the ones that were sent
             return fail("put", f"{why}: --cites {' '.join(cites)}", f"tz find --key {key.split('/')[0]}/, for an address in this fleet", out)
         if "insufficient rights to replace" in why:  # the daemon calls every record a claim and does not say whose it is
+            if key.startswith("contract/"):
+                return _contract_refusal(name, home, key, out)
             try:
                 now = (_find(name, home, {"key": key, "limit": 1}) or [{}])[0]
             except Exception:
@@ -1267,7 +1288,10 @@ def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | No
         name = auto_join(fleet, home, cwd)
         agent = _held_agent(name, home)
         tasks = _ok(_rpc(name, home, [("tasks", {})])[0]) or []
-        held = next((row for row in tasks if isinstance(row, dict) and row.get("status") == "running" and agent in (row.get("holder"), row.get("agent"))), None)
+        running = [row for row in tasks if isinstance(row, dict) and row.get('status') == 'running' and row.get('holder') == agent]
+        if len(running) > 1:
+            return fail('done', 'multiple tasks held', 'tz finish --task ID "summary"', out)
+        held = running[0] if running else None
         leases = list(LeaseStore(name, home=home).reap().get("leases", {}).values())
         mine = [row for row in _find(name, home, {"key": f"claim/{agent}/", "limit": 100}) if str(row.get("key") or "").startswith(f"claim/{agent}/")]
         if held is None and not mine and not any(rec.get("seat") == agent for rec in leases):
@@ -1283,6 +1307,14 @@ def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | No
             ensure_ascii=False,
             separators=(",", ":"),
         )
+        if held is not None:
+            finish: dict[str, Any] = {'result': summary or 'done', 'if_current': held['address']}
+            if sha:
+                finish['sha'] = sha
+            try:
+                _ok(_rpc(name, home, [('finish', finish)])[0])
+            except Exception as err:
+                return fail('done', err, 'tz tasks', out)
         posted = run_put(
             fleet,
             home,
@@ -1297,14 +1329,6 @@ def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | No
         )
         if posted != 0:
             return posted
-        try:
-            if isinstance(held, dict):
-                finish: dict[str, Any] = {"result": summary or "done", "task": held.get("address")}
-                if sha:
-                    finish["sha"] = sha
-                _rpc(name, home, [("finish", finish)])
-        except Exception:
-            pass
         LeaseStore(name, home=home).release(agent)
         for row in mine:
             _rpc(name, home, [("publish", {"claim": {"kind": "evidence", "priority": "low", "body": None}, "key": row["key"]})])

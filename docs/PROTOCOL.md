@@ -112,17 +112,31 @@ with tempfile.TemporaryDirectory() as home:
         assert "refused" in stale
 ```
 
+### When a contract writer has left
+
+`contract/` gives a `tz put` record high priority, not shared ownership. Only the current writer or a seat with `steer` can replace ordinary evidence. A `decision` or `standing` record requires `steer` even for its writer. Leaving, silence, a daemon restart and `--if-seq` grant no rights.
+
+Ask the fleet operator to route the update to an authorized writer. If none is available, leave the key unchanged. Do not borrow a seat name or fork the contract under another key.
+
+For an ordinary contract, the authorized writer can review and replace it in the **same fleet**:
+
+1. Run `tz get contract/wire --full --jsonl`. Check the exact key, `active: true` and `board: null` (`tz put` does not target private boards). Review the body and metadata. Use the record's `seq`, not the fleet's `at:` stamp.
+2. If that `seq` is 42, for example, run `tz put contract/wire --file revised.txt --if-seq 42` with the reviewed text. Supply any required `--about`, `--cites`, `--kind` and `--priority` explicitly; replacement does not inherit them. The new record names the acting writer.
+3. On conflict or a superseded address, read again and reconcile changes. Never just raise the sequence number or drop the check.
+
 ## Task handoffs
 
 `tz live --focus` (source feature; requires a matching daemon) reads the local log. Open asks, overlaps, offers, accepted work and recent results are distinct. With `--all`, last activity is evidence of an event, not process liveness. A confirmation submits one normal seat call. Reading or refreshing does not join, take work or acknowledge mail.
 
-- `offer NAME GOAL` uses unkeyed `spawn`. No wake, model call or automatic retry. A typo can leave an unaccepted offer. Check the name with `tz agents --tree`. Repeating a new offer creates another task.
+- `offer NAME GOAL` uses unkeyed `spawn` with `named: true`. This optional flag on `task.add` and on operator `task.hand` binds the offer to the agent name, never a role of the same name. Ordinary programmatic role pools are unchanged. No wake, model call or automatic retry. A typo can leave an unaccepted offer. Check the name with `tz agents --tree`. Repeating a new offer creates another task.
 - `take ID` sends `take` with the task address and the observed `updated_seq` as `if_seq`. Only a ready offer to this agent, its role or the open pool qualifies. An empty `take` call still takes the next eligible task.
 - `hand ID NAME` sends `handoff(task, agent, if_seq)` to another known agent. A ready, unheld task requires steer. A running task requires the exact accepting seat. The daemon checks the revision and eligibility under the same lock as the event append. A changed task is refused; refresh before deciding again. The existing `task.hand` event retains task ID, dependencies, note, SHA and footprints, clears acceptance and requires another take. It does not transfer leases, files, running processes or external side effects.
 
 - `recover ID NAME` is a separate confirmation for a `LOST` running task. It sends `handoff` with an additional `if_gone_seq`: the maximum connection `last_seq` for the holder when all its connections are gone. Under the task lock the daemon requires steer, the same task revision, the same all-gone revision and an open connection for a different recipient. A same-name restart blocks recovery, even if the accepting connection is gone. If the replacement also exits, refresh before deciding again. A quiet connection is not a recorded exit. Check for ongoing work outside the fleet before confirming: no process or file is moved or stopped. Recovery emits the same `task.hand` and still requires acceptance.
 
-Get the revision from `read` on the task address, not the fleet cursor. Access rules on existing programmatic keyed `spawn` and explicit administrative task operations are unchanged. If the daemon predates these tools, upgrade it before using this view. Never substitute untargeted `take` for a refused targeted call.
+Worker `note`, `finish` and `fail` require the current holder, and on named tasks the accepting connection. This applies even when all local seats have steer. A deliberate programmatic override requires steer, a task address and `if_seq` matching that task’s `updated_seq`. Get the revision from `read` on the task address, not the fleet cursor. Local steer is a coordination permission, not isolation against a malicious peer. Programmatic keyed `spawn` is unchanged.
+
+After passing work, specify the task explicitly until the next take. Summary-only `done` refuses ambiguous tasks and sends `if_current` to guard the selected address. Claims record writes on a single running task through `note(footprint_only=true)` without changing the checkpoint or its author. Older clients lack these safeguards: upgrade clients and daemon together. If the daemon predates these tools, upgrade it before using this view. Never substitute untargeted `take` for a refused targeted call.
 
 ## Conditional task DAGs (`needs`, `needs_any`, `first_pass`)
 
