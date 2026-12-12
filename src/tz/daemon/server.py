@@ -611,7 +611,8 @@ class Server:
             if rel_path and not is_write and resources_store is not None and not isolated:
                 self_names = {x for x in (found_agent, hello.get("self_agent")) if isinstance(x, str) and x}
                 seen_holders = {w["agent"] for w in writers}
-                for g in resources_store.active(rel_path):
+                space = hello.get("space")
+                for g in resources_store.active(rel_path, space=space if isinstance(space, str) and space else None):
                     holder = str(g.get("holder") or "")
                     scope = str(g.get("scope") or "")
                     if not holder or holder in seen_holders or holder in self_names or scope.startswith("read:"):

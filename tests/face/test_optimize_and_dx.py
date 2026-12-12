@@ -15,6 +15,7 @@ from unittest import mock
 from tz import Fleet
 from tz.cli.optimize import analyze_optimization, run_optimize
 from tz.daemon.autostart import resolve_repo_fleet, wired_fleet
+from tz.daemon.leases import LeaseStore
 from tz.daemon.lifecycle import stand_stop
 from tz.face import serve
 from tz.hooks.install import CURSOR_RULE, SKILL_REL, run_hook, run_init, run_init_remove, shipped_skill_path
@@ -131,6 +132,45 @@ class TestDxImprovements(unittest.TestCase):
                 run_hook("radread", home=home, repo=repo, socket_path=door.path, stdin=io.StringIO(json.dumps(w_payload)), stream=out2)
                 active_scopes = [g["scope"] for g in fl.state.resources.active()]
                 self.assertEqual(active_scopes, ["app.py"])
+
+    def test_read_hook_only_shows_path_leases_for_the_same_repo(self) -> None:
+        home = os.path.join(self.tmp, "h")
+        repo, unrelated, checkout = (os.path.join(self.tmp, name) for name in ("repo", "unrelated", "checkout"))
+        for root in (repo, unrelated):
+            subprocess.check_call(["git", "init", "-q", root])
+        subprocess.check_call(
+            ["git", "-C", repo, "-c", "user.email=t@e.com", "-c", "user.name=t",
+             "commit", "--allow-empty", "-qm", "init"]
+        )
+        subprocess.check_call(["git", "-C", repo, "worktree", "add", "-q", "--detach", checkout])
+        for root in (repo, unrelated, checkout):
+            with open(os.path.join(root, "app.py"), "w", encoding="utf-8") as handle:
+                handle.write("v = 1\n")
+
+        with Fleet("radspace", home=home) as fleet:
+            fleet.join("alice", harness="claude")
+            lease = LeaseStore("radspace", home=home, live=fleet)
+            self.assertTrue(lease.acquire("alice", os.getpid(), ["app.py"], "refactor login", repo)["ok"])
+            with serve(fleet, home=home) as door:
+                for root in (repo, checkout, unrelated):
+                    with self.subTest(checkout=os.path.basename(root)):
+                        output = io.StringIO()
+                        payload = {
+                            "session_id": f"reader-{os.path.basename(root)}",
+                            "cwd": root,
+                            "tool_name": "Read",
+                            "tool_input": {"file_path": os.path.join(root, "app.py")},
+                        }
+                        self.assertEqual(
+                            run_hook("radspace", home=home, repo=root, socket_path=door.path,
+                                     stdin=io.StringIO(json.dumps(payload)), stream=output),
+                            0,
+                        )
+                        if root == unrelated:
+                            self.assertEqual(output.getvalue(), "")
+                        else:
+                            context = json.loads(output.getvalue())["hookSpecificOutput"]["additionalContext"]
+                            self.assertIn("active writer: alice holds writes on app.py", context)
 
     def test_five_mcp_tools_support_exclusive_claims_notify_ask_reply_and_brief_recv(self) -> None:
         repo = os.path.join(self.tmp, "mrepo")
