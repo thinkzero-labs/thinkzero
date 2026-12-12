@@ -185,8 +185,8 @@ def _snapshot_row(key: str, item: Any) -> str:
 def format_snapshot(snap: dict[str, Any], budget: int = 150) -> str:
     """JSON perception under `budget` tokens. `more` counts what was cut, so nothing is hidden silently.
 
-    Rows are shortened first. Then each list gets its newest row before any list gets a second one,
-    so one costly list cannot empty the others.
+    Prioritize direct mail, standing guidance and a prefix of complete news rows.
+    Fill the remaining space round-robin from the other lists.
     """
     rows = {k: [_snapshot_row(k, item) for item in snap[k]] for k in _LIST_KEYS if isinstance(snap.get(k), list)}
     shown: dict[str, list[str]] = {k: [] for k in rows}
@@ -195,13 +195,18 @@ def format_snapshot(snap: dict[str, Any], budget: int = 150) -> str:
         cut = {k: len(rows[k]) - len(shown[k]) for k in rows if len(rows[k]) > len(shown[k])}
         return json.dumps({**snap, **shown, **({"more": cut} if cut else {})}, ensure_ascii=False, separators=(",", ":"))
 
-    open_keys = [k for k in rows if k != "rules"]
+    # These lists have their own budget pass. Never retry a later row by index
+    # after skipping an expensive one: that can duplicate it and hide a cut.
+    open_keys = [k for k in rows if k not in ("rules", "news", "unread")]
     # Do not let a burst of subscribed news crowd out standing rules and direction.
     first = [("unread", r) for r in rows.get("unread", [])[:5]]
     rules = rows.get("rules", [])
     first += [("rules", r) for r in rules[:1]] + [("contracts", r) for r in rows.get("contracts", [])[:1]]
     first += [("news", r) for r in rows.get("news", [])[:6]] + [("rules", r) for r in rules[1:]]
+    clipped = set()
     for key, row in first:
+        if key in clipped:
+            continue
         # a contract may shrink to its key, an unread message to `id sender`: both must show even in a full snapshot
         for cand in dict.fromkeys((row, row.split(" ")[0])) if key == "contracts" else dict.fromkeys((row, row.split(":")[0])) if key == "unread" else (row,):
             shown[key].append(cand)
@@ -209,8 +214,7 @@ def format_snapshot(snap: dict[str, Any], budget: int = 150) -> str:
                 break
             shown[key].pop()
         else:
-            if key == "rules":
-                break
+            clipped.add(key)
     for depth in range(6):
         for key in list(open_keys):
             if depth >= len(rows[key]):
@@ -219,8 +223,7 @@ def format_snapshot(snap: dict[str, Any], budget: int = 150) -> str:
             if depth < len(shown[key]):
                 continue
             row = rows[key][depth]
-            # A news row may end in 'withdrawn'. Never turn a retraction into a live key.
-            for cand in (row,) if key == "news" else dict.fromkeys((row, row.split(" ")[0])):
+            for cand in dict.fromkeys((row, row.split(" ")[0])):
                 shown[key].append(cand)
                 if token_count(dump()) < budget:
                     break
@@ -404,7 +407,7 @@ def run_world(fleet: str | None, home: str | None, *, agent: bool = False, json_
         text = format_snapshot(snap)
         sys.stdout.write(text + "\n")
         sys.stdout.flush()
-        complete = not json.loads(text).get("more", {}).get("news")
+        complete = json.loads(text).get("news") == snap.get("news")
     else:
         complete = render_tty(name, home, snap)
     # Partial previews are repeatable. Never acknowledge events arriving during rendering.

@@ -130,6 +130,15 @@ class Feed(unittest.TestCase):
         self.assertGreater(out["more"]["rules"], 0)
 
 
+    def test_snapshot_news_is_an_ordered_prefix_even_when_a_later_row_fits(self) -> None:
+        for first in ('ask/api/' + 'a-' * 45, 'intent/api/' + 'a-' * 45 + ' sam 1m withdrawn'):
+            news = [first, 'intent/api/a sam 1m', 'intent/api/b sam 1m']
+            for budget in range(15, 151):
+                snap = json.loads(format_snapshot({'news': news}, budget=budget))
+                shown = snap['news']
+                self.assertEqual(shown, news[:len(shown)])
+                self.assertEqual(snap.get('more', {}).get('news', 0), len(news) - len(shown))
+
     def test_tight_snapshot_never_drops_the_withdrawn_marker(self) -> None:
         row = 'intent/x sam 1m withdrawn'
         for budget in range(12, 64):
@@ -196,6 +205,15 @@ class IntentDrill(base.WorldTest):
         self.assertEqual(len(pending), 10)
         self.assertEqual([r['head'] for r in pending[-3:]], ['ready?', 'pause', 'hold'])
         tz('web', 'brief', code=1)
+
+        tz('sam', 'put', 'intent/web/a', 'continue')
+        ask = 'ask/web/' + 'go-' * 80 + 'now'
+        tz('sam', 'put', ask, 'pause')
+        partial = json.loads(tz('web', 'world', '--agent'))
+        self.assertEqual(partial['news'], [])
+        self.assertEqual(partial['more']['news'], 2)
+        pending = json.loads(tz('web', 'brief', '--json'))['news']
+        self.assertEqual([r['key'] for r in pending], [ask, 'intent/web/a'])
 
 
 if __name__ == "__main__":
