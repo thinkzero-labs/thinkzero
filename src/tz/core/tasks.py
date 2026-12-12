@@ -58,10 +58,23 @@ class TaskStore:
         require(type(if_seq) is int and t["updated_seq"] == if_seq, "task changed; refresh before acting")
         return t
 
-    def handoff(self, fleet: Fleet, caller: Caller, task: str, agent: str, if_seq: int) -> str:
+    def gone_seq(self, t: dict[str, Any]) -> int | None:
+        """Fence every connection for this holder, including a same-name restart."""
+        if t['status'] != 'running' or t['seat'] not in self.seats.seats:
+            return None
+        sessions = [s for s in self.seats.seats.values() if s['agent'] == t['holder']]
+        if sessions and all(s['phase'] == 'gone' for s in sessions):
+            return max(s['last_seq'] for s in sessions)
+        return None
+
+    def handoff(self, fleet: Fleet, caller: Caller, task: str, agent: str, if_seq: int, if_gone_seq: int | None = None) -> str:
         t = self._observed(fleet, caller, task, if_seq)
         require(valid_name(agent) and agent in self.seats.agents and agent != (t["holder"] or t["agent"]), "choose a different known agent")
-        if t["status"] == "running":
+        if if_gone_seq is not None:
+            require(caller.may('steer'), 'recovering work requires the steer right')
+            require(type(if_gone_seq) is int and self.gone_seq(t) == if_gone_seq, 'holder sessions changed or still open; refresh before recovering')
+            require(any(s['agent'] == agent and s['phase'] != 'gone' for s in self.seats.seats.values()), 'choose a recipient with an open session')
+        elif t["status"] == "running":
             require(t["holder"] == caller.agent and t["seat"] == caller.seat, "only the accepting seat can pass running work")
         else:
             require(t["status"] == "ready" and t["holder"] is None and caller.may("steer"), "redirect requires a ready task and steer right")

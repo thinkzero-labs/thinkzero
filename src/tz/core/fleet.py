@@ -26,7 +26,7 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = tuple(_spec(*row) for row in (
     ("tasks", "List compact task rows.", {"all": _B, "agent": _SN, "status": _SN}), ("agents", "List per-agent sync and health rows (active/idle by default; all=true includes gone).", {"all": _B}),
     ("find", "Search claims, tasks, messages, commits, and checks (skips claim/* file leases unless key, about, or all=true).", {"query": _SN, "kind": _SN, "key": _SN, "about": {}, "agent": _SN, "status": _SN, "since": _I, "limit": _I, "all": _B}),
     ("read", "Read an item or slice a stashed value blob.", {"address": _S, "offset": _I, "limit": _I}, ("address",)), ("room", "Inspect fleet token spend and delivery stats."),
-    ("handoff", "Redirect a ready task with steer or pass your running task at the observed updated_seq.", {"task": _S, "agent": _S, "if_seq": _I}, ("task", "agent", "if_seq")),
+    ("handoff", "Pass your running task or steer a ready offer. Recover exited holders with steer and if_gone_seq.", {"task": _S, "agent": _S, "if_seq": _I, "if_gone_seq": _I}, ("task", "agent", "if_seq")),
     ("take", "Claim the next ready task or specify task and if_seq together for an exact offer.", {"task": _S, "if_seq": _I}), ("fail", "Mark the current or specified task failed.", {"note": {}, "task": _SN}, ("note",)),
     ("note", "Update task status and live read/write footprints.", {"text": {}, "task": _SN, "reads": _SL, "writes": _SL, "sha": _SN}, ("text",)),
     ("finish", "Complete the current or specified task.", {"result": {}, "task": _SN, "artifacts": _SL, "sha": _SN}, ("result",)),
