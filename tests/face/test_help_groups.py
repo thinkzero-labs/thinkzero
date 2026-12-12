@@ -1,7 +1,9 @@
 import argparse
+import contextlib
+import io
 import unittest
 
-from tz.__main__ import build_parser
+from tz.__main__ import build_parser, main
 from tz.cli.output import _GROUPS, _HIDDEN, _INTERNAL, _LIST_ONLY, _MORE, _SHORT, _unknown
 
 
@@ -28,6 +30,13 @@ class HelpGroupTests(unittest.TestCase):
         for example in ("status/agent", "Use finding/ for", "'finding/*'", "'finding/dogfood-*'"):
             with self.subTest(example=example):
                 self.assertIn(example, help_text)
+
+    def test_spawn_points_to_an_existing_seat_or_the_python_task_api(self) -> None:
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output):
+            self.assertEqual(main(["spawn", "coordinate staging"]), 2)
+        self.assertIn("Python Fleet.spawn()", output.getvalue())
+        self.assertIn('tz ask <seat> "take this task"', output.getvalue())
 
     def test_verbs_people_guess_point_at_the_one_that_answers(self) -> None:
         sub = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction))

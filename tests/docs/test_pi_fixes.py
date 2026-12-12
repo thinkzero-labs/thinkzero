@@ -19,6 +19,64 @@ class TestPiExtensionFixes(unittest.TestCase):
     _node = test_docs.TestPiExtensionRuntime._node
     _repo = test_docs.TestPiExtensionRuntime._repo
 
+    def test_review_inputs_catches_changes_on_warm_claims_and_requires_full_reread(self) -> None:
+        _, repo, env, tz = self._repo()
+        self.assertEqual(tz("producer", "put", "status/producer", "ready").returncode, 0)
+        script = r"""
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import ext from INDEX;
+const hooks = new Map(), ctx = {cwd: process.cwd()};
+ext({on(k, fn) {hooks.set(k, fn);}, registerMcpServer() {}},
+    {command: PYTHON, args: ["-m", "tz"], timeoutMs: 2500, agent: "consumer"});
+const call = (name, file, id) => hooks.get("tool_call")({toolName:name, input:{path:file}, toolCallId:id},ctx);
+const read = async (text, extra={}) => {
+  await call("read","a.txt","r");
+  await hooks.get("tool_result")({toolName:"read", toolCallId:"r", content:[{type:"text",text}], ...extra},ctx);
+};
+const edit = async (file="b.txt") => {
+  const res = await call("edit",file,"e");
+  if (!res?.block) await hooks.get("tool_result")({toolName:"edit", toolCallId:"e", content:[]},ctx);
+  return res;
+};
+assert.match((await edit()).reason,/No verified full read/);
+await read("x\n");
+assert.equal(await edit(), undefined);
+fs.writeFileSync("a.txt","y\n");
+const stopped=await edit();
+assert.equal(stopped?.block,true,"a warm claim let a stale edit through");
+assert.match(stopped.reason,/a\.txt changed/);
+assert.equal((await edit()).block,true);
+assert.equal(await edit("unrelated.txt"),undefined);
+await read("y");
+assert.equal((await edit()).block,true,"fragment cleared the guard");
+await read("y\n",{isError:true});
+assert.equal((await edit()).block,true,"failed read cleared the guard");
+await call("read","a.txt","race");
+fs.writeFileSync("a.txt","z\n");
+await hooks.get("tool_result")({toolCallId:"race",content:[{type:"text",text:"z\n"}]},ctx);
+assert.equal((await edit()).block,true,"racing read accepted");
+await read("z\n");
+assert.equal(await edit(),undefined);
+fs.writeFileSync("a.txt","z\n");
+assert.equal(await edit(),undefined);
+assert.equal((await call("write","b.txt","w"))?.block,undefined);
+fs.writeFileSync("a.txt", "a".repeat(51201));
+await read("a".repeat(51201));
+assert.match((await edit()).reason,/over 50 KB/,"an input Pi truncates asked for a full read");
+fs.renameSync("a.txt","moved.txt");
+assert.equal((await edit()).block,true);
+fs.symlinkSync("moved.txt","a.txt");
+assert.equal((await edit()).block,true);
+assert.throws(() => ext({on(){}},{reviewInputs:{"b.txt":["../outside"]}}),/relative/);
+await hooks.get("session_shutdown")({},ctx);
+console.log("OK");
+"""
+        proc = self._node(script.replace("INDEX", json.dumps(self.index_url)).replace("PYTHON", json.dumps(sys.executable)),
+                          cwd=repo, env={**env, "TZ_REVIEW_INPUTS": '{"b.txt":["a.txt"]}'})
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(proc.stdout.strip(), "OK")
+
     def test_an_edit_claim_does_not_wait_behind_queued_reads(self) -> None:
         tmp, repo, env, tz = self._repo()
         shim = os.path.join(tmp, "slow_tz.py")

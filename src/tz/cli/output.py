@@ -522,6 +522,12 @@ def _unknown(verb: str, sub: Any) -> tuple[str, str | None, str | None]:
         return "unknown verb", None, {"who": "tz agents", "log": "tz history"}.get(verb, "tz live")
     if verb in ("reply", "answer", "respond"):  # an agent that owes an ask types this first
         return "unknown verb. Answer with tz send, naming the message tz recv showed", None, 'tz send <seat> "text" --re m123'
+    if verb == "spawn":
+        return (
+            "unknown verb. Ask an existing seat from the CLI or create a task with Python Fleet.spawn()",
+            None,
+            'tz ask <seat> "take this task"',
+        )
     first: dict[int, str] = {}
     for name, target in sub.choices.items():
         first.setdefault(id(target), name)  # an alias shares its parser, and the current name comes first

@@ -117,6 +117,11 @@ def repo_id(root: str | None) -> str | None:
         return os.path.realpath(root)
 
 
+def repo_space(repo: str | None) -> str | None:
+    """Identify the repo space used by resource grants."""
+    return hashlib.sha256(repo.encode()).hexdigest()[:16] if repo else None
+
+
 def _norm(scope: str) -> str:
     return scope if "://" in scope else os.path.normpath(scope)
 
@@ -177,7 +182,7 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
     root, repo, intent, soft = req.get("root"), req.get("repo"), str(req.get("intent") or "")[:200], bool(req.get("soft"))
     mode, deps, ttl_ms = req.get("mode"), req.get("depends_on") or {}, int(float(req["ttl"]) * 1000) if req.get("ttl") else None  # None: the scope's policy sets it
     mine = {g["scope"]: g for g in rs.active(now_ms=now) if g["holder"] == seat and (g["meta"].get("root") == root)}
-    space = hashlib.sha256((repo or root).encode()).hexdigest()[:16] if (repo or root) else None  # one repo is one space: the same path in another repo is another file
+    space = repo_space(repo or root)
     made: list[str] = []
     grants: list[dict[str, Any]] = []
     stale_inputs: list[dict[str, Any]] = []

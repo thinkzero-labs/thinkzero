@@ -176,6 +176,7 @@ def query_overlaps(
     agent: str | None = None,
     ticket: str | None = None,
     self_agent: str | None = None,
+    space: str | None = None,
     timeout: float = HOOK_TIMEOUT,
 ) -> dict[str, Any] | None:
     """Single-RTT Unix-socket radar query (claims + active peer writes + optional footprint update & peek)."""
@@ -186,6 +187,8 @@ def query_overlaps(
         req["write"] = True
     if self_agent:
         req["self_agent"] = self_agent
+    if space:
+        req["space"] = space
     if ticket:  # the daemon refuses a named seat without its ticket, so stay anonymous without one
         for k, v in (("session", session), ("seat", seat), ("agent", agent), ("ticket", ticket)):
             if v:
@@ -584,7 +587,13 @@ def run_hook(
         from ..daemon.autostart import session_seat as _session_seat
 
         guess_self = self_agent or who or _session_seat(fleet_name, session_id, os.fspath(home) if home is not None else None)
-        reply = query_overlaps(sock_path, path=rel_path, write=is_write, session=session_id, seat=seat, agent=self_agent, ticket=ticket, self_agent=guess_self, timeout=timeout)
+        space = None
+        if rel_path and not is_write and lease_root:
+            from ..daemon.leases import repo_id, repo_space
+
+            space = repo_space(repo_id(lease_root))
+        reply = query_overlaps(sock_path, path=rel_path, write=is_write, session=session_id, seat=seat, agent=self_agent,
+                               ticket=ticket, self_agent=guess_self, space=space, timeout=timeout)
         if reply and reply.get("ok"):
             writers = list(reply.get("writers") or ())
             claims = list(reply.get("claims") or ())

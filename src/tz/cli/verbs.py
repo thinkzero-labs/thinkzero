@@ -605,7 +605,11 @@ def run_claim(fleet: str | None, home: str | None, target: str | list[str], inte
     for raw, typed_spot in zip(typed, spots):
         rel = _under(root, typed_spot)
         if rel is None:
-            return fail("claim", f"{raw} is outside this repo ({root})", "tz claim <path in this repo>", out)
+            return fail(
+                "claim", f"{raw} is outside this repo ({root})",
+                'an agreed fleet-wide URI, e.g. tz claim release://team/staging "coordinate staging"',
+                out,
+            )
         spot = os.path.realpath(typed_spot)
         # one spelling per file inside its repo; when claimed from a parent workspace, keep the repo prefix for display
         rel += "/" if raw.endswith("/") and rel != "." and not rel.endswith("/") else ""

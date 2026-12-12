@@ -63,13 +63,15 @@ class ResourceStore:
         best = max(over, key=lambda p: len(p["scope"]), default=None) or {"scope": scope, "board": board, "mode": "advisory", "capacity": 1, "default_ttl_ms": DEFAULT_TTL_MS}
         return {**best, "floor": max([best["mode"], *(p["mode"] for p in hits if p not in over)], key=_STRICT.index)}
 
-    def active(self, scope: str | None = None, *, board: str | None = None, now_ms: int | None = None) -> list[dict[str, Any]]:
+    def active(self, scope: str | None = None, *, board: str | None = None, now_ms: int | None = None, space: str | None = None) -> list[dict[str, Any]]:
         t = _now_ms(now_ms)
         out = []
         for g in self.grants.values():
             if g["released_seq"] is not None or g["expires_ms"] <= t:
                 continue
             if board is not None and g["board"] != board:
+                continue
+            if space is not None and g["space"] not in (None, space):
                 continue
             if scope is None or _hits(g["scope"], scope):
                 out.append(dict(g))
@@ -117,7 +119,7 @@ class ResourceStore:
             if prev["released_seq"] is None and prev["expires_ms"] > t:  # once that grant is gone the id is free again
                 require(_plain(prev["scope"]) == _plain(sc) and prev["board"] == bname and prev["space"] == space, f"request_id {request_id!r} holds {prev['scope']!r}. Use a new request_id for another scope")
                 return {"status": "granted", "idempotent": True, "grant": dict(prev), "overlaps": [], "stale_inputs": self.stale_inputs(deps, board=bname)}
-        live = [g for g in self.active(sc, now_ms=t) if not (space and g["space"] and g["space"] != space)]  # every board: a file is one file whichever board claims it
+        live = self.active(sc, now_ms=t, space=space)  # every board: a file is one file whichever board claims it
         others = [g for g in live if g["holder"] != caller.agent]
         if eff_mode == "advisory" and any(g["mode"] == "quota" for g in others):
             eff_mode = "quota"  # a plain claim on a quota scope takes a place in it
