@@ -181,7 +181,9 @@ class ResourceStore:
         if op == "refuse":  # nothing was granted: `id` is the grant that was in the way
             self.refused.add((body["holder"], gid))
         elif op == "acquire":
-            g = self.grants[gid] = {"id": gid, "scope": body["scope"], "board": body.get("board"), "mode": body["mode"], "capacity": body.get("capacity"), "holder": body["holder"], "seat": body.get("seat"), "fence": seq, "expires_ms": int(body["expires_ms"]), "request_id": body.get("request_id"), "depends_on": dict(body.get("depends_on", {})), "note": body.get("note", ""), "meta": dict(body.get("meta") or {}), "space": body.get("space"), "ttl_ms": int(body.get("ttl_ms") or DEFAULT_TTL_MS), "released_seq": None, "etag": None, "produces": [], "acquired_t": ev["t"], "acquired_ms": _iso_to_ms(ev["t"])}
+            # The grant starts on the clock that set its expiry. The log can arrive later.
+            start = int(body["expires_ms"]) - int(body["ttl_ms"]) if body.get("ttl_ms") else _iso_to_ms(ev["t"])
+            g = self.grants[gid] = {"id": gid, "scope": body["scope"], "board": body.get("board"), "mode": body["mode"], "capacity": body.get("capacity"), "holder": body["holder"], "seat": body.get("seat"), "fence": seq, "expires_ms": int(body["expires_ms"]), "request_id": body.get("request_id"), "depends_on": dict(body.get("depends_on", {})), "note": body.get("note", ""), "meta": dict(body.get("meta") or {}), "space": body.get("space"), "ttl_ms": int(body.get("ttl_ms") or DEFAULT_TTL_MS), "released_seq": None, "etag": None, "produces": [], "acquired_t": ev["t"], "acquired_ms": start}
             if g["request_id"]:
                 self.by_request[(g["holder"], g["request_id"])] = gid
         elif op == "renew":
