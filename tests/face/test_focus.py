@@ -1,10 +1,16 @@
+import io
 import tempfile
+import time
 import unittest
+from argparse import Namespace
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
 from unittest.mock import patch
 
 from tz import Fleet
 from tz.cli import focus
+from tz.core.types import Caller
+from tz.daemon.leases import apply
 
 
 class FocusTests(unittest.TestCase):
@@ -15,6 +21,123 @@ class FocusTests(unittest.TestCase):
         self.f.spawn('other', agent='a')
         self.addr = self.f.spawn('check client', agent='a')
         self.offer = {'task': self.addr, 'if_seq': self.f.seq}
+
+    def screen(self, text='', every=False):
+        args = Namespace(fleet='demo', home=self.home, once=True, filter=text, every=every)
+        with redirect_stdout(io.StringIO()) as out, patch('tz.cli.focus._rpc') as call:
+            self.assertEqual(focus.run(args), 0)
+            call.assert_not_called()
+        return out.getvalue().split('\n', 1)[1]
+
+    def test_filter_keeps_lost_decision_and_latest_evidence_together(self):
+        dev = self.f.join('night-dev')
+        addr = self.f.spawn('check field', agent='night-dev')
+        dev.call('take')
+        dev.call('publish', {'key': 'seat/night-dev', 'claim': {'kind': 'evidence', 'body': 'branch: field-fix'}})
+        dev.call('note', {'text': 'obsolete'})
+        self.f.gone(dev)
+        self.lead.call('note', {'task': addr, 'text': 'new evidence\ndo not repeat', 'sha': 'abc123'})
+        apply(self.f, {'op': 'acquire', 'seat': 'night-dev', 'paths': ['client.py'], 'intent': 'repair field'})
+        for text in ('night-', 'seat=night-dev', 't3', 'task=t3', 'NEW EVIDENCE', 'field-fix'):
+            with self.subTest(text=text):
+                out = self.screen(text)
+                for word in ('LOST', 't3', 'night-dev', 'check field', 'verify', 'abc123', 'do not repeat',
+                             'field-fix', 'client.py', 'repair field'):
+                    self.assertIn(word, out)
+                self.assertNotIn('obsolete', out)
+                self.assertNotIn('OFFER', out)
+        self.assertTrue(self.screen().startswith('LOST'))
+        self.f.join('night-dev')
+        self.assertNotIn('recover', self.screen('t3'))
+
+    def test_exact_task_and_seat_and_filtered_receipt_window(self):
+        self.a.call('take')
+        self.a.call('finish', {'result': 'tested', 'sha': 'def456'})
+        for _ in range(9):
+            self.f.spawn('unrelated', agent='b')
+            self.b.call('take')
+            self.b.call('finish', {'result': 'noise'})
+        self.assertEqual(self.screen().count('COMPLETED'), 5)
+        for text in ('t1', 'seat=a'):
+            out = self.screen(text)
+            self.assertIn('COMPLETED  t1', out)
+            self.assertIn('result by a: tested', out)
+            self.assertIn('def456', out)
+            self.assertNotIn('noise', out)
+
+    def test_grants_are_seat_context_not_task_or_claim_history(self):
+        self.a.call('take')
+        self.a.call('take')
+        who = Caller('a')
+        self.f.acquire_resource('expired.py', _caller=who, ttl_ms=1000, now_ms=int(time.time() * 1000) - 5000)
+        old = self.f.acquire_resource('closed.py', _caller=who)['grant']
+        self.f.release_resource(old['id'], _caller=who)
+        for intent in ('superseded', 'new work'):
+            self.f.acquire_resource('one.py', _caller=who, note=intent)
+        for text, every in (('', False), ('t2', False), ('seat=a', True)):
+            out = self.screen(text, every)
+            self.assertEqual(out.count('one.py'), 1, out)
+            self.assertIn('new work', out)
+            for stale in ('expired.py', 'closed.py', 'superseded'):
+                self.assertNotIn(stale, out)
+
+    def test_overlaps_use_repo_not_display_label(self):
+        def claim(seat, repo, root):
+            apply(self.f, {'op': 'acquire', 'seat': seat, 'paths': ['a.py'], 'intent': 'fix',
+                           'root': '/tmp/' + root, 'repo': '/tmp/' + repo + '/.git', 'labels': {'a.py': root + '/a.py'}})
+        claim('a', 'red', 'wt1')
+        claim('b', 'blue', 'wt2')
+        self.assertNotIn('HOLD', self.screen())
+        claim('lead', 'red', 'wt3')
+        out = self.screen()
+        self.assertEqual(out.count('a.py'), 2, out)
+        self.assertIn('red', out)
+        self.assertNotIn('blue', out)
+        self.assertEqual(self.screen(every=True).count('a.py'), 3)
+
+    def test_quiet_holder_with_new_note_is_not_recoverable(self):
+        self.a.call('take', self.offer)
+        self.a.call('note', {'text': 'old', 'sha': 'oldsha'})
+        self.lead.call('note', {'task': self.addr, 'text': 'verify\x1b[2J\nfield', 'writes': ['client.py']})
+        with patch('tz.cli.focus.time.time', return_value=4102444800):
+            out = self.screen('t2')
+            _, tasks = focus.snapshot('demo', self.home, text='t2')
+        for word in ('idle in tz', 'check with holder', 'note by lead: verify', 'last SHA oldsha', 'writes: client.py'):
+            self.assertIn(word, out)
+        self.assertNotIn('\x1b', out)
+        self.assertNotIn('recover', out)
+        for command in ('recover t2 b', 'take t1'):
+            with self.assertRaises(ValueError):
+                focus.action(command, tasks)
+
+    def test_bounded_holds_prioritize_matching_path_and_keep_conflict(self):
+        self.a.call('take')
+        paths = [f'file{i}.py' for i in range(8)]
+        apply(self.f, {'op': 'acquire', 'seat': 'a', 'paths': paths, 'intent': 'rename'})
+        apply(self.f, {'op': 'acquire', 'seat': 'b', 'paths': [paths[-1]], 'intent': 'lint'})
+        out = self.screen('file6.py')
+        self.assertIn('TAKEN', out)
+        self.assertIn('file6.py', out)
+        self.assertIn('file7.py', out)
+        self.assertIn('check with b', out)
+        self.assertEqual(out.count('HOLD'), 3)
+        self.assertIn('+5 holds', out)
+        self.assertEqual(self.screen('t1', every=True).count('HOLD'), 8)
+
+    def test_block_reason_and_clipped_evidence_have_a_read_path(self):
+        addr = self.f.spawn('dependent', agent='b', needs=[self.addr])
+        self.lead.call('note', {'task': addr, 'text': 'observe ' + 'x' * 1200})
+        out = self.screen('b')
+        for word in ('BLOCKED', 'check upstream', 'waiting on upstream', 'observe', 'tz read ' + addr):
+            self.assertIn(word, out)
+        self.assertLess(len(out), 800)
+
+    def test_result_author_can_differ_from_holder(self):
+        self.a.call('take', self.offer)
+        self.lead.call('finish', {'task': self.addr, 'result': 'late'})
+        out = self.screen('seat=a')
+        self.assertIn('COMPLETED  t2  a', out)
+        self.assertIn('result by lead: late', out)
 
     def test_take_against_redirect(self):
         with ThreadPoolExecutor(2) as pool:

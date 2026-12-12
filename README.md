@@ -77,16 +77,21 @@ Both sessions can edit after an unrelated change. After a field rename, the ungu
 
 ## Hand work to another session
 
-`tz live --focus` is the operator view in this source tree. Use a matching daemon and separate seat names in one fleet. Check `tz agents --tree` for names and worktrees. The normal `tz live` screen stays read-only.
+`tz live --focus` is the operator view in this source tree. Use a matching daemon and separate seat names in one fleet. Check `tz agents --tree` for names and worktrees. Avoid role names such as `local` for a specific recipient: any seat with that role can take the offer. The normal `tz live` screen stays read-only.
 
 1. In the operator terminal, open `tz live --focus`. Type `offer ben Check the client against the renamed field` and confirm with `yes`. Note the task ID (for example `t1`). **OFFER** means assigned, not accepted. No agent is started.
 2. In Ben’s session, open the same view and type `take t1`. Confirm. Press Enter in the operator view: **TAKEN** means Ben accepted, not that his process is still alive.
-3. To change reviewers before acceptance, a seat with steer rights can use `hand t1 ada`. After acceptance, only the accepting seat can use `hand`. Stop work. In the shell, record `tz note "test failing on old field" --task t1 --sha "$(git rev-parse HEAD)"`. Release each file with `tz done <path>` (a bare summary can finish the task). Then hand it over in the view. Ada accepts the same ID and reads the note. No files or branches move.
+3. To change reviewers before acceptance, a seat with steer rights can use `hand t1 ada`. After acceptance, only the accepting seat can use `hand`. Stop work. In the shell, record `tz note "test failing on old field" --task t1 --sha "$(git rev-parse HEAD)"`. Release each file with `tz done <path>` (a bare summary can finish the task). Then hand it over in the view. Ada accepts the same ID and reads the note **before claiming files**: even a conflicting `tz claim` can replace the note with its intent. No files or branches move.
 4. Run the test. The holder records the result with `tz finish "client test passed" --task t1`. Refresh to see what landed.
 
 **If a session ends mid-task**, `LOST` means its connection ended, not that the worker stopped. Check the old process, pending writes and claims first. Once all sessions for that holder have ended, an operator with steer rights can confirm `recover t1 ada`. Ada must still take the offer. Silence alone never enables recovery.
 
-Use `/client` to narrow the list, `/` to clear, Enter to refresh, `q` to quit. `--all` includes recent activity by seat and non-overlapping claims. `tz live --focus --once` and piped output never prompt or act. If a response is lost, inspect the queue before repeating an offer. [Handoff rules](docs/PROTOCOL.md#task-handoffs).
+**Find one decision.** Type `/seat=ben` or `/t1` (exact ID, not `t10`), or search the whole item with `/client`. A match keeps the task, next step, latest evidence and holder context together. `/` clears the filter, Enter refreshes, `q` quits. Clear the filter before acting on a hidden task. `tz live --focus --once --filter seat=ben` and piped output never prompt or act.
+
+- **HOLD** shows current grants by seat, not proof of work on a task. Overlaps stay visible alongside up to two other holds per holder. Add `--all` for the rest and last activity. Recorded task writes are not live grants.
+- Check the author and holder before relying on a result. A seat with steer rights can explicitly note or finish another holder’s task. The last SHA may predate the note. Use the displayed `tz read` command for clipped evidence. Only the five most recent matching task receipts are shown.
+
+If a response is lost, inspect the queue before repeating an offer. [Handoff rules](docs/PROTOCOL.md#task-handoffs).
 
 ## Harnesses
 
