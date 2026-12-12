@@ -11,7 +11,8 @@ from ..core.types import head_line, valid_name
 from ..daemon.autostart import resolve_repo_fleet
 from ..daemon.leases import rows_from_events
 from ..daemon.paths import fleet_dir
-from ..ui.top import age, build
+from ..ui.top import _ts, age, build
+from .agents import STALE_S
 from .cards import cards_from
 from .verbs import _ok, _rpc
 
@@ -27,7 +28,7 @@ def snapshot(name, home, every=False):
     state = State.from_events(name, events)
     now = time.time()
     snap = build(name, events, rows_from_events(name, events, now), now)
-    tasks = {i: state.tasks.tasks[i] for i in state.tasks.open_ids}
+    tasks = {i: state.tasks.tasks[i].copy() for i in state.tasks.open_ids}
     rows = [f'ASK    {a} → {b}  {age(now - ts)}  {question}' for a, b, question, ts in snap.asks]
     for w in snap.work:
         if w.live and (every or w.overlaps):
@@ -37,9 +38,19 @@ def snapshot(name, home, every=False):
     for t in sorted(tasks.values(), key=lambda t: t['status'] == 'running'):
         stage = {'ready': 'OFFER', 'running': 'TAKEN'}.get(t['status'], t['status'].upper())
         owner = t['holder'] or t['agent'] or 'pool'
+        detail = ''
+        if t['status'] == 'running' and (seat := state.seats.seats.get(t['seat'])):
+            if seat['phase'] == 'gone':
+                stage = 'LOST'
+                t['gone_seq'] = state.tasks.gone_seq(t)
+                detail = ('accepting session ended · verify work stopped before recovery' if t['gone_seq']
+                          else 'accepting session ended · another session is open')
+            elif (quiet := now - _ts(seat['last_t'], now)) > STALE_S:
+                detail = f'idle in tz for {age(quiet)} · check with holder'
         card = cards.get(owner, {})
         context = ' · '.join(card[k] for k in ('harness', 'worktree', 'branch') if card.get(k))
-        rows.append(f"{stage:7}{t['id']}  {owner}  {head_line(t['objective'])}")
+        suffix = f' · {detail}' if detail else ''
+        rows.append(f"{stage:7}{t['id']}  {owner}  {head_line(t['objective'])}{suffix}")
         if context:
             rows.append(f"       {t['id']}  {context}")
         if t['note'] or t['why'] or t['sha']:
@@ -66,9 +77,12 @@ def action(command, tasks):
         target = {'task': t['address'], 'if_seq': t['updated_seq']}
         if len(parts) == 2 and parts[0] == 'take' and t['status'] == 'ready':
             return 'take', target
-        if len(parts) == 3 and parts[0] == 'hand' and valid_name(parts[2]) and t['status'] in ('ready', 'running'):
-            return 'handoff', dict(target, agent=parts[2])
-    raise ValueError('Use offer NAME GOAL, take ID or hand ID NAME with an eligible task')
+        if len(parts) == 3 and valid_name(parts[2]):
+            if parts[0] == 'recover' and t.get('gone_seq'):
+                return 'handoff', dict(target, agent=parts[2], if_gone_seq=t['gone_seq'])
+            if parts[0] == 'hand' and 'gone_seq' not in t and t['status'] in ('ready', 'running'):
+                return 'handoff', dict(target, agent=parts[2])
+    raise ValueError('Use offer NAME GOAL, take ID, hand ID NAME or recover ID NAME with an eligible task')
 
 
 def confirm(name, home, command, tasks):
@@ -76,7 +90,10 @@ def confirm(name, home, command, tasks):
     if verb != 'spawn':
         t = tasks[command.split()[1]]
         print(clean(f"{t['address']} @{t['updated_seq']} · {t['holder'] or t['agent'] or 'pool'} · {t['objective']}"))
-        if verb == 'handoff' and t['holder']:
+        if 'if_gone_seq' in params:
+            print(clean(f"Exit @{t['gone_seq']} · {t['sha'] or ''} {head_line(t['note'] or '')}"))
+            print('Verify the old worker stopped. Check claims and side effects. Recovery only reoffers this task.')
+        elif verb == 'handoff' and t['holder']:
             print('Stop editing first. Passing work does not transfer claims or stop a process.')
     if 'agent' in params:
         print('An offer is not acceptance. Check the recipient name in tz agents --tree.')
@@ -105,7 +122,7 @@ def run(args):
         if once:
             return 0
         try:
-            print('offer NAME GOAL · take ID · hand ID NAME · /filter · / clear · Enter refresh · q quit')
+            print('offer NAME GOAL · take ID · hand ID NAME · recover ID NAME · /filter · / clear · Enter refresh · q quit')
             command = input('> ').strip()
             if command == 'q':
                 return 0
