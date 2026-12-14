@@ -1,6 +1,7 @@
 """Keyed singleton claims, atomic `if_seq` CAS, `question` claims, cites, and board walls."""
 import hashlib
 from typing import Any, Iterable
+from .values import is_ref
 from .search import SearchIndex
 from .seats import SeatStore
 from .types import CLAIM_KINDS, NOT_YOURS, PRIORITIES, Caller, about_list, head_line, make_address, parse_address, require, scopes_intersect, valid_key
@@ -61,7 +62,10 @@ class ClaimStore:
                 and (msg := fleet.state.messages.messages.get(ref[1])) and msg["from"] == caller.agent
                 and msg["target_kind"] in ("agent", "name") and msg["ask"] and not msg["cancelled"] and not msg["answered_by"]):
             prefix, _, number = str(old["key"]).rpartition("-")
-            if prefix == f"ask/{msg['to']}/{caller.agent}" and number.isdecimal():
+            if (prefix == f"ask/{msg['to']}/{caller.agent}" and number.isdecimal()
+                    and (isinstance(msg['body'], str) or is_ref(msg['body'])) and old['body'] == msg['body']
+                    and not any(c['agent'] == caller.agent and c['board'] is None and msg['address'] in c['cites']
+                                for c in fleet._asks())):
                 fleet._append("msg.cancel", {"id": msg["id"]}, agent=caller.agent)
         return self.claims[cid]["address"]
 

@@ -126,6 +126,56 @@ class SeatClose(unittest.TestCase):
             self.assertFalse(f.state.messages.messages[second.rsplit('/', 1)[1]]['cancelled'])
         self.assertEqual(State.from_log('recall', f.path), f.state)
 
+    def test_recall_skips_ambiguous_and_mismatched_citations(self) -> None:
+        with Fleet('ambiguous', home=self.tmp.name) as f:
+            a = f.join('alice')
+            mail = a.call('send', {'to': 'bob', 'ask': True, 'body': 'A'})['ok']
+            for n, body in enumerate(('A', 'A', 'B'), 1):
+                a.call('publish', {'key': f'ask/bob/alice-{n}', 'claim': {'kind': 'question', 'body': body, 'cites': [mail]}})['ok']
+            for n in (2, 1, 3):
+                a.call('publish', {'key': f'ask/bob/alice-{n}', 'claim': {'kind': 'question', 'body': None}})['ok']
+                self.assertEqual([q['address'] for q in f.state.messages.owed('bob')], [mail])
+
+    def test_done_cannot_recall_a_replacement_after_find(self) -> None:
+        import io
+        from unittest.mock import patch
+        from tz.cli import verbs
+
+        with Fleet('stale', home=self.tmp.name) as f:
+            a, b = f.join('alice'), f.join('bob')
+            key = 'ask/bob/alice-1'
+
+            def ask(body):
+                mail = a.call('send', {'to': 'bob', 'ask': True, 'body': body})['ok']
+                claim = {'kind': 'question', 'body': body, 'cites': [mail]}
+                return mail, a.call('publish', {'key': key, 'claim': claim})['ok']
+
+            _, old = ask('A')
+            b.call('send', {'to': 'alice', 'body': 'answer'})['ok']
+            new, _ = ask('B')
+            row = {'key': key, 'address': old, 'agent': 'alice'}
+            with (patch.object(verbs, 'auto_join', return_value='stale'), patch.object(verbs, '_held_agent', return_value='alice'),
+                  patch.object(verbs, '_find', return_value=[row]),
+                  patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls])):
+                self.assertNotEqual(verbs.close_one('stale', None, key, out=io.StringIO()), 0)
+            self.assertEqual([q['address'] for q in f.state.messages.owed('bob')], [new])
+
+    def test_overlapping_asks_allocate_distinct_keys_even_after_reply(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        with Fleet('overlap', home=self.tmp.name) as f:
+            a, b = f.join('alice'), f.join('bob')
+
+            def ask(body):
+                return a.call('send', {'to': 'bob', 'ask': True, 'record_ask': True, 'body': body})['ok']
+
+            with ThreadPoolExecutor(2) as pool:
+                first, second = pool.map(ask, ('A', 'B'))
+            self.assertEqual({first['key'], second['key']}, {'ask/bob/alice-1', 'ask/bob/alice-2'})
+            b.call('send', {'to': 'alice', 'body': 'answer'})['ok']
+            self.assertEqual(ask('C')['key'], 'ask/bob/alice-3')
+            self.assertEqual({m['address'] for m in f.state.messages.owed('bob')}, {q['cites'][0] for q in f._asks()})
+        self.assertEqual(State.from_log('overlap', f.path), f.state)
+
     def test_cancelling_an_ask_over_mcp_closes_its_record(self) -> None:
         with Fleet("cancel", home=self.tmp.name) as f, serve(f, home=self.tmp.name):
             bob = f.join("bob")

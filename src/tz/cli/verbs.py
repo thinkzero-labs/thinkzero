@@ -1069,31 +1069,31 @@ def warn_reach(name: str, home: str | None, target: str, me: str, verb: str, tai
 
 
 def run_ask(fleet: str | None, home: str | None, target: str, question: str, *, cwd: str | None = None) -> int:
-    about = [target] if "/" in target else None
     name, _root = resolve_repo_fleet(cwd, fleet=fleet)
     asker = _held_agent(name, home)
+    if '/' not in target:
+        try:
+            result = _ok(_rpc(name, home, [('send', {'to': target, 'body': question, 'ask': True, 'record_ask': True})])[0])
+        except Exception as err:
+            hint = 'tz agents' if 'is closed' in str(err) else 'tz doctor'
+            return fail('ask', err, _way_out(err, hint, fleet, home))
+        key = result['key']
+        warn_reach(name, home, target, asker, 'ask', f' Take the ask back: tz done {key}')
+        print(f"ok put {key} {result['claim']}")
+        next_step('tz recv --wait 60 (the answer comes as mail)')
+        return 0
     try:
         taken = [str(row.get("key") or "") for row in _find(name, home, {"key": f"ask/{target.strip('/').replace('/', '-')}/{asker}-*", "limit": 100})]
     except Exception:
         taken = []
-    key, cites = ask_key(target, asker, taken), None
-    if "/" not in target and not target.startswith("tz://"):
-        about = []  # the message carries it; scoped to the asker's dirty files it came back a second time as a radar claim
-        try:
-            sent = _rpc(name, home, [("send", {"to": target, "body": question, "ask": True})])[0]
-        except Exception as err:
-            return fail("ask", err, _way_out(err, "tz doctor", fleet, home))  # no mail went out, so no record either
-        if isinstance(sent, dict) and "is closed" in str(sent.get("refused") or ""):
-            return fail("ask", sent["refused"], "tz agents")  # nobody reads it: no record either
-        warn_reach(name, home, target, asker, "ask", f" Take the ask back: tz done {key}")
-        cites = [sent["ok"]] if isinstance(sent, dict) and isinstance(sent.get("ok"), str) else None  # the reply that answers this message closes this record, and no other
+    key = ask_key(target, asker, taken)
     import io
 
     buf = io.StringIO()
-    code = run_put(fleet, home, key, question, about=about, kind="question", priority="high", cwd=cwd, hint=False, cites=cites, out=buf)
+    code = run_put(fleet, home, key, question, about=[target], kind="question", priority="high", cwd=cwd, hint=False, out=buf)
     (sys.stderr if code else sys.stdout).write(re.sub(r"^tz put:", "tz ask:", buf.getvalue(), flags=re.M))  # the verb the caller ran
-    if code == 0:  # every ask is answered by mail. A reply closes an ask to an agent; a path ask names no agent, so its asker closes it
-        next_step("tz recv --wait 60 (the answer comes as mail)" + (f", then close the ask: tz done {key}" if about else ""))
+    if code == 0:
+        next_step(f"tz recv --wait 60 (the answer comes as mail), then close the ask: tz done {key}")
     return code
 
 
@@ -1130,8 +1130,9 @@ def run_wait(fleet: str | None, home: str | None, topic: str, timeout: float = 3
     return 0
 
 
-def _withdraw(name: str, home: str | None, key: str) -> None:
-    _ok(_rpc(name, home, [("publish", {"claim": {"kind": "evidence", "priority": "low", "body": None}, "key": key})])[0])
+def _withdraw(name: str, home: str | None, key: str, observed: str | None = None) -> None:
+    claim = {'kind': 'evidence', 'priority': 'low', 'body': None, 'replaces': observed}
+    _ok(_rpc(name, home, [('publish', {'claim': claim, 'key': key})])[0])
 
 
 def asks_from(fleet: str | None, home: str | None, to: str, *, cwd: str | None = None) -> list[str] | None:
@@ -1156,7 +1157,7 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
             if any(isinstance(row, dict) and row.get("key") == token for row in _ok(_rpc(name, home, [("tasks", {})])[0]) or []):
                 return fail("done", f"{token} is a task, not a key", "tz finish <result>", out)
             try:
-                _withdraw(name, home, token)
+                _withdraw(name, home, token, now['address'])
             except Exception as err:
                 if "insufficient rights" not in str(err) or not (writer := now.get("agent")):
                     raise
