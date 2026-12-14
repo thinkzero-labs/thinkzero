@@ -22,7 +22,7 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = tuple(_spec(*row) for row in (
     ("wait", "Wait for tasks or ask messages.", {"items": _SL, "mode": {"type": "string", "enum": list(WAIT_MODES)}, "k": _I, "timeout": {"type": ["number", "null"]}}, ("items",)),
     ("cancel", "Cancel an open task, message, or withdraw a claim.", {"item": _S}, ("item",)), ("recv", "Receive unread message(s).", {"board": _SN, "wait": _N, "all": _B, "limit": _I}),
     ("send", "Send a message. For direct asks record_ask also creates a numbered question and returns {key,claim,message}.", {"to": _S, "body": {}, "record_ask": _B, "re": _SN, "ask": _B, "wake": _B, "key": _SN, "expires": {"type": ["number", "null"]}, "notice": _B}, ("to", "body")),
-    ("publish", "Publish or replace a keyed/CAS claim.", {"claim": {"type": "object"}, "board": _SN, "key": _SN, "about": _SL, "if_seq": {"type": ["integer", "null"]}}, ("claim",)),
+    ("publish", "Publish or replace a keyed/CAS claim. create_only refuses an active key.", {"claim": {"type": "object"}, "create_only": _B, "board": _SN, "key": _SN, "about": _SL, "if_seq": {"type": ["integer", "null"]}}, ("claim",)),
     ("tasks", "List compact task rows.", {"all": _B, "agent": _SN, "status": _SN}), ("agents", "List per-agent sync and health rows (active/idle by default; all=true includes gone).", {"all": _B}),
     ("find", "Search records. active_public=true selects the active unboarded claim for an exact key before limiting results.", {"active_public": _B, "query": _SN, "kind": _SN, "key": _SN, "about": {}, "agent": _SN, "status": _SN, "since": _I, "limit": _I, "all": _B}),
     ("read", "Read an item or slice a stashed value blob.", {"address": _S, "offset": _I, "limit": _I}, ("address",)), ("room", "Inspect fleet token spend and delivery stats."),
@@ -300,7 +300,12 @@ class Fleet:
         return [c for c in self.state.claims.claims.values() if c["active"] and c["kind"] == "question" and len(k := str(c["key"] or "").split("/")) == 3 and k[0] == "ask" and to in (None, k[1]) and frm in (None, k[2].rsplit("-", 1)[0])]
     def recv(self, board: str | None = None, wait: float = 0, all: bool = False, limit: int = 1, *, _caller: Caller = PROGRAM_CALLER, _inbox_cursor: tuple[int, dict[str, int]] | None = None) -> Any:
         with self._lock: return self.state.messages.recv(self, _caller, board, wait, _inbox_cursor, all=all, limit=limit)
-    def publish(self, claim: dict[str, Any], board: str | None = None, key: str | None = None, about: Iterable[str] = (), if_seq: int | None = None, *, _caller: Caller = PROGRAM_CALLER) -> str:
+    def publish(self, claim: dict[str, Any], board: str | None = None, key: str | None = None, about: Iterable[str] = (), if_seq: int | None = None, *, create_only: bool = False, _caller: Caller = PROGRAM_CALLER) -> str:
+        require(type(create_only) is bool, 'create_only must be boolean')
+        if create_only:
+            require(isinstance(claim, dict) and not claim.get('replaces') and claim.get('body', claim.get('value')) is not None
+                    and isinstance(key, str), 'create_only requires a new keyed claim')
+            claim = {**claim, 'create_only': True}
         with self._lock: return self.state.claims.publish(self, _caller, claim, board, key, about, if_seq)
     def resource_policy(self, scope: str, *, mode: str = "advisory", capacity: int = 1, default_ttl_ms: int = DEFAULT_TTL_MS, board: str | None = None, _caller: Caller = PROGRAM_CALLER) -> dict[str, Any]:
         with self._lock: return self.state.resources.set_policy(self, _caller, scope, mode=mode, capacity=capacity, default_ttl_ms=default_ttl_ms, board=board)
