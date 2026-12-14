@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import chdir
 import json
 import os
 import shutil
@@ -64,7 +65,8 @@ class TestJoinHarness(unittest.TestCase):
 
     def test_day0_tools_after_join_act_as_the_joined_seat_with_its_role(self) -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("TZ_") and k not in SESSION_VARS} | {"TMPDIR": self.tmp, "TZ_SESSION": "sess-1"}
-        with Fleet("demo", home=self.tmp) as fleet, serve(fleet, home=self.tmp), mock.patch.dict(os.environ, env, clear=True):
+        # The relay infers put scopes from Git. Never attach the developer's dirty paths.
+        with chdir(self.tmp), Fleet("demo", home=self.tmp) as fleet, serve(fleet, home=self.tmp), mock.patch.dict(os.environ, env, clear=True):
             fleet.join("lead").call("publish", {"claim": {"kind": "evidence", "priority": "low", "body": "lead's"}, "key": "status/lead"})
             code = make_invite(os.path.join(self.tmp, "demo"), "demo", "worker-one", role="builder")["code"]
             h = RelayHarness(run_join_relay, "demo", home=self.tmp)
@@ -73,7 +75,8 @@ class TestJoinHarness(unittest.TestCase):
                 self.assertFalse(h.tool(2, "join", {"code": code})[1])
                 claim = h.rpc(3, "tools/call", {"name": "claim", "arguments": {"target": "a.py", "intent": "edit a"}})["result"]
                 self.assertIn("agent=worker-one", claim["content"][0]["text"])
-                self.assertFalse(h.rpc(4, "tools/call", {"name": "put", "arguments": {"key": "status/worker-one", "fact": "x"}})["result"]["isError"])
+                put = h.rpc(4, "tools/call", {"name": "put", "arguments": {"key": "status/worker-one", "fact": "x"}})["result"]
+                self.assertFalse(put["isError"], put)
                 over = h.rpc(5, "tools/call", {"name": "put", "arguments": {"key": "status/lead", "fact": "mine now"}})["result"]
                 self.assertTrue(over["isError"], over)  # a builder has no steer right: a local seat would have it
                 brief = json.loads(h.rpc(6, "tools/call", {"name": "brief", "arguments": {"json": True}})["result"]["content"][0]["text"])
