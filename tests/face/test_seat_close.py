@@ -242,6 +242,33 @@ class SeatClose(unittest.TestCase):
                     active = [q['key'] for q in f.state.claims.claims.values() if q['active']]
                     self.assertEqual(active, [short])
 
+    def test_explicit_ask_file_skips_literal_fact_on_both_doors(self) -> None:
+        import io
+        from unittest.mock import patch
+        from tz.cli import verbs
+        from tz.mcp.stdio import day0_call
+
+        with Fleet('fileonly', home=self.tmp.name) as f:
+            a = f.join('alice')
+            with (patch.object(verbs, 'auto_join', return_value=f.name), patch.object(verbs, '_held_agent', return_value='alice'),
+                  patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls]),
+                  patch.object(verbs, 'LeaseStore') as store):
+                leases = store.return_value
+                leases.reap.return_value = {}
+                for key in ('./ask/a b', './ask/plain'):
+                    a.call('publish', {'key': key, 'claim': {'kind': 'evidence', 'body': 'unrelated'}})['ok']
+                    for mcp in (False, True):
+                        leases.release.reset_mock()
+                        leases.release.return_value = {'released': [key[2:]]}
+                        if mcp:
+                            reply = day0_call('done', {'summary': key, 'etag': 'v1'}, f.name, self.tmp.name)
+                            self.assertFalse(reply['isError'], reply)
+                        else:
+                            self.assertEqual(verbs.run_done(f.name, self.tmp.name, key, words=[key], etag='v1', out=io.StringIO()), 0)
+                        leases.release.assert_called_once()
+                        self.assertEqual(leases.release.call_args.kwargs['etag'], 'v1')
+                        self.assertTrue(a.call('find', {'key': key, 'active_public': True})['ok'])
+
     def test_path_ask_requires_create_only_at_rpc_boundary(self) -> None:
         import io
         from unittest.mock import patch

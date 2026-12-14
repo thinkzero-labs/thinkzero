@@ -1184,7 +1184,7 @@ def asks_from(fleet: str | None, home: str | None, to: str, *, cwd: str | None =
         return None
 
 
-def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | None = None, out: TextIO | None = None, strict_slash: bool = True, etag: str | None = None, produces: list[str] | None = None, freed: list[str] | None = None) -> int | None:
+def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | None = None, out: TextIO | None = None, strict_slash: bool = True, etag: str | None = None, produces: list[str] | None = None, freed: list[str] | None = None, file_only: bool = False) -> int | None:
     """`tz done <key>` withdraws that key. `tz done <path>` releases that one claim. Neither touches a task.
 
     Returns None when `token` is neither, so the caller treats it as a summary. A released path is added to `freed`.
@@ -1196,7 +1196,8 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
         if token.startswith('ask/'):
             # Select the exact public address before search or body display limits.
             query.update(kind='claim', status='active', active_public=True)
-        matches = [row for row in _find(name, home, query) if row.get('key') == token] if '/' in token else []
+        # Explicit file dispatch must not withdraw a literal same-name fact.
+        matches = [] if file_only or '/' not in token else [row for row in _find(name, home, query) if row.get('key') == token]
         if not matches and token.startswith('ask/'):
             # Never reinterpret a stale withdrawal as a lease release or task summary.
             return fail('done', f'no open key or claim {token}; use ./ for a file claim', f'tz get {token}', out)
@@ -1321,7 +1322,8 @@ def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | No
         if not item or item != item.strip():
             return fail('done', 'ambiguous question or file name', 'tz get', out)
         released: list[str] = []
-        code = close_one(fleet, home, item, cwd=cwd, out=out, etag=etag, produces=produces, freed=released)
+        code = close_one(fleet, home, item, cwd=cwd, out=out, etag=etag, produces=produces,
+                         freed=released, file_only=item.startswith('./ask/'))
         if code is None:
             return fail('done', 'no matching question or file claim', 'tz get', out)
         why = ' '.join(words[1:]).strip() if words else ''
