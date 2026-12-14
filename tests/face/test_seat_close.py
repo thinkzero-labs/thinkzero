@@ -254,20 +254,52 @@ class SeatClose(unittest.TestCase):
                   patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls]),
                   patch.object(verbs, 'LeaseStore') as store):
                 leases = store.return_value
-                leases.reap.return_value = {}
+                root = os.path.realpath(self.tmp.name)
                 for key in ('./ask/a b', './ask/plain'):
+                    record = {'root': root, 'seat': 'alice', 'paths': [key[2:]]}
+                    leases.reap.return_value = {'leases': {'exact': record}}
                     a.call('publish', {'key': key, 'claim': {'kind': 'evidence', 'body': 'unrelated'}})['ok']
                     for mcp in (False, True):
                         leases.release.reset_mock()
                         leases.release.return_value = {'released': [key[2:]]}
                         if mcp:
-                            reply = day0_call('done', {'summary': key, 'etag': 'v1'}, f.name, self.tmp.name)
+                            with patch('os.getcwd', return_value=root):
+                                reply = day0_call('done', {'summary': key, 'etag': 'v1'}, f.name, self.tmp.name)
                             self.assertFalse(reply['isError'], reply)
                         else:
-                            self.assertEqual(verbs.run_done(f.name, self.tmp.name, key, words=[key], etag='v1', out=io.StringIO()), 0)
+                            self.assertEqual(verbs.run_done(f.name, self.tmp.name, key, words=[key], cwd=root, etag='v1', out=io.StringIO()), 0)
                         leases.release.assert_called_once()
                         self.assertEqual(leases.release.call_args.kwargs['etag'], 'v1')
                         self.assertTrue(a.call('find', {'key': key, 'active_public': True})['ok'])
+
+    def test_subdirectory_ask_file_never_matches_root_or_a_logged_alias(self) -> None:
+        import io
+        from unittest.mock import patch
+        from tz.cli import verbs
+
+        root = os.path.realpath(self.tmp.name)
+        cwd = os.path.join(root, 'sub')
+        os.mkdir(cwd)
+        item = './ask/a b'
+        paths = ['ask/a b', 'sub/ask/a b']
+        with Fleet('exactfile', home=root) as f:
+            a = f.join('alice')
+            for path in paths:
+                a.call('publish', {'key': 'claim/alice/' + path, 'claim': {'kind': 'evidence', 'body': 'working'}})['ok']
+            with (patch.object(verbs, 'auto_join', return_value=f.name), patch.object(verbs, '_held_agent', return_value='alice'),
+                  patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls]),
+                  patch.object(verbs, 'git_top', return_value=root), patch.object(verbs, 'LeaseStore') as store):
+                leases = store.return_value
+                leases.release.return_value = {'released': ['nested']}
+                for count, expected in ((1, 2), (2, 0)):
+                    leases.reap.return_value = {'leases': {p: {'seat': 'alice', 'root': root, 'paths': [p]} for p in paths[:count]}}
+                    code = verbs.run_done(f.name, root, item, words=[item], cwd=cwd, etag='v1', out=io.StringIO())
+                    self.assertEqual(code, expected)
+                    if count == 1:
+                        leases.release.assert_not_called()
+                    self.assertEqual([q['key'] for q in f.state.claims.claims.values() if q['active']],
+                                     ['claim/alice/' + p for p in (paths if count == 1 else paths[:1])])
+                leases.release.assert_called_once_with('alice', [paths[1]], root=root, etag='v1', produces=None)
 
     def test_path_ask_requires_create_only_at_rpc_boundary(self) -> None:
         import io

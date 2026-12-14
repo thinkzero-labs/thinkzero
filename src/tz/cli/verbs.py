@@ -1228,7 +1228,20 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
             path = "." if spot == root else os.path.relpath(spot, root) + ("/" if token.endswith("/") else "")
         disp = token if named or (work != root and not work.startswith(root + os.sep)) else path
         matched_root: str | None = root if not named and (spot == root or spot.startswith(root + os.sep)) else None
-        for rec in store.reap().get("leases", {}).values():  # the claim may have been typed as ./a.py, an absolute path, or from another folder
+        leases = store.reap().get('leases', {}).values()
+        if file_only:
+            # Display labels and cwd aliases are not identities. The lease's
+            # scope already includes any subdirectory below its checkout root.
+            if named or matched_root is None or path == '.' or '..' in token.split('/'):
+                return fail('done', 'expected a file inside this worktree', 'tz get --about .', out)
+            candidates = [(rec, p) for rec in leases if rec.get('seat') == agent
+                          for p in rec.get('paths', []) if os.path.normpath(p) == os.path.normpath(path)
+                          and (not rec.get('root') or os.path.realpath(rec['root']) == root)]
+            if len(candidates) != 1 or not candidates[0][0].get('root'):
+                return fail('done', f'no unique file claim for {token}', f'tz get --about {token}', out)
+            held, path = candidates[0]
+            disp = (held.get('labels') or {}).get(path, path)
+        for rec in (() if file_only else leases):  # legacy paths can also be labels or cwd aliases
             if rec.get("seat") != agent:
                 continue
             base = os.path.realpath(rec.get("root") or rec.get("cwd") or work)
@@ -1251,11 +1264,14 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
                     break
             if hit:
                 break
-        cand_keys = list(dict.fromkeys(f"claim/{agent}/{c}" for c in (disp, path, token)))
+        spellings = (disp,) if file_only else (disp, path, token)
+        cand_keys = list(dict.fromkeys(f"claim/{agent}/{c}" for c in spellings))
         logged_keys = [ck for ck in cand_keys if any(row.get("key") == ck for row in _find(name, home, {"key": ck, "limit": 20}))]
         produces = [_file_scope(p, work, root) for p in produces or []] or None
         closed = store.release(agent, [path], root=matched_root, etag=etag, produces=produces)
         released = closed.get("released") or []
+        if file_only and not released:
+            return fail('done', 'file claim no longer held', f'tz get --about {token}', out)
         if logged_keys or released:
             for ck in logged_keys:
                 _withdraw(name, home, ck)
