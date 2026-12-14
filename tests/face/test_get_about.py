@@ -79,6 +79,13 @@ class GetOnADaemon(base.WorldTest):
         # A file pinned in a different checkout may not exist in this one.
         os.rename(os.path.join(repo, 'src'), os.path.join(repo, 'moved'))
         self.assertIn('alice holds .', tz('bob', 'get', 'src/x.py').stdout)
+        # The original pin falls beyond first the 12 displayed bodies and
+        # then the 20 search hits. Neither bound may erase the conflict.
+        for i in range(1, 22):
+            self.assertEqual(tz('bob', 'put', f'comment/{i}', 'newer', '--about', 'src/x.py').returncode, 0)
+            if i in (11, 12, 20, 21):
+                with self.subTest(newer=i):
+                    self.assertIn('alice holds .', tz('bob', 'get', 'src/x.py', '--full').stdout)
         self.assertEqual(tz('alice', 'done', '.').returncode, 0)
         self.assertEqual(tz('alice', 'claim', './*', 'all paths', '--mode', 'exclusive').returncode, 0)
         self.assertEqual(tz('bob', 'get', 'contract/absent').returncode, 1)

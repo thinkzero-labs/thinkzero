@@ -918,6 +918,8 @@ def run_get(
     name, _root = resolve_repo_fleet(cwd, fleet=fleet)
     bases = (cwd or os.getcwd(), worktree_root(cwd)) if target and '://' not in target else ()
     on_disk = any(os.path.lexists(os.path.join(base, str(target))) for base in bases)
+    scoped: list[dict[str, Any]] = []
+    scope_limit = 20
     try:
         if target and target.startswith("tz://"):
             reply = _rpc(name, home, [("read", {"address": target, "limit": 65_536 if full else 4096})])[0]
@@ -933,7 +935,9 @@ def run_get(
                 rows = _find(name, home, {"about": about, "limit": 50}) if about else _find(name, home, {"kind": "claim", "limit": 30})
             elif "/" in target:
                 prefix = target.rstrip("/") or target
-                rows = _find(name, home, {"key": prefix, "limit": 20}) + _find(name, home, {"about": prefix, "limit": 20})
+                rows = _find(name, home, {"key": prefix, "limit": 20})
+                scoped = _find(name, home, {"about": prefix, "limit": scope_limit})
+                rows += scoped
             else:
                 rows = _find(name, home, {"query": target, "limit": 20})
                 if on_disk:  # a file or folder at the top of the repo has no "/" in it, and a word search skips who holds it
@@ -974,9 +978,13 @@ def run_get(
             # A slash also occurs in keys. A repo-wide grant alone is not
             # evidence that an unknown namespace names a path. Keep explicit
             # path queries and any narrower grants, even before a file exists.
+            # Inspect search scopes, not just the first 12 displayed bodies.
+            # A full page may hide older scope evidence; retain the warning.
             from ..core.types import _plain, overlap_scope
             if (target and not on_disk and "://" not in target and not os.path.isabs(target)
-                    and not any(overlap_scope(target, name) for item in items for name in item.get('pins', {}))
+                    and len(scoped) < scope_limit
+                    and not any(_plain(s) != '.' and overlap_scope(target, s)
+                                for row in scoped for s in row.get('about', []))
                     and not any(os.path.isdir(os.path.join(base, target.split('/', 1)[0]))
                                 for base in bases)
                     and all(isinstance(g, dict) and _plain(str(g.get('scope'))) == '.' for g in found)):
