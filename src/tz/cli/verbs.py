@@ -969,7 +969,15 @@ def run_get(
             _mark_claims(items, got[0])
         if path and len(got) == len(calls):
             shown = {(p[1], p[2]) for p in (str(i.get("key") or "").split("/", 2) for i in items) if len(p) == 3 and p[0] == "claim"}
-            items += _grant_rows(got[-1], shown)
+            found = got[-1]
+            # A slash also occurs in keys. A repo-wide grant alone is not
+            # evidence that an unknown namespace names a path. Keep explicit
+            # path queries and any narrower grants, even before a file exists.
+            if (target and not on_disk and "://" not in target and not os.path.isabs(target)
+                    and not os.path.isdir(os.path.join(cwd or os.getcwd(), target.split('/', 1)[0]))
+                    and all(isinstance(g, dict) and g.get('scope') == '.' for g in found)):
+                found = []
+            items += _grant_rows(found, shown)
     _print_items(items, full=full, jsonl=jsonl, out=out)
     if not items and about:
         what = f"{target} about {about}" if target else f"stored about {about}"

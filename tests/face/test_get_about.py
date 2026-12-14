@@ -43,6 +43,34 @@ class GetOnADaemon(base.WorldTest):
         self.assertEqual(uri.returncode, 0, uri.stderr)
         self.assertIn("worker holds exp://l3 (advisory grant, no claim record", uri.stdout)
 
+    def test_root_grant_is_not_an_answer_to_an_unrelated_key(self) -> None:
+        repo, home = os.path.join(self.tmp, 'repo'), os.path.join(self.tmp, 'home')
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+
+        def tz(agent: str, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, '-m', 'tz', *args], cwd=repo,
+                                  env={**self._env(home, agent), 'TZ_HOME': home},
+                                  capture_output=True, text=True, timeout=20)
+
+        self.assertEqual(tz('bob', 'put', 'contract/plan', 'ship').returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        self.assertEqual(tz('alice', 'claim', '.', 'review checkout').returncode, 0)
+        missing = tz('bob', 'get', 'contract/absent', '--jsonl')
+        self.assertEqual((missing.returncode, missing.stdout), (1, ''))
+        actual = tz('bob', 'get', 'contract/plan', '--jsonl')
+        self.assertEqual(json.loads(actual.stdout)['key'], 'contract/plan')
+        self.assertNotIn('holds .', tz('bob', 'get', 'contract/', '--full').stdout)
+        os.mkdir(os.path.join(repo, 'src'))
+        for query in [('a.txt',), ('src/future.py',), ('./contract/absent',), ('--about', 'contract/absent')]:
+            result = tz('bob', 'get', *query)
+            self.assertIn('alice holds .', result.stdout, (query, result.stderr))
+        # A specific grant is evidence even if its top directory isn't on disk yet.
+        self.assertEqual(tz('alice', 'claim', 'newdir/file', 'new module').returncode, 0)
+        future = tz('bob', 'get', 'newdir/file')
+        self.assertIn('alice holds .', future.stdout)
+        self.assertIn('newdir/file', future.stdout)
+
     def _lapse(self, tz, path: str) -> str:  # type: ignore[no-untyped-def]
         with open(os.path.join(self.tmp, "repo", path), "w", encoding="utf-8") as fh:
             fh.write("x\n")

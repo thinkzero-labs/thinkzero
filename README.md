@@ -140,6 +140,8 @@ tz head [--at SEQ:HASH]   # print or verify a tamper-evident log hash receipt
 tz leave "task done"      # close your seat and return any unanswered asks
 ```
 
+For a planned path, use `tz get --about newdir/file` to include whole-repo holders. In `tz get newdir/file`, if `newdir` doesn't exist and no narrower grant matches, a grant on `.` alone won't turn a missing key into a hit.
+
 ## Telemetry
 
 Off by default. `tz init` asks once at a terminal, and the default is no. It never asks in CI or in an agent's shell.
