@@ -377,7 +377,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
 
 
 _GROUPS = (
-    ("Look", ("live", "history", "agents", "world", "find", "read", "doctor", "try")),
+    ("Look", ("live", "launch", "history", "agents", "world", "find", "read", "doctor", "try")),
     ("Work", ("brief", "claim", "renew", "put", "get", "ask", "wait", "done", "sub", "send", "broadcast", "recv", "me", "leave", "close")),
 )
 _MORE = (  # `tz help --all`
