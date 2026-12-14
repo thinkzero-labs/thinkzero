@@ -99,6 +99,14 @@ In the API session, run `tz sub --key intent/api/`. In your terminal, run `tz pu
 
 The API session checks `tz brief` before editing and reads `tz get intent/api/goal --full` for the current decision. The prefix is yours to choose. Use `tz sub --clear --key intent/web/` to switch lanes, or `tz sub --clear` for default news. Rules and direct messages still get through. Subscriptions filter news, not access. They don't start a worker or prove it followed the instruction.
 
+### Did someone already merge it?
+
+`tz world --pr https://github.com/OWNER/REPO/pull/19` checks GitHub through `gh` and compares the result with the local fleet. It shows which open tasks mention the full revision, who accepted them, and attributed notes including `review/<full-head-sha>`. A shared GitHub account doesn't tell you who acted. A merge doesn't transfer the review task or authorize release. Check timing describes the runs GitHub shows **now**: a later finish could be a rerun, not proof that a required check was pending.
+
+Listing tasks can reopen the original seat after `tz leave`. If there's been no task update since then, check with the holder before assuming work resumed. A different session with the same name does not inherit the task. For closed tasks, the view checks the SHA on the finish itself, not a prior checkpoint. A matching SHA isn't a review verdict.
+
+To relay a decision, use `tz put context/19 "I handled the merge; keep the audit open" --cites "$url" --cites "$revision"` with `url` and `revision` from `--json`. A new head or merge changes the revision. Notes stay local to the fleet. The view doesn't move your cursor. Exit `1` means GitHub replied but fleet context is unavailable; `2` means the lookup failed.
+
 ## Harnesses
 
 - **Claude Code:** `tz init` writes `.mcp.json`, `PreToolUse` / `PostToolUse` radar hooks in `.claude/settings.local.json`, `.claude/skills/tz/SKILL.md`, and `.claude-plugin/plugin.json` (or install via `claude plugin marketplace add thinkzero-labs/thinkzero && claude plugin install tz@thinkzero`).

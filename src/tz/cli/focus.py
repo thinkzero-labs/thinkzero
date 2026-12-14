@@ -75,6 +75,9 @@ def _stage(t, state, now):
         if t['gone_seq']:
             return 0, 'LOST', 'session ended · verify work stopped and check claims before recovery'
         return 0, 'LOST', 'another session is open · check with holder'
+    if seat and seat.get('reopened_seq', 0) > t['updated_seq']:
+        t['reopened_seq'] = seat['reopened_seq']
+        return 2, 'TAKEN', 'seat reopened since last task update · check with holder'
     if seat and (quiet := now - _ts(seat['last_t'], now)) > STALE_S:
         return 2, 'TAKEN', f'idle in tz for {age(quiet)} · check with holder'
     return 4, 'TAKEN', 'check with holder before passing'
