@@ -65,6 +65,15 @@ class GetOnADaemon(base.WorldTest):
         for query in [('a.txt',), ('src/future.py',), ('./contract/absent',), ('--about', 'contract/absent')]:
             result = tz('bob', 'get', *query)
             self.assertIn('alice holds .', result.stdout, (query, result.stderr))
+        # Scopes are relative to the worktree, even when invoked from a subdirectory.
+        os.mkdir(os.path.join(repo, 'docs'))
+        open(os.path.join(repo, 'src', 'x.py'), 'x').close()
+        self.assertEqual(tz('bob', 'put', 'fact/x', 'tracked', '--about', 'src/x.py').returncode, 0)
+        for target in ('src/x.py', 'src/future.py', 'src/', 'a.txt', 'src'):
+            nested = subprocess.run([sys.executable, '-m', 'tz', 'get', target], cwd=os.path.join(repo, 'docs'),
+                                    env={**self._env(home, 'bob'), 'TZ_HOME': home},
+                                    capture_output=True, text=True, timeout=20)
+            self.assertIn('alice holds .', nested.stdout, (target, nested.stderr))
         # A specific grant is evidence even if its top directory isn't on disk yet.
         self.assertEqual(tz('alice', 'claim', 'newdir/file', 'new module').returncode, 0)
         future = tz('bob', 'get', 'newdir/file')

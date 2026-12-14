@@ -916,7 +916,8 @@ def run_get(
     """`tz get [target] [--about path]`. A target is an address, a key prefix, a path or words. `--about` keeps
     the rows about that path, with or without a target, and never turns into a word search."""
     name, _root = resolve_repo_fleet(cwd, fleet=fleet)
-    on_disk = bool(target) and "://" not in str(target) and os.path.lexists(os.path.join(cwd or os.getcwd(), str(target)))
+    bases = (cwd or os.getcwd(), worktree_root(cwd)) if target and '://' not in target else ()
+    on_disk = any(os.path.lexists(os.path.join(base, str(target))) for base in bases)
     try:
         if target and target.startswith("tz://"):
             reply = _rpc(name, home, [("read", {"address": target, "limit": 65_536 if full else 4096})])[0]
@@ -974,7 +975,8 @@ def run_get(
             # evidence that an unknown namespace names a path. Keep explicit
             # path queries and any narrower grants, even before a file exists.
             if (target and not on_disk and "://" not in target and not os.path.isabs(target)
-                    and not os.path.isdir(os.path.join(cwd or os.getcwd(), target.split('/', 1)[0]))
+                    and not any(os.path.isdir(os.path.join(base, target.split('/', 1)[0]))
+                                for base in bases)
                     and all(isinstance(g, dict) and g.get('scope') == '.' for g in found)):
                 found = []
             items += _grant_rows(found, shown)
