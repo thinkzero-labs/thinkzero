@@ -278,7 +278,8 @@ class Fleet:
                 # Never recycle a number, even after a reply. Include withdrawn and non-question keys.
                 prefix = f'ask/{to}/{_caller.agent}-'
                 number = 1
-                while (None, f'{prefix}{number}') in self.state.claims.key_last_seq:
+                while ((None, f'{prefix}{number}') in self.state.claims.key_last_seq
+                       or (None, f'{prefix}{number}') in self.state.tasks.by_key):
                     number += 1
                 question = f'{prefix}{number}'
                 # A question is not an implicit answer to a reciprocal question.

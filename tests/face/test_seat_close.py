@@ -160,6 +160,30 @@ class SeatClose(unittest.TestCase):
                 self.assertNotEqual(verbs.close_one('stale', None, key, out=io.StringIO()), 0)
             self.assertEqual([q['address'] for q in f.state.messages.owed('bob')], [new])
 
+    def test_task_key_cannot_mask_sender_recall(self) -> None:
+        import io
+        from unittest.mock import patch
+        from tz.cli import verbs
+
+        for task_first in (True, False):
+            with self.subTest(task_first=task_first), Fleet(f'key{int(task_first)}', home=self.tmp.name) as f:
+                a = f.join('alice')
+                f.join('bob')
+                key = 'ask/bob/alice-1'
+                if task_first:
+                    f.spawn('unrelated', agent='alice', key=key)
+                record = a.call('send', {'to': 'bob', 'body': 'A?', 'ask': True, 'record_ask': True})['ok']
+                if not task_first:
+                    f.spawn('unrelated', agent='alice', key=key)
+                self.assertEqual(record['key'], 'ask/bob/alice-2' if task_first else key)
+                with (patch.object(verbs, 'auto_join', return_value=f.name), patch.object(verbs, '_held_agent', return_value='alice'),
+                      patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls])):
+                    self.assertEqual(verbs.close_one(f.name, None, record['key'], out=io.StringIO()), 0)
+                self.assertFalse(f.state.messages.owed('bob'))
+                self.assertFalse(f._asks())
+                self.assertEqual([(t['key'], t['status']) for t in a.call('tasks', {})['ok']], [(key, 'ready')])
+            self.assertEqual(State.from_log(f.name, f.path), f.state)
+
     def test_recorded_questions_do_not_answer_each_other_or_target_roles(self) -> None:
         with Fleet('reciprocal', home=self.tmp.name) as f:
             a, b = f.join('alice'), f.join('bob', role='ops')

@@ -1167,7 +1167,10 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
                 return fail('done', f'no public record for {token}', f'tz get {token}', out)
         if matches:
             now = matches[0]
-            if any(isinstance(row, dict) and row.get("key") == token for row in _ok(_rpc(name, home, [("tasks", {})])[0]) or []):
+            # A task can be created after the question. Withdraw only the
+            # sender's observed claim by address, never the same-key task.
+            own_question = token.startswith('ask/') and now.get('kind') == 'question' and now.get('agent') == agent
+            if not own_question and any(isinstance(row, dict) and row.get("key") == token for row in _ok(_rpc(name, home, [("tasks", {})])[0]) or []):
                 return fail("done", f"{token} is a task, not a key", "tz finish <result>", out)
             try:
                 _withdraw(name, home, token, now['address'] if token.startswith('ask/') else None)
