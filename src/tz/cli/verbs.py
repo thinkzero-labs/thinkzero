@@ -823,6 +823,9 @@ def run_put(
             next_step(f"tz get {key}")
     except Exception as err:
         why = str(err)
+        if about is None and len(scopes) > 64 and 'about must be a list of up to 64' in why:
+            return fail('put', f'Git supplied {len(scopes)} changed paths; the limit is 64',
+                        'repeat the command with --about <relevant-path> for each intended scope', out)
         if newer := re.search(r"CAS conflict: (\S+) at seq (\d+) > if_seq (\d+)", why):  # say what moved and the two calls that fix it
             return fail("put", f"{newer[1]} was written at seq {newer[2]}, after your --if-seq {newer[3]}", f"tz read {newer[1]}, then tz put {key} ... --if-seq {newer[2]}", out)
         if cites and "not yours to read" in why:  # the daemon does not say which address, so show the ones that were sent

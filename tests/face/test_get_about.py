@@ -10,6 +10,29 @@ from . import test_world_cli as base  # a class imported by name would run its t
 
 
 class GetOnADaemon(base.WorldTest):
+    def test_put_explains_implicit_scope_overflow_without_dropping_paths(self) -> None:
+        repo, home = os.path.join(self.tmp, 'repo'), os.path.join(self.tmp, 'home')
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+
+        def tz(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, '-m', 'tz', *args], cwd=repo,
+                                  env={**self._env(home, 'ann'), 'TZ_HOME': home},
+                                  capture_output=True, text=True, timeout=20)
+
+        for i in range(64):
+            open(os.path.join(repo, f'new{i}'), 'x').close()
+        self.assertEqual(tz('put', 'plan/ok', 'first').returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        open(os.path.join(repo, 'extra'), 'x').close()
+        refused = tz('put', 'plan/overflow', 'second')
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn('65 changed paths', refused.stderr)
+        self.assertIn('--about', refused.stderr)
+        self.assertEqual(tz('get', 'plan/overflow').returncode, 1)
+        self.assertEqual(tz('put', 'plan/overflow', 'second', '--about', 'extra').returncode, 0)
+        self.assertEqual(tz('get', 'plan/overflow', '--about', 'extra').returncode, 0)
+
     def test_about_narrows_a_key_never_word_searches_and_lapsed_claims_say_so(self) -> None:
         repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
         base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
