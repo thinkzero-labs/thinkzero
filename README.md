@@ -12,7 +12,7 @@ Python 3.12 or newer on macOS, Linux or WSL. The CLI uses the standard library.
 
 ```sh
 uv tool install thinkzero    # or pipx install thinkzero
-tz --version                 # tz 2.1.1
+tz --version                 # tz 2.2.0
 tz try
 ```
 
