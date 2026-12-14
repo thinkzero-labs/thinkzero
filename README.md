@@ -77,6 +77,8 @@ Both sessions can edit after an unrelated change. After a field rename, the ungu
 
 ## Hand work to another session
 
+Run `tz launch` for a read-only check before starting another worker. It shows recent open seats, older open seats with unanswered asks or active path claims, and public plans. A local process with the recorded PID may be unrelated. An unknown PID may belong to a working session. Verify the holder and inspect `tz tasks` before acting. This command starts nothing.
+
 `tz live --focus` is the operator view in this source tree. Use a matching daemon and separate seat names in one fleet. Check `tz agents --tree` for names and worktrees. Offers in this view go to the named agent, not to other agents sharing a role. The normal `tz live` screen stays read-only.
 
 1. In the operator terminal, open `tz live --focus`. Type `offer ben Check the client against the renamed field` and confirm with `yes`. Note the task ID (for example `t1`). **OFFER** means assigned, not accepted. No agent is started.
