@@ -1,6 +1,6 @@
 {
   "name": "@thinkzero/pi",
-  "version": "2.1.1",
+  "version": "2.2.0",
   "description": "Coordinate Pi sessions with Thinkzero. See who holds a file and pause edits when declared inputs change.",
   "license": "Apache-2.0",
   "type": "module",
