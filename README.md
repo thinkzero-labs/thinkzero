@@ -1,10 +1,12 @@
 # ThinkZero (`tz`)
 
-**One shared world for your agent fleet.**
+**Switch tools mid-task.**
 
-Two agents can own different files and still break each other’s work. Ada changes an API field. Ben owns the client and still expects the old name. ThinkZero gives them a shared history they can query. Who’s working on this? What changed? Which decision needs another look?
+ThinkZero is a local tool for agent fleet orchestration. Start in Claude Code, pick up in Codex, and review in Cursor. Your agents share a record of who owns each task, what changed, and what to do next.
 
-[Replay the two-file edit](#two-files-one-dependency) · [Hand work to another session](#hand-work-to-another-session) · [Connect a harness](#harnesses)
+You can switch where you coordinate the work while the same agents keep going. If a different agent needs to take over, hand off the task and check that they accepted it.
+
+[Try a handoff](docs/handoff.md) · [Connect your tools](#harnesses) · [Explore the environments](https://github.com/thinkzero-labs/envs)
 
 ## Try it locally
 
@@ -17,6 +19,16 @@ tz try
 ```
 
 `tz try` runs a scripted collision in a throwaway repository. Look for the file, the seat working on it and the next action. No model or login is needed.
+
+## Pick up where another agent stopped
+
+A customer profile stops loading. One agent renamed an API field from `user_id` to `id`. Another is about to ship a client that still reads the old name.
+
+- **See the work.** In a connected fleet, run `tz live --focus --once` for a read-only view of tasks, owners and recent results.
+- **Switch tools.** The first agent records the failing check and revision, then offers the task to the next agent. The new agent accepts, verifies the checkout and fixes the client.
+- **Check the outcome.** The same test now passes. Inspect the diff and the reported result before shipping.
+
+[Run the example without a model](docs/handoff.md) · [Hand off a live task](#hand-work-to-another-session) · [Catch the stale edit in Pi](#two-files-one-dependency)
 
 ## Connect two sessions
 
@@ -79,7 +91,7 @@ Both sessions can edit after an unrelated change. After a field rename, the ungu
 
 Run `tz launch` for a read-only check before starting another worker. It shows recent open seats, older open seats with unanswered asks or active path claims, and public plans. A local process with the recorded PID may be unrelated. An unknown PID may belong to a working session. Verify the holder and inspect `tz tasks` before acting. This command starts nothing.
 
-`tz live --focus` is the operator view in this source tree. Use a matching daemon and separate seat names in one fleet. Check `tz agents --tree` for names and worktrees. Offers in this view go to the named agent, not to other agents sharing a role. The normal `tz live` screen stays read-only.
+`tz live --focus` is the operator view in ThinkZero 2.2. Use a matching daemon and separate seat names in one fleet. Check `tz agents --tree` for names and worktrees. Offers in this view go to the named agent, not to other agents sharing a role. The normal `tz live` screen stays read-only.
 
 1. In the operator terminal, open `tz live --focus`. Type `offer ben Check the client against the renamed field` and confirm with `yes`. Note the task ID (for example `t1`). **OFFER** means assigned, not accepted. No agent is started.
 2. In Ben’s session, open the same view and type `take t1`. Confirm. Press Enter in the operator view: **TAKEN** means Ben accepted, not that his process is still alive.
