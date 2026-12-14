@@ -257,7 +257,10 @@ class FocusTests(unittest.TestCase):
         self.assertIn('ok', self.a.call('tasks'))  # the original connection reopens
         self.assertIn('refused', self.lead.call(*focus.action(command, tasks)))
         rows, _ = focus.snapshot('demo', self.home)
-        self.assertTrue(any('TAKEN' in r and 't2' in r for r in rows), rows)
+        self.assertTrue(any('TAKEN' in r and 't2' in r and 'reopened' in r for r in rows), rows)
+        self.assertIn('ok', self.a.call('note', {'task': self.addr, 'text': 'resumed the review'}))
+        rows, _ = focus.snapshot('demo', self.home)
+        self.assertFalse(any('reopened' in r for r in rows), rows)
 
     def test_concurrent_recoveries_produce_only_one_offer(self):
         verb, params = self.lost()

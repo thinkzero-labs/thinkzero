@@ -60,7 +60,7 @@ class SeatStore:
             sid, ag_name, role = body["seat"], body["agent"], body.get("role")
             self.seq_id = max(self.seq_id, int(sid[1:]) if sid[1:].isdigit() else self.seq_id + 1)
             if body.get("reopen") and sid in self.seats:  # the same connection, closed on purpose, calling again
-                self.seats[sid].update(phase="idle", last_seq=seq, last_t=t, gone_why=None, closed=False)
+                self.seats[sid].update(phase="idle", last_seq=seq, last_t=t, reopened_seq=seq, gone_why=None, closed=False)
             else:
                 for old in self.seats.values():  # a new join: the agent's older closed connections stay gone
                     if old["agent"] == ag_name and old.get("closed"):
