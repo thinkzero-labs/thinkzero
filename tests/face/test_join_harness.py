@@ -70,7 +70,10 @@ class TestJoinHarness(unittest.TestCase):
             env.pop(key, None)
         work = os.path.join(self.tmp, "work")
         os.mkdir(work)
-        env["GIT_CEILING_DIRECTORIES"] = os.path.realpath(self.tmp)
+        # A literal Git directory has no path-list separator ambiguity. The
+        # empty marker bounds tz's own stat-based root search as well.
+        env["GIT_DIR"] = os.path.join(work, ".git")
+        os.mkdir(env["GIT_DIR"])
         with chdir(work), Fleet("demo", home=self.tmp) as fleet, serve(fleet, home=self.tmp), mock.patch.dict(os.environ, env, clear=True):
             fleet.join("lead").call("publish", {"claim": {"kind": "evidence", "priority": "low", "body": "lead's"}, "key": "status/lead"})
             code = make_invite(os.path.join(self.tmp, "demo"), "demo", "worker-one", role="builder")["code"]
