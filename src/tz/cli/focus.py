@@ -28,7 +28,8 @@ def clean(value: object) -> str:
 def _holds(grants, now):
     """Use grant scopes for collisions, not checkout-specific display labels or old claim notes."""
     live = {}
-    for gid, row in lease_rows(grants.values(), now).items():
+    public = (g for g in grants.values() if g['board'] is None)
+    for gid, row in lease_rows(public, now).items():
         if row['status'] == 'live':
             g = grants[gid]
             # lease_rows is in fence order: keep the latest intent for this path.
