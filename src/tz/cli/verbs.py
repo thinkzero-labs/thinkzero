@@ -803,11 +803,12 @@ def run_put(
     work = os.path.abspath(cwd or os.getcwd())
     inferred_kind, inferred_priority = infer_kind_priority(key)
     claim: dict[str, Any] = {"kind": kind or inferred_kind, "priority": priority or inferred_priority, "body": fact}
-    if create_only:
-        claim['create_only'] = True
     if cites:
         claim["cites"] = list(cites)
     payload: dict[str, Any] = {"claim": claim, "key": key}
+    if create_only:
+        # A legacy daemon would silently ignore this inside the claim.
+        payload['create_only'] = True
     scopes = list(about) if about is not None else git_dirty_paths(work)  # [] means about nothing
     if scopes:
         from .file_versions import pin_scopes
@@ -916,6 +917,17 @@ def _grant_rows(found: list[dict[str, Any]], shown: set[tuple[str, str]]) -> lis
     return out
 
 
+def _tracked_scope(root: str, target: str) -> bool:
+    # Git knows paths, not tz's symbol and subtree suffixes. Check the
+    # literal spelling too: '#' and '*' can occur in real file names.
+    path = target.partition('#')[0].removesuffix('/*')
+    for name in dict.fromkeys((target, path)):
+        if name and (git_text(root, ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', name])
+                     or git_text(root, ['--literal-pathspecs', 'ls-tree', 'HEAD', '--', name])):
+            return True
+    return False
+
+
 def run_get(
     fleet: str | None, home: str | None, target: str | None, *, about: str | None = None, full: bool = False, jsonl: bool = False, cwd: str | None = None, out: TextIO | None = None
 ) -> int:
@@ -994,8 +1006,7 @@ def run_get(
                     and not any(os.path.isdir(os.path.join(base, target.split('/', 1)[0]))
                                 for base in bases)
                     and found and all(isinstance(g, dict) and _plain(str(g.get('scope'))) == '.' for g in found)
-                    and not git_text(bases[1], ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', target])
-                    and not git_text(bases[1], ['--literal-pathspecs', 'ls-tree', 'HEAD', '--', target])):
+                    and not _tracked_scope(bases[1], target)):
                 found = []
             items += _grant_rows(found, shown)
     _print_items(items, full=full, jsonl=jsonl, out=out)
@@ -1186,6 +1197,9 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
             # Select the exact public address before search or body display limits.
             query.update(kind='claim', status='active', active_public=True)
         matches = [row for row in _find(name, home, query) if row.get('key') == token] if '/' in token else []
+        if not matches and token.startswith('ask/'):
+            # Never reinterpret a stale withdrawal as a lease release or task summary.
+            return fail('done', f'no open key or claim {token}; use ./ for a file claim', f'tz get {token}', out)
         if matches:
             now = matches[0]
             # A task can be created after the question. Withdraw only the
@@ -1252,8 +1266,7 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
             return 0
     except Exception as err:
         return fail("done", err, _way_out(err, "tz stop" if isinstance(err, OldDaemonError) else "tz doctor", fleet, home), out)
-    # A late withdrawal must never become a summary that finishes another task.
-    if token.startswith('ask/') or (strict_slash and "/" in token):
+    if strict_slash and "/" in token:
         return fail("done", f"no open key or claim {token}", 'tz done "what changed"', out)
     return None
 

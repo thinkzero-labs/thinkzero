@@ -194,12 +194,25 @@ class SeatClose(unittest.TestCase):
                   patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls])):
                 with patch.object(verbs, 'LeaseStore') as leases:
                     leases.return_value.reap.return_value = {}
-                    leases.return_value.release.return_value = {}
+                    leases.return_value.release.return_value = {'released': [key]}
                     out = io.StringIO()
                     result = verbs.close_one(f.name, self.tmp.name, key, strict_slash=False, out=out)
                     self.assertEqual(result, 2)  # None would fall through to whole-task completion.
                     self.assertIn('no open key or claim', out.getvalue())
+                    leases.return_value.release.assert_not_called()
             self.assertEqual(f.state.tasks.tasks['t1']['status'], 'running')
+
+    def test_path_ask_requires_create_only_at_rpc_boundary(self) -> None:
+        import io
+        from unittest.mock import patch
+        from tz.cli import verbs
+
+        # Legacy daemons reject unknown RPC arguments but ignore unknown claim fields.
+        with patch.object(verbs, '_rpc', return_value=[{'refused': 'unknown argument'}]) as rpc:
+            code = verbs.run_put('demo', self.tmp.name, 'ask/topic', 'A?', create_only=True,
+                                 kind='question', about=[], out=io.StringIO())
+            self.assertEqual(code, 2)
+            self.assertIs(rpc.call_args.args[2][0][1].get('create_only'), True)
 
     def test_task_key_cannot_mask_sender_recall(self) -> None:
         import io

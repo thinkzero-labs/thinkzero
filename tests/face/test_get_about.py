@@ -96,8 +96,9 @@ class GetOnADaemon(base.WorldTest):
         # Moving a directory must not hide a holder of the old indexed path,
         # even without any published facts or narrower grants.
         os.rename(os.path.join(repo, 'src'), os.path.join(repo, 'pending'))
-        with self.subTest(indexed=True):
-            self.assertIn('alice holds .', tz('bob', 'get', 'src/x.py').stdout)
+        for scope in ('src/x.py', 'src/x.py#f', 'src/*'):
+            with self.subTest(indexed=scope):
+                self.assertIn('alice holds .', tz('bob', 'get', scope).stdout)
         os.rename(os.path.join(repo, 'pending'), os.path.join(repo, 'src'))
         self.assertEqual(tz('bob', 'put', 'fact/x', 'tracked', '--about', 'src/x.py').returncode, 0)
         for target in ('src/x.py', 'src/future.py', 'src/', 'a.txt', 'src'):
