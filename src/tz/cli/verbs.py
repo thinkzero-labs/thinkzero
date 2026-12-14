@@ -974,10 +974,12 @@ def run_get(
             # A slash also occurs in keys. A repo-wide grant alone is not
             # evidence that an unknown namespace names a path. Keep explicit
             # path queries and any narrower grants, even before a file exists.
+            from ..core.types import _plain, overlap_scope
             if (target and not on_disk and "://" not in target and not os.path.isabs(target)
+                    and not any(overlap_scope(target, name) for item in items for name in item.get('pins', {}))
                     and not any(os.path.isdir(os.path.join(base, target.split('/', 1)[0]))
                                 for base in bases)
-                    and all(isinstance(g, dict) and g.get('scope') == '.' for g in found)):
+                    and all(isinstance(g, dict) and _plain(str(g.get('scope'))) == '.' for g in found)):
                 found = []
             items += _grant_rows(found, shown)
     _print_items(items, full=full, jsonl=jsonl, out=out)

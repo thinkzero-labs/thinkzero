@@ -68,12 +68,23 @@ class GetOnADaemon(base.WorldTest):
         # Scopes are relative to the worktree, even when invoked from a subdirectory.
         os.mkdir(os.path.join(repo, 'docs'))
         open(os.path.join(repo, 'src', 'x.py'), 'x').close()
+        base._git(repo, 'add', 'src/x.py')
+        base._git(repo, 'commit', '-qm', 'pin x')
         self.assertEqual(tz('bob', 'put', 'fact/x', 'tracked', '--about', 'src/x.py').returncode, 0)
         for target in ('src/x.py', 'src/future.py', 'src/', 'a.txt', 'src'):
             nested = subprocess.run([sys.executable, '-m', 'tz', 'get', target], cwd=os.path.join(repo, 'docs'),
                                     env={**self._env(home, 'bob'), 'TZ_HOME': home},
                                     capture_output=True, text=True, timeout=20)
             self.assertIn('alice holds .', nested.stdout, (target, nested.stderr))
+        # A file pinned in a different checkout may not exist in this one.
+        os.rename(os.path.join(repo, 'src'), os.path.join(repo, 'moved'))
+        self.assertIn('alice holds .', tz('bob', 'get', 'src/x.py').stdout)
+        self.assertEqual(tz('alice', 'done', '.').returncode, 0)
+        self.assertEqual(tz('alice', 'claim', './*', 'all paths', '--mode', 'exclusive').returncode, 0)
+        self.assertEqual(tz('bob', 'get', 'contract/absent').returncode, 1)
+        self.assertNotIn('holds', tz('bob', 'get', 'contract/plan').stdout)
+        self.assertEqual(tz('alice', 'done', './*').returncode, 0)
+        self.assertEqual(tz('alice', 'claim', '.', 'review checkout').returncode, 0)
         # A specific grant is evidence even if its top directory isn't on disk yet.
         self.assertEqual(tz('alice', 'claim', 'newdir/file', 'new module').returncode, 0)
         future = tz('bob', 'get', 'newdir/file')
