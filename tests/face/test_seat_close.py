@@ -93,6 +93,39 @@ class SeatClose(unittest.TestCase):
             self.assertFalse(live(stale))  # nobody is left to answer it
         self.assertEqual(State.from_log("close", f.path), f.state)  # the closes are log events: replay gives the same state
 
+    def test_withdrawing_own_direct_ask_recalls_only_its_unanswered_mail(self) -> None:
+        with Fleet('recall', home=self.tmp.name) as f:
+            alice, bob = f.join('alice'), f.join('bob')
+
+            def ask(key: str, mail: str) -> None:
+                alice.call('publish', {'key': key, 'claim': {'kind': 'question', 'body': 'review?', 'cites': [mail]}})['ok']
+
+            def withdraw(key: str) -> None:
+                alice.call('publish', {'key': key, 'claim': {'kind': 'question', 'body': None}})['ok']
+
+            def owed() -> list[str]:
+                return [m['address'] for m in f.state.messages.owed('bob')]
+
+            key = 'ask/bob/alice-1'
+            first, second = [alice.call('send', {'to': 'bob', 'body': 'review?', 'ask': True})['ok'] for _ in range(2)]
+            ask(key, first)
+            ask('ask/bob/alice-2', second)
+            for other in ('ask/carol/alice-3', 'ask/bob/other-1', 'notes/bob/alice-1'):
+                ask(other, second)
+                withdraw(other)
+            self.assertEqual(owed(), [first, second])
+            withdraw(key)
+            self.assertEqual(owed(), [second])
+            self.assertEqual([m['address'] for m in bob.call('recv', {'all': True})['ok']], [second])
+            third = alice.call('send', {'to': 'bob', 'body': 'review?', 'ask': True})['ok']
+            ask(key, third)  # same key, new message
+            bob.call('send', {'to': 'alice', 'body': 'yes'})['ok']
+            self.assertEqual(owed(), [third])
+            withdraw(key)
+            self.assertEqual(owed(), [])
+            self.assertFalse(f.state.messages.messages[second.rsplit('/', 1)[1]]['cancelled'])
+        self.assertEqual(State.from_log('recall', f.path), f.state)
+
     def test_cancelling_an_ask_over_mcp_closes_its_record(self) -> None:
         with Fleet("cancel", home=self.tmp.name) as f, serve(f, home=self.tmp.name):
             bob = f.join("bob")
