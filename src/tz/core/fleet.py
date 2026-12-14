@@ -24,7 +24,7 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = tuple(_spec(*row) for row in (
     ("send", "Send a message. For direct asks record_ask also creates a numbered question and returns {key,claim,message}.", {"to": _S, "body": {}, "record_ask": _B, "re": _SN, "ask": _B, "wake": _B, "key": _SN, "expires": {"type": ["number", "null"]}, "notice": _B}, ("to", "body")),
     ("publish", "Publish or replace a keyed/CAS claim.", {"claim": {"type": "object"}, "board": _SN, "key": _SN, "about": _SL, "if_seq": {"type": ["integer", "null"]}}, ("claim",)),
     ("tasks", "List compact task rows.", {"all": _B, "agent": _SN, "status": _SN}), ("agents", "List per-agent sync and health rows (active/idle by default; all=true includes gone).", {"all": _B}),
-    ("find", "Search claims, tasks, messages, commits, and checks (skips claim/* file leases unless key, about, or all=true).", {"query": _SN, "kind": _SN, "key": _SN, "about": {}, "agent": _SN, "status": _SN, "since": _I, "limit": _I, "all": _B}),
+    ("find", "Search records. active_public=true selects the active unboarded claim for an exact key before limiting results.", {"active_public": _B, "query": _SN, "kind": _SN, "key": _SN, "about": {}, "agent": _SN, "status": _SN, "since": _I, "limit": _I, "all": _B}),
     ("read", "Read an item or slice a stashed value blob.", {"address": _S, "offset": _I, "limit": _I}, ("address",)), ("room", "Inspect fleet token spend and delivery stats."),
     ("handoff", "Pass your running task or steer a ready offer. Recover exited holders with steer and if_gone_seq.", {"task": _S, "agent": _S, "if_seq": _I, "if_gone_seq": _I}, ("task", "agent", "if_seq")),
     ("take", "Claim the next ready task or specify task and if_seq together for an exact offer.", {"task": _S, "if_seq": _I}), ("fail", "Mark the current or specified task failed.", {"note": {}, "task": _SN, "if_seq": _I}, ("note",)),
@@ -341,9 +341,15 @@ class Fleet:
             ids = self.state.tasks.tasks if (all or status in FINAL_STATUSES) else self.state.tasks.open_ids
             return [dict(t) if _caller.program else self.state.tasks.compact_row(t) for tid in ids if (t := self.state.tasks.tasks[tid]) and (status is None or t["status"] == status) and (agent is None or agent in (t["agent"], t["holder"])) and self._sees(_caller, t["address"])]
 
-    def find(self, query: str | None = None, *, kind: str | None = None, key: str | None = None, about: str | list[str] | tuple[str, ...] | None = None, agent: str | None = None, status: str | None = None, since: int = 0, limit: int = 20, all: bool = False, _caller: Caller = PROGRAM_CALLER) -> list[dict[str, Any]]:
+    def find(self, query: str | None = None, *, kind: str | None = None, key: str | None = None, about: str | list[str] | tuple[str, ...] | None = None, agent: str | None = None, status: str | None = None, since: int = 0, limit: int = 20, all: bool = False, active_public: bool = False, _caller: Caller = PROGRAM_CALLER) -> list[dict[str, Any]]:
         require(type(since) is int and since >= 0 and type(limit) is int and limit >= 1, "since must be >= 0 and limit must be >= 1")
-        with self._lock: return self.state.search.find(query, kind=kind, key=key, about=about, agent=agent, status=status, since=since, limit=limit, all=all, sees=lambda a: self._sees(_caller, a), task_statuses=self.state.tasks.tasks)
+        require(type(active_public) is bool and (not active_public or (isinstance(key, str) and bool(key))), 'active_public requires a key')
+        with self._lock:
+            if active_public:
+                cid = self.state.claims.by_board_key.get((None, key))
+                if cid is None: return []
+                address = self.state.claims.claims[cid]['address']
+            return self.state.search.find(query, kind=kind, key=key, about=about, agent=agent, status=status, since=since, limit=limit, all=all, sees=lambda a: (not active_public or a == address) and self._sees(_caller, a), task_statuses=self.state.tasks.tasks)
 
     def read(self, address: str, offset: int = 0, limit: int = 65_536, *, _caller: Caller = PROGRAM_CALLER) -> dict[str, Any]:
         require(type(offset) is int and offset >= 0 and type(limit) is int and limit >= 1, "offset must be >= 0 and limit must be >= 1")

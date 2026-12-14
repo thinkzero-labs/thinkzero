@@ -993,7 +993,9 @@ def run_get(
                                 for row in scoped for s in row.get('about', []))
                     and not any(os.path.isdir(os.path.join(base, target.split('/', 1)[0]))
                                 for base in bases)
-                    and all(isinstance(g, dict) and _plain(str(g.get('scope'))) == '.' for g in found)):
+                    and found and all(isinstance(g, dict) and _plain(str(g.get('scope'))) == '.' for g in found)
+                    and not git_text(bases[1], ['--literal-pathspecs', 'ls-files', '--error-unmatch', '--', target])
+                    and not git_text(bases[1], ['--literal-pathspecs', 'ls-tree', 'HEAD', '--', target])):
                 found = []
             items += _grant_rows(found, shown)
     _print_items(items, full=full, jsonl=jsonl, out=out)
@@ -1181,13 +1183,9 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
         agent = _held_agent(name, home)
         query: dict[str, Any] = {'key': token, 'limit': 20}
         if token.startswith('ask/'):
-            query.update(kind='claim', status='active')  # message idempotency keys are not questions
+            # Select the exact public address before search or body display limits.
+            query.update(kind='claim', status='active', active_public=True)
         matches = [row for row in _find(name, home, query) if row.get('key') == token] if '/' in token else []
-        if matches and token.startswith('ask/'):
-            # A visible board may have a different question under the same key.
-            matches = [r for r in _read_bodies(name, home, matches, full=False) if r.get('board') is None]
-            if not matches:
-                return fail('done', f'no public record for {token}', f'tz get {token}', out)
         if matches:
             now = matches[0]
             # A task can be created after the question. Withdraw only the
@@ -1254,7 +1252,8 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
             return 0
     except Exception as err:
         return fail("done", err, _way_out(err, "tz stop" if isinstance(err, OldDaemonError) else "tz doctor", fleet, home), out)
-    if strict_slash and "/" in token:
+    # A late withdrawal must never become a summary that finishes another task.
+    if token.startswith('ask/') or (strict_slash and "/" in token):
         return fail("done", f"no open key or claim {token}", 'tz done "what changed"', out)
     return None
 

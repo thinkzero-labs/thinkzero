@@ -160,6 +160,47 @@ class SeatClose(unittest.TestCase):
                 self.assertNotEqual(verbs.close_one('stale', None, key, out=io.StringIO()), 0)
             self.assertEqual([q['address'] for q in f.state.messages.owed('bob')], [new])
 
+    def test_public_question_is_not_hidden_by_same_key_board_records(self) -> None:
+        import io
+        from unittest.mock import patch
+        from tz.cli import verbs
+
+        boards = {f'x{i}': ['alice', 'eve'] for i in range(23)}
+        with Fleet('publicask', home=self.tmp.name, boards=boards) as f:
+            a, eve = f.join('alice'), f.join('eve')
+            f.join('bob')
+            key = a.call('send', {'to': 'bob', 'ask': True, 'record_ask': True, 'body': 'A?'})['ok']['key']
+            for board in boards:
+                eve.call('publish', {'key': key, 'board': board, 'claim': {'kind': 'question', 'body': 'B?'}})['ok']
+            with (patch.object(verbs, 'auto_join', return_value=f.name), patch.object(verbs, '_held_agent', return_value='alice'),
+                  patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls])):
+                self.assertEqual(verbs.close_one(f.name, None, key, out=io.StringIO()), 0)
+            self.assertFalse(f.state.messages.owed('bob'))
+            self.assertEqual({r['board'] for r in f._asks()}, set(boards))
+
+    def test_answered_ask_never_becomes_a_whole_task_summary(self) -> None:
+        import io
+        from unittest.mock import patch
+        from tz.cli import verbs
+
+        with Fleet('fallback', home=self.tmp.name) as f:
+            a, b = f.join('alice'), f.join('bob')
+            f.spawn('feature', agent='alice', key='feature/abc')
+            a.call('take', {})['ok']
+            key = a.call('send', {'to': 'bob', 'ask': True, 'record_ask': True, 'body': 'A?'})['ok']['key']
+            f.spawn('other', agent='alice', key=key)
+            b.call('send', {'to': 'alice', 'body': 'done'})['ok']
+            with (patch.object(verbs, 'auto_join', return_value=f.name), patch.object(verbs, '_held_agent', return_value='alice'),
+                  patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls])):
+                with patch.object(verbs, 'LeaseStore') as leases:
+                    leases.return_value.reap.return_value = {}
+                    leases.return_value.release.return_value = {}
+                    out = io.StringIO()
+                    result = verbs.close_one(f.name, self.tmp.name, key, strict_slash=False, out=out)
+                    self.assertEqual(result, 2)  # None would fall through to whole-task completion.
+                    self.assertIn('no open key or claim', out.getvalue())
+            self.assertEqual(f.state.tasks.tasks['t1']['status'], 'running')
+
     def test_task_key_cannot_mask_sender_recall(self) -> None:
         import io
         from unittest.mock import patch
