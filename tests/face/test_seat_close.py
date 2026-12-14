@@ -160,6 +160,39 @@ class SeatClose(unittest.TestCase):
                 self.assertNotEqual(verbs.close_one('stale', None, key, out=io.StringIO()), 0)
             self.assertEqual([q['address'] for q in f.state.messages.owed('bob')], [new])
 
+    def test_recorded_questions_do_not_answer_each_other_or_target_roles(self) -> None:
+        with Fleet('reciprocal', home=self.tmp.name) as f:
+            a, b = f.join('alice'), f.join('bob', role='ops')
+            args = {'ask': True, 'record_ask': True, 'body': 'review?'}
+            self.assertIn('refused', a.call('send', dict(args, to='ops')))
+            self.assertFalse(f.state.messages.messages)
+            a.call('send', dict(args, to='bob'))['ok']
+            b.call('send', dict(args, to='alice'))['ok']
+            self.assertEqual(len(f._asks()), 2)
+            for seat in ('alice', 'bob'):
+                self.assertEqual(len(f.state.messages.owed(seat)), 1)
+        self.assertEqual(State.from_log('reciprocal', f.path), f.state)
+
+    def test_path_ask_cannot_clobber_direct_record_and_notice_cannot_mask_it(self) -> None:
+        import io
+        from unittest.mock import patch
+        from tz.cli import verbs
+
+        with Fleet('collision', home=self.tmp.name) as f:
+            a, b = f.join('alice'), f.join('ops-db')
+            record = a.call('send', {'to': 'ops-db', 'body': 'direct?', 'ask': True, 'record_ask': True})['ok']
+            key = record['key']
+            b.call('send', {'to': 'alice', 'notice': True, 'key': key, 'body': 'status'})['ok']
+            with (patch.object(verbs, 'auto_join', return_value='collision'), patch.object(verbs, '_held_agent', return_value='alice'),
+                  patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls])):
+                with patch.object(verbs, '_find', return_value=[]):  # stale allocation snapshot
+                    self.assertNotEqual(verbs.run_ask('collision', self.tmp.name, 'ops/db', 'path?'), 0)
+                self.assertEqual(f._asks()[0]['address'], record['claim'])
+                self.assertEqual(verbs.close_one('collision', None, key, out=io.StringIO()), 0)
+            self.assertFalse(f.state.messages.owed('ops-db'))
+            self.assertFalse(f._asks())
+        self.assertEqual(State.from_log('collision', f.path), f.state)
+
     def test_overlapping_asks_allocate_distinct_keys_even_after_reply(self) -> None:
         from concurrent.futures import ThreadPoolExecutor
         with Fleet('overlap', home=self.tmp.name) as f:

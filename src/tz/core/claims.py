@@ -44,6 +44,7 @@ class ClaimStore:
         old = None
         replaces = claim.get("replaces")
         if key_val is not None and (ex_cid := self.by_board_key.get((bname, key_val))):
+            require(not claim.get('create_only'), f'key {key_val!r} already exists; refresh and retry')
             require(replaces in (None, ex_addr := self.claims[ex_cid]["address"]), f"key {key_val!r} is held by {ex_addr}, not {replaces}")
             replaces = ex_addr
         if replaces is not None:

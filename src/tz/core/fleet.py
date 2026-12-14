@@ -274,13 +274,15 @@ class Fleet:
             if record_ask:
                 require(ask is True and valid_name(to) and to not in SYSTEM_NAMES and isinstance(body, str) and bool(body.strip())
                         and re is None and key is None and expires is None and not notice, 'record_ask requires a plain named text ask')
+                require(to in self.state.seats.agents or to not in self.state.seats.roles, 'ask a seat, not a role')
                 # Never recycle a number, even after a reply. Include withdrawn and non-question keys.
                 prefix = f'ask/{to}/{_caller.agent}-'
                 number = 1
                 while (None, f'{prefix}{number}') in self.state.claims.key_last_seq:
                     number += 1
                 question = f'{prefix}{number}'
-                addr = msgs.send(self, _caller, to, body, ask=True, wake=wake)
+                # A question is not an implicit answer to a reciprocal question.
+                addr = msgs.send(self, _caller, to, body, ask=True, wake=wake, notice=True)
                 claim = self.publish({'kind': 'question', 'priority': 'high', 'body': body, 'cites': [addr]}, key=question, _caller=_caller)
                 return {'key': question, 'message': addr, 'claim': claim}
             asked = [] if ask else [*msgs.owed(_caller.agent), *((msgs.messages[p[1]],) if re and (p := parse_address(self.state.fleet_name, re)) and p[1] in msgs.messages else ())]

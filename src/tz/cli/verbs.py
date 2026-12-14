@@ -795,6 +795,7 @@ def run_put(
     cwd: str | None = None,
     out: TextIO | None = None,
     hint: bool = True,
+    create_only: bool = False,
     cites: list[str] | None = None,
     notify: list[str] | None = None,
 ) -> int:
@@ -802,6 +803,8 @@ def run_put(
     work = os.path.abspath(cwd or os.getcwd())
     inferred_kind, inferred_priority = infer_kind_priority(key)
     claim: dict[str, Any] = {"kind": kind or inferred_kind, "priority": priority or inferred_priority, "body": fact}
+    if create_only:
+        claim['create_only'] = True
     if cites:
         claim["cites"] = list(cites)
     payload: dict[str, Any] = {"claim": claim, "key": key}
@@ -1090,7 +1093,7 @@ def run_ask(fleet: str | None, home: str | None, target: str, question: str, *, 
     import io
 
     buf = io.StringIO()
-    code = run_put(fleet, home, key, question, about=[target], kind="question", priority="high", cwd=cwd, hint=False, out=buf)
+    code = run_put(fleet, home, key, question, about=[target], kind="question", priority="high", cwd=cwd, hint=False, create_only=True, out=buf)
     (sys.stderr if code else sys.stdout).write(re.sub(r"^tz put:", "tz ask:", buf.getvalue(), flags=re.M))  # the verb the caller ran
     if code == 0:
         next_step(f"tz recv --wait 60 (the answer comes as mail), then close the ask: tz done {key}")
@@ -1153,11 +1156,21 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
     try:
         name = auto_join(fleet, home, cwd)
         agent = _held_agent(name, home)
-        if "/" in token and (now := next((row for row in _find(name, home, {"key": token, "limit": 20}) if row.get("key") == token), None)):  # a bare word is a summary, never a key
+        query: dict[str, Any] = {'key': token, 'limit': 20}
+        if token.startswith('ask/'):
+            query.update(kind='claim', status='active')  # message idempotency keys are not questions
+        matches = [row for row in _find(name, home, query) if row.get('key') == token] if '/' in token else []
+        if matches and token.startswith('ask/'):
+            # A visible board may have a different question under the same key.
+            matches = [r for r in _read_bodies(name, home, matches, full=False) if r.get('board') is None]
+            if not matches:
+                return fail('done', f'no public record for {token}', f'tz get {token}', out)
+        if matches:
+            now = matches[0]
             if any(isinstance(row, dict) and row.get("key") == token for row in _ok(_rpc(name, home, [("tasks", {})])[0]) or []):
                 return fail("done", f"{token} is a task, not a key", "tz finish <result>", out)
             try:
-                _withdraw(name, home, token, now['address'])
+                _withdraw(name, home, token, now['address'] if token.startswith('ask/') else None)
             except Exception as err:
                 if "insufficient rights" not in str(err) or not (writer := now.get("agent")):
                     raise
