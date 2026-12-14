@@ -21,7 +21,7 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = tuple(_spec(*row) for row in (
     ("spawn", "Add a task or hand over an open keyed task.", {"objective": {}, "needs": _SL, "needs_any": _SL, "agent": _SN, "key": _SN, "about": _SL, "named": _B}, ("objective",)),
     ("wait", "Wait for tasks or ask messages.", {"items": _SL, "mode": {"type": "string", "enum": list(WAIT_MODES)}, "k": _I, "timeout": {"type": ["number", "null"]}}, ("items",)),
     ("cancel", "Cancel an open task, message, or withdraw a claim.", {"item": _S}, ("item",)), ("recv", "Receive unread message(s).", {"board": _SN, "wait": _N, "all": _B, "limit": _I}),
-    ("send", "Send a message to an agent, role, task, or #board.", {"to": _S, "body": {}, "re": _SN, "ask": _B, "wake": _B, "key": _SN, "expires": {"type": ["number", "null"]}, "notice": _B}, ("to", "body")),
+    ("send", "Send a message. For direct asks record_ask also creates a numbered question and returns {key,claim,message}.", {"to": _S, "body": {}, "record_ask": _B, "re": _SN, "ask": _B, "wake": _B, "key": _SN, "expires": {"type": ["number", "null"]}, "notice": _B}, ("to", "body")),
     ("publish", "Publish or replace a keyed/CAS claim.", {"claim": {"type": "object"}, "board": _SN, "key": _SN, "about": _SL, "if_seq": {"type": ["integer", "null"]}}, ("claim",)),
     ("tasks", "List compact task rows.", {"all": _B, "agent": _SN, "status": _SN}), ("agents", "List per-agent sync and health rows (active/idle by default; all=true includes gone).", {"all": _B}),
     ("find", "Search claims, tasks, messages, commits, and checks (skips claim/* file leases unless key, about, or all=true).", {"query": _SN, "kind": _SN, "key": _SN, "about": {}, "agent": _SN, "status": _SN, "since": _I, "limit": _I, "all": _B}),
@@ -267,9 +267,25 @@ class Fleet:
 
     def spawn(self, objective: object, needs: Iterable[str] = (), needs_any: Iterable[str] = (), agent: str | None = None, key: str | None = None, about: Iterable[str] = (), *, named: bool = False, _caller: Caller = PROGRAM_CALLER) -> str:
         with self._lock: return self.state.tasks.spawn(self, _caller, objective, needs, needs_any, agent, key, about, named)
-    def send(self, to: str, body: object, re: str | None = None, ask: bool = False, wake: bool = False, key: str | None = None, expires: float | None = None, notice: bool = False, *, _caller: Caller = PROGRAM_CALLER) -> str:
+    def send(self, to: str, body: object, re: str | None = None, ask: bool = False, wake: bool = False, key: str | None = None, expires: float | None = None, notice: bool = False, *, record_ask: bool = False, _caller: Caller = PROGRAM_CALLER) -> str | dict[str, str]:
         with self._lock:
             msgs = self.state.messages
+            require(type(record_ask) is bool, 'record_ask must be boolean')
+            if record_ask:
+                require(ask is True and valid_name(to) and to not in SYSTEM_NAMES and isinstance(body, str) and bool(body.strip())
+                        and re is None and key is None and expires is None and not notice, 'record_ask requires a plain named text ask')
+                require(to in self.state.seats.agents or to not in self.state.seats.roles, 'ask a seat, not a role')
+                # Never recycle a number, even after a reply. Include withdrawn and non-question keys.
+                prefix = f'ask/{to}/{_caller.agent}-'
+                number = 1
+                while ((None, f'{prefix}{number}') in self.state.claims.key_last_seq
+                       or (None, f'{prefix}{number}') in self.state.tasks.by_key):
+                    number += 1
+                question = f'{prefix}{number}'
+                # A question is not an implicit answer to a reciprocal question.
+                addr = msgs.send(self, _caller, to, body, ask=True, wake=wake, notice=True)
+                claim = self.publish({'kind': 'question', 'priority': 'high', 'body': body, 'cites': [addr]}, key=question, _caller=_caller)
+                return {'key': question, 'message': addr, 'claim': claim}
             asked = [] if ask else [*msgs.owed(_caller.agent), *((msgs.messages[p[1]],) if re and (p := parse_address(self.state.fleet_name, re)) and p[1] in msgs.messages else ())]
             addr = msgs.send(self, _caller, to, body, re, ask, wake, key, expires, bool(notice))
             for q in {q["id"]: q for q in asked if q["answered_by"] == addr}.values():  # the asks this message answered, as the message layer picked them

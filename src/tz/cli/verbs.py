@@ -795,6 +795,7 @@ def run_put(
     cwd: str | None = None,
     out: TextIO | None = None,
     hint: bool = True,
+    create_only: bool = False,
     cites: list[str] | None = None,
     notify: list[str] | None = None,
 ) -> int:
@@ -802,6 +803,8 @@ def run_put(
     work = os.path.abspath(cwd or os.getcwd())
     inferred_kind, inferred_priority = infer_kind_priority(key)
     claim: dict[str, Any] = {"kind": kind or inferred_kind, "priority": priority or inferred_priority, "body": fact}
+    if create_only:
+        claim['create_only'] = True
     if cites:
         claim["cites"] = list(cites)
     payload: dict[str, Any] = {"claim": claim, "key": key}
@@ -823,6 +826,9 @@ def run_put(
             next_step(f"tz get {key}")
     except Exception as err:
         why = str(err)
+        if about is None and len(scopes) > 64 and 'about must be a list of up to 64' in why:
+            return fail('put', f'Git supplied {len(scopes)} changed paths; the limit is 64',
+                        'repeat the command with --about <relevant-path> for each intended scope', out)
         if newer := re.search(r"CAS conflict: (\S+) at seq (\d+) > if_seq (\d+)", why):  # say what moved and the two calls that fix it
             return fail("put", f"{newer[1]} was written at seq {newer[2]}, after your --if-seq {newer[3]}", f"tz read {newer[1]}, then tz put {key} ... --if-seq {newer[2]}", out)
         if cites and "not yours to read" in why:  # the daemon does not say which address, so show the ones that were sent
@@ -916,7 +922,10 @@ def run_get(
     """`tz get [target] [--about path]`. A target is an address, a key prefix, a path or words. `--about` keeps
     the rows about that path, with or without a target, and never turns into a word search."""
     name, _root = resolve_repo_fleet(cwd, fleet=fleet)
-    on_disk = bool(target) and "://" not in str(target) and os.path.lexists(os.path.join(cwd or os.getcwd(), str(target)))
+    bases = (cwd or os.getcwd(), worktree_root(cwd)) if target and '://' not in target else ()
+    on_disk = any(os.path.lexists(os.path.join(base, str(target))) for base in bases)
+    scoped: list[dict[str, Any]] = []
+    scope_limit = 20
     try:
         if target and target.startswith("tz://"):
             reply = _rpc(name, home, [("read", {"address": target, "limit": 65_536 if full else 4096})])[0]
@@ -932,7 +941,9 @@ def run_get(
                 rows = _find(name, home, {"about": about, "limit": 50}) if about else _find(name, home, {"kind": "claim", "limit": 30})
             elif "/" in target:
                 prefix = target.rstrip("/") or target
-                rows = _find(name, home, {"key": prefix, "limit": 20}) + _find(name, home, {"about": prefix, "limit": 20})
+                rows = _find(name, home, {"key": prefix, "limit": 20})
+                scoped = _find(name, home, {"about": prefix, "limit": scope_limit})
+                rows += scoped
             else:
                 rows = _find(name, home, {"query": target, "limit": 20})
                 if on_disk:  # a file or folder at the top of the repo has no "/" in it, and a word search skips who holds it
@@ -969,7 +980,22 @@ def run_get(
             _mark_claims(items, got[0])
         if path and len(got) == len(calls):
             shown = {(p[1], p[2]) for p in (str(i.get("key") or "").split("/", 2) for i in items) if len(p) == 3 and p[0] == "claim"}
-            items += _grant_rows(got[-1], shown)
+            found = got[-1]
+            # A slash also occurs in keys. A repo-wide grant alone is not
+            # evidence that an unknown namespace names a path. Keep explicit
+            # path queries and any narrower grants, even before a file exists.
+            # Inspect search scopes, not just the first 12 displayed bodies.
+            # A full page may hide older scope evidence; retain the warning.
+            from ..core.types import _plain, overlap_scope
+            if (target and not on_disk and "://" not in target and not os.path.isabs(target)
+                    and len(scoped) < scope_limit
+                    and not any(_plain(s) != '.' and overlap_scope(target, s)
+                                for row in scoped for s in row.get('about', []))
+                    and not any(os.path.isdir(os.path.join(base, target.split('/', 1)[0]))
+                                for base in bases)
+                    and all(isinstance(g, dict) and _plain(str(g.get('scope'))) == '.' for g in found)):
+                found = []
+            items += _grant_rows(found, shown)
     _print_items(items, full=full, jsonl=jsonl, out=out)
     if not items and about:
         what = f"{target} about {about}" if target else f"stored about {about}"
@@ -1069,31 +1095,31 @@ def warn_reach(name: str, home: str | None, target: str, me: str, verb: str, tai
 
 
 def run_ask(fleet: str | None, home: str | None, target: str, question: str, *, cwd: str | None = None) -> int:
-    about = [target] if "/" in target else None
     name, _root = resolve_repo_fleet(cwd, fleet=fleet)
     asker = _held_agent(name, home)
+    if '/' not in target:
+        try:
+            result = _ok(_rpc(name, home, [('send', {'to': target, 'body': question, 'ask': True, 'record_ask': True})])[0])
+        except Exception as err:
+            hint = 'tz agents' if 'is closed' in str(err) else 'tz doctor'
+            return fail('ask', err, _way_out(err, hint, fleet, home))
+        key = result['key']
+        warn_reach(name, home, target, asker, 'ask', f' Take the ask back: tz done {key}')
+        print(f"ok put {key} {result['claim']}")
+        next_step('tz recv --wait 60 (the answer comes as mail)')
+        return 0
     try:
         taken = [str(row.get("key") or "") for row in _find(name, home, {"key": f"ask/{target.strip('/').replace('/', '-')}/{asker}-*", "limit": 100})]
     except Exception:
         taken = []
-    key, cites = ask_key(target, asker, taken), None
-    if "/" not in target and not target.startswith("tz://"):
-        about = []  # the message carries it; scoped to the asker's dirty files it came back a second time as a radar claim
-        try:
-            sent = _rpc(name, home, [("send", {"to": target, "body": question, "ask": True})])[0]
-        except Exception as err:
-            return fail("ask", err, _way_out(err, "tz doctor", fleet, home))  # no mail went out, so no record either
-        if isinstance(sent, dict) and "is closed" in str(sent.get("refused") or ""):
-            return fail("ask", sent["refused"], "tz agents")  # nobody reads it: no record either
-        warn_reach(name, home, target, asker, "ask", f" Take the ask back: tz done {key}")
-        cites = [sent["ok"]] if isinstance(sent, dict) and isinstance(sent.get("ok"), str) else None  # the reply that answers this message closes this record, and no other
+    key = ask_key(target, asker, taken)
     import io
 
     buf = io.StringIO()
-    code = run_put(fleet, home, key, question, about=about, kind="question", priority="high", cwd=cwd, hint=False, cites=cites, out=buf)
+    code = run_put(fleet, home, key, question, about=[target], kind="question", priority="high", cwd=cwd, hint=False, create_only=True, out=buf)
     (sys.stderr if code else sys.stdout).write(re.sub(r"^tz put:", "tz ask:", buf.getvalue(), flags=re.M))  # the verb the caller ran
-    if code == 0:  # every ask is answered by mail. A reply closes an ask to an agent; a path ask names no agent, so its asker closes it
-        next_step("tz recv --wait 60 (the answer comes as mail)" + (f", then close the ask: tz done {key}" if about else ""))
+    if code == 0:
+        next_step(f"tz recv --wait 60 (the answer comes as mail), then close the ask: tz done {key}")
     return code
 
 
@@ -1130,8 +1156,9 @@ def run_wait(fleet: str | None, home: str | None, topic: str, timeout: float = 3
     return 0
 
 
-def _withdraw(name: str, home: str | None, key: str) -> None:
-    _ok(_rpc(name, home, [("publish", {"claim": {"kind": "evidence", "priority": "low", "body": None}, "key": key})])[0])
+def _withdraw(name: str, home: str | None, key: str, observed: str | None = None) -> None:
+    claim = {'kind': 'evidence', 'priority': 'low', 'body': None, 'replaces': observed}
+    _ok(_rpc(name, home, [('publish', {'claim': claim, 'key': key})])[0])
 
 
 def asks_from(fleet: str | None, home: str | None, to: str, *, cwd: str | None = None) -> list[str] | None:
@@ -1152,11 +1179,24 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
     try:
         name = auto_join(fleet, home, cwd)
         agent = _held_agent(name, home)
-        if "/" in token and (now := next((row for row in _find(name, home, {"key": token, "limit": 20}) if row.get("key") == token), None)):  # a bare word is a summary, never a key
-            if any(isinstance(row, dict) and row.get("key") == token for row in _ok(_rpc(name, home, [("tasks", {})])[0]) or []):
+        query: dict[str, Any] = {'key': token, 'limit': 20}
+        if token.startswith('ask/'):
+            query.update(kind='claim', status='active')  # message idempotency keys are not questions
+        matches = [row for row in _find(name, home, query) if row.get('key') == token] if '/' in token else []
+        if matches and token.startswith('ask/'):
+            # A visible board may have a different question under the same key.
+            matches = [r for r in _read_bodies(name, home, matches, full=False) if r.get('board') is None]
+            if not matches:
+                return fail('done', f'no public record for {token}', f'tz get {token}', out)
+        if matches:
+            now = matches[0]
+            # A task can be created after the question. Withdraw only the
+            # sender's observed claim by address, never the same-key task.
+            own_question = token.startswith('ask/') and now.get('kind') == 'question' and now.get('agent') == agent
+            if not own_question and any(isinstance(row, dict) and row.get("key") == token for row in _ok(_rpc(name, home, [("tasks", {})])[0]) or []):
                 return fail("done", f"{token} is a task, not a key", "tz finish <result>", out)
             try:
-                _withdraw(name, home, token)
+                _withdraw(name, home, token, now['address'] if token.startswith('ask/') else None)
             except Exception as err:
                 if "insufficient rights" not in str(err) or not (writer := now.get("agent")):
                     raise
