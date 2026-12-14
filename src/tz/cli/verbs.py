@@ -1184,7 +1184,7 @@ def asks_from(fleet: str | None, home: str | None, to: str, *, cwd: str | None =
         return None
 
 
-def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | None = None, out: TextIO | None = None, strict_slash: bool = True, etag: str | None = None, produces: list[str] | None = None, freed: list[str] | None = None) -> int | None:
+def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | None = None, out: TextIO | None = None, strict_slash: bool = True, etag: str | None = None, produces: list[str] | None = None, freed: list[str] | None = None, file_only: bool = False) -> int | None:
     """`tz done <key>` withdraws that key. `tz done <path>` releases that one claim. Neither touches a task.
 
     Returns None when `token` is neither, so the caller treats it as a summary. A released path is added to `freed`.
@@ -1196,7 +1196,8 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
         if token.startswith('ask/'):
             # Select the exact public address before search or body display limits.
             query.update(kind='claim', status='active', active_public=True)
-        matches = [row for row in _find(name, home, query) if row.get('key') == token] if '/' in token else []
+        # Explicit file dispatch must not withdraw a literal same-name fact.
+        matches = [] if file_only or '/' not in token else [row for row in _find(name, home, query) if row.get('key') == token]
         if not matches and token.startswith('ask/'):
             # Never reinterpret a stale withdrawal as a lease release or task summary.
             return fail('done', f'no open key or claim {token}; use ./ for a file claim', f'tz get {token}', out)
@@ -1227,7 +1228,20 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
             path = "." if spot == root else os.path.relpath(spot, root) + ("/" if token.endswith("/") else "")
         disp = token if named or (work != root and not work.startswith(root + os.sep)) else path
         matched_root: str | None = root if not named and (spot == root or spot.startswith(root + os.sep)) else None
-        for rec in store.reap().get("leases", {}).values():  # the claim may have been typed as ./a.py, an absolute path, or from another folder
+        leases = store.reap().get('leases', {}).values()
+        if file_only:
+            # Display labels and cwd aliases are not identities. The lease's
+            # scope already includes any subdirectory below its checkout root.
+            if named or matched_root is None or path == '.' or '..' in token.split('/'):
+                return fail('done', 'expected a file inside this worktree', 'tz get --about .', out)
+            candidates = [(rec, p) for rec in leases if rec.get('seat') == agent
+                          for p in rec.get('paths', []) if os.path.normpath(p) == os.path.normpath(path)
+                          and (not rec.get('root') or os.path.realpath(rec['root']) == root)]
+            if len(candidates) != 1 or not candidates[0][0].get('root'):
+                return fail('done', f'no unique file claim for {token}', f'tz get --about {token}', out)
+            held, path = candidates[0]
+            disp = (held.get('labels') or {}).get(path, path)
+        for rec in (() if file_only else leases):  # legacy paths can also be labels or cwd aliases
             if rec.get("seat") != agent:
                 continue
             base = os.path.realpath(rec.get("root") or rec.get("cwd") or work)
@@ -1250,11 +1264,14 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
                     break
             if hit:
                 break
-        cand_keys = list(dict.fromkeys(f"claim/{agent}/{c}" for c in (disp, path, token)))
+        spellings = (disp,) if file_only else (disp, path, token)
+        cand_keys = list(dict.fromkeys(f"claim/{agent}/{c}" for c in spellings))
         logged_keys = [ck for ck in cand_keys if any(row.get("key") == ck for row in _find(name, home, {"key": ck, "limit": 20}))]
         produces = [_file_scope(p, work, root) for p in produces or []] or None
         closed = store.release(agent, [path], root=matched_root, etag=etag, produces=produces)
         released = closed.get("released") or []
+        if file_only and not released:
+            return fail('done', 'file claim no longer held', f'tz get --about {token}', out)
         if logged_keys or released:
             for ck in logged_keys:
                 _withdraw(name, home, ck)
@@ -1314,6 +1331,19 @@ def note_done(fleet: str | None, home: str | None, why: str, paths: list[str], *
 
 def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None) -> int:
     token = summary.strip()
+    # A path question can contain whitespace. Resolve exactly one identity
+    # before guessing whether the input is a path list or a task summary.
+    if token.startswith(('ask/', './ask/')):
+        item = words[0] if words else summary
+        if not item or item != item.strip():
+            return fail('done', 'ambiguous question or file name', 'tz get', out)
+        released: list[str] = []
+        code = close_one(fleet, home, item, cwd=cwd, out=out, etag=etag, produces=produces,
+                         freed=released, file_only=item.startswith('./ask/'))
+        if code is None:
+            return fail('done', 'no matching question or file claim', 'tz get', out)
+        why = ' '.join(words[1:]).strip() if words else ''
+        return note_done(fleet, home, why, released, cwd=cwd, out=out) if not code and why and released else code
     if token and len(token.split()) == 1 and (code := close_one(fleet, home, token, cwd=cwd, out=out, etag=etag, produces=produces)) is not None:
         return code
     if words and len(words) >= 2 and words[0].strip() and not any(c.isspace() for c in words[0]):
