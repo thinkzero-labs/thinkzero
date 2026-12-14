@@ -65,8 +65,13 @@ class TestJoinHarness(unittest.TestCase):
 
     def test_day0_tools_after_join_act_as_the_joined_seat_with_its_role(self) -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("TZ_") and k not in SESSION_VARS} | {"TMPDIR": self.tmp, "TZ_SESSION": "sess-1"}
-        # The relay infers put scopes from Git. Never attach the developer's dirty paths.
-        with chdir(self.tmp), Fleet("demo", home=self.tmp) as fleet, serve(fleet, home=self.tmp), mock.patch.dict(os.environ, env, clear=True):
+        # put discovers Git scopes. Even TMPDIR may sit inside the developer's repo.
+        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"):
+            env.pop(key, None)
+        work = os.path.join(self.tmp, "work")
+        os.mkdir(work)
+        env["GIT_CEILING_DIRECTORIES"] = os.path.realpath(self.tmp)
+        with chdir(work), Fleet("demo", home=self.tmp) as fleet, serve(fleet, home=self.tmp), mock.patch.dict(os.environ, env, clear=True):
             fleet.join("lead").call("publish", {"claim": {"kind": "evidence", "priority": "low", "body": "lead's"}, "key": "status/lead"})
             code = make_invite(os.path.join(self.tmp, "demo"), "demo", "worker-one", role="builder")["code"]
             h = RelayHarness(run_join_relay, "demo", home=self.tmp)
