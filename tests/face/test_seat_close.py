@@ -202,6 +202,46 @@ class SeatClose(unittest.TestCase):
                     leases.return_value.release.assert_not_called()
             self.assertEqual(f.state.tasks.tasks['t1']['status'], 'running')
 
+    def test_quoted_question_never_dispatches_to_whole_done(self) -> None:
+        import io
+        from unittest.mock import patch
+        from tz.cli import verbs
+
+        with Fleet('quoted', home=self.tmp.name) as f:
+            a = f.join('alice')
+            f.spawn('feature', agent='alice', key='feature/abc')
+            a.call('take', {})['ok']
+            with (patch.object(verbs, 'auto_join', return_value=f.name), patch.object(verbs, '_held_agent', return_value='alice'),
+                  patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls]),
+                  patch.object(verbs, 'LeaseStore', side_effect=AssertionError('unexpected lease access'))):
+                for i, gap in enumerate((' ', '\t', '\u00a0')):
+                    key = f'ask/lib-two{gap}words.py/alice-{i+1}'
+                    a.call('publish', {'key': key, 'claim': {'kind': 'question', 'body': 'check?'}})['ok']
+                    for tail, code in ((['other'], 0), ([], 2), (['withdraw request'], 2)):
+                        words = [key, *tail]
+                        self.assertEqual(verbs.run_done(f.name, self.tmp.name, ' '.join(words), words=words, out=io.StringIO()), code)
+                    self.assertEqual(verbs.run_done(f.name, self.tmp.name, key, out=io.StringIO()), 2)
+            self.assertFalse(f._asks())
+            self.assertEqual(f.state.tasks.tasks['t1']['status'], 'running')
+
+    def test_relay_question_summary_never_withdraws_a_shorter_key(self) -> None:
+        from unittest.mock import patch
+        from tz.cli import verbs
+        from tz.mcp.stdio import day0_call
+
+        with Fleet('relayquoted', home=self.tmp.name) as f:
+            a = f.join('alice')
+            short, full = 'ask/lib-two', 'ask/lib-two words.py/alice-1'
+            for key in (short, full):
+                a.call('publish', {'key': key, 'claim': {'kind': 'question', 'body': 'check?'}})['ok']
+            with (patch.object(verbs, 'auto_join', return_value=f.name), patch.object(verbs, '_held_agent', return_value='alice'),
+                  patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls])):
+                for expected_error in (False, True):
+                    reply = day0_call('done', {'summary': full}, f.name, self.tmp.name)
+                    self.assertEqual(reply['isError'], expected_error)
+                    active = [q['key'] for q in f.state.claims.claims.values() if q['active']]
+                    self.assertEqual(active, [short])
+
     def test_path_ask_requires_create_only_at_rpc_boundary(self) -> None:
         import io
         from unittest.mock import patch

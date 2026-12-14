@@ -172,7 +172,9 @@ def _day0_call(name: str, args: dict, fleet_name: str, home: str | None) -> dict
             etag = _arg_str(args, "etag") or None
             produces = _str_list(args, "produces")
             summary = _arg_str(args, "summary")
-            rc = run_done(fleet_name, home, summary, words=summary.split() if summary else None, out=buf, etag=etag, produces=produces)
+            # No argv boundaries on the relay: do not withdraw a shorter key.
+            words = [summary] if summary.strip().startswith(('ask/', './ask/')) else summary.split()
+            rc = run_done(fleet_name, home, summary, words=words, out=buf, etag=etag, produces=produces)
     except ValueError as err:
         return mcp_tool_reply({"refused": f"invalid arguments for {name}: {err}"}, is_error=True)
     return {"content": [{"type": "text", "text": buf.getvalue().strip() or "ok"}], "isError": rc != 0}

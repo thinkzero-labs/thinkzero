@@ -1314,6 +1314,18 @@ def note_done(fleet: str | None, home: str | None, why: str, paths: list[str], *
 
 def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None) -> int:
     token = summary.strip()
+    # A path question can contain whitespace. Resolve exactly one identity
+    # before guessing whether the input is a path list or a task summary.
+    if token.startswith(('ask/', './ask/')):
+        item = words[0] if words else summary
+        if not item or item != item.strip():
+            return fail('done', 'ambiguous question or file name', 'tz get', out)
+        released: list[str] = []
+        code = close_one(fleet, home, item, cwd=cwd, out=out, etag=etag, produces=produces, freed=released)
+        if code is None:
+            return fail('done', 'no matching question or file claim', 'tz get', out)
+        why = ' '.join(words[1:]).strip() if words else ''
+        return note_done(fleet, home, why, released, cwd=cwd, out=out) if not code and why and released else code
     if token and len(token.split()) == 1 and (code := close_one(fleet, home, token, cwd=cwd, out=out, etag=etag, produces=produces)) is not None:
         return code
     if words and len(words) >= 2 and words[0].strip() and not any(c.isspace() for c in words[0]):
