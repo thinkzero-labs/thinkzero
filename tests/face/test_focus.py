@@ -291,3 +291,21 @@ class FocusTests(unittest.TestCase):
         for bad in ('hand t2', 'take t3', 'offer', 'offer b', 'hand t2 #board', 'take t2 extra'):
             with self.assertRaises(ValueError):
                 focus.action(bad, tasks)
+
+
+class PublicFocusTests(unittest.TestCase):
+    def test_restricted_claim_is_absent_even_from_collisions_and_filters(self):
+        with tempfile.TemporaryDirectory() as home:
+            with Fleet('demo', home=home, boards={'private': ['ada']}) as fl:
+                fl.join('ada')
+                fl.join('ben')
+                fl.acquire_resource('docs/private', board='private', note='restricted intent', _caller=Caller('ada'))
+                fl.acquire_resource('docs', note='public intent', _caller=Caller('ben'))
+            for query in ('', 'restricted', 'seat=ada'):
+                rows, _ = focus.snapshot('demo', home, every=True, text=query)
+                screen = str(rows)
+                if not query:
+                    self.assertIn('public intent', screen)
+                self.assertNotIn('check with ada', screen)
+                self.assertNotIn('docs/private', screen)
+                self.assertNotIn('restricted intent', screen)
