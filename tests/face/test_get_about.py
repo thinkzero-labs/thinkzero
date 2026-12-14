@@ -10,6 +10,29 @@ from . import test_world_cli as base  # a class imported by name would run its t
 
 
 class GetOnADaemon(base.WorldTest):
+    def test_put_explains_implicit_scope_overflow_without_dropping_paths(self) -> None:
+        repo, home = os.path.join(self.tmp, 'repo'), os.path.join(self.tmp, 'home')
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+
+        def tz(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, '-m', 'tz', *args], cwd=repo,
+                                  env={**self._env(home, 'ann'), 'TZ_HOME': home},
+                                  capture_output=True, text=True, timeout=20)
+
+        for i in range(64):
+            open(os.path.join(repo, f'new{i}'), 'x').close()
+        self.assertEqual(tz('put', 'plan/ok', 'first').returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        open(os.path.join(repo, 'extra'), 'x').close()
+        refused = tz('put', 'plan/overflow', 'second')
+        self.assertEqual(refused.returncode, 2)
+        self.assertIn('65 changed paths', refused.stderr)
+        self.assertIn('--about', refused.stderr)
+        self.assertEqual(tz('get', 'plan/overflow').returncode, 1)
+        self.assertEqual(tz('put', 'plan/overflow', 'second', '--about', 'extra').returncode, 0)
+        self.assertEqual(tz('get', 'plan/overflow', '--about', 'extra').returncode, 0)
+
     def test_about_narrows_a_key_never_word_searches_and_lapsed_claims_say_so(self) -> None:
         repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
         base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
@@ -42,6 +65,67 @@ class GetOnADaemon(base.WorldTest):
         uri = tz("bob", "get", "exp://l3")  # a worker's grant has no claim/ record, and it is no key
         self.assertEqual(uri.returncode, 0, uri.stderr)
         self.assertIn("worker holds exp://l3 (advisory grant, no claim record", uri.stdout)
+
+    def test_root_grant_is_not_an_answer_to_an_unrelated_key(self) -> None:
+        repo, home = os.path.join(self.tmp, 'repo'), os.path.join(self.tmp, 'home')
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+
+        def tz(agent: str, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, '-m', 'tz', *args], cwd=repo,
+                                  env={**self._env(home, agent), 'TZ_HOME': home},
+                                  capture_output=True, text=True, timeout=20)
+
+        self.assertEqual(tz('bob', 'put', 'contract/plan', 'ship').returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        self.assertEqual(tz('alice', 'claim', '.', 'review checkout').returncode, 0)
+        missing = tz('bob', 'get', 'contract/absent', '--jsonl')
+        self.assertEqual((missing.returncode, missing.stdout), (1, ''))
+        actual = tz('bob', 'get', 'contract/plan', '--jsonl')
+        self.assertEqual(json.loads(actual.stdout)['key'], 'contract/plan')
+        self.assertNotIn('holds .', tz('bob', 'get', 'contract/', '--full').stdout)
+        os.mkdir(os.path.join(repo, 'src'))
+        for query in [('a.txt',), ('src/future.py',), ('./contract/absent',), ('--about', 'contract/absent')]:
+            result = tz('bob', 'get', *query)
+            self.assertIn('alice holds .', result.stdout, (query, result.stderr))
+        # Scopes are relative to the worktree, even when invoked from a subdirectory.
+        os.mkdir(os.path.join(repo, 'docs'))
+        open(os.path.join(repo, 'src', 'x.py'), 'x').close()
+        base._git(repo, 'add', 'src/x.py')
+        base._git(repo, 'commit', '-qm', 'pin x')
+        # Moving a directory must not hide a holder of the old indexed path,
+        # even without any published facts or narrower grants.
+        os.rename(os.path.join(repo, 'src'), os.path.join(repo, 'pending'))
+        with self.subTest(indexed=True):
+            self.assertIn('alice holds .', tz('bob', 'get', 'src/x.py').stdout)
+        os.rename(os.path.join(repo, 'pending'), os.path.join(repo, 'src'))
+        self.assertEqual(tz('bob', 'put', 'fact/x', 'tracked', '--about', 'src/x.py').returncode, 0)
+        for target in ('src/x.py', 'src/future.py', 'src/', 'a.txt', 'src'):
+            nested = subprocess.run([sys.executable, '-m', 'tz', 'get', target], cwd=os.path.join(repo, 'docs'),
+                                    env={**self._env(home, 'bob'), 'TZ_HOME': home},
+                                    capture_output=True, text=True, timeout=20)
+            self.assertIn('alice holds .', nested.stdout, (target, nested.stderr))
+        # A file pinned in a different checkout may not exist in this one.
+        os.rename(os.path.join(repo, 'src'), os.path.join(repo, 'moved'))
+        self.assertIn('alice holds .', tz('bob', 'get', 'src/x.py').stdout)
+        # The original pin falls beyond first the 12 displayed bodies and
+        # then the 20 search hits. Neither bound may erase the conflict.
+        for i in range(1, 22):
+            self.assertEqual(tz('bob', 'put', f'comment/{i}', 'newer', '--about', 'src/x.py').returncode, 0)
+            if i in (11, 12, 20, 21):
+                with self.subTest(newer=i):
+                    self.assertIn('alice holds .', tz('bob', 'get', 'src/x.py', '--full').stdout)
+        self.assertEqual(tz('alice', 'done', '.').returncode, 0)
+        self.assertEqual(tz('alice', 'claim', './*', 'all paths', '--mode', 'exclusive').returncode, 0)
+        self.assertEqual(tz('bob', 'get', 'contract/absent').returncode, 1)
+        self.assertNotIn('holds', tz('bob', 'get', 'contract/plan').stdout)
+        self.assertEqual(tz('alice', 'done', './*').returncode, 0)
+        self.assertEqual(tz('alice', 'claim', '.', 'review checkout').returncode, 0)
+        # A specific grant is evidence even if its top directory isn't on disk yet.
+        self.assertEqual(tz('alice', 'claim', 'newdir/file', 'new module').returncode, 0)
+        future = tz('bob', 'get', 'newdir/file')
+        self.assertIn('alice holds .', future.stdout)
+        self.assertIn('newdir/file', future.stdout)
 
     def _lapse(self, tz, path: str) -> str:  # type: ignore[no-untyped-def]
         with open(os.path.join(self.tmp, "repo", path), "w", encoding="utf-8") as fh:

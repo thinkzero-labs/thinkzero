@@ -1,6 +1,7 @@
 """Keyed singleton claims, atomic `if_seq` CAS, `question` claims, cites, and board walls."""
 import hashlib
 from typing import Any, Iterable
+from .values import is_ref
 from .search import SearchIndex
 from .seats import SeatStore
 from .types import CLAIM_KINDS, NOT_YOURS, PRIORITIES, Caller, about_list, head_line, make_address, parse_address, require, scopes_intersect, valid_key
@@ -40,8 +41,10 @@ class ClaimStore:
             require(not (key_val is not None and (last := self.key_last_seq.get((bname, key_val))) and last[0] > cas), f"CAS conflict: {(self.key_last_seq.get((bname, key_val)) or (0, ''))[1]} at seq {(self.key_last_seq.get((bname, key_val)) or (0, ''))[0]} > if_seq {cas}")
             if hit := next((c for c in self.active_contracts.values() if about_l and c["board"] == bname and c["seq"] > cas and c["about"] and scopes_intersect(about_l, c["about"])), None):
                 require(False, f"CAS conflict: {hit['address']} at seq {hit['seq']} > if_seq {cas}")
+        old = None
         replaces = claim.get("replaces")
         if key_val is not None and (ex_cid := self.by_board_key.get((bname, key_val))):
+            require(not claim.get('create_only'), f'key {key_val!r} already exists; refresh and retry')
             require(replaces in (None, ex_addr := self.claims[ex_cid]["address"]), f"key {key_val!r} is held by {ex_addr}, not {replaces}")
             replaces = ex_addr
         if replaces is not None:
@@ -53,6 +56,18 @@ class ClaimStore:
             require(body is not None, "withdrawing a claim requires replaces or an existing key")
         cid = hashlib.sha256(f"{fleet.state.salt}:{fleet.log.seq + 1}:{caller.agent}:{bname}:{key_val}:{kind}".encode()).hexdigest()[:16]
         fleet._append("claim", {"id": cid, "kind": kind, "priority": priority, "board": bname, "key": key_val, "about": about_l, **({"pins": pins} if pins else {}), "cites": cites, "replaces": replaces, "if_seq": cas, "body": fleet._stash(body, caller) if body is not None else None}, agent=caller.agent, task=self.seats.seats[caller.seat]["last_task"] if caller.seat else None)
+        # Closing the record alone leaves the recipient owing a withdrawn question.
+        # A citation is not authority: only recall the sender's own direct ask.
+        if (body is None and old and bname is None and old["kind"] == "question" and old["agent"] == caller.agent
+                and len(old["cites"]) == 1 and (ref := parse_address(self.fleet_name, old["cites"][0])) and ref[0] == "msg"
+                and (msg := fleet.state.messages.messages.get(ref[1])) and msg["from"] == caller.agent
+                and msg["target_kind"] in ("agent", "name") and msg["ask"] and not msg["cancelled"] and not msg["answered_by"]):
+            prefix, _, number = str(old["key"]).rpartition("-")
+            if (prefix == f"ask/{msg['to']}/{caller.agent}" and number.isdecimal()
+                    and (isinstance(msg['body'], str) or is_ref(msg['body'])) and old['body'] == msg['body']
+                    and not any(c['agent'] == caller.agent and c['board'] is None and msg['address'] in c['cites']
+                                for c in fleet._asks())):
+                fleet._append("msg.cancel", {"id": msg["id"]}, agent=caller.agent)
         return self.claims[cid]["address"]
 
     def fold(self, ev: dict[str, Any]) -> None:

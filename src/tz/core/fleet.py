@@ -21,10 +21,10 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = tuple(_spec(*row) for row in (
     ("spawn", "Add a task or hand over an open keyed task.", {"objective": {}, "needs": _SL, "needs_any": _SL, "agent": _SN, "key": _SN, "about": _SL, "named": _B}, ("objective",)),
     ("wait", "Wait for tasks or ask messages.", {"items": _SL, "mode": {"type": "string", "enum": list(WAIT_MODES)}, "k": _I, "timeout": {"type": ["number", "null"]}}, ("items",)),
     ("cancel", "Cancel an open task, message, or withdraw a claim.", {"item": _S}, ("item",)), ("recv", "Receive unread message(s).", {"board": _SN, "wait": _N, "all": _B, "limit": _I}),
-    ("send", "Send a message to an agent, role, task, or #board.", {"to": _S, "body": {}, "re": _SN, "ask": _B, "wake": _B, "key": _SN, "expires": {"type": ["number", "null"]}, "notice": _B}, ("to", "body")),
+    ("send", "Send a message. For direct asks record_ask also creates a numbered question and returns {key,claim,message}.", {"to": _S, "body": {}, "record_ask": _B, "re": _SN, "ask": _B, "wake": _B, "key": _SN, "expires": {"type": ["number", "null"]}, "notice": _B}, ("to", "body")),
     ("publish", "Publish or replace a keyed/CAS claim.", {"claim": {"type": "object"}, "board": _SN, "key": _SN, "about": _SL, "if_seq": {"type": ["integer", "null"]}}, ("claim",)),
     ("tasks", "List compact task rows.", {"all": _B, "agent": _SN, "status": _SN}), ("agents", "List per-agent sync and health rows (active/idle by default; all=true includes gone).", {"all": _B}),
-    ("find", "Search claims, tasks, messages, commits, and checks (skips claim/* file leases unless key, about, or all=true).", {"query": _SN, "kind": _SN, "key": _SN, "about": {}, "agent": _SN, "status": _SN, "since": _I, "limit": _I, "all": _B}),
+    ("find", "Search records. active_public=true selects the active unboarded claim for an exact key before limiting results.", {"active_public": _B, "query": _SN, "kind": _SN, "key": _SN, "about": {}, "agent": _SN, "status": _SN, "since": _I, "limit": _I, "all": _B}),
     ("read", "Read an item or slice a stashed value blob.", {"address": _S, "offset": _I, "limit": _I}, ("address",)), ("room", "Inspect fleet token spend and delivery stats."),
     ("handoff", "Pass your running task or steer a ready offer. Recover exited holders with steer and if_gone_seq.", {"task": _S, "agent": _S, "if_seq": _I, "if_gone_seq": _I}, ("task", "agent", "if_seq")),
     ("take", "Claim the next ready task or specify task and if_seq together for an exact offer.", {"task": _S, "if_seq": _I}), ("fail", "Mark the current or specified task failed.", {"note": {}, "task": _SN, "if_seq": _I}, ("note",)),
@@ -267,9 +267,25 @@ class Fleet:
 
     def spawn(self, objective: object, needs: Iterable[str] = (), needs_any: Iterable[str] = (), agent: str | None = None, key: str | None = None, about: Iterable[str] = (), *, named: bool = False, _caller: Caller = PROGRAM_CALLER) -> str:
         with self._lock: return self.state.tasks.spawn(self, _caller, objective, needs, needs_any, agent, key, about, named)
-    def send(self, to: str, body: object, re: str | None = None, ask: bool = False, wake: bool = False, key: str | None = None, expires: float | None = None, notice: bool = False, *, _caller: Caller = PROGRAM_CALLER) -> str:
+    def send(self, to: str, body: object, re: str | None = None, ask: bool = False, wake: bool = False, key: str | None = None, expires: float | None = None, notice: bool = False, *, record_ask: bool = False, _caller: Caller = PROGRAM_CALLER) -> str | dict[str, str]:
         with self._lock:
             msgs = self.state.messages
+            require(type(record_ask) is bool, 'record_ask must be boolean')
+            if record_ask:
+                require(ask is True and valid_name(to) and to not in SYSTEM_NAMES and isinstance(body, str) and bool(body.strip())
+                        and re is None and key is None and expires is None and not notice, 'record_ask requires a plain named text ask')
+                require(to in self.state.seats.agents or to not in self.state.seats.roles, 'ask a seat, not a role')
+                # Never recycle a number, even after a reply. Include withdrawn and non-question keys.
+                prefix = f'ask/{to}/{_caller.agent}-'
+                number = 1
+                while ((None, f'{prefix}{number}') in self.state.claims.key_last_seq
+                       or (None, f'{prefix}{number}') in self.state.tasks.by_key):
+                    number += 1
+                question = f'{prefix}{number}'
+                # A question is not an implicit answer to a reciprocal question.
+                addr = msgs.send(self, _caller, to, body, ask=True, wake=wake, notice=True)
+                claim = self.publish({'kind': 'question', 'priority': 'high', 'body': body, 'cites': [addr]}, key=question, _caller=_caller)
+                return {'key': question, 'message': addr, 'claim': claim}
             asked = [] if ask else [*msgs.owed(_caller.agent), *((msgs.messages[p[1]],) if re and (p := parse_address(self.state.fleet_name, re)) and p[1] in msgs.messages else ())]
             addr = msgs.send(self, _caller, to, body, re, ask, wake, key, expires, bool(notice))
             for q in {q["id"]: q for q in asked if q["answered_by"] == addr}.values():  # the asks this message answered, as the message layer picked them
@@ -325,9 +341,15 @@ class Fleet:
             ids = self.state.tasks.tasks if (all or status in FINAL_STATUSES) else self.state.tasks.open_ids
             return [dict(t) if _caller.program else self.state.tasks.compact_row(t) for tid in ids if (t := self.state.tasks.tasks[tid]) and (status is None or t["status"] == status) and (agent is None or agent in (t["agent"], t["holder"])) and self._sees(_caller, t["address"])]
 
-    def find(self, query: str | None = None, *, kind: str | None = None, key: str | None = None, about: str | list[str] | tuple[str, ...] | None = None, agent: str | None = None, status: str | None = None, since: int = 0, limit: int = 20, all: bool = False, _caller: Caller = PROGRAM_CALLER) -> list[dict[str, Any]]:
+    def find(self, query: str | None = None, *, kind: str | None = None, key: str | None = None, about: str | list[str] | tuple[str, ...] | None = None, agent: str | None = None, status: str | None = None, since: int = 0, limit: int = 20, all: bool = False, active_public: bool = False, _caller: Caller = PROGRAM_CALLER) -> list[dict[str, Any]]:
         require(type(since) is int and since >= 0 and type(limit) is int and limit >= 1, "since must be >= 0 and limit must be >= 1")
-        with self._lock: return self.state.search.find(query, kind=kind, key=key, about=about, agent=agent, status=status, since=since, limit=limit, all=all, sees=lambda a: self._sees(_caller, a), task_statuses=self.state.tasks.tasks)
+        require(type(active_public) is bool and (not active_public or (isinstance(key, str) and bool(key))), 'active_public requires a key')
+        with self._lock:
+            if active_public:
+                cid = self.state.claims.by_board_key.get((None, key))
+                if cid is None: return []
+                address = self.state.claims.claims[cid]['address']
+            return self.state.search.find(query, kind=kind, key=key, about=about, agent=agent, status=status, since=since, limit=limit, all=all, sees=lambda a: (not active_public or a == address) and self._sees(_caller, a), task_statuses=self.state.tasks.tasks)
 
     def read(self, address: str, offset: int = 0, limit: int = 65_536, *, _caller: Caller = PROGRAM_CALLER) -> dict[str, Any]:
         require(type(offset) is int and offset >= 0 and type(limit) is int and limit >= 1, "offset must be >= 0 and limit must be >= 1")

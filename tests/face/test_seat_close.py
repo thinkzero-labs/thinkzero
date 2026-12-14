@@ -93,6 +93,187 @@ class SeatClose(unittest.TestCase):
             self.assertFalse(live(stale))  # nobody is left to answer it
         self.assertEqual(State.from_log("close", f.path), f.state)  # the closes are log events: replay gives the same state
 
+    def test_withdrawing_own_direct_ask_recalls_only_its_unanswered_mail(self) -> None:
+        with Fleet('recall', home=self.tmp.name) as f:
+            alice, bob = f.join('alice'), f.join('bob')
+
+            def ask(key: str, mail: str) -> None:
+                alice.call('publish', {'key': key, 'claim': {'kind': 'question', 'body': 'review?', 'cites': [mail]}})['ok']
+
+            def withdraw(key: str) -> None:
+                alice.call('publish', {'key': key, 'claim': {'kind': 'question', 'body': None}})['ok']
+
+            def owed() -> list[str]:
+                return [m['address'] for m in f.state.messages.owed('bob')]
+
+            key = 'ask/bob/alice-1'
+            first, second = [alice.call('send', {'to': 'bob', 'body': 'review?', 'ask': True})['ok'] for _ in range(2)]
+            ask(key, first)
+            ask('ask/bob/alice-2', second)
+            for other in ('ask/carol/alice-3', 'ask/bob/other-1', 'notes/bob/alice-1'):
+                ask(other, second)
+                withdraw(other)
+            self.assertEqual(owed(), [first, second])
+            withdraw(key)
+            self.assertEqual(owed(), [second])
+            self.assertEqual([m['address'] for m in bob.call('recv', {'all': True})['ok']], [second])
+            third = alice.call('send', {'to': 'bob', 'body': 'review?', 'ask': True})['ok']
+            ask(key, third)  # same key, new message
+            bob.call('send', {'to': 'alice', 'body': 'yes'})['ok']
+            self.assertEqual(owed(), [third])
+            withdraw(key)
+            self.assertEqual(owed(), [])
+            self.assertFalse(f.state.messages.messages[second.rsplit('/', 1)[1]]['cancelled'])
+        self.assertEqual(State.from_log('recall', f.path), f.state)
+
+    def test_recall_skips_ambiguous_and_mismatched_citations(self) -> None:
+        with Fleet('ambiguous', home=self.tmp.name) as f:
+            a = f.join('alice')
+            mail = a.call('send', {'to': 'bob', 'ask': True, 'body': 'A'})['ok']
+            for n, body in enumerate(('A', 'A', 'B'), 1):
+                a.call('publish', {'key': f'ask/bob/alice-{n}', 'claim': {'kind': 'question', 'body': body, 'cites': [mail]}})['ok']
+            for n in (2, 1, 3):
+                a.call('publish', {'key': f'ask/bob/alice-{n}', 'claim': {'kind': 'question', 'body': None}})['ok']
+                self.assertEqual([q['address'] for q in f.state.messages.owed('bob')], [mail])
+
+    def test_done_cannot_recall_a_replacement_after_find(self) -> None:
+        import io
+        from unittest.mock import patch
+        from tz.cli import verbs
+
+        with Fleet('stale', home=self.tmp.name) as f:
+            a, b = f.join('alice'), f.join('bob')
+            key = 'ask/bob/alice-1'
+
+            def ask(body):
+                mail = a.call('send', {'to': 'bob', 'ask': True, 'body': body})['ok']
+                claim = {'kind': 'question', 'body': body, 'cites': [mail]}
+                return mail, a.call('publish', {'key': key, 'claim': claim})['ok']
+
+            _, old = ask('A')
+            b.call('send', {'to': 'alice', 'body': 'answer'})['ok']
+            new, _ = ask('B')
+            row = {'key': key, 'address': old, 'agent': 'alice'}
+            with (patch.object(verbs, 'auto_join', return_value='stale'), patch.object(verbs, '_held_agent', return_value='alice'),
+                  patch.object(verbs, '_find', return_value=[row]),
+                  patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls])):
+                self.assertNotEqual(verbs.close_one('stale', None, key, out=io.StringIO()), 0)
+            self.assertEqual([q['address'] for q in f.state.messages.owed('bob')], [new])
+
+    def test_public_question_is_not_hidden_by_same_key_board_records(self) -> None:
+        import io
+        from unittest.mock import patch
+        from tz.cli import verbs
+
+        boards = {f'x{i}': ['alice', 'eve'] for i in range(23)}
+        with Fleet('publicask', home=self.tmp.name, boards=boards) as f:
+            a, eve = f.join('alice'), f.join('eve')
+            f.join('bob')
+            key = a.call('send', {'to': 'bob', 'ask': True, 'record_ask': True, 'body': 'A?'})['ok']['key']
+            for board in boards:
+                eve.call('publish', {'key': key, 'board': board, 'claim': {'kind': 'question', 'body': 'B?'}})['ok']
+            with (patch.object(verbs, 'auto_join', return_value=f.name), patch.object(verbs, '_held_agent', return_value='alice'),
+                  patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls])):
+                self.assertEqual(verbs.close_one(f.name, None, key, out=io.StringIO()), 0)
+            self.assertFalse(f.state.messages.owed('bob'))
+            self.assertEqual({r['board'] for r in f._asks()}, set(boards))
+
+    def test_answered_ask_never_becomes_a_whole_task_summary(self) -> None:
+        import io
+        from unittest.mock import patch
+        from tz.cli import verbs
+
+        with Fleet('fallback', home=self.tmp.name) as f:
+            a, b = f.join('alice'), f.join('bob')
+            f.spawn('feature', agent='alice', key='feature/abc')
+            a.call('take', {})['ok']
+            key = a.call('send', {'to': 'bob', 'ask': True, 'record_ask': True, 'body': 'A?'})['ok']['key']
+            f.spawn('other', agent='alice', key=key)
+            b.call('send', {'to': 'alice', 'body': 'done'})['ok']
+            with (patch.object(verbs, 'auto_join', return_value=f.name), patch.object(verbs, '_held_agent', return_value='alice'),
+                  patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls])):
+                with patch.object(verbs, 'LeaseStore') as leases:
+                    leases.return_value.reap.return_value = {}
+                    leases.return_value.release.return_value = {}
+                    out = io.StringIO()
+                    result = verbs.close_one(f.name, self.tmp.name, key, strict_slash=False, out=out)
+                    self.assertEqual(result, 2)  # None would fall through to whole-task completion.
+                    self.assertIn('no open key or claim', out.getvalue())
+            self.assertEqual(f.state.tasks.tasks['t1']['status'], 'running')
+
+    def test_task_key_cannot_mask_sender_recall(self) -> None:
+        import io
+        from unittest.mock import patch
+        from tz.cli import verbs
+
+        for task_first in (True, False):
+            with self.subTest(task_first=task_first), Fleet(f'key{int(task_first)}', home=self.tmp.name) as f:
+                a = f.join('alice')
+                f.join('bob')
+                key = 'ask/bob/alice-1'
+                if task_first:
+                    f.spawn('unrelated', agent='alice', key=key)
+                record = a.call('send', {'to': 'bob', 'body': 'A?', 'ask': True, 'record_ask': True})['ok']
+                if not task_first:
+                    f.spawn('unrelated', agent='alice', key=key)
+                self.assertEqual(record['key'], 'ask/bob/alice-2' if task_first else key)
+                with (patch.object(verbs, 'auto_join', return_value=f.name), patch.object(verbs, '_held_agent', return_value='alice'),
+                      patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls])):
+                    self.assertEqual(verbs.close_one(f.name, None, record['key'], out=io.StringIO()), 0)
+                self.assertFalse(f.state.messages.owed('bob'))
+                self.assertFalse(f._asks())
+                self.assertEqual([(t['key'], t['status']) for t in a.call('tasks', {})['ok']], [(key, 'ready')])
+            self.assertEqual(State.from_log(f.name, f.path), f.state)
+
+    def test_recorded_questions_do_not_answer_each_other_or_target_roles(self) -> None:
+        with Fleet('reciprocal', home=self.tmp.name) as f:
+            a, b = f.join('alice'), f.join('bob', role='ops')
+            args = {'ask': True, 'record_ask': True, 'body': 'review?'}
+            self.assertIn('refused', a.call('send', dict(args, to='ops')))
+            self.assertFalse(f.state.messages.messages)
+            a.call('send', dict(args, to='bob'))['ok']
+            b.call('send', dict(args, to='alice'))['ok']
+            self.assertEqual(len(f._asks()), 2)
+            for seat in ('alice', 'bob'):
+                self.assertEqual(len(f.state.messages.owed(seat)), 1)
+        self.assertEqual(State.from_log('reciprocal', f.path), f.state)
+
+    def test_path_ask_cannot_clobber_direct_record_and_notice_cannot_mask_it(self) -> None:
+        import io
+        from unittest.mock import patch
+        from tz.cli import verbs
+
+        with Fleet('collision', home=self.tmp.name) as f:
+            a, b = f.join('alice'), f.join('ops-db')
+            record = a.call('send', {'to': 'ops-db', 'body': 'direct?', 'ask': True, 'record_ask': True})['ok']
+            key = record['key']
+            b.call('send', {'to': 'alice', 'notice': True, 'key': key, 'body': 'status'})['ok']
+            with (patch.object(verbs, 'auto_join', return_value='collision'), patch.object(verbs, '_held_agent', return_value='alice'),
+                  patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls])):
+                with patch.object(verbs, '_find', return_value=[]):  # stale allocation snapshot
+                    self.assertNotEqual(verbs.run_ask('collision', self.tmp.name, 'ops/db', 'path?'), 0)
+                self.assertEqual(f._asks()[0]['address'], record['claim'])
+                self.assertEqual(verbs.close_one('collision', None, key, out=io.StringIO()), 0)
+            self.assertFalse(f.state.messages.owed('ops-db'))
+            self.assertFalse(f._asks())
+        self.assertEqual(State.from_log('collision', f.path), f.state)
+
+    def test_overlapping_asks_allocate_distinct_keys_even_after_reply(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+        with Fleet('overlap', home=self.tmp.name) as f:
+            a, b = f.join('alice'), f.join('bob')
+
+            def ask(body):
+                return a.call('send', {'to': 'bob', 'ask': True, 'record_ask': True, 'body': body})['ok']
+
+            with ThreadPoolExecutor(2) as pool:
+                first, second = pool.map(ask, ('A', 'B'))
+            self.assertEqual({first['key'], second['key']}, {'ask/bob/alice-1', 'ask/bob/alice-2'})
+            b.call('send', {'to': 'alice', 'body': 'answer'})['ok']
+            self.assertEqual(ask('C')['key'], 'ask/bob/alice-3')
+            self.assertEqual({m['address'] for m in f.state.messages.owed('bob')}, {q['cites'][0] for q in f._asks()})
+        self.assertEqual(State.from_log('overlap', f.path), f.state)
+
     def test_cancelling_an_ask_over_mcp_closes_its_record(self) -> None:
         with Fleet("cancel", home=self.tmp.name) as f, serve(f, home=self.tmp.name):
             bob = f.join("bob")
