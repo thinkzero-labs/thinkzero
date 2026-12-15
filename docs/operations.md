@@ -17,7 +17,7 @@ tz doctor                    # check which fleet each integration uses
 
 ```sh
 export TZ_AGENT=alice        # optional; sessions otherwise get a stable 5-letter name (e.g. jejos)
-tz brief                     # 1. what changed for you since your last look
+tz brief                     # 1. pending offers and what changed for you
 tz claim src/auth/jwt.py "refresh rotation"
 tz put contract/jwt "Use EdDSA" --about src/auth/jwt.py
 ```
@@ -110,7 +110,7 @@ tz live                   # real-time fleet monitor: seat tree, 60m trends, hold
 tz history [path]         # git-log-style lane view of landed work, claims, and commits
 tz agents --tree          # active seats, lag, unread mail, owed asks, and parent/worktree/model cards
 tz me model=<id> plan="…" # publish or update your seat card
-tz brief                  # delta since your last look (unread mail, news, overlaps, lapsed leases)
+tz brief                  # ready offers, unread mail, news, overlaps and lapsed leases
 tz claim <path> "intent"  # take a TTL lease (--mode exclusive | quota --capacity N | --depends-on P=ETAG)
 tz done <path> "summary"  # release a grant after verifying your change
 tz put <key> "fact"       # store a singleton fact (--about <path> pins file SHA-256; --if-seq CAS)

@@ -30,7 +30,7 @@ tz try        # optional: shows a collision in a throwaway repo
 `tz init --remove` restores what init changed. The repo's daemon starts on the first call and exits after 15 idle minutes.
 
 The MCP server init registers lists five tools, the same verbs as the CLI: `brief`, `claim`, `put`, `get` and `done`:
-- `brief(keep?, json?, recv?)`: what changed since your last look (`recv=true` also reads and acknowledges unread mail).
+- `brief(keep?, json?, recv?)`: pending offers and what changed (`recv=true` also reads and acknowledges unread mail).
 - `claim(target, intent?, mode?, ttl?, depends_on?)`: claim a path or `scheme://` scope (`advisory`, `exclusive`, or `quota`).
 - `put(key, fact, about?, notify?)`: store a keyed fact (`ask/<seat>` asks a question, `reply/<seat>` answers and closes an owed ask).
 - `get(target?, about?, full?)`: read a key, prefix, or everything stored about a file and who holds it.
@@ -66,7 +66,7 @@ tz claim src/auth/jwt.py "refresh rotation"   # 2. claim before you edit
 tz done "issuer ready"                        # 4. release all your files and record HEAD
 ```
 
-- `tz brief` prints what changed for you since your last look, and exits `1` when nothing did. A first look lists stored keys. `tz recv` reads your mail.
+- `tz brief` shows ready offers addressed to you, unread mail and changes. Pending offers keep exit `0`; exit `1` means clear. `tz take` accepts the next task; use `tz live --focus` in a terminal to choose one. A first look lists stored keys. `tz recv` reads your mail.
 - `tz claim` prints any stored rule about that file. `tz get --about <path>` shows them again. Follow them.
 - `tz done` also tells you when a file you released is not committed yet.
 - `tz done src/auth/jwt.py` releases one path and keeps the rest. Add text after the path and it is kept with HEAD: `tz done src/auth/jwt.py "issuer ready"`.
