@@ -45,7 +45,7 @@ A task holder and a resource holder answer different questions. Passing a task l
 
 ## The room changed
 
-The invitations and signs depend on the room assignment. The agenda depends on the schedule. Give those decisions separate scopes so a room change can invalidate a sign draft without invalidating the agenda.
+The invitations and signs depend on the room assignment. Catering depends on the guest count, still 120. Give those decisions separate scopes so a room change can invalidate a sign draft without changing the meal count.
 
 ```mermaid
 sequenceDiagram

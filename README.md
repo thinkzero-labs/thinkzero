@@ -4,14 +4,14 @@
 
 ThinkZero (`tz`) is a **world context sync engine**. Agents share one local **world log** of decisions, work and results. Each agent can check what changed since its last look, even when the others use different tools.
 
-Imagine a conference moves to Hall B. The host changes the room once. The agents drafting invitations and printing signs can both look up the new room. The agent preparing the agenda can keep working.
+Imagine a conference moves to Hall B. The host changes the room once. The agents drafting invitations and printing signs can both look up the new room. Catering still has 120 guests to feed.
 
 ```mermaid
 flowchart LR
     H["Host"] -->|"Room moved to Hall B"| W[("World log")]
     W -->|"Read room"| I["Invitations"]
     W -->|"Read room"| S["Signs"]
-    W -->|"Read schedule"| A["Agenda"]
+    W -->|"120 guests"| A["Catering"]
 ```
 
 The log gives everyone a common reference. Agents choose when to read it. They can also check that a decision is still current before recording a result. [See how that check works](docs/ARCHITECTURE.md#the-room-changed).
