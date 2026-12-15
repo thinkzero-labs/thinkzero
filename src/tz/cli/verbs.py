@@ -1283,6 +1283,10 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
         produces = [_file_scope(p, work, root) for p in produces or []] or None
         closed = store.release(agent, [path], root=matched_root, etag=etag, produces=produces)
         released = closed.get("released") or []
+        # A display key can belong to a different checkout. Only the
+        # lease store can confirm that we released the requested file.
+        if logged_keys and not released:
+            return fail("done", f"no matching lease for {token} here", "retry from the checkout that claimed it", out)
         if file_only and not released:
             return fail('done', 'file claim no longer held', f'tz get --about {token}', out)
         if logged_keys or released:
@@ -1345,6 +1349,8 @@ def note_done(fleet: str | None, home: str | None, why: str, paths: list[str], *
 def _looks_like_path(word: str, cwd: str | None, *, lone: bool = True) -> bool:
     # An ordinary first word in prose (e.g. `test passed`) may also be
     # an unclaimed file. Use ./test for unambiguous extensionless paths.
+    # Exact filenames (including punctuation) have already been tried.
+    word = word.rstrip(',;:')
     return ('/' in word or bool(re.search(r'\.[A-Za-z][\w-]*$', word))
             or (lone and os.path.lexists(os.path.join(cwd or os.getcwd(), word))))
 
@@ -1359,6 +1365,10 @@ def _spaced_file(text: str, fleet: str | None, home: str | None, cwd: str | None
     leases = LeaseStore(name, home=home).reap()['leases'].values()
     held = {os.path.normpath(os.path.join(row.get('root') or work, path))
             for row in leases if row.get('seat') == agent for path in row['paths']}
+    # A label from another checkout is still a file attempt. Route it
+    # through the strict root check instead of finishing the whole task.
+    labels = {label for row in leases if row.get('seat') == agent
+              for label in (*row['paths'], *(row.get('labels') or {}).values())}
     # CLI already has argv boundaries. On the relay, prefer the longest
     # matching filename to a shorter, independently held first word.
     ends = [len(text)]
@@ -1367,7 +1377,7 @@ def _spaced_file(text: str, fleet: str | None, home: str | None, cwd: str | None
     for end in reversed(ends):
         candidate = text[:end]
         path = os.path.join(work, candidate)
-        if os.path.normpath(path) in held or os.path.lexists(path):
+        if os.path.normpath(path) in held or os.path.lexists(path) or os.path.normpath(candidate.rstrip(',;:')) in labels:
             return candidate
     return None
 

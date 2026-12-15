@@ -249,6 +249,38 @@ class TestClaimModesOnADaemon(base.WorldTest):
         left = [os.path.realpath(r["root"]) for r in LeaseStore(name, home=home).reap()["leases"].values() if r["status"] == "live"]
         self.assertEqual(left, [os.path.realpath(wt)])
 
+    def test_done_refuses_punctuation_and_wrong_checkout(self) -> None:
+        from tz.core.fleet import State
+        from tz.daemon.autostart import _AUTO_OPTIONS
+
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+        fleet = resolve_repo_fleet(repo)[0]
+        self._track(fleet, home)
+        with Fleet(fleet, home=home, **_AUTO_OPTIONS) as f:
+            f.spawn("keep this task", agent="ada")
+            log = f.path
+
+        def tz(*args: str, cwd: str = repo) -> subprocess.CompletedProcess[str]:
+            env = {**self._env(home, "ada"), "TZ_HOME": home, "TZ_FLEET": fleet}
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=cwd, env=env,
+                                  capture_output=True, text=True, timeout=20)
+
+        self.assertEqual(tz("take").returncode, 0)
+        for path in ("a.txt", "new file.py", "other.py"):
+            self.assertEqual(tz("claim", path, "keep").returncode, 0)
+        for cwd, args in [(self.tmp, ("a.txt", "fixed")), (self.tmp, ("new file.py", "fixed")),
+                          (self.tmp, ("new file.py",)), (repo, ("new file.py,",)),
+                          (repo, ("a.txt,",)), (repo, ("a.txt:", "fixed")), (repo, ("a.txt;",))]:
+            with self.subTest(args=args):
+                result = tz("done", *args, cwd=cwd)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertEqual(State.from_log(fleet, log).tasks.tasks["t1"]["status"], "running")
+                self.assertIn("claim/ada/a.txt", tz("get", "claim/ada/a.txt").stdout)
+                live = LeaseStore(fleet, home=home).reap()["leases"].values()
+                self.assertEqual({p for row in live for p in row["paths"]}, {"a.txt", "new file.py", "other.py"})
+
     def test_missed_path_never_finishes_a_task_or_frees_another_claim(self) -> None:
         from tz.core.fleet import State
         from tz.daemon.autostart import _AUTO_OPTIONS
@@ -285,7 +317,7 @@ class TestClaimModesOnADaemon(base.WorldTest):
             self.assertNotIn('Traceback', p.stderr)
             return p.returncode
 
-        for text in ['two words.py', 'two words.py diagnosed', 'missing.properties updated']:
+        for text in ['two words.py', 'two words.py diagnosed', 'missing.properties updated', 'a.txt,', 'a.txt: fixed']:
             self.assertEqual(relay(text), 1)
             self.assertEqual(State.from_log(fleet, log).tasks.tasks['t1']['status'], 'running')
         # A lease can precede file creation. A shorter lease must not win
