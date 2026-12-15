@@ -1349,13 +1349,43 @@ def _looks_like_path(word: str, cwd: str | None, *, lone: bool = True) -> bool:
             or (lone and os.path.lexists(os.path.join(cwd or os.getcwd(), word))))
 
 
-def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None) -> int:
+def _spaced_file(text: str, fleet: str | None, home: str | None, cwd: str | None, relay: bool) -> str | None:
+    """Find a spaced target before splitting relay text. The lease can predate the file."""
+    if len(text.split(maxsplit=1)) < 2:
+        return None
+    work = os.path.realpath(cwd or os.getcwd())
+    name = auto_join(fleet, home, cwd)
+    agent = _held_agent(name, home)
+    leases = LeaseStore(name, home=home).reap()['leases'].values()
+    held = {os.path.normpath(os.path.join(row.get('root') or work, path))
+            for row in leases if row.get('seat') == agent for path in row['paths']}
+    # CLI already has argv boundaries. On the relay, prefer the longest
+    # matching filename to a shorter, independently held first word.
+    ends = [len(text)]
+    if relay:
+        ends = [m.end() for m in re.finditer(r'\S(?=\s|$)', text[:4097]) if m.end() <= 4096][1:]
+    for end in reversed(ends):
+        candidate = text[:end]
+        path = os.path.join(work, candidate)
+        if os.path.normpath(path) in held or os.path.lexists(path):
+            return candidate
+    return None
+
+
+def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None, relay: bool = False) -> int:
     token = summary.strip()
     # Resolve one exact identity before guessing path list vs task summary.
     item = words[0] if words else summary
     first = item.strip()
-    spaced_file = len(first.split()) > 1 and (first.startswith('./') or os.path.lexists(os.path.join(cwd or os.getcwd(), first)))
-    if token.startswith(('ask/', './ask/')) or spaced_file:
+    question = token.startswith(('ask/', './ask/'))
+    try:
+        target = None if question else _spaced_file(token if relay else first, fleet, home, cwd, relay)
+    except Exception as err:
+        return fail('done', err, 'tz doctor', out)
+    if relay and target:
+        item = first = target
+        words = [target, token[len(target):].strip()]
+    if question or target or (first.startswith('./') and len(first.split()) > 1):
         if not item or item != first:
             return fail('done', 'ambiguous question or file name', 'tz get', out)
         released: list[str] = []

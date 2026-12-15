@@ -12,7 +12,6 @@ import io
 import json
 import os
 import queue
-import re
 import signal
 import socket
 import stat
@@ -174,19 +173,8 @@ def _day0_call(name: str, args: dict, fleet_name: str, home: str | None) -> dict
             produces = _str_list(args, "produces")
             summary = _arg_str(args, "summary")
             # No argv boundaries on the relay: do not withdraw a shorter key.
-            words = summary.split()
-            if summary.strip().startswith(('ask/', './ask/')):
-                words = [summary]
-            elif len(words) > 1:
-                # Preserve a spaced file before interpreting individual words.
-                # Match original whitespace, longest existing prefix first.
-                text = summary.strip()
-                for match in reversed(list(re.finditer(r'\S(?=\s|$)', text[:4097]))[1:]):
-                    path = text[:match.end()]
-                    if len(path) <= 4096 and os.path.lexists(path):
-                        words = [path, *text[match.end():].split()]
-                        break
-            rc = run_done(fleet_name, home, summary, words=words, out=buf, etag=etag, produces=produces)
+            words = [summary] if summary.strip().startswith(('ask/', './ask/')) else summary.split()
+            rc = run_done(fleet_name, home, summary, words=words, out=buf, etag=etag, produces=produces, relay=True)
     except ValueError as err:
         return mcp_tool_reply({"refused": f"invalid arguments for {name}: {err}"}, is_error=True)
     return {"content": [{"type": "text", "text": buf.getvalue().strip() or "ok"}], "isError": rc != 0}

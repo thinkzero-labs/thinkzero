@@ -288,6 +288,14 @@ class TestClaimModesOnADaemon(base.WorldTest):
         for text in ['two words.py', 'two words.py diagnosed', 'missing.properties updated']:
             self.assertEqual(relay(text), 1)
             self.assertEqual(State.from_log(fleet, log).tasks.tasks['t1']['status'], 'running')
+        # A lease can precede file creation. A shorter lease must not win
+        # merely because the relay has no argv boundaries.
+        for path in ('not yet.py', 'new', 'new entry.py'):
+            self.assertEqual(tz('claim', path, 'create later').returncode, 0)
+        self.assertEqual(tz('done', 'not yet.py').returncode, 0)
+        self.assertEqual(State.from_log(fleet, log).tasks.tasks['t1']['status'], 'running')
+        self.assertEqual(relay('new entry.py diagnosed'), 0)
+        self.assertIn('new released', tz('done', 'new').stdout)
         self.assertEqual(tz('claim', 'two words.py', 'fix').returncode, 0)
         self.assertEqual(relay('two words.py'), 0)
         self.assertEqual(State.from_log(fleet, log).tasks.tasks['t1']['status'], 'running')
