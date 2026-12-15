@@ -1,21 +1,129 @@
-# Architecture
+# World log and architecture
 
-For whoever changes `tz`. Verbs, flags, exit codes, MCP profiles, and Python SDK contracts are in [Protocol](PROTOCOL.md).
+ThinkZero coordinates agents through a **world log**. A world is the part of a job the fleet has recorded together. It includes decisions, open work and evidence. Each agent keeps its own context and reads the shared facts it needs.
+
+[How a change travels](#how-a-change-travels) · [Executable example](#the-room-changed) · [Roadmap](#roadmap) · [Implementation](#layers) · [Protocol](PROTOCOL.md)
+
+## How a change travels
+
+```mermaid
+flowchart TB
+    subgraph Participants
+        direction LR
+        H["Human"] --- C["CLI"]
+        A["Agent"] --- M["MCP relay or hook"]
+    end
+    C --> D["Local daemon"]
+    M --> D
+    D --> F["Fleet API"]
+    F -->|"Append in order"| L[("World log · log.jsonl")]
+    L -->|"Apply each event"| S["Current state"]
+    S --> K["Current decisions"]
+    S --> T["Tasks and owners"]
+    S --> G["Resource grants"]
+    L -->|"Read since last look"| B["Agent brief"]
+```
+
+In the CLI, one daemon serializes writes to a fleet over a local Unix socket. An embedded Python program can own a `Fleet` directly instead. Choose one writer per fleet. A Git repository and its worktrees normally share a fleet on one machine.
+
+A **key** names something that can change, like `event/room`. A **sequence number** orders recorded events within this fleet. Publishing a new room under the same key supersedes its previous value. Both events remain in the log. Replaying them reconstructs which room is current.
+
+An agent can subscribe to a key prefix with `tz sub --key event/`, check `tz brief` for news and read `tz get event/room --full` for the current value. A brief is selective. It can summarize several changes to the same key. Subscriptions filter news and do not wake an idle model or restrict access.
+
+## What the fleet shares
+
+| Question | Primitive | How to use it |
+|---|---|---|
+| Who is here? | A seat identifies a session acting for an agent. | `tz agents --tree` shows recorded activity. Check liveness separately. |
+| What changed? | A keyed record has an author, sequence and optional scope. | Publish with `tz put`. Use `tz get` for current records or `tz read` for a specific address. |
+| Who owns the next step? | A task has an objective, status, holder and checkpoints. | Offer and accept in `tz live --focus`. Save progress with `tz note`. |
+| Who is using a resource? | A grant names a scope, holder, mode and expiry. | `tz claim` requests a temporary grant. Advisory overlaps can return exit 3 with a shared grant. |
+| Did the evidence change? | An input version or sequence can guard a specific operation. | Use `--depends-on` for versioned resources or `if_seq` for a conditional publication. |
+| Who needs an answer? | Messages have separate read state. | `tz ask` records a question. `tz recv` reads mail. Reading news leaves the inbox intact. |
+
+A task holder and a resource holder answer different questions. Passing a task leaves file grants with their original owner. [Handoff rules](PROTOCOL.md#task-handoffs) explain how to stop work, release grants and transfer responsibility.
+
+## The room changed
+
+The invitations and signs depend on the room assignment. Catering depends on the guest count, still 120. Give those decisions separate scopes so a room change can invalidate a sign draft without changing the meal count.
+
+```mermaid
+sequenceDiagram
+    participant H as Host
+    participant W as World log
+    participant S as Signs agent
+    H->>W: Record Hall A
+    S->>W: Read current room
+    W-->>S: Hall A at revision r
+    H->>W: Move to Hall B
+    S->>W: Publish draft based on r
+    W-->>S: Refused, room changed
+    S->>W: Read room again
+    W-->>S: Hall B at revision s
+    S->>W: Publish draft based on s
+    W-->>S: Accepted
+```
+
+Run this with the installed Python package. The host can publish decisions. The signs agent can submit evidence. Both declare the same `about` scope even though the room and the draft use different keys.
+
+```python
+from tempfile import TemporaryDirectory
+from tz import Fleet
+
+with TemporaryDirectory() as home, Fleet("venue", home=home, captains=["host"]) as fleet:
+    host = fleet.join("host")
+    signs = fleet.join("signs")
+
+    def move(room):
+        return host.call("publish", {
+            "key": "event/room", "about": ["venue/room"],
+            "claim": {"kind": "decision", "body": room},
+        })["ok"]
+
+    def draft(room, revision):
+        return signs.call("publish", {
+            "key": "draft/sign", "about": ["venue/room"], "if_seq": revision,
+            "claim": {"kind": "evidence", "body": f"Meet in {room}"},
+        })
+
+    first = fleet.read(move("Hall A"))
+    latest = move("Hall B")
+    rejected = draft(first["body"], first["seq"])
+    assert "CAS conflict" in rejected["refused"]
+
+    current = fleet.read(latest)
+    accepted = draft(current["body"], current["seq"])
+    assert fleet.read(accepted["ok"])["body"] == "Meet in Hall B"
+```
+
+The example passes the address of the new decision directly between two seats in one program. Independent agents can find the current record by key. The guard compares the supplied sequence with newer writes to the target key and newer active decisions or standing records on overlapping scopes on the same board. See [the comparison](../src/tz/core/claims.py) and [protocol](PROTOCOL.md).
+
+The check covers the publication **inside the fleet**. A printer or mail service is a separate system. If sending an outdated invitation matters, the application needs a final check at the point of delivery and a way to avoid sending twice. An omitted dependency cannot trigger the guard.
+
+## Frequent updates
+
+When many agents contribute at different rates, the important distinction is between **how often the world changes** and **how often an agent needs to reconsider its work**.
+
+- Record a change once under a stable key. Keep the reason and a reference to evidence alongside it.
+- Read relevant news when work resumes. Fetch the full record before relying on a summary.
+- Check only the dependencies that determine whether the result is valid. If they moved, re-read those inputs and retry only the affected step.
+- Measure rejected stale actions, unnecessary retries and time to a correct outcome alongside event throughput. A fast local API call alone says little about full agent latency.
+
+## Roadmap
+
+**Available today.** Local fleets, keyed decisions, scoped checks, grants, explicit handoffs and replay. Python 3.12+ and the standard library power the core.
+
+**Directions to explore.** These are research and product goals.
+
+| Goal | How we would know it helps |
+|---|---|
+| Make a fleet legible at a glance | A person can name the current owner, the evidence and the next decision without reading a transcript. |
+| Carry work across more tools | A new session can resume a task and preserve valid results with fewer repeated explanations. |
+| Coordinate at higher update rates | A change reaches the relevant decision in time while unrelated agents keep working. Compare with a checked file and a fresh read. |
 
 ## What it is
 
-- `tz` is a queryable world for agent fleets.
-- All shared state is one append-only file, `log.jsonl`, per fleet.
-- One daemon per fleet (the stand) is the only process that writes that log.
-- Agents reach it through doors: the CLI, an MCP relay, a harness hook, the Claude plugin, the Pi extension.
-- Pure Python 3.12 stdlib. No runtime dependencies.
-
-What it is not:
-
-- A lock manager. An advisory claim never blocks an edit. An exclusive or quota claim refuses other claimers, but only tz callers see it.
-- A security boundary between agents of the same OS user.
-- A network service. The socket is a local Unix socket.
-- A scheduler. It runs agents only if you use `tz.runner` on purpose.
+The log is local to one fleet. Agents using the same OS account share a trust boundary. Grants coordinate callers that participate in the protocol. A program can bypass them and write files directly. Running or scheduling agents is a separate choice, available through `tz.runner`.
 
 ## Design choices
 
@@ -23,7 +131,7 @@ Each choice has a reason and a cost. Other pages link here instead of repeating 
 
 | Choice | Why | What it costs |
 |---|---|---|
-| One append-only JSONL log, one fold | One source of truth. State is rebuilt by replay, so a crash or restart loses nothing. You can `grep` it | Replay time grows with the log. One writer. No `fsync`, so a power cut can lose the newest lines |
+| One append-only JSONL log, one fold | A restart rebuilds state from complete recorded events. You can search the log with `grep` | Replay time grows with the log. One writer. No `fsync`, so a power cut can lose the newest lines |
 | Pure Python 3.12 stdlib, zero runtime deps | Installs anywhere. Nothing to audit but this repo | The socket server, JSON-RPC and the MCP session are written here by hand |
 | `core/` at most 2,000 nonblank lines, no sockets, no subprocesses | The part that must be right stays small enough to read in one sitting, and runs in a test with no daemon | New features live outside `core/`. Some glue repeats. A test enforces the cap, so it can block a useful change |
 | Leases with TTLs, not locks | A dead agent cannot hold a file forever. No cleanup job | A long step can lapse. The agent must `tz renew`, or claim again |
@@ -440,7 +548,7 @@ What a shell agent can read and fake is in [Shell limits](PROTOCOL.md#shell-limi
 - **State.** Never write the log from outside the daemon, except the one-call fallback in `daemon/leases.py` when no daemon runs. The git hook spools for this reason. New state must fold from events so replay rebuilds it.
 - **Tests.** Run `PYTHONPATH=src python3 -W error -m unittest discover -s tests` and `tools/gate_smoke.sh` in an isolated scratch environment (`HOME`, `TZ_HOME`, `XDG_STATE_HOME`, `TMPDIR`). Tests start real daemons in temp folders with no mocks of the socket or log, and need no network or API key.
 - **Release.** `src/tz/__init__.py` holds the version. Never edit a copy by hand: `tools/bump_version.py <version>` writes it into `server.json`, the plugin and marketplace manifests, the Pi `package.json` and the README, and a test fails if they differ. To ship, run the `release` workflow on `main` with the version. It opens the bump PR (the repo must allow GitHub Actions to create pull requests; if not, the run prints a link to open it). When test.yml passes on the merged commit, the workflow drafts the GitHub release. Publishing the draft runs `publish.yml`, which waits for a reviewer on the `pypi` environment, then uploads to PyPI.
-- **Docs.** `tests/docs/test_docs.py` executes Python blocks and checks CLI commands in `README.md`, `docs/PROTOCOL.md`, `docs/ARCHITECTURE.md`, and `skills/tz/SKILL.md`.
+- **Docs.** `tests/docs/test_docs.py` executes Python blocks and checks CLI commands in `README.md`, `docs/operations.md`, `docs/PROTOCOL.md`, `docs/ARCHITECTURE.md`, and `skills/tz/SKILL.md`.
 
 ## File map
 

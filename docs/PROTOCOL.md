@@ -1,6 +1,8 @@
-# Thinkzero Protocol & API Reference
+# ThinkZero Protocol & API Reference
 
-Thinkzero v2.1 exposes one deterministic state machine folded from an append-only JSONL event log (`log.jsonl`, envelope `v: 2`) and content-addressed large blobs (`values/<sha256>`). Every CLI verb, harness hook, MCP relay, and Python `Fleet` call operates on the same log.
+Start with the [world log and architecture](ARCHITECTURE.md) for a conceptual map or the [command guide](operations.md) for everyday examples.
+
+ThinkZero exposes one deterministic state machine folded from an append-only JSONL event log (`log.jsonl`, envelope `v: 2`) and content-addressed large blobs (`values/<sha256>`). Every CLI verb, harness hook, MCP relay, and Python `Fleet` call operates on the same log.
 
 ## Resource grants
 
