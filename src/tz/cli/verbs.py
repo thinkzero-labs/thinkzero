@@ -1377,15 +1377,7 @@ def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | No
     # Resolve one exact identity before guessing path list vs task summary.
     item = words[0] if words else summary
     first = item.strip()
-    question = token.startswith(('ask/', './ask/'))
-    try:
-        target = None if question else _spaced_file(token if relay else first, fleet, home, cwd, relay)
-    except Exception as err:
-        return fail('done', err, 'tz doctor', out)
-    if relay and target:
-        item = first = target
-        words = [target, token[len(target):].strip()]
-    if question or target or (first.startswith('./') and len(first.split()) > 1):
+    if token.startswith(('ask/', './ask/')):
         if not item or item != first:
             return fail('done', 'ambiguous question or file name', 'tz get', out)
         released: list[str] = []
@@ -1397,26 +1389,45 @@ def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | No
         return note_done(fleet, home, why, released, cwd=cwd, out=out) if not code and why and released else code
     if token and len(token.split()) == 1 and (code := close_one(fleet, home, token, cwd=cwd, out=out, etag=etag, produces=produces)) is not None:
         return code
-    if words and len(words) >= 2 and words[0].strip() and not any(c.isspace() for c in words[0]):
-        freed: list[str] = []
-        if (code := close_one(fleet, home, words[0].strip(), cwd=cwd, out=out, strict_slash=False, etag=etag, produces=produces, freed=freed)) is not None:
-            rest = words[1:]
-            while rest and not (code or etag or produces):  # `tz done a.py b.py "why"`: every path named is released, as tz claim took them
-                word = rest[0]
-                if not word.strip() or any(c.isspace() for c in word) or (more := close_one(fleet, home, word.strip(), cwd=cwd, out=out, strict_slash=False, freed=freed)) is None:
-                    break
-                if more:
-                    return more
-                rest = rest[1:]
-            if code:
-                return code
-            quoted = next((i for i, w in enumerate(rest) if any(c.isspace() for c in w)), None)
-            lone = len(rest) == 1 and quoted is None and _looks_like_path(rest[0], cwd)
-            if stray := rest[quoted + 1 :] if quoted is not None else rest if lone else []:  # a path left over is not the why
-                cause = "--etag and --produces take one path" if etag or produces else "paths go before the text" if quoted is not None else "it is not a path you hold"
-                return fail("done", f"{', '.join(freed) or words[0]} done, but not {stray[0]}: {cause}", f"tz find --key claim/{_seat_or(fleet, home, cwd)}/", out)
-            why = " ".join(rest).strip()
-            return note_done(fleet, home, why, freed, cwd=cwd, out=out) if why and freed else 0
+    # Keep the relay's original whitespace while consuming *each* path.
+    # A spaced first path must not turn the rest of the release into a note.
+    rest = words or [summary]
+    remaining = token if len(token.split(maxsplit=1)) > 1 else ''
+    freed: list[str] = []
+    matched = False
+    while rest and remaining:
+        word = rest[0].strip()
+        try:
+            target = _spaced_file(remaining if relay else word, fleet, home, cwd, relay)
+        except Exception as err:
+            return fail('done', err, 'tz doctor', out)
+        spaced = len(word.split(maxsplit=1)) > 1
+        if not word or (spaced and not target and not word.startswith('./')):
+            break
+        if matched and (etag or produces):
+            if target:
+                return fail('done', '--etag and --produces take one path', 'tz done <path> --etag <version>', out)
+            break
+        if word != rest[0]:
+            return fail('done', 'ambiguous file name', 'tz get', out)
+        path = target or word
+        code = close_one(fleet, home, path, cwd=cwd, out=out, strict_slash=False, etag=etag,
+                         produces=produces, freed=freed, file_only=bool(target) or spaced)
+        if code is None:
+            break
+        if code:
+            return code
+        matched = True
+        remaining = remaining[len(path):].lstrip()
+        rest = remaining.split() if relay else rest[1:]
+    if matched:
+        quoted = next((i for i, w in enumerate(rest) if any(c.isspace() for c in w)), None)
+        lone = len(rest) == 1 and quoted is None and _looks_like_path(rest[0], cwd)
+        if stray := rest[quoted + 1 :] if quoted is not None else rest if lone else []:
+            cause = "--etag and --produces take one path" if etag or produces else "paths go before the text" if quoted is not None else "it is not a path you hold"
+            return fail("done", f"{', '.join(freed) or first} done, but not {stray[0]}: {cause}", f"tz find --key claim/{_seat_or(fleet, home, cwd)}/", out)
+        why = " ".join(rest).strip()
+        return note_done(fleet, home, why, freed, cwd=cwd, out=out) if why and freed else 0
     # A failed file release must not silently become a whole-task summary.
     lone = len(words or []) <= 1
     if first and (not lone or len(first.split()) == 1) and _looks_like_path(first, cwd, lone=lone):

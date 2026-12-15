@@ -298,6 +298,17 @@ class TestClaimModesOnADaemon(base.WorldTest):
         self.assertIn('new released', tz('done', 'new').stdout)
         self.assertEqual(tz('claim', 'two words.py', 'fix').returncode, 0)
         self.assertEqual(relay('two words.py'), 0)
+        for use_relay in (False, True):
+            paths = ['two words.py', 'other.py', 'new  entry.py']
+            for path in [*paths, 'new']:
+                self.assertEqual(tz('claim', path, 'fix').returncode, 0)
+            if use_relay:
+                self.assertEqual(relay(' '.join(paths) + ' checks passed'), 0)
+            else:
+                self.assertEqual(tz('done', *paths, 'checks passed').returncode, 0)
+            grants = LeaseStore(fleet, home=home).reap()['leases'].values()
+            self.assertEqual(sorted(p for r in grants if r['status'] == 'live' for p in r['paths']), ['a.txt', 'new'])
+            self.assertIn('new released', tz('done', 'new').stdout)
         self.assertEqual(State.from_log(fleet, log).tasks.tasks['t1']['status'], 'running')
         self.assertIn("a.txt released", tz("done", "a.txt", "review complete").stdout)
         self.assertEqual(relay('test passed'), 0)
