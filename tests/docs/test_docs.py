@@ -30,6 +30,7 @@ REQUIRED_DOCS = (
     os.path.join(REPO_ROOT, "README.md"),
     os.path.join(DOCS_DIR, "PROTOCOL.md"),
     os.path.join(DOCS_DIR, "ARCHITECTURE.md"),
+    os.path.join(DOCS_DIR, "operations.md"),
 )
 
 

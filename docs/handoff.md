@@ -2,7 +2,7 @@
 
 ![The first agent leaves the goal and next check in a shared note. The second agent verifies the fix.](handoff.svg)
 
-[Watch the 36-second example](https://thinkzero.ai/try) or [try it in one terminal](#try-a-handoff-in-one-terminal). You can share a note without transferring task ownership.
+[Try this in one terminal](#try-a-handoff-in-one-terminal) or explore the [world log](ARCHITECTURE.md). You can share a note without transferring task ownership.
 
 You started in Claude Code. Now you want to continue in Codex or Cursor. Open the same repository on the same machine. Run `tz doctor` in both sessions and compare the fleet names. If they differ, check the repository and fleet settings before continuing.
 
