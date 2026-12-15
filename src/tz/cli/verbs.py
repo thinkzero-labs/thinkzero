@@ -436,7 +436,9 @@ def _typed_here(rec: dict[str, Any], path: str) -> str:
 
 
 def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_out: bool = False, out: TextIO | None = None) -> int:
-    """`tz brief`: only what changed for this seat since its last look. Exit 1 when nothing did."""
+    """`tz brief`: pending offers and mail, plus changes since the last look."""
+    from ..core.fleet import State
+    from ..core.types import head_line
     from .inbox import HOUSEKEEPING, NEWS_PREFIXES, load_seen, news, news_rows, public_facts, save_seen, unread, unread_rows
 
     w = out or sys.stdout
@@ -450,6 +452,11 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
     seen = load_seen(name, home, me)
     since = int(seen.get("seq") or 0)
     mail, fresh = unread(events, me), news(events, me, since, seen.get("sub") or {})
+    # Fold only task events. A redirected or blocked task can change recipient
+    # or become ready independently of the reader's news cursor.
+    tasks = State.from_events(name, (ev for ev in events if ev["kind"].startswith("task."))).tasks
+    offers = [{"id": tid, "address": task["address"], "goal": _clean(head_line(task["objective"]), 100)}
+              for tid in tasks.open_ids if (task := tasks.tasks[tid])["status"] == "ready" and task["agent"] == me]
     leases_status = "ok"
     try:
         recs = list(LeaseStore(name, home=home).reap().get("leases", {}).values()) if os.path.isdir(fleet_dir(name, home)) else []
@@ -469,10 +476,16 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
     overlaps_out: list[str] | None = None if leases_status != "ok" else shared
     lapsed_out: list[str] | None = None if leases_status != "ok" else lapsed
     if json_out:
-        w.write(json.dumps({"fleet": name, "seat": me, "since": since, "seq": tip, "unread": mail, "news": fresh, "leases_status": leases_status, "overlaps": overlaps_out, "lapsed": lapsed_out}, ensure_ascii=False, separators=(",", ":")) + "\n")
+        w.write(json.dumps({"fleet": name, "seat": me, "since": since, "seq": tip, "offers": offers, "unread": mail, "news": fresh, "leases_status": leases_status, "overlaps": overlaps_out, "lapsed": lapsed_out}, ensure_ascii=False, separators=(",", ":")) + "\n")
     else:
+        # Hooks clip the text after the cursor advances. Don't let repeated
+        # offers push one-time news or unread questions out of the preview.
         lines = [f"unread {row}" for row in unread_rows(mail)]
         lines += [f"news {row}" if n.get('withdrawn') else f"news {row}: {n['head']}" for row, n in zip(news_rows(fresh), fresh)]
+        if offers:
+            lines.extend(f"offer {t['id']}  {t['goal']}" for t in offers[:3])
+            more = f"{len(offers) - 3} more. " if len(offers) > 3 else ""
+            lines.append(more + "Review in tz live --focus, then type take ID to accept.")
         if leases_status != "ok":
             lines.append("leases unavailable (overlap/lapsed unknown)")
         else:
@@ -491,7 +504,7 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
         save_seen(name, home, me, seq=tip)
     if mail:
         next_step("tz recv")
-    return 0 if (mail or fresh or shared or lapsed or leases_status != "ok") else EXIT_MISS
+    return 0 if (offers or mail or fresh or shared or lapsed or leases_status != "ok") else EXIT_MISS
 
 
 def run_sub(fleet: str | None, home: str | None, *, about: list[str], keys: list[str], clear: bool = False) -> int:
@@ -1329,17 +1342,25 @@ def note_done(fleet: str | None, home: str | None, why: str, paths: list[str], *
     return fail("done", f"{', '.join(paths)} released, but the text was not kept: {reason}", f'tz doctor, then tz claim {" ".join(paths)} "keep the note" and the same tz done again', out)
 
 
+def _looks_like_path(word: str, cwd: str | None, *, lone: bool = True) -> bool:
+    # An ordinary first word in prose (e.g. `test passed`) may also be
+    # an unclaimed file. Use ./test for unambiguous extensionless paths.
+    return ('/' in word or bool(re.search(r'\.[A-Za-z][\w-]*$', word))
+            or (lone and os.path.lexists(os.path.join(cwd or os.getcwd(), word))))
+
+
 def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None) -> int:
     token = summary.strip()
-    # A path question can contain whitespace. Resolve exactly one identity
-    # before guessing whether the input is a path list or a task summary.
-    if token.startswith(('ask/', './ask/')):
-        item = words[0] if words else summary
-        if not item or item != item.strip():
+    # Resolve one exact identity before guessing path list vs task summary.
+    item = words[0] if words else summary
+    first = item.strip()
+    spaced_file = len(first.split()) > 1 and (first.startswith('./') or os.path.lexists(os.path.join(cwd or os.getcwd(), first)))
+    if token.startswith(('ask/', './ask/')) or spaced_file:
+        if not item or item != first:
             return fail('done', 'ambiguous question or file name', 'tz get', out)
         released: list[str] = []
         code = close_one(fleet, home, item, cwd=cwd, out=out, etag=etag, produces=produces,
-                         freed=released, file_only=item.startswith('./ask/'))
+                         freed=released, file_only=not item.startswith('ask/'))
         if code is None:
             return fail('done', 'no matching question or file claim', 'tz get', out)
         why = ' '.join(words[1:]).strip() if words else ''
@@ -1360,12 +1381,16 @@ def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | No
             if code:
                 return code
             quoted = next((i for i, w in enumerate(rest) if any(c.isspace() for c in w)), None)
-            lone = len(rest) == 1 and quoted is None and bool("/" in rest[0] or re.search(r"\.[A-Za-z]\w{0,4}$", rest[0]) or os.path.lexists(os.path.join(cwd or os.getcwd(), rest[0])))
+            lone = len(rest) == 1 and quoted is None and _looks_like_path(rest[0], cwd)
             if stray := rest[quoted + 1 :] if quoted is not None else rest if lone else []:  # a path left over is not the why
                 cause = "--etag and --produces take one path" if etag or produces else "paths go before the text" if quoted is not None else "it is not a path you hold"
                 return fail("done", f"{', '.join(freed) or words[0]} done, but not {stray[0]}: {cause}", f"tz find --key claim/{_seat_or(fleet, home, cwd)}/", out)
             why = " ".join(rest).strip()
             return note_done(fleet, home, why, freed, cwd=cwd, out=out) if why and freed else 0
+    # A failed file release must not silently become a whole-task summary.
+    lone = len(words or []) <= 1
+    if first and (not lone or len(first.split()) == 1) and _looks_like_path(first, cwd, lone=lone):
+        return fail("done", f"no open key or claim {first}", "check the path with tz brief or use tz finish for a task", out)
     if etag or produces:
         return fail("done", "--etag and --produces name one version, so they need one claimed path", "tz done <path> --etag <version>", out)
     work = os.path.abspath(cwd or os.getcwd())

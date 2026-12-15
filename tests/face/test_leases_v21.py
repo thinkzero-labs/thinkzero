@@ -249,6 +249,52 @@ class TestClaimModesOnADaemon(base.WorldTest):
         left = [os.path.realpath(r["root"]) for r in LeaseStore(name, home=home).reap()["leases"].values() if r["status"] == "live"]
         self.assertEqual(left, [os.path.realpath(wt)])
 
+    def test_missed_path_never_finishes_a_task_or_frees_another_claim(self) -> None:
+        from tz.core.fleet import State
+        from tz.daemon.autostart import _AUTO_OPTIONS
+
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+        fleet = resolve_repo_fleet(repo)[0]
+        self._track(fleet, home)
+        with Fleet(fleet, home=home, **_AUTO_OPTIONS) as f:
+            f.spawn("diagnose client", agent="ada")
+            log = f.path
+
+        def tz(*args: str) -> subprocess.CompletedProcess[str]:
+            env = {**self._env(home, "ada"), "TZ_HOME": home, "TZ_FLEET": fleet}
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=repo, env=env, capture_output=True, text=True, timeout=20)
+
+        first = tz("claim", "a.txt", "keep this")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        self.assertEqual(tz("take").returncode, 0)
+        self.assertEqual(State.from_log(fleet, log).tasks.tasks["t1"]["status"], "running")
+        for name in ['two words.py', 'test']:
+            open(os.path.join(repo, name), 'w').close()
+        for args in [('two words.py',), ('./two words.py',), ('missing.properties', 'updated'),
+                     ('client.py', 'diagnosed'), ('client.py',), ('src/typo', 'no edits'), ('two words.py', 'diagnosed')]:
+            missed = tz("done", *args)
+            self.assertEqual(missed.returncode, 2, missed.stdout + missed.stderr)
+            self.assertEqual(State.from_log(fleet, log).tasks.tasks["t1"]["status"], "running")
+        def relay(text: str) -> int:
+            code = ('import os,sys; from tz.mcp.stdio import _day0_call; '
+                    'sys.exit(int(_day0_call("done",{"summary":sys.argv[1]},sys.argv[2],sys.argv[3])["isError"]))')
+            p = subprocess.run([sys.executable, '-c', code, text, fleet, home], env=self._env(home, 'ada'),
+                               cwd=repo, capture_output=True, text=True, timeout=20)
+            self.assertNotIn('Traceback', p.stderr)
+            return p.returncode
+
+        for text in ['two words.py', 'two words.py diagnosed', 'missing.properties updated']:
+            self.assertEqual(relay(text), 1)
+            self.assertEqual(State.from_log(fleet, log).tasks.tasks['t1']['status'], 'running')
+        self.assertEqual(tz('claim', 'two words.py', 'fix').returncode, 0)
+        self.assertEqual(relay('two words.py'), 0)
+        self.assertEqual(State.from_log(fleet, log).tasks.tasks['t1']['status'], 'running')
+        self.assertIn("a.txt released", tz("done", "a.txt", "review complete").stdout)
+        self.assertEqual(relay('test passed'), 0)
+        self.assertEqual(State.from_log(fleet, log).tasks.tasks["t1"]["status"], "completed")
+
     def test_done_with_several_paths_releases_each_and_keeps_the_rest(self) -> None:
         repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
         base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]

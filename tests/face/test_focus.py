@@ -22,6 +22,57 @@ class FocusTests(unittest.TestCase):
         self.addr = self.f.spawn('check client', agent='a')
         self.offer = {'task': self.addr, 'if_seq': self.f.seq}
 
+    def test_brief_shows_only_ready_offers_until_taken(self):
+        import json
+        from tz.cli.verbs import run_brief
+
+        def brief(agent, machine=False):
+            out = io.StringIO()
+            with patch.dict('os.environ', TZ_AGENT=agent), patch('tz.cli.cards.touch'):
+                rc = run_brief('demo', self.home, json_out=machine, out=out)
+            return rc, json.loads(out.getvalue()) if machine else out.getvalue()
+
+        self.f.spawn('wait for review', needs=[self.addr], agent='b')
+        self.f.spawn('pooled task')
+        self.assertEqual(brief('b')[0], 1)
+        rc, data = brief('a', True)
+        self.assertEqual(rc, 0)
+        self.assertEqual([t['id'] for t in data['offers']], ['t1', 't2'])
+        self.a.call('take', self.offer)
+        self.a.call('note', {'text': 'check new input'})
+        t = self.f.state.tasks.tasks['t2']
+        self.assertIn('ok', self.a.call('handoff', dict(self.offer, if_seq=t['updated_seq'], agent='b')))
+        self.assertNotIn('t2', brief('a')[1])
+        for _ in range(2):
+            rc, text = brief('b')
+            self.assertEqual(rc, 0)
+            self.assertIn('offer t2', text)
+            self.assertIn('check client', text)
+            self.assertIn('tz live --focus', text)
+            self.assertNotIn('t3', text)
+        self.assertEqual(self.b.call('take')['ok']['address'], self.addr)
+        self.assertEqual(brief('b')[0], 1)
+        self.assertIn('ok', self.b.call('finish', {'task': self.addr, 'result': 'ok'}))
+        self.assertIn('offer t3', brief('b')[1])
+
+    def test_repeated_offers_leave_room_for_mail_and_new_evidence(self):
+        import json
+        from tz.cli.verbs import run_brief
+
+        for _ in range(23):
+            self.f.spawn('x' * 100, agent='b', named=True)
+        self.f.publish(dict(kind='evidence', body='changed'), key='handback/profile')
+        self.assertIn('ok', self.a.call('send', dict(to='b', body='check', ask=True)))
+        with patch.dict('os.environ', TZ_AGENT='b'), patch('tz.cli.cards.touch'):
+            out = io.StringIO()
+            run_brief('demo', self.home, out=out)
+            visible = out.getvalue()[:2000]  # Pi's default injection budget
+            for text in ('unread ', 'handback/profile', 'offer t3', '20 more', 'tz live --focus'):
+                self.assertIn(text, visible)
+            data = io.StringIO()
+            run_brief('demo', self.home, out=data, json_out=True)
+            self.assertEqual(len(json.loads(data.getvalue())['offers']), 23)
+
     def screen(self, text='', every=False):
         args = Namespace(fleet='demo', home=self.home, once=True, filter=text, every=every)
         with redirect_stdout(io.StringIO()) as out, patch('tz.cli.focus._rpc') as call:
