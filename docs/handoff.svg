@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 156" role="img" aria-label="One agent leaves a note. The next agent checks the files and fixes the client.">
+  <rect width="840" height="156" rx="16" fill="#f8f8f4"/>
+  <g fill="none" stroke="#d24417" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M249 78h48m-9-9 9 9-9 9M539 78h48m-9-9 9 9-9 9"/>
+  </g>
+  <g transform="translate(18 22)" font-family="Helvetica, Arial, sans-serif" text-anchor="middle">
+    <rect width="224" height="112" rx="13" fill="#1b1d1a"/>
+    <text x="112" y="48" fill="#fff" font-size="23" font-weight="600">First agent</text>
+    <text x="112" y="80" fill="#dcdfd8" font-size="19">Find the bug</text>
+  </g>
+  <g transform="translate(308 22)" font-family="Helvetica, Arial, sans-serif" text-anchor="middle">
+    <rect width="224" height="112" rx="13" fill="#ffe9db"/>
+    <text x="112" y="48" fill="#922908" font-size="23" font-weight="600">Shared note</text>
+    <text x="112" y="80" fill="#772608" font-size="19">Goal and next check</text>
+  </g>
+  <g transform="translate(598 22)" font-family="Helvetica, Arial, sans-serif" text-anchor="middle">
+    <rect width="224" height="112" rx="13" fill="#dff0e7"/>
+    <text x="112" y="48" fill="#11533b" font-size="23" font-weight="600">Next agent</text>
+    <text x="112" y="80" fill="#22563f" font-size="19">Verify the fix</text>
+  </g>
+</svg>
