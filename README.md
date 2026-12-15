@@ -4,21 +4,20 @@
 
 ThinkZero is a local tool for agent fleet orchestration. Start in Claude Code, pick up in Codex, and review in Cursor. Your agents share a record of who owns each task, what changed, and what to do next.
 
-You can switch where you coordinate the work while the same agents keep going. If a different agent needs to take over, hand off the task and check that they accepted it.
+![The first agent finds the bug, leaves a shared note and the next agent verifies the fix.](docs/handoff.svg)
 
-[Try a handoff](docs/handoff.md) · [Connect your tools](#harnesses) · [Explore the environments](https://github.com/thinkzero-labs/envs)
+[Watch the 36-second handoff](https://thinkzero.ai/try) · [Connect your tools](#harnesses) · [Explore the environments](https://thinkzero.ai/envs)
 
 ## Try it locally
 
-Python 3.12 or newer on macOS, Linux or WSL. The CLI uses the standard library.
+Try the profile fix in [one terminal](docs/handoff.md#try-a-handoff-in-one-terminal). You need Git and Python 3.12 or newer on macOS, Linux or WSL.
 
 ```sh
 uv tool install thinkzero    # or pipx install thinkzero
 tz --version                 # tz 2.2.0
-tz try
 ```
 
-`tz try` runs a scripted collision in a throwaway repository. Look for the file, the seat working on it and the next action. No model or login is needed.
+For a separate example, `tz try` runs a scripted collision in a throwaway repository. Look for the file, the seat working on it and the next action. No model or login is needed.
 
 ## Pick up where another agent stopped
 

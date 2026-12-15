@@ -1,5 +1,9 @@
 # Switch tools mid-task
 
+![The first agent leaves the goal and next check in a shared note. The second agent verifies the fix.](handoff.svg)
+
+[Watch the 36-second example](https://thinkzero.ai/try) or [try it in one terminal](#try-a-handoff-in-one-terminal). You can share a note without transferring task ownership.
+
 You started in Claude Code. Now you want to continue in Codex or Cursor. Open the same repository on the same machine. Run `tz doctor` in both sessions and compare the fleet names. If they differ, check the repository and fleet settings before continuing.
 
 ## Keep the same team
@@ -18,7 +22,7 @@ Use a handoff when one agent stops and another takes over. Here, the first agent
 
 ### Find the two agents
 
-Run `tz agents --tree`. Each participant has a name called a seat. Use your actual names in place of `builder` and `reviewer`. We use Codex and Pi here, but the steps are the same for any connected sessions.
+Run `tz agents --tree` and check that both names appear. Use those names in place of `builder` and `reviewer`. If the recipient is missing, have them run `tz put status/reviewer "Ready for handoff"` in their own session with their actual name, then check again. `tz doctor` alone does not register them.
 
 ### Start a task if you need one
 
@@ -38,11 +42,11 @@ The current holder stops editing and saves the work in a commit the recipient ca
 tz note "API now returns id. Fix client.py and run python3 -B check.py." --task t1 --sha "$(git rev-parse HEAD)"
 ```
 
-Release each file you hold with `tz done <path>`. A bare `tz done` can finish the task.
+**No files claimed? Skip this step.** Only run `tz done <path>` for a file you still hold. A bare `tz done` or a path you never claimed can finish the task before you hand it over.
 
 ### Hand it over
 
-The current holder opens `tz live --focus`, types `hand t1 reviewer` and confirms. **OFFER** means the next agent still needs to accept. Start or contact the recipient yourself.
+The current holder opens `tz live --focus`, types `hand t1 reviewer` and confirms. **OFFER** means the next agent still needs to accept. Contact the recipient directly and give them the task ID. A waiting offer may be absent from their inbox.
 
 The recipient checks `git status --short` and `git rev-parse HEAD` against the checkpoint. Inspect differences before proceeding. In the focus view, enter `take t1` and confirm. Press Enter to refresh. **TAKEN** means the recipient accepted.
 
