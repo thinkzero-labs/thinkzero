@@ -485,7 +485,7 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
         if offers:
             lines.extend(f"offer {t['id']}  {t['goal']}" for t in offers[:3])
             more = f"{len(offers) - 3} more. " if len(offers) > 3 else ""
-            lines.append(more + "Review in tz live --focus, then type take ID to accept.")
+            lines.append(more + "tz take accepts the next task. To choose an ID, use tz live --focus in a terminal.")
         if leases_status != "ok":
             lines.append("leases unavailable (overlap/lapsed unknown)")
         else:
@@ -1390,7 +1390,7 @@ def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | No
     # A failed file release must not silently become a whole-task summary.
     lone = len(words or []) <= 1
     if first and (not lone or len(first.split()) == 1) and _looks_like_path(first, cwd, lone=lone):
-        return fail("done", f"no open key or claim {first}", "check the path with tz brief or use tz finish for a task", out)
+        return fail("done", f"no open key or claim {first}", f"tz find --key claim/{_seat_or(fleet, home, cwd)}/", out)
     if etag or produces:
         return fail("done", "--etag and --produces name one version, so they need one claimed path", "tz done <path> --etag <version>", out)
     work = os.path.abspath(cwd or os.getcwd())

@@ -46,7 +46,7 @@ tz note "API now returns id. Fix client.py and run python3 -B check.py." --task 
 
 ### Hand it over
 
-The current holder opens `tz live --focus`, types `hand t1 reviewer` and confirms. **OFFER** means the next agent still needs to accept. Contact the recipient directly and give them the task ID. A waiting offer may be absent from their inbox.
+The current holder opens `tz live --focus`, types `hand t1 reviewer` and confirms. **OFFER** means the next agent still needs to accept. The recipient can check `tz brief` for ready offers addressed to them. This does not wake an idle session or send inbox mail. If needed, contact them directly with the task ID.
 
 The recipient checks `git status --short` and `git rev-parse HEAD` against the checkpoint. Inspect differences before proceeding. In the focus view, enter `take t1` and confirm. Press Enter to refresh. **TAKEN** means the recipient accepted.
 

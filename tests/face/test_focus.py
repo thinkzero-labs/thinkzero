@@ -67,7 +67,7 @@ class FocusTests(unittest.TestCase):
             out = io.StringIO()
             run_brief('demo', self.home, out=out)
             visible = out.getvalue()[:2000]  # Pi's default injection budget
-            for text in ('unread ', 'handback/profile', 'offer t3', '20 more', 'tz live --focus'):
+            for text in ('unread ', 'handback/profile', 'offer t3', '20 more', 'tz take', 'tz live --focus'):
                 self.assertIn(text, visible)
             data = io.StringIO()
             run_brief('demo', self.home, out=data, json_out=True)

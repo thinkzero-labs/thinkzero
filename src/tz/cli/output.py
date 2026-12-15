@@ -401,7 +401,7 @@ _SHORT = {  # the verb list and -h
     "live": "The fleet screen, kept current. --focus for task handoffs. Keys: q quit, f filter the log, c clear it, t tree or flat, a all seats",
     "status": "Is the fleet daemon up?",
     "claim": "Take a file before you edit it. Others see it",
-    "brief": "What changed for you since your last look",
+    "brief": "Your pending offers, unread mail and changes",
     "renew": "Keep your claims alive through a long run",
     "sub": "Pick the paths and keys you want news about",
     "put": "Store a fact under a key, like contract/api",

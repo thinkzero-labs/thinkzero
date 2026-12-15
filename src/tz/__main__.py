@@ -1185,7 +1185,7 @@ def build_parser() -> argparse.ArgumentParser:
     me.add_argument("sets", nargs="*", metavar="key=value", help='A field to set, such as model=<model id>, plan="what you are doing" or touches=src/area/. key= drops it')
     me.add_argument("--json", action="store_true")
     me.set_defaults(fn=lambda a: __import__("tz.cli.cards", fromlist=["run_me"]).run_me(a.fleet, a.home, a.sets, json_out=a.json))
-    bf = sub.add_parser("brief", help="Only what changed for this agent since its last look: unread, news, overlaps, lapsed claims")
+    bf = sub.add_parser("brief", help="Ready offers for this agent, unread mail, news, overlaps and lapsed claims")
     bf.add_argument("--keep", action="store_true", help="Do not move the cursor: the next brief shows the same news")
     bf.add_argument("--json", action="store_true")
     _world_flags(bf)
