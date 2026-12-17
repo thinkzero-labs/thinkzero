@@ -113,7 +113,7 @@ class PersonSeat(unittest.TestCase):
                 with open(os.path.join(folder, name), "w") as fh:
                     fh.write(text)
             run_init_remove(directory=deep, stream=io.StringIO())
-            self.assertFalse(os.path.exists(os.path.join(folder, "brief.md")))
+            self.assertFalse(os.path.exists(folder), "the seeded files go and so does the empty folder")
 
 
 class PersonTab(unittest.TestCase):
@@ -143,7 +143,7 @@ class PersonTab(unittest.TestCase):
 
             def tz(*args: str, tty: bool = True, **env: str) -> str:
                 r = subprocess.run([sys.executable, "-P", "-m", "tz", *args], cwd=repo, env=base | env, stdin=slave if tty else subprocess.DEVNULL,
-                                   capture_output=True, text=True, timeout=60)
+                                   capture_output=True, encoding="utf-8", timeout=60)  # the child prints UTF-8 whatever locale the suite runs in
                 return r.stdout + r.stderr
 
             try:

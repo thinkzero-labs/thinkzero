@@ -927,7 +927,7 @@ def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | Non
         os.path.dirname(plugin_path),
         os.path.dirname(claude_path),
         os.path.dirname(cursor_path),
-        os.path.join(abs_dir, ".tz"),
+        os.path.join(root if certain else abs_dir, ".tz"),
     ):
         try:
             os.rmdir(folder)  # only when empty, so a folder with user files stays
