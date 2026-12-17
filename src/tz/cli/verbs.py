@@ -994,6 +994,9 @@ def run_get(
                 if isinstance(addr, str) and addr not in seen and row.get("key"):  # keys only: keyless log notes are not for reading here
                     seen.add(addr)
                     merged.append(row)
+            if target and not merged and "/" in target and not target.endswith("/") and not about:  # `finding/dogfood` is the start of `finding/dogfood-gc-1`: list those like `finding/`
+                parent = target.rsplit("/", 1)[0]
+                merged = [r for r in _find(name, home, {"key": parent, "limit": 256}) if r.get("key") and str(r["key"]).startswith(target)][:20]
             full = full or (len(merged) == 1 and merged[0].get("key") == target)  # one key asked for and found: show all of it
             items = _read_bodies(name, home, merged, full=full)
     except Exception as err:
