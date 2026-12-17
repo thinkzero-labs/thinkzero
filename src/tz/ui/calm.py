@@ -9,8 +9,9 @@ ANSI codes are stripped. Contracts, rules, lapsed claims and quiet seats are cou
 from __future__ import annotations
 
 import os
+import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
@@ -61,6 +62,7 @@ class Calm:
     trend: list[int] = field(default_factory=list)  # events a minute, oldest first
     latest: list[tuple[float, str, str]] = field(default_factory=list)  # ts, seat, words; newest first
     hidden: dict[str, int] = field(default_factory=dict)
+    unseen: int = 0  # handoffs newer than the reader's cursor that this screen does not show
 
 
 # --- load -----------------------------------------------------------------
@@ -95,7 +97,11 @@ def load(fleet: str, home: str | None, me: str, snap: dict[str, Any] | None = No
     """Read the log once and fold it. `snap` is the world snapshot `tz world --agent` prints: it counts rules, contracts and news."""
     from ..cli import handoff
     from ..cli.live import log_rows, trends
+    from ..core.fleet import State
     from ..core.log import read_log
+    from ..core.sync import build_agents
+    from ..core.types import PROGRAM_CALLER
+    from ..cli.inbox import load_seen
     from ..daemon.leases import rows_from_events
     from ..daemon.paths import fleet_dir, fleet_log_path
     from .top import build, daemon_up
@@ -105,15 +111,24 @@ def load(fleet: str, home: str | None, me: str, snap: dict[str, Any] | None = No
     events = read_log(path)[0] if os.path.isfile(path) else []
     top = build(fleet, events, rows_from_events(fleet, events, now), now, daemon=daemon_up(fleet, home))
     state = handoff.fold(events, handoff._loader(fleet_dir(fleet, home)))
+    since = int(load_seen(fleet, home, me).get("seq") or 0)
+    closed: set[str] = set()
+    try:  # the same classification `tz agents` uses: a seat closed on purpose is not working
+        core = build_agents(State.from_events(fleet, events), PROGRAM_CALLER, include_gone=True)
+        closed = {str(r["name"]) for r in core if isinstance(r, dict) and r.get("closed")}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass
     harness = {str(ev["body"].get("agent")): str(ev["body"].get("harness") or "") for ev in events if ev.get("kind") == "seat.join" and isinstance(ev.get("body"), dict)}
-    return fold(top, state, harness, log_rows(events, now), trends(events, now)["events"], me, snap or {})
+    return fold(top, state, harness, log_rows(events, now), trends(events, now)["events"], me, snap or {}, closed, since)
 
 
-def fold(top: Snap, state: dict[str, Any], harness: dict[str, str], rows: list[tuple[float, str, str, str]], trend: list[int], me: str, snap: dict[str, Any]) -> Calm:
+def fold(top: Snap, state: dict[str, Any], harness: dict[str, str], rows: list[tuple[float, str, str, str]], trend: list[int], me: str, snap: dict[str, Any], closed: set[str] | frozenset[str] = frozenset(), since: int = 0) -> Calm:
     """Pure. Decide what shows and count what does not. `snap` is the full perception, so its lists are whole."""
     now, mine_name = top.now, short(me)
     c = Calm(top.fleet, me, now, top.daemon, trend=trend)
     c.direction, c.mine, c.others = decisions(state, me)
+    c.unseen = sum(1 for h in state["handoffs"].values() if h["seq"] > since and not (h.get("ask") and h["key"] not in state["answered"]))  # a plain handoff has no section here
+    shut = {short(n) for n in closed}
     live: dict[str, list[tuple[str, str]]] = {}
     lapsed = 0
     for w in top.work:
@@ -125,7 +140,7 @@ def fold(top: Snap, state: dict[str, Any], harness: dict[str, str], rows: list[t
     names -= {short(n) for n in SYSTEM_NAMES}
     heard = {short(n): t for n, t in top.heard.items()}
     working = [s for s in names if s in live or (s in heard and now - heard[s] <= RECENT_S)]
-    working = [s for s in working if s != mine_name or s in live]
+    working = [s for s in working if (s != mine_name or s in live) and s not in shut]
     working.sort(key=lambda s: (now - heard.get(s, 0.0), s))
     short_harness = {short(k): v for k, v in harness.items()}
     for s in working:
@@ -365,39 +380,77 @@ class Entry:
 
     kind: str
     text: str = ""
-    picks: int = 0  # decide: how many decisions can be picked; 0 once one is chosen
+    picks: int = 0  # decide: how many decisions can be picked (the rows on screen)
     key: str | None = None  # decide: the handoff key chosen
     sent: bool = False  # Enter pressed on a line with text
+    stale: bool = False  # the decision it answers is no longer waiting on this seat: nothing may be sent
 
 
-def prompt(e: Entry) -> str:
-    """The bottom row's words for this state. Text ends in `_`, the cursor."""
+def prompt(e: Entry, width: int | None = None) -> str:
+    """The bottom row's words for this state. Text ends in `_`, the cursor; a long line shows its end, so the cursor stays on screen."""
     if e.kind == "decide" and e.key is None:
-        return f"decide 1-{e.picks}: {e.text}_   Enter pick  Esc cancel"
-    label = "steer" if e.kind == "steer" else f"answer {e.key.split('/', 1)[-1]}" if e.key else "answer"
-    return f"{label}: {e.text}_   Enter send  Esc cancel"
+        label, hint = f"decide 1-{e.picks}", "   Enter pick  Esc cancel"
+    else:
+        label, hint = ("steer" if e.kind == "steer" else f"answer {e.key.split('/', 1)[-1]}" if e.key else "answer"), "   Enter send  Esc cancel"
+    text = "".join(" " if ch < " " or "\x7f" <= ch <= "\x9f" else ch for ch in e.text)
+    head = f"{label}: "
+    if width is None:
+        return f"{head}{text}_{hint}"
+    room = max(1, width - sum(_w(c) for c in head) - 1)
+    if sum(_w(c) for c in text) > room:
+        kept, used = [], 1  # the `…` takes a cell
+        for ch in reversed(text):
+            if used + _w(ch) > room:
+                break
+            kept.append(ch)
+            used += _w(ch)
+        text = "…" + "".join(reversed(kept))
+    line = f"{head}{text}_"
+    return line + hint if sum(_w(c) for c in line + hint) <= width else line
+
+
+_NEWLINE = re.compile(r"\r\n|\r|\n")
 
 
 def step(e: Entry, data: str, keys: list[str]) -> Entry | None:
     """Pure. One read of keys moves the entry on. None: cancelled. A `sent` entry is the caller's to act on; nothing is written here.
 
-    Printable characters add, Backspace removes, Enter finishes a line that has text, Esc alone cancels. Arrow keys and other
-    escape sequences are ignored. `keys` are the handoff keys a number picks from.
+    `keys` are the handoff keys that wait on this seat now. An entry whose key is not among them is `stale` and never sent.
+    Printable characters add, Backspace removes, a lone Enter at the end of the read finishes a line that has text. A read
+    with text after a newline is a paste: its newlines become spaces and it waits for a lone Enter. An escape sequence
+    (arrow keys, paste markers) is dropped; Esc followed by anything else, or alone, cancels.
     """
-    if data.startswith("\x1b"):
-        return None if data == "\x1b" else e
-    for ch in data:
-        if ch in "\r\n":
-            if not e.text.strip():
+    if (e.key is not None and e.key not in keys) or (e.kind == "decide" and e.key is None and not keys):
+        return replace(e, stale=True, sent=False)
+    out, i = [], 0
+    while i < len(data):
+        ch = data[i]
+        if ch == "\x1b":
+            nxt = data[i + 1 : i + 2]
+            if nxt == "[":
+                i += 2
+                while i < len(data) and not "@" <= data[i] <= "~":
+                    i += 1
+                i += 1
                 continue
-            if e.kind == "decide" and e.key is None:
-                n = int(e.text) if e.text.isdigit() else 0
-                if 1 <= n <= len(keys):
-                    return Entry("decide", "", 0, keys[n - 1])
-                return Entry("decide", "", e.picks)  # not a number on the list: ask again
-            return Entry(e.kind, e.text.strip(), e.picks, e.key, True)
+            if nxt == "O":
+                i += 3
+                continue
+            return None
+        out.append(ch)
+        i += 1
+    text = "".join(out)
+    tail = _NEWLINE.search(text)
+    enter = bool(tail) and tail.end() == len(text) and not _NEWLINE.search(text[: tail.start()])
+    body = text[: tail.start()] if enter and tail else text
+    for ch in _NEWLINE.sub(" ", body).replace("\t", " "):
         if ch in "\x7f\x08":
-            e = Entry(e.kind, e.text[:-1], e.picks, e.key)
+            e = replace(e, text=e.text[:-1])
         elif ch.isprintable() and not (e.kind == "decide" and e.key is None and not ch.isdigit()):
-            e = Entry(e.kind, e.text + ch, e.picks, e.key)
-    return e
+            e = replace(e, text=e.text + ch)
+    if not enter or not e.text.strip():
+        return e
+    if e.kind == "decide" and e.key is None:
+        n = int(e.text) if e.text.isdigit() else 0
+        return Entry("decide", "", e.picks, keys[n - 1]) if 1 <= n <= min(e.picks, len(keys)) else Entry("decide", "", e.picks)  # off the list: ask again
+    return replace(e, text=e.text.strip(), sent=True)

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import fcntl
+import itertools
 import json
 import os
 import pty
 import re
+import select
+import shutil
 import struct
 import subprocess
 import sys
@@ -25,6 +28,7 @@ from .test_skew_lazy import SRC, loaded
 
 ANSI = re.compile(r"\033\[[0-9;]*m")
 NOW = 1_800_000_000.0
+IDS = itertools.count(1)  # every record has its own id, or the log reads one as replacing another
 
 
 def iso(epoch: float) -> str:
@@ -32,7 +36,7 @@ def iso(epoch: float) -> str:
 
 
 def put(seq: int, agent: str, key: str, body: object, ago: float, kind: str = "claim") -> dict:
-    inner = {"id": f"id{seq}", "kind": "evidence", "priority": "low", "board": None, "key": key, "about": [], "cites": [], "replaces": None, "if_seq": None, "body": body}
+    inner = {"id": f"id{next(IDS)}", "kind": "evidence", "priority": "low", "board": None, "key": key, "about": [], "cites": [], "replaces": None, "if_seq": None, "body": body}
     return {"v": 2, "seq": seq, "t": iso(NOW - ago), "fleet": "f", "kind": kind, "task": None, "agent": agent, "trace": None, "body": inner}
 
 
@@ -157,6 +161,35 @@ class Typing(unittest.TestCase):
         e = self.feed(calm.Entry("steer"), "  ", "\r", "\x1b[A")  # blanks, Enter and an arrow key change nothing
         self.assertEqual((e.text, e.sent), ("  ", False))
 
+    def test_a_paste_with_newlines_is_text_and_waits_for_a_lone_enter(self) -> None:
+        e = self.feed(calm.Entry("steer"), "one\ntwo\nthree\n")  # a newline with text after it: a paste, never three sends
+        self.assertEqual((e.text, e.sent), ("one two three ", False))
+        e = self.feed(e, "\r")
+        self.assertEqual((e.text, e.sent), ("one two three", True))
+        self.assertTrue(self.feed(calm.Entry("steer"), "go\r\n").sent)  # one line and its own line end is a plain Enter
+
+    def test_escape_sequences_inside_text_are_dropped_and_esc_then_a_key_cancels(self) -> None:
+        e = self.feed(calm.Entry("steer"), "ab\x1b[Acd\x1b[200~ef\x1b[201~\x1bOBg")
+        self.assertEqual(e.text, "abcdefg")
+        self.assertIsNone(self.feed(calm.Entry("steer"), "ab\x1bx"))
+        self.assertIsNone(self.feed(calm.Entry("steer"), "ab\x1b"))
+
+    def test_wide_text_is_kept_whole(self) -> None:
+        self.assertEqual(self.feed(calm.Entry("steer"), "日本語" * 13).text, "日本語" * 13)
+
+    def test_a_decision_that_is_no_longer_waiting_cannot_be_sent(self) -> None:
+        e = self.feed(calm.Entry("decide", "", 2), "1", "\r", "yes")
+        self.assertEqual(e.key, "handoff/plan-cli")
+        stale = calm.step(e, "\r", ["handoff/plan-site"])  # plan-cli was answered or withdrawn meanwhile
+        self.assertTrue(stale.stale and not stale.sent)
+        self.assertTrue(calm.step(calm.Entry("decide", "", 2), "1", []).stale)
+
+    def test_the_prompt_range_is_the_rows_shown_and_a_long_line_keeps_its_end_on_screen(self) -> None:
+        self.assertIn("decide 1-4:", calm.prompt(calm.Entry("decide", "", 4), 80))
+        line = calm.prompt(calm.Entry("steer", "x" * 300 + "THE END"), 40)
+        self.assertLessEqual(len(line), 40)
+        self.assertIn("THE END_", line)
+
     def test_live_shows_the_block_and_offers_d_only_when_a_decision_waits(self) -> None:
         from tz.cli.live import View, World, screen
         from tz.ui.top import Snap
@@ -173,40 +206,94 @@ class Typing(unittest.TestCase):
             self.assertIn("s steer", off)
 
 
-class Terminal(unittest.TestCase):
-    """The real CLI on a throwaway fleet: a terminal gets the calm screen, a pipe the one line of JSON it always got."""
+def at(e: dict, now: float, ago: float) -> dict:
+    return {**e, "t": iso(now - ago)}
+
+
+def join(seat: str, n: int, now: float, ago: float) -> dict:
+    return at({"v": 2, "seq": 0, "t": None, "fleet": "f", "kind": "seat.join", "task": None, "agent": seat, "trace": None, "body": {"seat": f"s{n}", "agent": seat, "role": "local", "harness": "claude", "token_hash": f"t{n}"}}, now, ago)
+
+
+class TtyCase(unittest.TestCase):
+    """A throwaway fleet in a temp TZ_HOME and the real CLI on a pty."""
+
+    def events(self, now: float) -> list[dict]:
+        return []
 
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp(prefix="tzc")
         folder = os.path.join(self.tmp, "f")
         os.makedirs(folder)
-        now = time.time()
-        events = [{"v": 2, "seq": 1, "t": iso(now - 5000), "fleet": "f", "kind": "seat.join", "task": None, "agent": "me", "trace": None, "body": {"seat": "s1", "agent": "me", "role": "local", "harness": "claude"}}]
-        events += [{**e, "t": iso(now - 600 - (3 * 3600 if i else 0) + i), "seq": 2 + i} for i, e in enumerate([ask_handoff(0, "plan-cli", None), put(0, "lead", "contract/now", "NOW", 0), put(0, "lead", "contract/two", "TWO", 0)])]
+        self.now = now = time.time()
+        events = [join("me", 1, now, 5000), *self.events(now)]
         with open(os.path.join(folder, "log.jsonl"), "w") as f:
-            f.write("".join(json.dumps(e) + "\n" for e in events))
+            f.write("".join(json.dumps({**e, "seq": i + 1}) + "\n" for i, e in enumerate(events)))
         self.env = {**os.environ, "PYTHONPATH": SRC, "TZ_HOME": self.tmp, "HOME": self.tmp, "TZ_FLEET": "f", "TZ_AGENT": "me", "TZ_SEAT_FILE": os.path.join(self.tmp, "seat.json"), "TERM": "xterm"}
         self.env.pop("NO_COLOR", None)
 
-    def run_tty(self, *args: str, **env: str) -> str:
+    def tearDown(self) -> None:
+        subprocess.run([sys.executable, "-m", "tz", "stop", "-f", "f"], env=self.env, capture_output=True, timeout=20)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def tz(self, *args: str, agent: str | None = None) -> subprocess.CompletedProcess[str]:
+        env = {**self.env, **({"TZ_AGENT": agent, "TZ_SEAT_FILE": os.path.join(self.tmp, f"seat-{agent}.json")} if agent else {})}
+        return subprocess.run([sys.executable, "-m", "tz", *args], capture_output=True, text=True, env=env, timeout=30, cwd=self.tmp)
+
+    def pty(self, args: list[str], steps: list[tuple[float, bytes]] = (), rows: int = 40, cols: int = 100, **env: str) -> str:
+        """Run `tz <args>` on a terminal. Each step waits, then types its bytes. Returns what was drawn."""
         master, slave = pty.openpty()
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
-        proc = subprocess.Popen([sys.executable, "-m", "tz", "world", *args], stdin=subprocess.DEVNULL, stdout=slave, stderr=subprocess.PIPE, env={**self.env, **env})
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+        proc = subprocess.Popen([sys.executable, "-m", "tz", *args], stdin=slave, stdout=slave, stderr=subprocess.PIPE, env={**self.env, **env})
         os.close(slave)
-        chunks = []
-        while True:
-            try:
-                data = os.read(master, 4096)
-            except OSError:
-                break
-            if not data:
-                break
-            chunks.append(data)
-        os.close(master)
-        proc.wait(timeout=20)
+        chunks: list[bytes] = []
+
+        def drain(seconds: float) -> bool:
+            end = time.time() + seconds
+            while time.time() < end:
+                if select.select([master], [], [], max(0.0, end - time.time()))[0]:
+                    try:
+                        data = os.read(master, 65536)
+                    except OSError:
+                        return False
+                    if not data:
+                        return False
+                    chunks.append(data)
+            return True
+
+        try:
+            alive = drain(0.0 if steps else 30.0)
+            for delay, data in steps:
+                alive = drain(delay)
+                if data:
+                    os.write(master, data)
+            if steps:
+                drain(1.0)
+                os.write(master, b"\x1b")  # close a prompt left open, so q quits
+                drain(0.3)
+                os.write(master, b"q")
+                drain(1.5)
+            proc.wait(timeout=20)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            os.close(master)
         self.assertEqual(proc.returncode, 0, proc.stderr.read().decode())
         proc.stderr.close()
-        return b"".join(chunks).decode().replace("\r\n", "\n")
+        return b"".join(chunks).decode("utf-8", "replace").replace("\r\n", "\n")
+
+    def run_tty(self, *args: str, **env: str) -> str:
+        return self.pty(["world", *args], **env)
+
+    def log_bytes(self) -> int:
+        return os.path.getsize(os.path.join(self.tmp, "f", "log.jsonl"))
+
+
+class Terminal(TtyCase):
+    """The real CLI on a throwaway fleet: a terminal gets the calm screen, a pipe the one line of JSON it always got."""
+
+    def events(self, now: float) -> list[dict]:
+        return [at(ask_handoff(0, "plan-cli", None), now, 600), at(put(0, "lead", "contract/now", "NOW", 0), now, 3 * 3600 + 600), at(put(0, "lead", "contract/two", "TWO", 0), now, 3 * 3600 + 601)]
 
     def test_a_terminal_gets_the_calm_screen_and_all_gets_the_long_one(self) -> None:
         plain = self.run_tty(NO_COLOR="1")
@@ -230,9 +317,77 @@ class Terminal(unittest.TestCase):
         self.assertEqual(ran.stdout.count("\n"), 1)
         self.assertNotIn("\033", ran.stdout)
         self.assertEqual(json.loads(ran.stdout)["fleet"], "f")
-        for argv in (["world", "--agent"], ["world", "--json"], ["world"]):
+        for argv in (["world", "--agent"], ["world", "--json"], ["world"], ["history"]):
             with mock.patch.dict(os.environ, self.env):
                 self.assertNotIn("tz.ui.calm", loaded(argv))
+
+
+class Cursor(TtyCase):
+    def events(self, now: float) -> list[dict]:
+        return [join("other", 2, now, 300), at(put(0, "other", "handoff/other", json.dumps({"v": 1, "next": "pick up the gateway"}), 0), now, 120)]  # a handoff with no question: no row on the calm screen
+
+    def test_a_handoff_the_screen_does_not_show_is_still_new_to_tz_brief(self) -> None:
+        self.assertIn("thinkzero", self.run_tty(NO_COLOR="1"))
+        brief = self.tz("brief", "--keep")
+        self.assertEqual(brief.returncode, 0, brief.stdout + brief.stderr)  # exit 1 would mean nothing new: calm had marked it read
+        self.assertIn("pick up the gateway", brief.stdout)
+
+
+class Roster(TtyCase):
+    """Who is working, and what the hidden line counts, on a fleet with a lapsed claim, an old ask, a quiet seat and a closed one."""
+
+    def events(self, now: float) -> list[dict]:
+        gone = at({"v": 2, "seq": 0, "t": None, "fleet": "f", "kind": "seat.gone", "task": None, "agent": "left", "trace": None, "body": {"seat": "s5", "agent": "left", "why": "done", "closed": True}}, now, 20)
+        return [
+            join("busy", 2, now, 4000), at(put(0, "busy", "note/x", "hi", 0), now, 90),
+            join("quiet1", 3, now, 200000), at(put(0, "quiet1", "claim/quiet1/wt/old/", "edit", 0), now, 172800),  # its claim lapsed
+            join("quiet2", 4, now, 300000), at(put(0, "quiet2", "ask/quiet1/quiet2-1", "an old question", 0), now, 3 * 86400),
+            join("left", 5, now, 4000), at(put(0, "left", "note/y", "bye", 0), now, 60), gone,
+        ]
+
+    def test_hidden_counts_old_asks_lapsed_claims_and_quiet_seats_and_only_busy_works(self) -> None:
+        c = calm.load("f", self.tmp, "me", {}, self.now)
+        self.assertEqual([s.seat for s in c.seats], ["busy"])
+        self.assertEqual(c.asks, [])
+        self.assertEqual({k: v for k, v in c.hidden.items() if v}, {"lapsed claims": 1, "asks older than a day": 1, "quiet or closed seats": 3})  # quiet1, quiet2 and the seat that left
+        self.assertIn("1 lapsed claim · 1 ask older than a day · 3 quiet or closed seats", calm.frame(c, 120))
+
+    def test_a_seat_that_left_is_not_working_even_a_minute_after_it_acted(self) -> None:
+        self.assertNotIn("left", [s.seat for s in calm.load("f", self.tmp, "me", {}, self.now).seats])
+
+
+class LiveKeys(TtyCase):
+    def events(self, now: float) -> list[dict]:
+        return [at(ask_handoff(0, "plan-cli", None), now, 600)]
+
+    def keys(self, *steps: tuple[float, bytes]) -> str:
+        return self.pty(["live", "-n", "0.5"], list(steps), rows=30)
+
+    def test_a_character_split_between_two_reads_is_not_lost(self) -> None:
+        out = self.keys((1.5, b"s"), (0.5, "日".encode()[:2]), (0.7, "日".encode()[2:] + "本".encode()), (0.7, b"\x1b"))
+        self.assertIn("steer: 日本_", out)
+
+    def test_a_multi_line_paste_sends_nothing(self) -> None:
+        before = self.log_bytes()
+        out = self.keys((1.5, b"s"), (0.5, b"first\nsecond\nthird\n"), (0.7, b""))
+        self.assertIn("steer: first second third _", out)
+        self.assertEqual(self.log_bytes(), before)
+
+    def test_esc_cancels_a_line_and_nothing_is_written(self) -> None:
+        before = self.log_bytes()
+        self.keys((1.5, b"d"), (0.5, b"some answer"), (0.5, b"\x1b"), (0.5, b"d"), (0.5, b"\r"), (0.5, b"x\x1b"))  # one decision waits, so d goes straight to the answer
+        self.assertEqual(self.log_bytes(), before)
+
+    def test_a_real_send_writes_the_steer_and_an_answer_settles_the_decision(self) -> None:
+        from tz.cli import live
+
+        entry = calm.Entry("decide", "release after PR3", 1, "handoff/plan-cli", sent=True)
+        said = live.send("f", self.tmp, entry)
+        self.assertTrue(said.startswith("ok steer"), said)
+        state = handoff.fold_now("f", self.tmp)
+        self.assertEqual(state["direction"]["text"], "release after PR3")
+        self.assertEqual(state["answered"]["handoff/plan-cli"]["text"], "release after PR3")
+        self.assertIn("refused" if False else "no handoff", live.send("f", self.tmp, calm.Entry("decide", "x", 1, "handoff/nope", sent=True)))
 
 
 if __name__ == "__main__":

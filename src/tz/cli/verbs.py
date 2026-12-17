@@ -388,16 +388,17 @@ def render_tty(fleet: str, home: str | None, snap: dict[str, Any]) -> bool:
 
 
 def render_calm(fleet: str, home: str | None, me: str, snap: dict[str, Any]) -> bool:
-    """The calm screen: one page, what needs the reader first. It lists no news, so it counts as complete only when there is none to hide."""
+    """The calm screen: one page, what needs the reader first. It lists no news, so it counts as complete only when no news and no new handoff is left out."""
     from ..ui.banner import truecolor
     from ..ui.calm import frame, load
     from ..ui.top import supports_style
 
     size = shutil.get_terminal_size((100, 30))
     color = supports_style(sys.stdout)
-    sys.stdout.write(frame(load(fleet, home, me, snap), size.columns - 1, size.lines, color=color, deep=truecolor(os.environ)) + "\n")
+    c = load(fleet, home, me, snap)
+    sys.stdout.write(frame(c, size.columns - 1, size.lines, color=color, deep=truecolor(os.environ)) + "\n")
     sys.stdout.flush()
-    return not snap.get("news")
+    return not snap.get("news") and not c.unseen  # a handoff with no open question has no row here, and `tz brief` still has to show it
 
 
 def run_screen(fleet: str | None, home: str | None) -> int:

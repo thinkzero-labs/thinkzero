@@ -30,6 +30,7 @@ TRENDS = (("events", "what the log shows"), ("claims", "files claimed"), ("overl
 KINDS = ("claim", "overlap", "ask", "done", "put", "msg", "task", "join", "refused", "commit")
 CAPS = {"SEATS": 12, "HOLDS": 8, "ASKS": 6, "LOG": 10}  # rows per section when nothing sets a height (piped)
 KEYS = "q quit  f filter  c clear  t tree/flat  a all seats"
+LIVE_ROWS = 4  # decisions listed in the block: the numbers `d` offers are these rows
 KEYS_STEER = "  s steer"  # `d decide` goes in front when a decision waits on this seat
 FILTER_HELP = "seat=<name> kind=<kind>[,<kind>] (" + " ".join(KINDS) + "), other words match the text"
 
@@ -193,11 +194,11 @@ def screen(world: World, view: View, now: float, *, width: int = 100, height: in
     if view.note:
         footer = view.note
     if view.entry is not None:
-        footer = calm.prompt(view.entry)
+        footer = calm.prompt(view.entry, width)
     elif view.typing is not None:
         typed = view.typing if len(view.typing) < width - 10 else "…" + view.typing[-max(1, width - 11) :]  # the end is what is being typed
         footer = f"filter: {typed}_   Enter apply  Esc cancel  ({FILTER_HELP})"
-    block = calm.move_lines(world.calm, width, calm.Ink(color, deep=truecolor(os.environ)), 4) if world.calm else []
+    block = calm.move_lines(world.calm, width, calm.Ink(color, deep=truecolor(os.environ)), LIVE_ROWS) if world.calm else []
     if height is None:
         rooms = [min(len(rows) + 1, CAPS.get(name, len(rows)) + 1) for name, _t, rows in blocks]
     else:
@@ -301,8 +302,11 @@ def load_world(fleet: str, home: str | None, now: float, events: list[dict], me:
 
 def _key(view: View, data: str, mine: list[str] | None = None, can_steer: bool = False) -> bool:
     """Apply keys to the view. False means quit. `mine` are the keys of the decisions that wait on this seat."""
+    mine = (mine or [])[:LIVE_ROWS]
     if view.entry is not None:  # nothing is written here: a finished entry (`sent`) is the loop's to send
-        view.entry = calm.step(view.entry, data, mine or [])
+        view.entry = calm.step(view.entry, data, mine)
+        if view.entry is not None and view.entry.stale:
+            view.entry, view.note = None, "that decision is no longer waiting on you. Nothing sent"
         return True
     if view.typing is not None:
         if data.startswith("\x1b"):
@@ -356,7 +360,20 @@ def send(fleet: str | None, home: str | None, entry: calm.Entry) -> str:
     except Exception as exc:  # the screen stays up whatever the daemon says
         return f"steer failed: {exc}"
     said = (out.getvalue() if code == 0 else err.getvalue() or out.getvalue()).strip().splitlines()
-    return (said[0] if said else f"steer exited {code}")
+    first = said[0] if said else f"steer exited {code}"
+    if code and "right" in first.lower():  # the fleet's own words name a core rule; say what it means here
+        return "refused: this seat has no right to steer on this fleet. Nothing sent"
+    return first
+
+
+def waiting(fleet: str, home: str | None, me: str | None, events: list[dict]) -> list[str]:
+    """The keys of the decisions that wait on `me` in this log, newest first."""
+    from ..daemon.paths import fleet_dir
+    from . import handoff
+
+    if not me:
+        return []
+    return [r["key"] for r in calm.decisions(handoff.fold(events, handoff._loader(fleet_dir(fleet, home))), me)[1]]
 
 
 def _seat(fleet: str, home: str | None) -> str | None:
@@ -406,6 +423,9 @@ def run_live(fleet: str | None, home: str | None, *, every_s: float = 2.0, text:
     import termios
     import tty
 
+    import codecs
+
+    decoder = codecs.getincrementaldecoder("utf-8")("ignore")
     fd = sys.stdin.fileno()
     saved = termios.tcgetattr(fd)
     wake_r, wake_w = os.pipe()  # a signal writes here, so select wakes at once and nothing runs mid-draw
@@ -467,10 +487,16 @@ def run_live(fleet: str | None, home: str | None, *, every_s: float = 2.0, text:
                     pass
             keyed = fd in ready
             mine = [r["key"] for r in world.calm.mine] if world.calm else []
-            if keyed and not _key(view, os.read(fd, 64).decode("utf-8", "ignore"), mine, bool(me)):
-                break
+            if keyed:
+                typed = decoder.decode(os.read(fd, 64))  # a character split between two reads is kept for the next
+                if view.entry is not None and view.entry.key is not None:  # judge a decision against the log as it is now, not as drawn
+                    tail.read()
+                    mine = waiting(name, home, me, tail.events)
+                if not _key(view, typed, mine, bool(me)):
+                    break
             if view.entry is not None and view.entry.sent:  # Enter on a finished line is the only thing that writes
                 view.note, view.entry, world = send(name, home, view.entry), None, None
+                termios.tcflush(fd, termios.TCIFLUSH)  # what was typed ahead was not meant for the next prompt or for a view key
     except KeyboardInterrupt:
         pass
     finally:
