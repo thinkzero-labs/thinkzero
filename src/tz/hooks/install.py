@@ -843,6 +843,24 @@ def _drop_or_write(path: str, data: dict[str, Any]) -> str:
     return "dropped"
 
 
+def _drop_seeded_mirror(abs_dir: str, lines: list[str]) -> None:
+    """Take out `.tz/` only while it is still what init seeded: tz's own files, a brief with no direction, handoff or proposal.
+    Once a seat has steered or handed off, the brief is the team's work and stays."""
+    folder = os.path.join(abs_dir, ".tz")
+    try:
+        with open(os.path.join(folder, "brief.json"), encoding="utf-8") as fh:
+            view = json.load(fh)
+        if not (isinstance(view, dict) and view.get("fleet") and not view.get("direction") and not view.get("handoffs") and not view.get("proposals")):
+            return
+        if set(os.listdir(folder)) - {"brief.md", "brief.json", ".gitignore", ".lock"}:
+            return
+        for name in os.listdir(folder):
+            os.unlink(os.path.join(folder, name))
+        lines.append("dropped .tz/brief.md")
+    except (OSError, ValueError, RecursionError):
+        pass
+
+
 def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | None = None, home: str | os.PathLike[str] | None = None, stream: TextIO | None = None) -> list[str]:
     """Undo `tz init` in `directory` by content: take out what tz wrote, keep the rest. `fleet` and `home` are unused."""
     abs_dir = os.path.abspath(os.fspath(directory))
@@ -883,6 +901,7 @@ def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | Non
     if os.path.isfile(crule_path) and _is_tz_cursor_rule(crule_path):
         os.unlink(crule_path)
         done(crule_path, "dropped")
+    _drop_seeded_mirror(abs_dir, lines)
     from ..daemon.process import git_common_dir
     if common := git_common_dir(abs_dir):
         mark_path = os.path.join(common, "tz-fleet")
@@ -900,6 +919,7 @@ def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | Non
         os.path.dirname(plugin_path),
         os.path.dirname(claude_path),
         os.path.dirname(cursor_path),
+        os.path.join(abs_dir, ".tz"),
     ):
         try:
             os.rmdir(folder)  # only when empty, so a folder with user files stays
@@ -1102,6 +1122,15 @@ def run_init(
     from ..daemon.autostart import os_user
 
     captains = ["lead", *([me] if (me := os_user()) and me != "lead" else [])]  # the person whose machine this is can steer, whoever ran init; an agent cannot take that seat name by default
+    log_path = os.path.join(resolve_fleet_dir(fleet, home=abs_home), "log.jsonl")
+    if prog_created and os.path.exists(log_path):  # an existing fleet reopens with the captains it has: a different list is refused
+        try:
+            with open(log_path, encoding="utf-8") as fh:
+                for line in fh:
+                    if '"fleet.open"' in line and isinstance(body := json.loads(line).get("body"), dict) and (old := body.get("captains") or body.get("admins")):
+                        captains = [str(c) for c in old]
+        except (OSError, ValueError):
+            pass
     if prog_created:
         _atomic_write_text(
             prog_path,
@@ -1147,8 +1176,9 @@ def run_init(
         from ..cli.handoff import workspace_root, write_mirrors
 
         try:
-            if workspace_root(abs_dir)[1]:  # a git checkout: a plain folder is only a guess
-                write_mirrors(fleet, abs_home, abs_dir, seed=True)
+            root, certain = workspace_root(abs_dir)  # the checkout's root, as every other verb names it
+            if certain:  # a git checkout: a plain folder is only a guess
+                write_mirrors(fleet, abs_home, root, seed=True)
         except Exception:
             pass  # the brief is still one `tz brief` away
 
@@ -1170,19 +1200,21 @@ def run_init(
     cursor_row = ("cursor", "approve tz once: cursor-agent mcp enable tz, or switch tz on in Cursor Settings, MCP") if cursor_path else None  # Cursor loads a project MCP server only after the user approves it
     left_row = None if plugin_written else ("left", ".claude-plugin/plugin.json is not thinkzero's, so init did not touch it")
     first = [("try", 'tz steer "what to build", then tz brief. When you stop: tz handoff "where you got to"'), ("watch", "tz world")]
-    if verbose:  # every fact init knows
+    auth_row = None
+    if not any(r["status"] == "ready" for r in env_rows) and (need := next((r for r in env_rows if r["status"] == "auth_needed"), None)):
+        auth_row = ("auth", f"{need['name']}: {need['hint']}")
+    if verbose:  # every row init has always printed, then the first steps
         rows = [("dir", abs_dir), ("daemon", daemon_line), ("wrote", wrote), ("harnesses", "  ".join(f"{r['name']}:{r['status']}" for r in env_rows))]
         if getattr(out, "isatty", lambda: False)():  # a join code goes to a terminal only, never into a log or a pipe
             rows.append(("invite", f"captain agent -> {invite['code']}{f' --home {abs_home}' if abs_home else ''}"))
-        if not any(r["status"] == "ready" for r in env_rows) and (need := next((r for r in env_rows if r["status"] == "auth_needed"), None)):
-            rows.append(("auth", f"{need['name']}: {need['hint']} (a guess: init only looks whether the login folder exists)"))
-        rows += [r for r in (left_row, codex_row, cursor_row) if r] + [("undo", "tz init --remove")]
-    else:  # what a first-time person must read: that it is on, what to keep out of git, what to type
+        rows += [r for r in (auth_row, left_row, codex_row, cursor_row) if r] + [("undo", "tz init --remove"), ("watch", "tz agents"), ("next", 'TZ_AGENT=<your name> tz claim <path> "what you will change"')]
+        rows += [("try", first[0][1]), ("world", "tz world")]
+    else:  # what a first-time person must read: that it is on, what to keep out of git, what to type. A second machine joins with `tz invite`
         kept = ["fleet_program.py"] if named and os.path.exists(prog_path) else []
         names = ", ".join([*kept, ".mcp.json", ".claude/", *([".claude-plugin/"] if plugin_written else []), *([".cursor/"] if cursor_path else [])])
-        rows = [("ready", f"{fleet}, " + (daemon_line.replace("up (", "daemon up (").split(" (")[0] if not no_daemon else daemon_line)), ("wrote", f"{names} (local paths: keep out of git)"), ("undo", "tz init --remove")]
-        rows += [r for r in (left_row, codex_row, cursor_row) if r]
-    rows += first
+        up = daemon_line if no_daemon else "daemon up" if health_ok else f"daemon starting (pid {pid}, socket pending)"
+        rows = [("ready", f"{fleet}, {up}"), ("wrote", f"{names} (local paths: keep out of git)"), ("undo", "tz init --remove")]
+        rows += [r for r in (auth_row, left_row, codex_row, cursor_row) if r] + first
     cols = shutil.get_terminal_size((100, 30)).columns - 1
     lines = [s_mut + label.ljust(10) + s_rst + (value if verbose or label in ("codex", "cursor") else cut(value, cols - 10)) for label, value in rows]  # a cut command cannot be pasted
     out.write("\n".join(lines) + "\n\n" + frame(load(fleet, abs_home), cols, color=styled) + "\n")  # what init did comes first, the fleet view after
