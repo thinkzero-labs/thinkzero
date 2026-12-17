@@ -1070,6 +1070,7 @@ def run_init(
     environ: dict[str, str] | None = None,
     home_dir: str | None = None,
     which_fn: Callable[[str], str | None] | None = None,
+    verbose: bool = False,
 ) -> dict[str, Any]:
     """Zero-config workspace setup: inspect env, write local files, start stand, mint lead invite, verify health.
 
@@ -1142,6 +1143,15 @@ def run_init(
     if not no_daemon:
         health_ok, health_ms = check_socket_health(_face_sock(fdir), timeout=HEALTH_TIMEOUT)
 
+    if not no_daemon:  # an agent told to read .tz/brief.md finds it, saying there is no direction yet
+        from ..cli.handoff import workspace_root, write_mirrors
+
+        try:
+            if workspace_root(abs_dir)[1]:  # a git checkout: a plain folder is only a guess
+                write_mirrors(fleet, abs_home, abs_dir, seed=True)
+        except Exception:
+            pass  # the brief is still one `tz brief` away
+
     out = stream if stream is not None else sys.stdout
     from ..ui.top import DIM, RST, cut, frame, load, supports_style
 
@@ -1152,28 +1162,29 @@ def run_init(
         if no_daemon
         else (f"up (pid {pid}, socket ok in {health_ms:.2f}ms)" if (health_ok and health_ms is not None) else f"up (pid {pid}, socket pending)")
     )
-    rows = [
-        ("dir", abs_dir),
-        ("daemon", daemon_line),
-        ("wrote", f"{('fleet_program.py (new) · ' if prog_created else 'fleet_program.py (kept) · ') if named and os.path.exists(prog_path) else ''}.mcp.json · .claude/settings.local.json{' · .claude/skills/tz/SKILL.md' if skill_written else ''}{' · .claude-plugin/plugin.json' if plugin_written else ''}{' · .cursor/mcp.json · .cursor/rules/tz.mdc' if cursor_path else ''}"),
-        ("harnesses", "  ".join(f"{r['name']}:{r['status']}" for r in env_rows)),
-    ]
-    if getattr(out, "isatty", lambda: False)():  # a join code goes to a terminal only, never into a log or a pipe
-        rows.append(("invite", f"captain agent -> {invite['code']}{f' --home {abs_home}' if abs_home else ''}"))
-    if not any(r["status"] == "ready" for r in env_rows) and (need := next((r for r in env_rows if r["status"] == "auth_needed"), None)):
-        rows.append(("auth", f"{need['name']}: {need['hint']}"))  # only when no agent can run yet
-    if not plugin_written:
-        rows.append(("left", ".claude-plugin/plugin.json is not thinkzero's, so init did not touch it"))
+    wrote = f"{('fleet_program.py (new) · ' if prog_created else 'fleet_program.py (kept) · ') if named and os.path.exists(prog_path) else ''}.mcp.json · .claude/settings.local.json{' · .claude/skills/tz/SKILL.md' if skill_written else ''}{' · .claude-plugin/plugin.json' if plugin_written else ''}{' · .cursor/mcp.json · .cursor/rules/tz.mdc' if cursor_path else ''}"
+    codex_row = None
     if any(r["name"] == "codex" and r["installed"] for r in env_rows):  # init never writes Codex's own config, the user runs this
         spec = _mcp_server_spec(fleet, home, which_fn=which_fn)
-        rows.append(("codex", "codex mcp add tz -- " + shlex.join([spec["command"], *spec["args"]])))
-    if cursor_path:  # Cursor loads a project MCP server only after the user approves it
-        rows.append(("cursor", "approve tz once: cursor-agent mcp enable tz, or switch tz on in Cursor Settings, MCP"))
-    rows.append(("undo", "tz init --remove"))
-    rows.append(("watch", "tz agents"))
-    rows.append(("next", 'TZ_AGENT=<your name> tz claim <path> "what you will change"'))
+        codex_row = ("codex", "codex mcp add tz -- " + shlex.join([spec["command"], *spec["args"]]))
+    cursor_row = ("cursor", "approve tz once: cursor-agent mcp enable tz, or switch tz on in Cursor Settings, MCP") if cursor_path else None  # Cursor loads a project MCP server only after the user approves it
+    left_row = None if plugin_written else ("left", ".claude-plugin/plugin.json is not thinkzero's, so init did not touch it")
+    first = [("try", 'tz steer "what to build", then tz brief. When you stop: tz handoff "where you got to"'), ("watch", "tz world")]
+    if verbose:  # every fact init knows
+        rows = [("dir", abs_dir), ("daemon", daemon_line), ("wrote", wrote), ("harnesses", "  ".join(f"{r['name']}:{r['status']}" for r in env_rows))]
+        if getattr(out, "isatty", lambda: False)():  # a join code goes to a terminal only, never into a log or a pipe
+            rows.append(("invite", f"captain agent -> {invite['code']}{f' --home {abs_home}' if abs_home else ''}"))
+        if not any(r["status"] == "ready" for r in env_rows) and (need := next((r for r in env_rows if r["status"] == "auth_needed"), None)):
+            rows.append(("auth", f"{need['name']}: {need['hint']} (a guess: init only looks whether the login folder exists)"))
+        rows += [r for r in (left_row, codex_row, cursor_row) if r] + [("undo", "tz init --remove")]
+    else:  # what a first-time person must read: that it is on, what to keep out of git, what to type
+        kept = ["fleet_program.py"] if named and os.path.exists(prog_path) else []
+        names = ", ".join([*kept, ".mcp.json", ".claude/", *([".claude-plugin/"] if plugin_written else []), *([".cursor/"] if cursor_path else [])])
+        rows = [("ready", f"{fleet}, " + (daemon_line.replace("up (", "daemon up (").split(" (")[0] if not no_daemon else daemon_line)), ("wrote", f"{names} (local paths: keep out of git)"), ("undo", "tz init --remove")]
+        rows += [r for r in (left_row, codex_row, cursor_row) if r]
+    rows += first
     cols = shutil.get_terminal_size((100, 30)).columns - 1
-    lines = [s_mut + label.ljust(10) + s_rst + (value if label in ("codex", "cursor") else cut(value, cols - 10)) for label, value in rows]  # a cut command cannot be pasted
+    lines = [s_mut + label.ljust(10) + s_rst + (value if verbose or label in ("codex", "cursor") else cut(value, cols - 10)) for label, value in rows]  # a cut command cannot be pasted
     out.write("\n".join(lines) + "\n\n" + frame(load(fleet, abs_home), cols, color=styled) + "\n")  # what init did comes first, the fleet view after
     out.flush()
 

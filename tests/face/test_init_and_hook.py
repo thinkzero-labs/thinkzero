@@ -267,6 +267,7 @@ class TestTzInit(InitHookTestBase):
                 environ={"HOME": fake_user_home},
                 home_dir=fake_user_home,
                 which_fn=lambda name: f"/usr/local/bin/{name}" if name in ("claude", "cursor") else None,
+                verbose=True,  # the harness lines live behind -v
             )
 
             # 1. Verify fleet_program.py generated and loadable
