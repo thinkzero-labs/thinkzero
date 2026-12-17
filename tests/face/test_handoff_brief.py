@@ -101,6 +101,13 @@ class ViewTest(unittest.TestCase):
         self.assertEqual(view([opened, real, put(3, "sam", "handoff/kim", None)])["handoffs"], [])  # a captain can clear it
         self.assertEqual(view([real, put(3, "kim", "handoff/kim", None)])["handoffs"], [])  # and so can kim
 
+    def test_a_handoff_cannot_put_terminal_codes_or_a_wall_of_lines_in_the_brief(self) -> None:
+        got = view([put(1, "kim", "handoff/kim", {"next": "ship \x1b[2Jit\x1b]52;c;eA==\x07", "left": [f"item {n} " + "x" * 500 for n in range(250)]})])
+        text = render(got, now=0)
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("\x07", text)
+        self.assertEqual((len(got["handoffs"][0]["left"]), max(len(x) for x in got["handoffs"][0]["left"])), (32, 240))
+
     def test_a_body_nested_too_deep_to_parse_does_not_take_the_brief_down(self) -> None:
         events = [put(1, "sam", "steer/now", {"text": "Export JSON."}), put(2, "kim", "handoff/kim", {"next": "ship the writer"}), put(3, "ann", "handoff/ann", "[" * 12000), put(4, "kim", "handoff/kim", "[" * 12000)]
         got = view(events)

@@ -30,9 +30,11 @@ MAX_FILE = 64 * 1024 * 1024
 
 # ---- pure: fold the log into one view ----
 
-def _line(value: Any) -> str | None:
-    """One line of text, or None. A stored note cannot add lines or sections to the brief."""
-    return " ".join(value.split()) or None if isinstance(value, str) else None
+def _line(value: Any, cap: int = 4000) -> str | None:
+    """One printable line of text, or None. A stored note cannot add lines, sections or terminal control codes to the brief."""
+    from .output import _clean
+
+    return _clean(value, cap) or None if isinstance(value, str) else None
 
 
 def _pins(items: Any) -> list[dict[str, Any]]:
@@ -65,7 +67,7 @@ def _record(ev: dict[str, Any], load: Callable[[Any], Any]) -> dict[str, Any] | 
     if key == STEER_KEY:
         return rec | {"text": main, "answers": _line(body.get("answers"))}
     left = body.get("left") if isinstance(body.get("left"), list) else []
-    return rec | {"next": main, "left": [x for x in map(_line, left) if x], "ask": _line(body.get("ask")),
+    return rec | {"next": main, "left": [x for x in (_line(v, 240) for v in left[:32]) if x], "ask": _line(body.get("ask")),
                   "decider": _line(body.get("decider")), "workspace": _line(body.get("workspace")),
                   "outputs": _pins(body.get("outputs")), "inputs": _pins(body.get("inputs"))}
 
