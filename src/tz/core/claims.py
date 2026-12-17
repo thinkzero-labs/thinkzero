@@ -33,6 +33,7 @@ class ClaimStore:
             require(isinstance(cite, str) and bool(cite) and (not cite.startswith("tz://") or fleet._sees(caller, cite)), NOT_YOURS if isinstance(cite, str) and cite.startswith("tz://") else f"invalid cite {cite!r}")
         key_val = key if key is not None else claim.get("key")
         require(valid_key(key_val), "claim key must be a non-empty string up to 256 chars")
+        require(not str(key_val or "").startswith("handoff/") or bname is not None or key_val == f"handoff/{caller.agent}" or caller.may("steer"), f"{key_val} belongs to seat {str(key_val)[8:]}")
         about_l = about_list(about if about else claim.get("about"))
         pins = claim.get("pins", {})
         require(isinstance(pins, dict) and "$value" not in pins and all(p in about_l and isinstance(h, str) and len(h) in (40, 64) and all(c in "0123456789abcdef" for c in h) for p, h in pins.items()), "invalid about blob pins")

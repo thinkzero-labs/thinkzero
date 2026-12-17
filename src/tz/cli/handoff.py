@@ -68,11 +68,20 @@ def _record(ev: dict[str, Any], load: Callable[[Any], Any]) -> dict[str, Any] | 
                   "outputs": _pins(body.get("outputs")), "inputs": _pins(body.get("inputs"))}
 
 
+def _stewards(body: dict[str, Any]) -> list[str]:
+    """Who may steer, from a `fleet.open` line: the captains and every name granted the steer right."""
+    rights = body.get("rights") if isinstance(body.get("rights"), dict) else {}
+    names = [*(body.get("captains") or body.get("admins") or []), *(k for k, v in rights.items() if isinstance(v, list) and "steer" in v)]
+    return sorted({str(n) for n in names if n})
+
+
 def fold(events: Iterable[dict[str, Any]], load: Callable[[Any], Any] = lambda b: b) -> dict[str, Any]:
-    """Latest direction, live handoffs by key, and which handoff decisions a later steer answered."""
-    direction, handoffs, answered = None, {}, {}
+    """Latest direction, live handoffs by key, which handoff decisions a later steer answered, and who may steer."""
+    direction, handoffs, answered, stewards = None, {}, {}, []
     for ev in events:
         body = ev.get("body")
+        if ev.get("kind") == "fleet.open" and isinstance(body, dict):
+            stewards = _stewards(body)
         if ev.get("kind") != "claim" or not isinstance(body, dict) or body.get("board") is not None:
             continue
         key = body.get("key")
@@ -80,14 +89,17 @@ def fold(events: Iterable[dict[str, Any]], load: Callable[[Any], Any] = lambda b
             continue
         if key == STEER_KEY and body.get("body") is not None and body.get("kind") != "decision":
             continue  # a plain put: core gives the decision kind only to a seat with the steer right
+        mine = key == HANDOFF_PREFIX + str(ev.get("agent"))  # handoff/<seat> is that seat's alone
         if body.get("body") is None:  # withdrawn
             if key == STEER_KEY:  # a withdrawn answer no longer settles anything
                 answered = {k: r for k, r in answered.items() if r is not direction}
                 direction = None
-            else:
+            elif mine or ev.get("agent") in stewards:  # its seat, or a captain clearing it
                 handoffs.pop(key, None)
                 answered.pop(key, None)
             continue
+        if key != STEER_KEY and not mine:
+            continue  # written under another seat's name: the seat's own last handoff stands
         rec = _record(ev, load)
         if rec is None:
             continue  # not a steer or handoff we can read: the last good one stands
@@ -99,7 +111,7 @@ def fold(events: Iterable[dict[str, Any]], load: Callable[[Any], Any] = lambda b
         else:
             handoffs[key] = rec
             answered.pop(key, None)  # a new handoff asks again
-    return {"direction": direction, "handoffs": handoffs, "answered": answered}
+    return {"direction": direction, "handoffs": handoffs, "answered": answered, "stewards": stewards}
 
 
 def may_answer(handoff: dict[str, Any], who: str) -> bool:
