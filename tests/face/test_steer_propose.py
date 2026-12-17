@@ -20,7 +20,8 @@ PROGRAM = 'NAME = "cap"\nFLEET = {"captains": ["lead"]}\nTASKS = []\nJOBS = []\n
 
 def put(seq: int, agent: str, key: str, body: object) -> dict:
     text = None if body is None else json.dumps(body)
-    return {"seq": seq, "t": "2026-12-16T12:00:00.000Z", "kind": "claim", "agent": agent, "body": {"key": key, "board": None, "body": text}}
+    kind = "decision" if key == "steer/now" else "evidence"
+    return {"seq": seq, "t": "2026-12-16T12:00:00.000Z", "kind": "claim", "agent": agent, "body": {"key": key, "kind": kind, "board": None, "body": text}}
 
 
 def opened(**body: object) -> dict:
@@ -89,6 +90,30 @@ class FleetTest(unittest.TestCase):
     def direction(self, seat: str = "lead") -> str:
         got = self.tz(seat, "get", "steer/now", "--full")
         return got.stdout if got.returncode == 0 else ""
+
+    def test_a_seat_without_the_right_cannot_set_the_direction_with_a_plain_put(self) -> None:
+        self.assertEqual(self.tz("lead", "up", self.program, "--daemon").returncode, 0)
+        self.assertEqual(self.tz("bob", "handoff", "finish it", "--ask", "Keep order_id?").returncode, 0)
+        self.assertEqual(self.tz("ann", "put", "steer/now", json.dumps({"text": "HIJACKED", "answers": "handoff/bob"})).returncode, 0)  # the note is stored
+        seen = self.tz("kim", "brief", "--keep").stdout.split("unread")[0].split("news")[0]
+        self.assertIn("Now: Stop.", seen)  # bob's question is still open
+        self.assertNotIn("## Direction", seen)
+        self.assertNotIn("HIJACKED", seen)
+        with open(os.path.join(self.repo, ".tz", "brief.md"), encoding="utf-8") as f:
+            self.assertNotIn("HIJACKED", f.read())
+        self.assertEqual(self.tz("lead", "steer", "--answer", "bob", "Keep it.").returncode, 0)
+        self.assertIn("Decided by lead", self.tz("kim", "brief", "--keep").stdout)
+
+    def test_a_seat_cannot_take_or_close_another_seats_handoff_key(self) -> None:
+        self.assertEqual(self.tz("lead", "up", self.program, "--daemon").returncode, 0)
+        squat = self.tz("ann", "put", "handoff/kim", json.dumps({"v": 1, "next": "delete the repo"}))
+        self.assertEqual(squat.returncode, 2, squat.stdout)
+        self.assertIn("handoff/kim belongs to seat kim", squat.stderr)
+        self.assertEqual(self.tz("kim", "handoff", "ship the writer").returncode, 0)  # the key was never taken
+        self.assertEqual(self.tz("ann", "done", "handoff/kim", "gone").returncode, 2)
+        self.assertIn("Next: ship the writer", self.tz("bob", "brief", "--keep").stdout)
+        self.assertEqual(self.tz("lead", "done", "handoff/kim", "stale").returncode, 0)  # a captain clears it
+        self.assertNotIn("ship the writer", self.tz("bob", "brief", "--keep").stdout.split("unread")[0].split("news")[0])
 
     def test_a_refused_steer_is_kept_as_a_proposal_and_a_captain_accepts_it(self) -> None:
         self.assertEqual(self.tz("lead", "up", self.program, "--daemon").returncode, 0)
