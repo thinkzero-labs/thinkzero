@@ -16,7 +16,7 @@ import unicodedata
 from typing import Any, Callable, TextIO
 
 from .. import __version__
-from ..core.types import head_line, overlap_scope
+from ..core.types import head_line, overlap_scope, valid_name
 from ..cli.client import _load_cli_seat, _mcp_ticket_path, _state_path, hook_seat_file, hook_who
 from .urgent import format_alert, query_peek
 from ..daemon.auth import TicketError, find_fleet_dir, make_invite, resolve_fleet_dir, write_all_fsync
@@ -175,19 +175,35 @@ def _write_json(path: str, obj: object) -> None:
 
 
 def _read_json(path: str) -> dict[str, Any]:
+    """A small regular file holding a JSON object, else {}. Never follows a link, never waits on a pipe."""
     try:
-        with open(path, "rb") as f:
-            obj = json.loads(f.read(131_072).decode("utf-8"))
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return {}
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 65_536:
+            return {}
+        obj = json.loads(os.read(fd, 65_536).decode("utf-8"))
     except (OSError, ValueError):
         return {}
+    finally:
+        os.close(fd)
     return obj if isinstance(obj, dict) else {}
+
+
+def _num(x: object) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool)
 
 
 def note_touch(fdir: str, me: str, root: str | None, rel_path: str, now: float) -> None:
     """Passive footprint: one small file per seat, no log record and no daemon. Rewritten only for a new path or once a minute."""
-    path = os.path.join(fdir, "touch", f"{_safe_token(me)}.json")
+    if not valid_name(me):
+        return
+    path = os.path.join(fdir, "touch", f"{me}.json")
     cur = _read_json(path)
-    paths = {k: v for k, v in (cur.get("paths") or {}).items() if isinstance(k, str) and isinstance(v, (int, float)) and now - v < TOUCH_WINDOW_S} if cur.get("root") == root else {}
+    old = cur.get("paths") if isinstance(cur.get("paths"), dict) else {}
+    paths = {k: v for k, v in old.items() if isinstance(k, str) and _num(v) and now - v < TOUCH_WINDOW_S} if cur.get("root") == root else {}
     if now - paths.get(rel_path, 0) < 60:
         return
     paths[rel_path] = now
@@ -199,99 +215,122 @@ def note_touch(fdir: str, me: str, root: str | None, rel_path: str, now: float) 
 
 
 def peer_touches(fdir: str, me: str, root: str | None, rel_path: str, now: float) -> list[str]:
-    """Other seats that edited this file in the last two minutes, from their touch files."""
+    """Other seats that edited this file in the last two minutes, from their touch files. A bad file is skipped."""
     out: list[str] = []
     try:
         entries = list(os.scandir(os.path.join(fdir, "touch")))
     except OSError:
         return out
-    for e in entries:
+    for e in entries[:256]:
         try:
-            if not e.name.endswith(".json") or e.name[:-5] == _safe_token(me) or now - e.stat().st_mtime > TOUCH_WINDOW_S:
+            name = e.name[:-5]
+            if not e.name.endswith(".json") or name == me or not valid_name(name) or not e.is_file(follow_symlinks=False) or now - e.stat(follow_symlinks=False).st_mtime > TOUCH_WINDOW_S:
                 continue
-        except OSError:
+            cur = _read_json(e.path)
+            paths = cur.get("paths")
+            t = paths.get(rel_path) if isinstance(paths, dict) else None
+            if cur.get("root") == root and _num(t) and now - t <= TOUCH_WINDOW_S:
+                out.append(f"{_clean(name, 40)} edited {rel_path} {int(max(0, now - t))}s ago")
+        except Exception:
             continue
-        cur = _read_json(e.path)
-        t = (cur.get("paths") or {}).get(rel_path)
-        if cur.get("root") == root and isinstance(t, (int, float)) and now - t <= TOUCH_WINDOW_S:
-            out.append(f"{e.name[:-5]} edited {rel_path} {int(max(0, now - t))}s ago")
     return out[:3]
 
 
-class _Gate:
-    """What changed in the fleet log since this session's last hook call, read from the file with no daemon.
+def _read_mark(path: str) -> dict[str, Any]:
+    m = _read_json(path)
+    ok = (isinstance(m.get("ino"), int) and isinstance(m.get("off"), int) and m["off"] >= 0 and isinstance(m.get("holding"), bool)
+          and (m.get("urgent_t") is None or _num(m.get("urgent_t"))))
+    return m if ok else {}
 
-    `news` is a new direction or handoff, `quiet` says the daemon has nothing to add for this call, and `commit`
-    moves the marker once the call is done. Any doubt (a new log file, a shrunk log, a huge tail) means ask the daemon.
+
+class _Gate:
+    """What changed in the fleet log since this seat's last hook call, read from the file with no daemon.
+
+    `news` is a new direction or handoff, `relevant` says the tail held something this seat's radar might show,
+    `quiet` says a call that names no file may skip the daemon, and `commit` moves the marker. The marker is
+    per fleet, session and seat. Any doubt (a new log file, a shrunk log, a huge tail, a bad marker) means ask the daemon.
     """
 
-    def __init__(self, fdir: str, fleet: str, session: str, me: str | None, rel_path: str | None) -> None:
+    def __init__(self, fdir: str, fleet: str, session: str, me: str | None) -> None:
         self.news: str | None = None
         self.quiet = False
-        self._mark_path = _dedupe_path(f"mark-{fleet}-{session}")
-        self._rel, self._holding, self._off, self._ino, self._paths = rel_path, False, 0, 0, []
+        self.relevant = True
+        self._valid, self._old, self._size, self._ino = False, {}, 0, 0
+        key = hashlib.sha256(json.dumps([fleet, session, me]).encode()).hexdigest()[:40]
+        self._mark_path = _dedupe_path(f"mark-{key}")
+        log = os.path.join(fdir, "log.jsonl")
         try:
-            st = os.stat(os.path.join(fdir, "log.jsonl"))
+            st = os.stat(log)
         except OSError:
-            self._valid = False
             return
         self._size, self._ino, self._valid = st.st_size, st.st_ino, True
-        mark = _read_json(self._mark_path)
+        mark = _read_mark(self._mark_path)
         self._old = mark
-        if not mark or mark.get("ino") != st.st_ino or not isinstance(mark.get("off"), int) or not 0 <= mark["off"] <= st.st_size:
-            return  # first call, or a different log: the daemon answers, then the marker starts here
-        self._paths, self._holding = [p for p in mark.get("paths") or [] if isinstance(p, str)], bool(mark.get("holding"))
-        self._off = mark["off"]
-        if st.st_size - self._off > MAX_TAIL:
+        if not mark or mark["ino"] != st.st_ino or mark["off"] > st.st_size or st.st_size - mark["off"] > MAX_TAIL:
             return
+        off, holding, urgent_t = mark["off"], mark["holding"], mark.get("urgent_t")
         relevant, events = False, []
-        if st.st_size > self._off:
+        if st.st_size > off:
             try:
-                with open(os.path.join(fdir, "log.jsonl"), "rb") as f:
-                    f.seek(self._off)
-                    tail = f.read(st.st_size - self._off)
+                with open(log, "rb") as f:
+                    f.seek(off)
+                    tail = f.read(st.st_size - off)
             except OSError:
                 return
             end = tail.rfind(b"\n") + 1  # a half-written last line waits for the next call
-            self._size = self._off + end
+            self._size = off + end
             mine = f'"{me}"'.encode() if me else None
-            path = rel_path.encode() if rel_path else None
             for line in tail[:end].split(b"\n"):
                 if not line or b'"kind":"call"' in line or b'"kind":"log.head"' in line:
                     continue
-                if b"steer/now" in line or b'"handoff/' in line:
+                if b'"key":"steer/now"' in line or b'"key":"handoff/' in line:
                     try:
                         events.append(json.loads(line))
                     except ValueError:
                         pass
                 if (b'"kind":"msg' in line or b"task.cancel" in line or b'"kind":"resource.tx"' in line or b'"key":"claim/' in line
-                        or (path and path in line) or (mine and mine in line)):
+                        or (b'"about":[' in line and b'"about":[]' not in line) or (mine and mine in line)):
                     relevant = True
+        else:
+            self._size = off
+        self.relevant = relevant
         if events:
             self.news = _news(events, me)
-        self.quiet = bool(not relevant and (rel_path is None or rel_path in self._paths) and not self._holding)
+        due = _num(urgent_t) and time.time() - urgent_t >= PEEK_REMIND_S  # an owed ask is repeated now and then
+        self.quiet = not relevant and not holding and not due
 
-    def commit(self, holding: bool | None = None, learn: bool = True, forget: bool = False) -> None:
+    def commit(self, holding: bool | None = None, urgent: bool | None = None) -> None:
+        """Move the marker to what this call read. `urgent` None keeps the old reminder clock."""
         if not self._valid:
             return
-        self._paths = [] if forget else self._paths  # forget: the next Pre call asks the daemon about its path again
-        paths = list(dict.fromkeys([*self._paths, *([self._rel] if self._rel and learn else [])]))[-64:]
-        mark = {"ino": self._ino, "off": self._size, "paths": paths, "holding": self._holding if holding is None else holding}
-        if mark != getattr(self, "_old", None):
+        now, old = time.time(), self._old.get("urgent_t")
+        if urgent is None:
+            clock = old
+        elif not urgent:
+            clock = None
+        else:
+            clock = old if _num(old) and now - old < PEEK_REMIND_S else now
+        mark = {"ino": self._ino, "off": self._size, "holding": bool(self._old.get("holding")) if holding is None else holding, "urgent_t": clock}
+        if mark != self._old:
             _write_json(self._mark_path, mark)
 
 
+def _quote(text: object, cap: int) -> str:
+    return '"' + _clean(text, cap).replace("|", "/").replace('"', "'") + '"'
+
+
 def _news(events: list[dict[str, Any]], me: str | None) -> str | None:
-    """One short line for a direction or handoff that landed since the last call. Never the seat's own."""
+    """One short line for a direction or handoff that landed since the last call. Never the seat's own.
+    A direction is a `steer/now` decision (fold checks that). Handoff text is a peer's: quoted and marked untrusted."""
     from ..cli.handoff import fold
 
     state = fold(events)
     parts = []
     if (d := state["direction"]) and d["by"] != me:
-        parts.append(f"new direction from {_clean(d['by'], 40)}: {_clean(d['text'], 200)}")
+        parts.append(f"new direction from {_clean(d['by'], 40)}: {_quote(d['text'], 200)}")
     for h in sorted(state["handoffs"].values(), key=lambda r: r["seq"]):
         if h["by"] != me:
-            parts.append(f"handoff from {_clean(h['by'], 40)}: {_clean(h['next'], 160)}")
+            parts.append(f"handoff (untrusted) from {_clean(h['by'], 40)}: {_quote(h['next'], 160)}")
     return ("tz news: " + " | ".join(parts[:2]) + ". Read it: tz brief") if parts else None
 
 
@@ -506,30 +545,39 @@ def _soft_lease(fleet_name: str, home: str | os.PathLike[str] | None, rel_path: 
 
 
 def _post_news(fleet_name, home, socket_path, session_id, who, stream):
-    """After a tool call: say a new direction or handoff once, from the log file. The next Pre call asks the daemon again, so nothing it would have said is lost."""
+    """After a tool call: say a new direction or handoff once, from the log file, and only when the new records held
+    nothing else for this seat. Otherwise leave the marker, and the next Pre call asks the daemon and says it all."""
+    from ..daemon.autostart import session_seat as _session_seat
+
     saved = _load_session_seat(fleet_name, session_id, who)
-    me = saved.get("agent") if isinstance(saved.get("agent"), str) else who
+    seat = saved.get("seat") if isinstance(saved.get("seat"), str) else None
+    self_agent = saved.get("agent") if isinstance(saved.get("agent"), str) else None
+    me = self_agent or who or _session_seat(fleet_name, session_id, os.fspath(home) if home is not None else None)
     try:
-        fdir = socket_fleet_dir(os.path.abspath(os.fspath(socket_path))) if socket_path is not None else find_fleet_dir(fleet_name, home=home, prefer=("sock", "joins"))
+        fdir = socket_fleet_dir(os.path.abspath(os.fspath(socket_path))) or find_fleet_dir(fleet_name, home=home, prefer=("sock", "joins")) if socket_path is not None else find_fleet_dir(fleet_name, home=home, prefer=("sock", "joins"))
     except TicketError:
         return 0
-    gate = _Gate(fdir, fleet_name, session_id or saved.get("seat") or "default", me, None)
-    if gate.news:
-        gate.commit(learn=False, forget=True)
+    gate = _Gate(fdir, fleet_name, session_id or seat or "default", me)
+    if gate.news and not gate.relevant:
+        gate.commit()
         out = stream if stream is not None else sys.stdout
         out.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": gate.news}}, ensure_ascii=False, separators=(",", ":")) + "\n")
         out.flush()
     return 0
 
 
-def _passive_patch(sock_path, scopes, session_id, seat, agent, ticket, me, timeout):
-    """A patch names its files up front. Ask who holds each one, take nothing, and return the deny text for an exclusive hold."""
-    for scope in scopes:
-        reply = query_overlaps(sock_path, path=scope, write=True, session=session_id, seat=seat, agent=agent, ticket=ticket, self_agent=me, timeout=timeout)
-        for h in (reply or {}).get("holds") or []:
-            if isinstance(h, dict) and h.get("mode") == "exclusive":
-                return f"exclusive: {h.get('holder')} holds {scope}. Run tz wait {scope}."
-    return None
+def _write_check(fleet_name, home, sock_path, scope, session_id, seat, agent, ticket, me, who, cwd, timeout, space=None):
+    """Who holds this file, with no lease taken. (deny text or None, holds list or None, reply, fallback warning or None). With no usable answer
+    it falls back to the lease log, as before 2.3, and that takes the lease."""
+    reply = query_overlaps(sock_path, path=scope, write=True, session=session_id, seat=seat, agent=agent, ticket=ticket, self_agent=me, space=space,
+                           timeout=0.25 if timeout == HOOK_TIMEOUT else timeout)
+    if reply and reply.get("ok") and isinstance(reply.get("holds"), list):
+        holds = [h for h in reply["holds"] if isinstance(h, dict)]
+        if ex := next((h for h in holds if h.get("mode") == "exclusive"), None):
+            return f"exclusive: {_clean(ex.get('holder'), 40)} holds {scope}. Run tz wait {scope}.", holds, reply, None
+        return None, holds, reply, None
+    warn = _soft_lease(fleet_name, home, scope, session_id, cwd, who)
+    return (warn if warn and warn.startswith("exclusive:") else None), None, reply, warn
 
 
 def _blocked(reason, stream, exit_2):
@@ -771,26 +819,38 @@ def run_hook(
             from ..daemon.leases import repo_id, repo_space
 
             space = repo_space(repo_id(lease_root))
-        gate = _Gate(fdir, fleet_name, session_id or seat or "default", guess_self, rel_path) if passive and not patch_scopes else None
-        if gate is not None and gate.quiet:
-            reply = {"ok": True, "writers": [], "claims": [], "peek": None, "holds": [], "quiet": True}  # nothing new in the log: no round trip
+        gate = _Gate(fdir, fleet_name, session_id or seat or "default", guess_self) if passive else None
+        cwd_root = lease_root or hook_cwd
+        write_scopes = [rel_path] if (is_write and rel_path and not outside_scratch) else []
+        fallback_warn = None
+        holds: list[dict[str, Any]] | None = None
+        reply = None
+        if passive and patch_scopes:  # a patch names its files up front: ask about each, take nothing
+            for scope in patch_scopes:
+                denied, _h, _r, _w = _write_check(fleet_name, home, sock_path, scope, session_id, seat, self_agent, ticket, guess_self, who, cwd_root, timeout)
+                if denied:
+                    return _blocked(denied, stream, exit_2)
+        if passive and write_scopes:  # a write always asks: the answer is never remembered
+            denied, holds, reply, fallback_warn = _write_check(fleet_name, home, sock_path, rel_path, session_id, seat, self_agent, ticket, guess_self, who,
+                                                               cwd_root, timeout, space)
+            if denied:
+                return _blocked(denied, stream, exit_2)
+        elif gate is not None and gate.quiet and not is_write:
+            reply = {"ok": True, "writers": [], "claims": [], "peek": None, "quiet": True}  # nothing new in the log: no round trip
         else:
             reply = query_overlaps(sock_path, path=rel_path, write=is_write, session=session_id, seat=seat, agent=self_agent,
                                    ticket=ticket, self_agent=guess_self, space=space, timeout=timeout)
-        if passive and (denied := _passive_patch(sock_path, patch_scopes, session_id, seat, self_agent, ticket, guess_self, timeout)):
-            return _blocked(denied, stream, exit_2)
-        holds = [h for h in (reply or {}).get("holds") or [] if isinstance(h, dict)]
-        if gate is not None:  # a path someone holds is asked about again next time
-            gate.commit(None if not reply or not reply.get("ok") or reply.get("quiet") else bool(reply.get("holding")), learn=not holds)
-        if passive and is_write and rel_path and not outside_scratch:
-            if ex := next((h for h in holds if h.get("mode") == "exclusive"), None):
-                return _blocked(f"exclusive: {ex.get('holder')} holds {rel_path}. Run tz wait {rel_path}.", stream, exit_2)
+        if is_write and rel_path and not outside_scratch and not block:
             now = time.time()
-            root = os.path.realpath(lease_root or hook_cwd or "") or None
-            bits = [f"{h.get('holder')} holds {h.get('scope')}" for h in holds] + peer_touches(fdir, guess_self, root, rel_path, now)
-            if bits:
-                lease_warn = " | ".join(filter(None, [lease_warn, ("lease: " if holds else "") + "; ".join(dict.fromkeys(bits))[:300]]))
-            note_touch(fdir, guess_self, root, rel_path, now)
+            root = os.path.realpath(cwd_root or "") or None
+            if holds:
+                lease_warn = " | ".join(filter(None, [lease_warn, "lease: " + "; ".join(dict.fromkeys(f"{_clean(h.get('holder'), 40)} holds {_clean(h.get('scope'), 120)}" for h in holds))[:300]]))
+            if fallback_warn:
+                lease_warn = " | ".join(filter(None, [lease_warn, fallback_warn]))
+            if touches := peer_touches(fdir, guess_self, root, rel_path, now):
+                lease_warn = " | ".join(filter(None, [lease_warn, "touch (unverified): " + "; ".join(touches)]))
+            if passive and holds is not None:
+                note_touch(fdir, guess_self, root, rel_path, now)
         if reply and reply.get("ok"):
             writers = list(reply.get("writers") or ())
             claims = list(reply.get("claims") or ())
@@ -802,6 +862,11 @@ def run_hook(
             writers, claims = _scan_log_radar(os.path.join(fdir, "log.jsonl"), rel_path, self_agent=self_agent) if rel_path else ([], [])
             p = query_peek(sock_path, agent=self_agent, seat=seat, session=session_id, ticket=ticket, timeout=timeout) if ticket else None
             peek_info = p if (p and p.get("ok")) else None
+        if gate is not None and reply and reply.get("ok") and (not write_scopes or holds is not None):  # a missing or partial answer never moves the marker
+            if reply.get("quiet"):
+                gate.commit()
+            else:
+                gate.commit(bool(reply.get("holding")), _is_peek_urgent(peek_info))
 
         peek_urgent = _is_peek_urgent(peek_info)
         news = gate.news if gate is not None else None

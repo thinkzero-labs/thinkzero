@@ -4,7 +4,7 @@ What tz adds to one agent session, measured offline.
 
 ## Session
 
-`python3.12 tools/overhead.py` runs one scripted Claude Code session on a throwaway fleet. It uses the real CLI and the real hook command. The steps: `tz me`, `tz brief`, 10 edits and 3 reads (each through PreToolUse and PostToolUse), 5 shell calls, a steer from a captain after edit 5, `tz handoff`, `tz done`, `tz leave`.
+`python3.12 tools/overhead.py` runs one scripted Claude Code session on a throwaway fleet, through the real CLI and the real hook command. It has 10 edits, 3 reads, 5 shell calls, a steer after edit 5, a handoff and a close. `--leases` runs the old hook.
 
 ## Numbers
 
@@ -15,29 +15,30 @@ What tz adds to one agent session, measured offline.
 | Log records | 44 | 12 |
 | Files opened to read | 256 | 202 |
 | Files opened to write | 22 | 31 |
-| Chars into context | 629 | 541 |
-| Chars that carried the steer | 0 | 86 |
+| Chars into context | 629 | 543 |
+| Chars that carried the steer | 0 | 88 |
 | Edits made before the agent saw the steer | 5 | 0 |
 
-Writes rose because the hook now keeps two tiny files: a log marker and a per-seat touch file.
+## Passive mode
 
-## Changes
+This is the default. The hook takes no lease on an edit and writes no log record.
 
-- The hook takes no lease on an edit. Edits, reads and shell calls write nothing to the log.
-- A seat that holds a claim keeps it live. The daemon renews it on the hook's radar call.
-- An exclusive claim still stops a second writer. `tz claim` and exit code 3 are unchanged.
-- The hook reads the new part of the log file. If the direction changed or a handoff landed, the next hook call prints one line, once. After that it stays silent.
-- If nothing relevant changed, the hook makes no daemon call.
-- Other seats see an edit for two minutes, from a touch file: `X edited path 40s ago`.
-- `tz brief` no longer ends with "nothing new" under a printed direction.
+- A write always asks the daemon who holds the file. An exclusive claim by another seat denies it.
+- If the daemon gives no usable answer (down, slow, or older than this tz), the hook falls back to the lease log, as before. That fallback takes a lease.
+- With no daemon and no readable lease log there is no exclusive check, and the edit goes through.
+- A seat's claims stay live; the daemon renews them on the hook's call.
+- Reads, shell calls and PostToolUse ask the daemon only if the log has something new for the seat.
+- A new direction or a handoff is printed once, in quotes. A handoff is marked untrusted.
+- A touch file shows another seat's edit for two minutes. It is unverified, since any local process can write it.
+- Drift warnings need `TZ_HOOK_LEASES=1`.
+- `tz brief` now ends with "Nothing else is new" under a printed direction, not "nothing new".
 
 ## Leases
 
-Set `TZ_HOOK_LEASES=1` in the hook's environment. The hook then takes a 120 second lease on every edit, as before. `tz hook --block` is unchanged.
+Set `TZ_HOOK_LEASES=1` in the hook's environment. The hook takes a 120 second lease on every edit, as before. `--block` is unchanged.
 
 ## Not measured
 
 - No real model.
-- No run with several seats. The log gate saves less when many seats write all the time.
-- Drift warnings need leases, so they appear only with `TZ_HOOK_LEASES=1`.
-- The `call` receipt written for every RPC is in core. It is the read cursor, so it was not cut.
+- No run with several seats. A busy log makes the quiet path rarer.
+- The `call` receipt written for every RPC is in core. It is the read cursor, so it stays.
