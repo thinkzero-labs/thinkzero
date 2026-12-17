@@ -10,6 +10,7 @@ from typing import Any
 
 from ..core.types import SYSTEM_NAMES
 from .cards import cards_from, parent_of
+from ..ui.seat_state import RUNNING_S, SeatState, seat_states
 from ..ui.top import Snap, age, short
 
 STALE_S = 600.0  # idle this long while claims, asks or mail wait on it: someone should know
@@ -53,6 +54,22 @@ def seat_rows(snap: Snap, core: list[dict[str, Any]], now: float, cards: dict[st
     return out
 
 
+def with_states(rows: list[dict[str, Any]], events: list[dict[str, Any]], snap: Snap, hand: dict[str, Any], now: float) -> dict[str, SeatState]:
+    """Adds `state` and `state_reason` to every row and returns the full result by seat. A name that never joined is judged too: its claims are work."""
+    live: dict[str, list[str]] = {}
+    for w in snap.work:
+        if w.live:
+            live.setdefault(w.seat, []).append(w.target)
+    got = seat_states(
+        events, now, seats=[r["seat"] for r in rows], live=live, closed={r["seat"]: str(r["closed"]) for r in rows if r.get("closed")},
+        unread={r["seat"]: r["unread"] for r in rows}, asks=snap.asks, handoffs=hand["handoffs"], answered=hand["answered"],
+    )
+    for r in rows:
+        st = got[r["seat"]]
+        r["state"], r["state_reason"] = st.state, st.reason
+    return got
+
+
 def pick(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The default view: seats active in the last hour, stale ones from the last day, and closed ones that still hold or owe."""
     return [r for r in rows if r["acted_s"] is not None and ((r["holds"] or r["owes"]) and r["acted_s"] <= OLD_S if r.get("closed") else r["acted_s"] <= RECENT_S or (r["stale"] and r["acted_s"] <= OLD_S))]
@@ -62,10 +79,10 @@ def render(rows: list[dict[str, Any]], fleet: str, seq: int, hidden: list[dict[s
     cols = ("SEAT", "ACTED", "BEHIND", "UNREAD", "OWES", "HOLDS")
     w = max([14] + [len(short(r["seat"])) for r in rows])
     t = lambda v: "-" if v is None else age(v)  # noqa: E731
-    lines = [f"tz agents  {fleet}  seq {seq}", f"{cols[0]:<{w}}  " + "  ".join(f"{c:>6}" for c in cols[1:])]
+    lines = [f"tz agents  {fleet}  seq {seq}", f"{cols[0]:<{w}}  " + "  ".join(f"{c:>6}" for c in cols[1:]) + f"  {'STATE':<8}  WHY"]
     for r in rows:
         cells = (t(r["acted_s"]), "-" if r["behind"] is None else str(r["behind"]), str(r["unread"]), str(r["owes"]), str(r["holds"]))
-        lines.append(f"{short(r['seat']):<{w}}  " + "  ".join(f"{c:>6}" for c in cells) + ("  stale" if r["stale"] else "") + (f"  closed ({r['closed']})" if r.get("closed") else "") + ("" if r.get("joined", True) else "  no seat"))
+        lines.append(f"{short(r['seat']):<{w}}  " + "  ".join(f"{c:>6}" for c in cells) + f"  {r.get('state', '-'):<8}  {r.get('state_reason', '')}" + ("  stale" if r["stale"] else "") + (f"  closed ({r['closed']})" if r.get("closed") else "") + ("" if r.get("joined", True) else "  no seat"))
     if not rows:
         lines.append("no seat acted in the last hour")
     if hidden:
@@ -78,6 +95,8 @@ def render(rows: list[dict[str, Any]], fleet: str, seq: int, hidden: list[dict[s
         lines.append("closed with holds: its claims were released when it closed. A task it holds stays until a captain cancels it: tz cancel <task>")
     if not all(r.get("joined", True) for r in rows):
         lines.append("no seat: the name wrote to the log but never joined. There is nothing to close")
+    if rows:
+        lines.append(f"state is read from the log. running: a write in the last {age(RUNNING_S)}. blocked: an open ask or decision. It cannot see a process")
     if any(r["stale"] for r in rows):
         lines.append(f"stale: idle {age(STALE_S)}+ while claims, asks or mail wait on it. Mail reaches it on its next tz call. If its session is over, a captain closes it: tz close <seat> \"why\"")
     return "\n".join(lines)
@@ -116,7 +135,7 @@ def render_tree(rows: list[dict[str, Any]], fleet: str, seq: int, hidden: int, c
     lines = [f"tz agents  {fleet}  seq {seq}"]
     for c, (_d, r) in zip(cells, placed):
         left = [f"holds {r['holds']}"] * bool(r["holds"]) + [f"owes {r['owes']}"] * bool(r["owes"]) + [f"unread {r['unread']}"] * bool(r["unread"]) + ["stale"] * r["stale"] + [f"closed ({r.get('closed')})"] * bool(r.get("closed")) + ["no seat"] * (not r.get("joined", True))
-        tail = [("-" if r["acted_s"] is None else age(r["acted_s"])), *left] + [f"plan: {p[:80]}" for p in (r["card"].get("plan"),) if p]
+        tail = [("-" if r["acted_s"] is None else age(r["acted_s"])), *([r["state"]] if r.get("state") else []), *left] + [f"plan: {p[:80]}" for p in (r["card"].get("plan"),) if p]
         lines.append("  ".join(f"{v:<{w}}" for v, w in zip(c, wide)) + "  " + "  ".join(tail))
     if not rows:
         lines.append("no seat acted in the last hour")
@@ -151,6 +170,9 @@ def run_agents(fleet: str | None, home: str | None, *, every: bool = False, json
         core = []  # a damaged field: still show who acted and what they hold
         print("tz agents: the log has a damaged entry, so BEHIND, UNREAD and task counts are left out. Check it: tz doctor", file=sys.stderr)
     rows = seat_rows(snap, core, now, cards_from(events))
+    from . import handoff
+
+    with_states(rows, events, snap, handoff.fold(events, handoff._loader(folder)), now)
     shown = rows if every else pick(rows)
     if json_out:
         print(json.dumps({"fleet": name, "seq": snap.seq, "agents": shown}, ensure_ascii=False))

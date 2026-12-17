@@ -34,7 +34,7 @@ An agent can subscribe to a key prefix with `tz sub --key event/`, check `tz bri
 
 | Question | Primitive | How to use it |
 |---|---|---|
-| Who is here? | A seat identifies a session acting for an agent. | `tz agents --tree` shows recorded activity. Check liveness separately. |
+| Who is here? | A seat identifies a session acting for an agent. | `tz agents --tree` shows recorded activity and a state for each seat. The state comes from the log alone, so check liveness separately. |
 | What changed? | A keyed record has an author, sequence and optional scope. | Publish with `tz put`. Use `tz get` for current records or `tz read` for a specific address. |
 | Who owns the next step? | A task has an objective, status, holder and checkpoints. | Offer and accept in `tz live --focus`. Save progress with `tz note`. |
 | Who is using a resource? | A grant names a scope, holder, mode and expiry. | `tz claim` requests a temporary grant. Advisory overlaps can return exit 3 with a shared grant. |
@@ -595,6 +595,7 @@ What a shell agent can read and fake is in [Shell limits](PROTOCOL.md#shell-limi
 | `src/tz/mcp/detect_harness.py` | Detects claude, codex, cursor, pi |
 | `src/tz/cli/optimize.py` | `tz optimize`: folds log friction into dead-shell cleanup, stale-key hygiene, hotspot alerts and TTL policy tuning |
 | `src/tz/SKILL.md` | Packaged copy of `skills/tz/SKILL.md` so wheel installs and `tz init` ship the agent skill |
+| `src/tz/ui/seat_state.py` | One state per seat (running, blocked, assigned, finished, has mail, quiet) with a reason. Pure. `tz agents` and `tz world` both read it. Its docstring lists the precedence and what each state does not mean |
 | `src/tz/ui/top.py` | The long fleet screen (`tz world --all`, `tz world --screen`): work, asks, handbacks, log. `tz agents` and the narrator reuse its fold |
 | `src/tz/ui/calm.py` | The calm screen bare `tz` prints on a terminal. `load` folds the log once, `frame` is pure text (data in, string out), and `step` is the line editor `tz live` uses for `d` and `s`. Fleet text has its control characters cleaned before it is drawn. Only a terminal run loads it |
 | `src/tz/ui/fold.py` | The log in plain words: seats, work threads, event feed. The narrator reads it |
