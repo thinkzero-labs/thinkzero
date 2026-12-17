@@ -110,9 +110,34 @@ def assigned_name(raw: str, home: str | None = None) -> str:
     return f"{first}{int(owner[:6], 16) % 1000}"  # every name tried is another id's: a longer one, still the same for this id
 
 
+_HARNESS_ENV = ("TZ_SESSION", "TZ_HARNESS", "TZ_HARNESS_PID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CURSOR_AGENT", "CURSOR_CONVERSATION_ID")
+
+
+def person_name() -> str | None:
+    """The seat name of the person at a bare terminal: the OS user name, cleaned. None when a harness started this shell or the name is unusable.
+
+    A shell that no harness started has no `TZ_AGENT` and, at best, a terminal id. It is the person typing, so it
+    gets one stable name (`tz steer` reads "from <name>") instead of a new one per terminal tab or per shell.
+    """
+    if any(os.environ.get(k, "").strip() for k in _HARNESS_ENV):
+        return None
+    try:
+        import pwd
+
+        raw = pwd.getpwuid(os.getuid()).pw_name
+    except (ImportError, KeyError, OSError):
+        raw = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+    return _agent_name(raw) if raw.strip() else None
+
+
 def auto_session_name(session: str | None = None, home: str | None = None) -> str:
-    """The local seat name, with no join code. `$TZ_AGENT` wins. A session id gets its 5 letter name. A shell with neither is `sh<pid>`."""
+    """The local seat name, with no join code. `$TZ_AGENT` wins. A bare terminal is its person, by OS user name.
+
+    A harness session id gets its 5 letter name. A shell with neither is `sh<pid>`.
+    """
     if (raw := os.environ.get("TZ_AGENT")) and raw.strip() and (name := _agent_name(raw)):
+        return name
+    if session is None and (name := person_name()):
         return name
     if (raw := session if isinstance(session, str) and session.strip() else session_id()):
         return assigned_name(raw.strip(), home)
