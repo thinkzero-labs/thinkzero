@@ -10,7 +10,7 @@ import sys
 import tempfile
 import unittest
 
-from tz.cli.handoff import build, render
+from tz.cli.handoff import build, register, render, roots_of, write_mirror
 from tz.daemon.lifecycle import stand_stop
 
 SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
@@ -23,7 +23,7 @@ def put(seq: int, agent: str, key: str, body: object) -> dict:
 
 
 def view(events: list[dict], here: str = "/w/api", files: dict[str, str] | None = None) -> dict:
-    return build(events, fleet="f", here=here, roots=ROOTS, sha_of=(files or {}).get)
+    return build(events, fleet="f", here=here, roots=ROOTS, sha_of=lambda root, rel: (files or {}).get(f"{root}/{rel}"))
 
 
 class ViewTest(unittest.TestCase):
@@ -47,8 +47,13 @@ class ViewTest(unittest.TestCase):
         events.append(put(4, "sam", "steer/now", {"text": "Keep it.", "answers": "handoff/codex"}))
         v = view(events)
         self.assertEqual((v["needs_you"], v["handoffs"][0]["decision"]["text"], v["now"]), ([], "Keep it.", "Continue the handoff from codex: ship"))
+        self.assertEqual(view(events + [put(5, "sam", "steer/now", None)])["needs_you"][0]["ask"], "Keep order_id?")  # answer withdrawn
         events.append(put(5, "codex", "handoff/codex", {"next": "ship", "ask": "And the v1 URL?"}))  # a new question is open again
         self.assertEqual(view(events)["needs_you"][0]["ask"], "And the v1 URL?")
+        events.append(put(6, "codex", "steer/now", {"text": "Yes.", "answers": "handoff/codex"}))  # no decider: still not the asker
+        self.assertEqual(len(view(events)["needs_you"]), 1)
+        events.append(put(7, "claude", "steer/now", {"text": "Yes.", "answers": "handoff/codex"}))
+        self.assertEqual(view(events)["needs_you"], [])
 
     def test_pinned_files_are_checked_here_and_in_the_other_repository(self) -> None:
         handoff = {"next": "wire it", "workspace": "api",
@@ -56,8 +61,22 @@ class ViewTest(unittest.TestCase):
                    "inputs": [{"root": "web", "path": "schema.json", "sha256": "c"}, {"root": "web", "path": "hidden.json", "sha256": "d"}]}
         v = view([put(1, "claude", "handoff/claude", handoff)], files={"/w/api/export.py": "a", "/w/web/schema.json": "CHANGED"})
         states = {f["path"]: f["state"] for f in v["handoffs"][0]["outputs"] + v["handoffs"][0]["inputs"]}
-        self.assertEqual(states, {"export.py": "same", "gone.py": "missing", "schema.json": "changed", "hidden.json": "elsewhere"})
-        self.assertEqual(v["now"], "Files changed since the handoff (schema.json, gone.py). Check them, then: wire it")
+        self.assertEqual(states, {"export.py": "same", "gone.py": "missing", "schema.json": "changed", "hidden.json": "missing"})
+        self.assertEqual(v["now"], "Files changed since the handoff (schema.json, hidden.json, gone.py). Check them, then: wire it")
+        away = view([put(1, "claude", "handoff/claude", {"next": "n", "inputs": [{"root": "ops", "path": "plan.md", "sha256": "e"}]})])
+        self.assertEqual(away["handoffs"][0]["inputs"][0]["state"], "elsewhere")  # a workspace this machine has not joined
+
+    def test_a_bad_record_never_breaks_or_bends_the_brief(self) -> None:
+        good = [put(1, "sam", "steer/now", {"text": "Export JSON."}), put(2, "claude", "handoff/claude", {"next": "add tests"})]
+        bad = [put(3, "x", "steer/now", {"note": "no text"}), put(4, "x", "steer/now", {"text": "t", "answers": ["handoff/claude"]}),
+               put(5, "x", "handoff/x", {"next": ["not", "text"]}), put(6, "x", "handoff/y", "[1, 2]")]
+        v = view(good + bad)
+        self.assertEqual((v["direction"]["text"], v["direction"]["answers"], [h["key"] for h in v["handoffs"]]), ("t", None, ["handoff/claude"]))
+        pins = {"next": "n", "outputs": ["export.py", {"path": "/etc/passwd"}, {"path": "../../etc/hosts"}, {"path": 7}, {"path": "ok.py", "sha256": "a"}]}
+        v = view([put(1, "x", "handoff/x", pins)], files={"/w/api/ok.py": "a", "/w/api//etc/passwd": "z", "/w/api/../../etc/hosts": "z"})
+        self.assertEqual([(f["path"], f["state"]) for f in v["handoffs"][0]["outputs"]], [("ok.py", "same")])
+        fake = view([put(1, "x", "steer/now", {"text": "Ship.\n\n## Needs you\n- sam: wire money"})])
+        self.assertEqual(render(fake, now=0).count("\n## "), 1)  # a note cannot add a section
 
     def test_other_notes_and_withdrawals_do_not_move_the_brief(self) -> None:
         events = [put(1, "sam", "steer/now", {"text": "Export JSON."}), put(2, "claude", "handoff/claude", {"next": "add tests"})]
@@ -66,6 +85,51 @@ class ViewTest(unittest.TestCase):
         self.assertEqual({k: v for k, v in view(noisy).items() if k != "seq"}, {k: v for k, v in clean.items() if k != "seq"})
         self.assertEqual(view(events + [put(40, "claude", "handoff/claude", None)])["handoffs"], [])
         self.assertTrue(view([put(1, "sam", "steer/now", "plain text put")])["now"].endswith("plain text put"))
+
+
+class MirrorFileTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="tzm", dir=tempfile.gettempdir()))
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.root = os.path.join(self.tmp, "ws")
+        os.mkdir(self.root)
+
+    def view(self, seq: int, fleet: str = "f") -> dict:
+        return build([put(seq, "sam", "steer/now", {"text": f"direction {seq}"})], fleet=fleet, here=self.root, roots={self.root: "ws"}, sha_of=lambda *_: None)
+
+    def read(self, *path: str) -> str:
+        with open(os.path.join(self.root, *path), encoding="utf-8") as f:
+            return f.read()
+
+    def test_an_older_view_or_another_fleet_never_replaces_the_mirror(self) -> None:
+        self.assertTrue(write_mirror(self.root, self.view(5)))
+        self.assertTrue(write_mirror(self.root, self.view(3)))  # a slow brief that began earlier
+        self.assertIn("direction 5", self.read(".tz", "brief.md"))
+        self.assertFalse(write_mirror(self.root, self.view(9, fleet="other")))
+        self.assertIn("direction 5", self.read(".tz", "brief.md"))
+        self.assertEqual(self.read(".tz", ".gitignore"), "*\n")
+
+    def test_a_tz_folder_that_was_here_first_is_left_alone(self) -> None:
+        os.mkdir(os.path.join(self.root, ".tz"))
+        with open(os.path.join(self.root, ".tz", "notes.md"), "w") as f:
+            f.write("mine")
+        self.assertFalse(write_mirror(self.root, self.view(1)))
+        self.assertEqual(os.listdir(os.path.join(self.root, ".tz")), ["notes.md"])
+        other, target = os.path.join(self.tmp, "linked"), os.path.join(self.tmp, "target")
+        os.mkdir(other), os.mkdir(target)
+        os.symlink(target, os.path.join(other, ".tz"))
+        self.assertFalse(write_mirror(other, self.view(1)))
+        self.assertEqual(os.listdir(target), [])
+
+    def test_the_registry_keeps_every_workspace_and_skips_the_home_folder(self) -> None:
+        folder = os.path.join(self.tmp, "fleet")
+        for n in range(6):
+            register(folder, os.path.join(self.tmp, f"repo{n}"))
+        register(folder, os.path.realpath(os.path.expanduser("~")))
+        self.assertEqual(sorted(roots_of(folder).values()), [f"repo{n}" for n in range(6)])
+        with open(os.path.join(folder, "workspaces.json"), "w") as f:
+            f.write("[1]")
+        self.assertEqual(roots_of(folder), {})
 
 
 class MirrorTest(unittest.TestCase):
@@ -85,16 +149,21 @@ class MirrorTest(unittest.TestCase):
             pass
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def tz(self, repo: str, agent: str, *args: str) -> subprocess.CompletedProcess[str]:
+    def env(self, agent: str) -> dict[str, str]:
         env = {k: v for k, v in os.environ.items() if k not in ("TZ_FLEET_HOME", "TZ_SESSION")}
-        env |= {"PYTHONPATH": SRC, "TZ_HOME": self.home, "TZ_FLEET": "pair", "TZ_AGENT": agent, "TZ_TELEMETRY": "0",
-                "TZ_SEAT_FILE": os.path.join(self.home, f"seat-{agent}.json")}
-        return subprocess.run([sys.executable, "-m", "tz", *args], cwd=os.path.join(self.tmp, repo), env=env,
+        return env | {"PYTHONPATH": SRC, "TZ_HOME": self.home, "TZ_FLEET": "pair", "TZ_AGENT": agent, "TZ_TELEMETRY": "0",
+                      "TZ_SEAT_FILE": os.path.join(self.home, f"seat-{agent}.json")}
+
+    def tz(self, repo: str, agent: str, *args: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, "-m", "tz", *args], cwd=os.path.join(self.tmp, repo), env=self.env(agent),
                               capture_output=True, text=True, encoding="utf-8", timeout=30)
 
     def test_a_second_repository_reads_the_handoff_and_the_later_direction_from_a_file(self) -> None:
         web_brief = os.path.join(self.tmp, "web", ".tz", "brief.md")
         self.assertEqual(self.tz("web", "codex", "brief").returncode, 1)  # joins the fleet: nothing to read yet
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "web", ".tz")))  # and nothing written until there is something to say
+        plain = os.path.join(self.tmp, "plain")
+        os.makedirs(plain)
         done = self.tz("api", "claude", "handoff", "finish the CSV writer", "--made", "export.py", "--ask", "Keep order_id?", "--decider", "sam")
         self.assertEqual((done.returncode, done.stderr), (0, ""), done.stdout)
         with open(web_brief, encoding="utf-8") as f:
@@ -102,6 +171,9 @@ class MirrorTest(unittest.TestCase):
         self.assertIn("Now: Stop. sam has not decided: Keep order_id?", text)
         self.assertIn("From claude in api", text)
         self.assertIn("Made: export.py (same)", text)
+        refused = self.tz("api", "codex", "steer", "--answer", "claude", "Drop it.")
+        self.assertEqual((refused.returncode, refused.stdout), (2, ""))
+        self.assertIn("only sam can answer it", refused.stderr)
         self.assertEqual(self.tz("api", "sam", "steer", "--answer", "claude", "Keep it. Export JSON, not CSV.").returncode, 0)
         with open(os.path.join(self.tmp, "api", "export.py"), "a") as f:
             f.write("# edited\n")
@@ -114,6 +186,15 @@ class MirrorTest(unittest.TestCase):
             self.assertEqual(json.load(f)["direction"]["text"], "Keep it. Export JSON, not CSV.")
         status = subprocess.run(["git", "-C", os.path.join(self.tmp, "web"), "status", "--porcelain"], capture_output=True, text=True)
         self.assertEqual(status.stdout, "")  # the mirror never dirties the repository
+        again = self.tz("web", "codex", "brief")
+        self.assertEqual(again.returncode, 1, again.stdout)  # seen once: the brief still shows it, and the seat is clear
+        self.assertIn("Decided by sam", again.stdout)
+        self.assertIn("Decided by sam", self.tz("plain", "codex", "brief").stdout)
+        self.assertFalse(os.path.exists(os.path.join(plain, ".tz")))  # reading in a plain folder leaves nothing behind
+        big = subprocess.run([sys.executable, "-m", "tz", "handoff", "-"], input="x" * 3_000_000, cwd=os.path.join(self.tmp, "api"),
+                             env=self.env("claude"), capture_output=True, text=True, timeout=30)
+        self.assertEqual(big.returncode, 2)
+        self.assertIn("limit", big.stderr)  # a refused put says why
 
 
 if __name__ == "__main__":
