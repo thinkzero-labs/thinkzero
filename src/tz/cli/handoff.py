@@ -52,6 +52,8 @@ def _record(ev: dict[str, Any], load: Callable[[Any], Any]) -> dict[str, Any] | 
     if isinstance(body, str):
         try:
             body = json.loads(body)
+        except RecursionError:
+            return None  # nested too deep to parse: unreadable, so the last good one stands
         except ValueError:
             body = {"text": body, "next": body}  # plain words, not JSON
     if not isinstance(body, dict):
@@ -291,7 +293,7 @@ def roots_of(folder: str) -> dict[str, str]:
     try:
         with open(_registry(folder), encoding="utf-8") as f:
             data = json.load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return {}
     return {p: n for p, n in data.items() if isinstance(p, str) and isinstance(n, str)} if isinstance(data, dict) else {}
 
@@ -323,7 +325,7 @@ def _loader(folder: str) -> Callable[[Any], Any]:
         try:
             with open(os.path.join(folder, "values", body["sha"]), "rb") as f:
                 return json.loads(f.read().decode("utf-8"))
-        except (OSError, ValueError, KeyError):
+        except (OSError, ValueError, KeyError, RecursionError):
             return body.get("head")
     return load
 
@@ -346,7 +348,7 @@ def _owner(folder: str) -> dict[str, Any] | None:
     try:
         with open(os.path.join(folder, "brief.json"), encoding="utf-8") as f:
             data = json.load(f)
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
     return data if isinstance(data, dict) else None
 
