@@ -378,7 +378,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
 
 _GROUPS = (
     ("Look", ("live", "launch", "history", "agents", "world", "find", "read", "doctor", "try")),
-    ("Work", ("brief", "claim", "renew", "put", "get", "ask", "wait", "done", "sub", "send", "broadcast", "recv", "me", "leave", "close")),
+    ("Work", ("brief", "steer", "handoff", "claim", "renew", "put", "get", "ask", "wait", "done", "sub", "send", "broadcast", "recv", "me", "leave", "close")),
 )
 _MORE = (  # `tz help --all`
     ("Setup", ("init", "up", "stop", "join", "invite", "board", "stats", "optimize", "narrate", "telemetry")),
@@ -401,7 +401,9 @@ _SHORT = {  # the verb list and -h
     "live": "The fleet screen, kept current. --focus for task handoffs. Keys: q quit, f filter the log, c clear it, t tree or flat, a all seats",
     "status": "Is the fleet daemon up?",
     "claim": "Take a file before you edit it. Others see it",
-    "brief": "Your pending offers, unread mail and changes",
+    "brief": "The direction, the last handoff, what waits on you, then offers, mail and changes",
+    "steer": "Change direction. Every seat reads it first",
+    "handoff": "Stop here so another seat, on any harness, can start",
     "renew": "Keep your claims alive through a long run",
     "sub": "Pick the paths and keys you want news about",
     "put": "Store a fact under a key, like contract/api",

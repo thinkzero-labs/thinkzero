@@ -717,6 +717,28 @@ def _cmd_brief(args: argparse.Namespace) -> int:
     return run_brief(args.fleet, args.home, keep=args.keep, json_out=args.json)
 
 
+def _cmd_steer(args: argparse.Namespace) -> int:
+    from .cli.handoff import run_steer
+    from .cli.output import fail
+
+    try:
+        text = _body_arg(args.text, None, "steer")
+    except (OSError, ValueError) as err:
+        return fail("steer", err, "tz steer -h")
+    return run_steer(args.fleet, args.home, text, answer=args.answer)
+
+
+def _cmd_handoff(args: argparse.Namespace) -> int:
+    from .cli.handoff import run_handoff
+    from .cli.output import fail
+
+    try:
+        text = _body_arg(args.next, None, "handoff")
+    except (OSError, ValueError) as err:
+        return fail("handoff", err, "tz handoff -h")
+    return run_handoff(args.fleet, args.home, text, left=args.left, ask=args.ask, decider=args.decider, made=args.made, used=args.used)
+
+
 def _cmd_sub(args: argparse.Namespace) -> int:
     from .cli.verbs import run_sub
 
@@ -1190,6 +1212,22 @@ def build_parser() -> argparse.ArgumentParser:
     bf.add_argument("--json", action="store_true")
     _world_flags(bf)
     bf.set_defaults(fn=_cmd_brief)
+
+    st = sub.add_parser("steer", help="Change direction. Every seat reads it first in tz brief and in .tz/brief.md")
+    st.add_argument("text", nargs="+", help="The direction, or - for stdin")
+    st.add_argument("--answer", metavar="HANDOFF", help="This settles the decision that handoff asked for, e.g. handoff/claude-a")
+    _world_flags(st)
+    st.set_defaults(fn=_cmd_steer)
+
+    ho = sub.add_parser("handoff", help="Stop here so another seat, on any harness, can start from tz brief")
+    ho.add_argument("next", nargs="+", help="What the next seat does first, or - for stdin")
+    ho.add_argument("--left", action="append", help="Something still to do (repeatable)")
+    ho.add_argument("--ask", help="A decision only someone else can make. The next seat is told to stop until it is answered")
+    ho.add_argument("--decider", help="Who decides. Only their tz steer --answer settles it")
+    ho.add_argument("--made", action="append", help="A file you produced, pinned by SHA-256 (repeatable)")
+    ho.add_argument("--used", action="append", help="A file you relied on, pinned by SHA-256 (repeatable)")
+    _world_flags(ho)
+    ho.set_defaults(fn=_cmd_handoff)
 
     sb = sub.add_parser("sub", help="Set the paths and key prefixes this agent wants news about")
     sb.add_argument("--about", action="append", help="A path or folder (repeatable)")

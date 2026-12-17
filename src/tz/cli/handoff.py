@@ -1,0 +1,508 @@
+"""Private prototype: `tz steer`, `tz handoff` and the short brief.
+
+    human ── tz steer "text" ──► steer/now      ┐
+    agent ── tz handoff "next" ► handoff/<seat> ┼─► log ─► .tz/brief.md in every workspace of the fleet
+    anyone ─ tz brief ──────────────────────────┘        (a plain file, no socket, no daemon to read)
+
+Both verbs are `tz put` underneath. The view is folded from the log, so each line keeps its author
+and its order. Nothing here is in `core/`.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import fcntl
+import hashlib
+import io
+import json
+import os
+import stat
+import subprocess
+import sys
+import time
+from typing import Any, Callable, Iterable
+
+STEER_KEY = "steer/now"
+HANDOFF_PREFIX = "handoff/"
+MIRROR_DIR = ".tz"
+MAX_FILE = 64 * 1024 * 1024
+
+
+# ---- pure: fold the log into one view ----
+
+def _line(value: Any, cap: int = 4000) -> str | None:
+    """One printable line of text, or None. A stored note cannot add lines, sections or terminal control codes to the brief."""
+    from .output import _clean
+
+    return _clean(value, cap) or None if isinstance(value, str) else None
+
+
+def _pins(items: Any) -> list[dict[str, Any]]:
+    out = []
+    for item in items if isinstance(items, list) else []:
+        path = item.get("path") if isinstance(item, dict) else None
+        if not isinstance(path, str) or "\0" in path or os.path.isabs(path) or os.path.normpath(path).split(os.sep)[0] == "..":
+            continue  # a pin never points outside its workspace
+        out.append({"path": os.path.normpath(path), "root": _line(item.get("root")), "sha256": _line(item.get("sha256"))})
+    return out
+
+
+def _record(ev: dict[str, Any], load: Callable[[Any], Any]) -> dict[str, Any] | None:
+    """A stored steer or handoff with every field checked. Anyone can `tz put` these keys, so trust nothing.
+    `fold` drops a steer that is not a decision claim before it gets here."""
+    key, body = ev["body"]["key"], load(ev["body"].get("body"))
+    if isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except (ValueError, RecursionError):  # nested too deep is bad JSON on some Pythons and a RecursionError on others
+            body = {"text": body, "next": body}  # plain words, not JSON
+    if not isinstance(body, dict):
+        return None
+    main = _line(body.get("text" if key == STEER_KEY else "next"))
+    if main is None:
+        return None
+    rec = {"key": key, "seq": int(ev["seq"]), "t": _line(ev.get("t")), "by": str(ev.get("agent") or "?")}
+    if key == STEER_KEY:
+        return rec | {"text": main, "answers": _line(body.get("answers"))}
+    left = body.get("left") if isinstance(body.get("left"), list) else []
+    return rec | {"next": main, "left": [x for x in (_line(v, 240) for v in left[:32]) if x], "ask": _line(body.get("ask")),
+                  "decider": _line(body.get("decider")), "workspace": _line(body.get("workspace")),
+                  "outputs": _pins(body.get("outputs")), "inputs": _pins(body.get("inputs"))}
+
+
+def _stewards(body: dict[str, Any]) -> list[str]:
+    """Who may steer, from a `fleet.open` line: the captains and every name granted the steer right."""
+    rights = body.get("rights") if isinstance(body.get("rights"), dict) else {}
+    names = [*(body.get("captains") or body.get("admins") or []), *(k for k, v in rights.items() if isinstance(v, list) and "steer" in v)]
+    return sorted({str(n) for n in names if n})
+
+
+def fold(events: Iterable[dict[str, Any]], load: Callable[[Any], Any] = lambda b: b) -> dict[str, Any]:
+    """Latest direction, live handoffs by key, which handoff decisions a later steer answered, and who may steer."""
+    direction, handoffs, answered, stewards = None, {}, {}, []
+    for ev in events:
+        body = ev.get("body")
+        if ev.get("kind") == "fleet.open" and isinstance(body, dict):
+            stewards = _stewards(body)
+        if ev.get("kind") != "claim" or not isinstance(body, dict) or body.get("board") is not None:
+            continue
+        key = body.get("key")
+        if not isinstance(key, str) or not (key == STEER_KEY or key.startswith(HANDOFF_PREFIX)):
+            continue
+        if key == STEER_KEY and body.get("body") is not None and body.get("kind") != "decision":
+            continue  # a plain put: core gives the decision kind only to a seat with the steer right
+        mine = key == HANDOFF_PREFIX + str(ev.get("agent"))  # handoff/<seat> is that seat's alone
+        if body.get("body") is None:  # withdrawn
+            if key == STEER_KEY:  # a withdrawn answer no longer settles anything
+                answered = {k: r for k, r in answered.items() if r is not direction}
+                direction = None
+            elif mine or ev.get("agent") in stewards:  # its seat, or a captain clearing it
+                handoffs.pop(key, None)
+                answered.pop(key, None)
+            continue
+        if key != STEER_KEY and not mine:
+            continue  # written under another seat's name: the seat's own last handoff stands
+        rec = _record(ev, load)
+        if rec is None:
+            continue  # not a steer or handoff we can read: the last good one stands
+        if key == STEER_KEY:
+            direction = rec
+            target = handoffs.get(rec["answers"] or "")
+            if target and may_answer(target, rec["by"]):
+                answered[target["key"]] = rec
+        else:
+            handoffs[key] = rec
+            answered.pop(key, None)  # a new handoff asks again
+    return {"direction": direction, "handoffs": handoffs, "answered": answered, "stewards": stewards}
+
+
+def may_answer(handoff: dict[str, Any], who: str) -> bool:
+    """The named decider settles a question. With no decider, anyone but the seat that asked."""
+    return who == handoff["decider"] if handoff.get("decider") else who != handoff["by"]
+
+
+def build(events: list[dict[str, Any]], *, fleet: str, here: str, roots: dict[str, str],
+          sha_of: Callable[[str, str], str | None], load: Callable[[Any], Any] = lambda b: b) -> dict[str, Any]:
+    """The view one workspace sees. `sha_of(root_path, relative_path)` is the file's SHA-256, or None if it cannot be read."""
+    return shape(fold(events, load), int(events[-1]["seq"]) if events else 0, fleet=fleet, here=here, roots=roots, sha_of=sha_of)
+
+
+def shape(state: dict[str, Any], tip: int, *, fleet: str, here: str, roots: dict[str, str],
+          sha_of: Callable[[str, str], str | None]) -> dict[str, Any]:
+    direction, shown, needs = state["direction"], [], []
+
+    def files(items: Any) -> list[dict[str, Any]]:
+        out = []
+        for item in items:
+            root = item["root"] or roots.get(here)
+            base = next((p for p, n in roots.items() if n == root), None)
+            now = sha_of(base, item["path"]) if base else None
+            state = "elsewhere" if base is None else "missing" if now is None else "same" if now == item["sha256"] else "changed"
+            out.append({"path": item["path"], "root": root, "sha256": item["sha256"], "state": state})
+        return out
+
+    for key, h in sorted(state["handoffs"].items(), key=lambda kv: -kv[1]["seq"]):
+        decision = state["answered"].get(key)
+        waiting = bool(h.get("ask")) and decision is None
+        superseded = bool(direction and direction["seq"] > h["seq"] and direction is not decision)
+        row = {"key": key, "from": h["by"], "seq": h["seq"], "t": h.get("t"), "workspace": h.get("workspace"),
+               "next": h["next"], "left": h["left"], "ask": h["ask"], "decider": h["decider"],
+               "decision": decision and {"text": decision.get("text"), "by": decision["by"], "seq": decision["seq"]},
+               "waiting": waiting, "superseded": superseded,
+               "outputs": files(h["outputs"]), "inputs": files(h["inputs"])}
+        shown.append(row)
+        if waiting:
+            needs.append({"key": key, "from": h["by"], "ask": h["ask"], "decider": h.get("decider"), "seq": h["seq"], "t": h.get("t")})
+    return {"v": 1, "fleet": fleet, "seq": tip, "workspace": roots.get(here) or os.path.basename(here),
+            "direction": direction and {k: direction.get(k) for k in ("text", "by", "seq", "t", "answers")},
+            "needs_you": needs, "handoffs": shown, "now": _now(direction, shown, needs)}
+
+
+def _now(direction: dict | None, handoffs: list[dict], needs: list[dict]) -> str:
+    """One line: what a fresh agent does first."""
+    latest = handoffs[0] if handoffs else None
+    if needs:
+        who = needs[0]["decider"] or "the human"
+        return f"Stop. {who} has not decided: {needs[0]['ask']} Do not guess. Do only work that does not depend on it."
+    if direction and (latest is None or latest["superseded"]):
+        return f"Follow the direction from {direction['by']}: {direction['text']}" + (" It is newer than the handoff." if latest else "")
+    if latest:
+        changed = [f["path"] for f in latest["inputs"] + latest["outputs"] if f["state"] in ("changed", "missing")]
+        return (f"Files changed since the handoff ({', '.join(changed)}). Check them, then: {latest['next']}" if changed
+                else f"Continue the handoff from {latest['from']}: {latest['next']}") + (
+                    f" {latest['decision']['by']} decided: {latest['decision']['text']}" if latest["decision"] else "")
+    return "No direction and no handoff yet."
+
+
+def _ago(t: str | None, now: float | None) -> str:
+    if now is None:  # a file is read later: give the time, not "2m ago"
+        return str(t)[:16].replace("T", " ") + " UTC"
+    try:
+        from datetime import datetime
+        s = now - datetime.fromisoformat(str(t).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return "?"
+    for unit, n in (("d", 86400), ("h", 3600), ("m", 60)):
+        if s >= n:
+            return f"{int(s // n)}{unit} ago"
+    return "just now"
+
+
+def render(view: dict[str, Any], now: float | None = None) -> str:
+    """The brief as text. Same words on the terminal and in .tz/brief.md. With no `now`, times are absolute."""
+    out = [f"# Brief: {view['fleet']} at seq {view['seq']}", "", f"Now: {view['now']}"]
+    if view["needs_you"]:
+        out += ["", "## Needs you"]
+        for n in view["needs_you"]:
+            out += [f"- {n['from']} asks{' ' + n['decider'] if n['decider'] else ''}: {n['ask']} ({_ago(n['t'], now)})",
+                    f"  Answer: tz steer --answer {n['key']} \"your decision\""]
+    if d := view["direction"]:
+        out += ["", "## Direction", f"{d['by']}, {_ago(d['t'], now)} (seq {d['seq']}): {d['text']}"]
+    for h in view["handoffs"][:3]:
+        where = f" in {h['workspace']}" if h["workspace"] and h["workspace"] != view["workspace"] else ""
+        out += ["", "## Handoff", f"From {h['from']}{where}, {_ago(h['t'], now)} (seq {h['seq']})."]
+        if h["superseded"]:
+            out.append("Written before the direction above. Where they differ, the direction wins.")
+        out.append(f"Next: {h['next']}")
+        out += [f"Left: {item}" for item in h["left"]]
+        if h["decision"]:
+            out.append(f"Decided by {h['decision']['by']} (seq {h['decision']['seq']}): {h['decision']['text']}")
+        elif h["ask"]:
+            out.append(f"Blocked on: {h['ask']}")
+        for label, items in (("Made", h["outputs"]), ("Used", h["inputs"])):
+            if items:
+                out.append(f"{label}: " + ", ".join(
+                    f"{f['path']} ({f['state']}{' in ' + f['root'] if f['state'] == 'elsewhere' else ''})" for f in items))
+    if len(view["handoffs"]) > 3:
+        out.append(f"\n{len(view['handoffs']) - 3} older handoffs: tz get handoff/")
+    return "\n".join(out) + "\n"
+
+
+# ---- files, registry, mirror ----
+
+def file_sha(path: str) -> str | None:
+    """SHA-256 of a regular file. Never blocks on a pipe or a device."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_FILE:
+            return None
+        digest = hashlib.sha256()
+        while chunk := os.read(fd, 1 << 20):
+            digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def pin_sha(root: str, rel: str) -> str | None:
+    """A pinned file's SHA-256, only if it still resolves inside its workspace."""
+    full = os.path.realpath(os.path.join(root, rel))
+    return file_sha(full) if full.startswith(os.path.realpath(root) + os.sep) else None
+
+
+def workspace_root(cwd: str | None = None, known: Iterable[str] = ()) -> tuple[str, bool]:
+    """The workspace this folder belongs to, and whether that is certain: a git checkout, or a folder
+    that already joined the fleet. A plain folder is only a guess, so reading a brief there writes nothing."""
+    here = os.path.realpath(cwd or os.getcwd())
+    try:
+        top = subprocess.run(["git", "-C", here, "rev-parse", "--show-toplevel"], capture_output=True, text=True, timeout=10)
+        if top.returncode == 0 and top.stdout.strip():
+            return os.path.realpath(top.stdout.strip()), True
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    known, at = set(known), here
+    while True:
+        if at in known:
+            return at, True
+        if at == os.path.dirname(at):
+            return here, False
+        at = os.path.dirname(at)
+
+
+def _atomic(path: str, text: str) -> None:
+    tmp = f"{path}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+@contextlib.contextmanager
+def _locked(path: str):
+    """One writer at a time, across processes."""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _registry(folder: str) -> str:
+    return os.path.join(folder, "workspaces.json")
+
+
+def roots_of(folder: str) -> dict[str, str]:
+    try:
+        with open(_registry(folder), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return {p: n for p, n in data.items() if isinstance(p, str) and isinstance(n, str)} if isinstance(data, dict) else {}
+
+
+def register(folder: str, root: str) -> dict[str, str]:
+    """Remember that this workspace reads this fleet. A second folder with the same name gets a suffix.
+    The home folder and / are never workspaces."""
+    roots = roots_of(folder)
+    if root in roots or root in (os.path.realpath(os.path.expanduser("~")), os.path.sep):
+        return roots
+    os.makedirs(folder, exist_ok=True, mode=0o700)  # `tz brief` already keeps its read cursor here
+    with _locked(os.path.join(folder, "workspaces.lock")):
+        roots = roots_of(folder)  # read again under the lock: two seats may join at once
+        if root not in roots:
+            name, taken, n = os.path.basename(root) or "workspace", set(roots.values()), 2
+            while name in taken:
+                name, n = f"{os.path.basename(root)}-{n}", n + 1
+            roots[root] = name
+            _atomic(_registry(folder), json.dumps(roots, indent=1, sort_keys=True))
+    return roots
+
+
+def _loader(folder: str) -> Callable[[Any], Any]:
+    from ..core.values import is_ref
+
+    def load(body: Any) -> Any:
+        if not is_ref(body):
+            return body
+        try:
+            with open(os.path.join(folder, "values", body["sha"]), "rb") as f:
+                return json.loads(f.read().decode("utf-8"))
+        except (OSError, ValueError, KeyError, RecursionError):
+            return body.get("head")
+    return load
+
+
+def _state(fleet: str, home: str | None) -> tuple[str, dict[str, Any], int]:
+    """The fleet folder, the folded view state and the tip seq, from one read of the log. No socket."""
+    from ..core.log import read_log
+    from ..daemon.paths import fleet_dir, fleet_log_path
+
+    folder, log_path = fleet_dir(fleet, home), fleet_log_path(fleet, home)
+    events = read_log(log_path)[0] if os.path.isfile(log_path) else []
+    return folder, fold(events, _loader(folder)), int(events[-1]["seq"]) if events else 0
+
+
+def fold_now(fleet: str, home: str | None) -> dict[str, Any]:
+    return _state(fleet, home)[1]
+
+
+def _owner(folder: str) -> dict[str, Any] | None:
+    try:
+        with open(os.path.join(folder, "brief.json"), encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def write_mirror(root: str, view: dict[str, Any]) -> bool:
+    """Write .tz/brief.md and .tz/brief.json in one workspace. Returns False when the folder is not ours to write:
+    a symlink, a file, a .tz with someone else's content, or another fleet's mirror. Never replaces a newer view."""
+    folder = os.path.join(root, MIRROR_DIR)
+    try:
+        try:
+            if not stat.S_ISDIR(os.lstat(folder).st_mode):
+                return False
+        except FileNotFoundError:
+            os.mkdir(folder)
+        owner = _owner(folder)
+        if owner is None and set(os.listdir(folder)) - {".gitignore", ".lock"}:
+            return False  # a .tz that was here first
+        if owner is not None and owner.get("fleet") != view["fleet"]:
+            return False  # another fleet's mirror
+        with _locked(os.path.join(folder, ".lock")):
+            newer = _owner(folder)
+            if newer and isinstance(newer.get("seq"), int) and newer["seq"] > view["seq"]:
+                return True  # a later brief already wrote
+            if owner is None:
+                _atomic(os.path.join(folder, ".gitignore"), "*\n")
+            _atomic(os.path.join(folder, "brief.md"), render(view))
+            _atomic(os.path.join(folder, "brief.json"), json.dumps(view, indent=1, sort_keys=True) + "\n")
+        return True
+    except OSError:
+        return False  # a read-only or vanished workspace does not block the others
+
+
+def write_mirrors(fleet: str, home: str | None, here: str, *, join: bool = True, skipped: list[str] | None = None) -> dict[str, Any]:
+    """Refresh the mirror in every workspace of the fleet. Returns this workspace's view.
+    A fleet with no direction and no handoff gets no new .tz folder: only existing mirrors are updated.
+    `skipped` collects the workspaces whose mirror could not be written."""
+    folder, state, tip = _state(fleet, home)
+    roots = register(folder, here) if join else roots_of(folder)
+    empty = not state["direction"] and not state["handoffs"]
+    mine = None
+    for root in sorted(set(roots) | {here}):
+        view = shape(state, tip, fleet=fleet, here=root, roots=roots, sha_of=pin_sha)
+        if root == here:
+            mine = view
+        if root in roots and os.path.isdir(root) and not (empty and not os.path.isdir(os.path.join(root, MIRROR_DIR))):
+            if not write_mirror(root, view) and skipped is not None:
+                skipped.append(root)
+    return mine
+
+
+def _warn_skipped(skipped: list[str]) -> None:
+    """A seat that reads only the file would start from an old brief, so say which folders have one."""
+    for root in skipped:
+        sys.stderr.write(f"note: {MIRROR_DIR}/brief.md not written in {root}. A seat there runs: tz brief\n")
+
+
+# ---- verbs ----
+
+def _put(fleet: str | None, home: str | None, key: str, body: dict[str, Any], **kw: Any) -> int:
+    from .verbs import run_put
+
+    said = io.StringIO()
+    code = run_put(fleet, home, key, json.dumps(body, ensure_ascii=False, sort_keys=True), about=[], hint=False, out=said, **kw)
+    if code:
+        sys.stderr.write(said.getvalue())  # the reason the put was refused
+    return code
+
+
+def _refs(paths: list[str] | None, roots: dict[str, str]) -> list[dict[str, str]]:
+    """Pin files by SHA-256. A file may live in any workspace of the fleet, so a handoff can cross repositories."""
+    out = []
+    for raw in paths or []:
+        full = os.path.realpath(raw)
+        root = max((r for r in roots if full.startswith(r + os.sep)), key=len, default=None)
+        if root is None or (sha := file_sha(full)) is None:
+            raise ValueError(f"{raw} is not a readable file in a workspace of this fleet")
+        out.append({"root": roots[root], "path": os.path.relpath(full, root), "sha256": sha})
+    return out
+
+
+def _context(fleet: str | None, home: str | None) -> tuple[str, str, dict[str, str], str]:
+    """Fleet, workspace, registry and seat for a verb that writes. Writing from a folder joins it to the fleet."""
+    from ..daemon.autostart import resolve_repo_fleet
+    from ..daemon.paths import fleet_dir
+    from .verbs import _held_agent
+
+    name, _ = resolve_repo_fleet(fleet=fleet)
+    folder = fleet_dir(name, home)
+    root, _sure = workspace_root(known=roots_of(folder))
+    return name, root, register(folder, root), _held_agent(name, home)
+
+
+def run_steer(fleet: str | None, home: str | None, text: str, *, answer: str | None = None, out=None) -> int:
+    """`tz steer`: the direction every seat reads first. `--answer KEY` settles the decision a handoff asked for."""
+    from .output import fail
+
+    w = out or sys.stdout
+    name, root, _roots, me = _context(fleet, home)
+    if answer and not answer.startswith(HANDOFF_PREFIX):
+        answer = HANDOFF_PREFIX + answer
+    if answer:
+        target = fold_now(name, home)["handoffs"].get(answer)
+        if target is None:
+            return fail("steer", f"no handoff is stored at {answer}", "tz brief")
+        if not may_answer(target, me):
+            why = f"only {target['decider']} can answer it" if target["decider"] else "the seat that asked cannot answer its own question"
+            return fail("steer", f"{answer} is not yours to answer: {why}", "tz brief")
+    code = _put(fleet, home, STEER_KEY, {"v": 1, "text": text, "answers": answer}, kind="decision", priority="high")
+    if code:
+        return code
+    skipped: list[str] = []
+    view = write_mirrors(name, home, root, skipped=skipped)
+    _warn_skipped(skipped)
+    w.write(f"ok steer seq={view['direction']['seq']}. Every seat reads it in tz brief and in {MIRROR_DIR}/brief.md\n")
+    if view["needs_you"]:
+        w.write(f"still open: {view['needs_you'][0]['ask']} Answer: tz steer --answer {view['needs_you'][0]['key']} \"...\"\n")
+    return 0
+
+
+def run_handoff(fleet: str | None, home: str | None, nxt: str, *, left: list[str] | None = None, ask: str | None = None,
+                decider: str | None = None, made: list[str] | None = None, used: list[str] | None = None, out=None) -> int:
+    """`tz handoff`: stop here so another seat, on any harness, can start. Pins the files it names by SHA-256."""
+    from .output import fail
+
+    w = out or sys.stdout
+    name, root, roots, me = _context(fleet, home)
+    try:
+        body = {"v": 1, "next": nxt, "left": left or [], "ask": ask, "decider": decider, "workspace": roots.get(root),
+                "outputs": _refs(made, roots), "inputs": _refs(used, roots),
+                "epoch": (fold_now(name, home)["direction"] or {}).get("seq", 0)}
+    except ValueError as err:
+        return fail("handoff", err, "tz handoff -h")
+    key = HANDOFF_PREFIX + me
+    code = _put(fleet, home, key, body)
+    if code:
+        return code
+    skipped: list[str] = []
+    view = write_mirrors(name, home, root, skipped=skipped)
+    _warn_skipped(skipped)
+    seq = next((h["seq"] for h in view["handoffs"] if h["key"] == key), view["seq"])
+    w.write(f"ok handoff {key} seq={seq}. The next seat starts from tz brief or {MIRROR_DIR}/brief.md\n")
+    if ask:
+        w.write(f"waiting on {decider or 'the human'}: tz steer --answer {key} \"...\"\n")
+    return 0
+
+
+def brief_text(fleet: str, home: str | None, since: int = 0) -> tuple[str, bool]:
+    """The short section `tz brief` prints first, and whether it holds something this seat has not seen
+    or a decision still open. Empty when the fleet has no direction and no handoff."""
+    from ..daemon.paths import fleet_dir
+
+    root, sure = workspace_root(known=roots_of(fleet_dir(fleet, home)))
+    view = write_mirrors(fleet, home, root, join=sure)
+    if not (view["direction"] or view["handoffs"]):
+        return "", False
+    seqs = [h["seq"] for h in view["handoffs"]] + ([view["direction"]["seq"]] if view["direction"] else [])
+    return render(view, now=time.time()), bool(view["needs_you"]) or max(seqs) > since
