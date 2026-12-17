@@ -16,6 +16,7 @@ from datetime import datetime
 from typing import Any
 
 from .banner import EMBER, EMBER_256, truecolor
+from .seat_state import OLD_ASK_S, SeatState
 from .top import SYSTEM_NAMES, Snap, _col, _w, age, cut, short
 
 RECENT_S = 3600.0  # a seat is working if it acted this recently, or holds a live claim
@@ -36,8 +37,13 @@ _LABELS = {  # hidden count -> its words, one and many
     "decisions waiting on others": ("decision waiting on others", "decisions waiting on others"),
     "unread": ("unread mail", "unread mail"),
     "news": ("news item", "news items"),
-    "quiet or closed seats": ("quiet or closed seat", "quiet or closed seats"),
+    "blocked or assigned for over a day": ("seat blocked or assigned for over a day", "seats blocked or assigned for over a day"),
+    "finished seats": ("finished seat", "finished seats"),
+    "seats with only mail": ("seat with only mail", "seats with only mail"),
+    "quiet seats": ("quiet seat", "quiet seats"),
+    "names that never joined": ("name that never joined", "names that never joined"),
 }
+GROUPS = (("running", "RUNNING"), ("blocked", "BLOCKED"), ("assigned", "ASSIGNED"))  # the states this screen lists, in order. The others are counted
 _NOISE = {"claim", "join"}  # a claim or a join is not news in LATELY
 
 
@@ -47,6 +53,10 @@ class SeatRow:
     harness: str
     acted_s: float | None
     holds: list[tuple[str, str]] = field(default_factory=list)  # target, intent
+    state: str = "running"  # running, blocked or assigned: the group it is listed in
+    on: str | None = None  # blocked: who it waits on. assigned: who gave it the work
+    since: float | None = None  # blocked or assigned: when the ask or the work arrived
+    what: str = ""  # blocked or assigned: the question or the task
 
 
 @dataclass
@@ -61,7 +71,7 @@ class Calm:
     steers: list[dict[str, Any]] = field(default_factory=list)  # open steer proposals: ones the reader may accept, or ones that wait on a captain
     can_accept: bool = False  # the reader may steer, so `steers` are their move
     captains: str = ""  # who may steer, for the WAITING ON line
-    seats: list[SeatRow] = field(default_factory=list)  # working, newest first
+    seats: list[SeatRow] = field(default_factory=list)  # running, then blocked, then assigned; newest first in each
     asks: list[tuple[str, str, str, float]] = field(default_factory=list)  # asker, target, question, ts; open and worth showing
     trend: list[int] = field(default_factory=list)  # events a minute, oldest first
     latest: list[tuple[float, str, str]] = field(default_factory=list)  # ts, seat, words; newest first
@@ -117,17 +127,27 @@ def load(fleet: str, home: str | None, me: str, snap: dict[str, Any] | None = No
     state = handoff.fold(events, handoff._loader(fleet_dir(fleet, home)))
     since = int(load_seen(fleet, home, me).get("seq") or 0)
     closed: set[str] = set()
+    core: list[dict[str, Any]] = []
     try:  # the same classification `tz agents` uses: a seat closed on purpose is not working
         core = build_agents(State.from_events(fleet, events), PROGRAM_CALLER, include_gone=True)
         closed = {str(r["name"]) for r in core if isinstance(r, dict) and r.get("closed")}
     except (KeyError, TypeError, ValueError, AttributeError):
         pass
+    from ..cli.agents import seat_rows, with_states
+
+    rows = seat_rows(top, core, now)  # the same rows and the same state `tz agents` shows
+    states = with_states(rows, events, top, state, now)
+    joined = {r["seat"] for r in rows if r.get("joined", True)}
     harness = {str(ev["body"].get("agent")): str(ev["body"].get("harness") or "") for ev in events if ev.get("kind") == "seat.join" and isinstance(ev.get("body"), dict)}
-    return fold(top, state, harness, log_rows(events, now), trends(events, now)["events"], me, snap or {}, closed, since)
+    return fold(top, state, harness, log_rows(events, now), trends(events, now)["events"], me, snap or {}, closed, since, states, joined)
 
 
-def fold(top: Snap, state: dict[str, Any], harness: dict[str, str], rows: list[tuple[float, str, str, str]], trend: list[int], me: str, snap: dict[str, Any], closed: set[str] | frozenset[str] = frozenset(), since: int = 0) -> Calm:
-    """Pure. Decide what shows and count what does not. `snap` is the full perception, so its lists are whole."""
+def fold(top: Snap, state: dict[str, Any], harness: dict[str, str], rows: list[tuple[float, str, str, str]], trend: list[int], me: str, snap: dict[str, Any], closed: set[str] | frozenset[str] = frozenset(), since: int = 0,
+         states: dict[str, SeatState] | None = None, joined: set[str] | None = None) -> Calm:
+    """Pure. Decide what shows and count what does not. `snap` is the full perception, so its lists are whole.
+
+    `states` are the seats' states from `seat_states`. Running, blocked and assigned seats are listed; finished, mail-only and quiet seats are counted.
+    `joined` are the seats that took a seat: other names that wrote to the log are counted, not listed. With no `states`, a seat that acted this hour is listed as running."""
     now, mine_name = top.now, short(me)
     c = Calm(top.fleet, me, now, top.daemon, trend=trend)
     c.direction, c.mine, c.others = decisions(state, me)
@@ -146,14 +166,26 @@ def fold(top: Snap, state: dict[str, Any], harness: dict[str, str], rows: list[t
     names = {short(n) for n in top.heard} | {short(n) for n in harness}
     names -= {short(n) for n in SYSTEM_NAMES}
     heard = {short(n): t for n, t in top.heard.items()}
-    working = [s for s in names if s in live or (s in heard and now - heard[s] <= RECENT_S)]
-    working = [s for s in working if (s != mine_name or s in live) and s not in shut]
-    working.sort(key=lambda s: (now - heard.get(s, 0.0), s))
+    if states is None:
+        working = [s for s in names if s in live or (s in heard and now - heard[s] <= RECENT_S)]
+        working = [s for s in working if (s != mine_name or s in live) and s not in shut]
+        working.sort(key=lambda s: (now - heard.get(s, 0.0), s))
+        marks: dict[str, SeatState] = {s: SeatState("running", "") for s in working}
+        nameless = 0
+    else:
+        by_short = {short(n): st for n, st in states.items()}
+        nameless = len({short(n) for n in top.heard} - {short(n) for n in SYSTEM_NAMES} - set(by_short)) if joined is not None else 0  # wrote to the log, never took a seat
+        names = set(by_short)
+        marks = {s: st for s, st in by_short.items() if st.state in ("running", "blocked", "assigned") and (s != mine_name or s in live)
+                 and (st.state == "running" or st.since is None or now - st.since < ASK_FRESH_S)}  # a day-old ask or task is counted, not listed
+        order = {g: i for i, (g, _t) in enumerate(GROUPS)}
+        working = sorted(marks, key=lambda s: (order[marks[s].state], now - heard.get(s, 0.0), s))
     short_harness = {short(k): v for k, v in harness.items()}
     for s in working:
         holds = live.get(s, [])
         real = [h for h in holds if h[1].strip().lower() != "edit"]  # an auto-claim says only `edit`: show it when it is all there is
-        c.seats.append(SeatRow(s, short_harness.get(s, ""), now - heard[s] if s in heard else None, real or holds))
+        m = marks[s]
+        c.seats.append(SeatRow(s, short_harness.get(s, ""), now - heard[s] if s in heard else None, real or holds, m.state, m.on, m.since, m.what))
     for asker, target, text, ts in top.asks:
         if target == mine_name or now - ts < ASK_FRESH_S:
             c.asks.append((asker, target, text, ts))
@@ -168,7 +200,12 @@ def fold(top: Snap, state: dict[str, Any], harness: dict[str, str], rows: list[t
     h["contracts"] = len(snap.get("contracts") or [])
     h["rules"] = len(snap.get("rules") or [])
     h["decisions waiting on others"] = (len(c.others) + len(c.steers) * (not c.can_accept)) if c.mine else 0
-    h["quiet or closed seats"] = len(names - set(working) - {mine_name})
+    h["quiet seats"] = len(names - set(working) - {mine_name}) if states is None else sum(1 for s, st in by_short.items() if s != mine_name and st.state == "quiet")
+    if states is not None:
+        h["blocked or assigned for over a day"] = sum(1 for s, st in by_short.items() if s != mine_name and st.state in ("blocked", "assigned") and s not in marks)
+        h["finished seats"] = sum(1 for s, st in by_short.items() if s != mine_name and st.state == "finished")
+        h["seats with only mail"] = sum(1 for s, st in by_short.items() if s != mine_name and st.state == "has mail")
+        h["names that never joined"] = nameless
     h["unread"] = len(snap.get("unread") or [])
     h["news"] = len(snap.get("news") or [])
     return c
@@ -259,6 +296,11 @@ def _since(ts: float | None, now: float) -> str:
     return "" if ts is None else age(now - ts)
 
 
+def _waiting(ts: float | None, now: float) -> str:
+    """The age of an ask or decision that still waits, with `old` once it has waited OLD_ASK_S. It stays on the screen."""
+    return _since(ts, now) + ("  old" if ts is not None and now - ts >= OLD_ASK_S else "")
+
+
 # --- frame ----------------------------------------------------------------
 
 
@@ -308,7 +350,7 @@ def move_lines(c: Calm, width: int, ink: Ink, row_cap: int = 5) -> list[str]:
         names = [r["from"] if r.get("steer") else r["key"].split("/", 1)[-1] for r in shown]
         kw = min(14, max(sum(_w(ch) for ch in n) for n in names))
         for i, (r, name) in enumerate(zip(shown, names), 1):
-            put([(f"  {i}" if mine else "   ", "move"), ("  ", ""), (_col(name, kw), f"seat:{short(r['from'])}"), ("  ", ""), (r["ask"], "")], _since(r["ts"], now))
+            put([(f"  {i}" if mine else "   ", "move"), ("  ", ""), (_col(name, kw), f"seat:{short(r['from'])}"), ("  ", ""), (r["ask"], "")], _waiting(r["ts"], now))
         if len(rows) > len(shown):
             put([(f"     +{len(rows) - len(shown)} more: tz brief", "dim")])
         if mine:
@@ -342,24 +384,39 @@ def _lines(c: Calm, width: int, ink: Ink, row_cap: int, seat_cap: int, hold_cap:
 
     out += move_lines(c, width, ink, row_cap)
     if c.seats and seat_cap:
-        head("WORKING", _plural(len(c.seats), "seat"))
-        for s in c.seats[:seat_cap]:
-            a = s.acted_s
-            dot, style = ("●", "green") if a is not None and a < GREEN_S else ("●", "yellow") if a is not None and a < YELLOW_S else ("○", "dim")
-            put([("  ", ""), (dot, style), (" " + cut(s.seat, NAME), f"seat:{s.seat}")] + [("  " + cut(s.harness, 10), "dim")] * (s.harness not in ("", "unknown")), "" if a is None else age(a))
-            if hold_cap:
-                tw = min(24, max(sum(_w(ch) for ch in t) for t, _i in s.holds)) if s.holds else 0
-                for target, intent in s.holds[:hold_cap]:
-                    put([("      " + _col(target, tw), "dim"), ("  " + intent, "")])
-                if len(s.holds) > hold_cap:
-                    put([(f"      +{len(s.holds) - hold_cap} more holds", "dim")])
+        left, first = seat_cap, True
+        for state, title in GROUPS:
+            group = [s for s in c.seats if s.state == state]
+            if not group or left <= 0:
+                continue
+            if first:
+                out.append("")
+                first = False
+            put([(" " + title, "ember")] + [("  " + _plural(len(group), "seat"), "")] )
+            for s in group[:left]:
+                a = s.acted_s
+                if state == "running":
+                    dot, style = ("●", "green") if a is not None and a < GREEN_S else ("●", "yellow") if a is not None and a < YELLOW_S else ("○", "dim")
+                    put([("  ", ""), (dot, style), (" " + cut(s.seat, NAME), f"seat:{s.seat}")] + [("  " + cut(s.harness, 10), "dim")] * (s.harness not in ("", "unknown")), "" if a is None else age(a))
+                    if hold_cap:
+                        tw = min(24, max(sum(_w(ch) for ch in t) for t, _i in s.holds)) if s.holds else 0
+                        for target, intent in s.holds[:hold_cap]:
+                            put([("      " + _col(target, tw), "dim"), ("  " + intent, "")])
+                        if len(s.holds) > hold_cap:
+                            put([(f"      +{len(s.holds) - hold_cap} more holds", "dim")])
+                    continue
+                old = state == "blocked" and s.since is not None and now - s.since >= OLD_ASK_S
+                lead = "waits on " if state == "blocked" else "from "
+                put([("  ", ""), ("●" if state == "blocked" else "○", "yellow" if state == "blocked" else "dim"), (" " + cut(s.seat, NAME), f"seat:{s.seat}"), ("  " + lead, "dim"),
+                     (cut(s.on or "?", NAME), f"seat:{s.on}" if s.on and s.on != "the human" else "bold"), ("  " + s.what, "")], "" if s.since is None else age(now - s.since) + ("  old" if old else ""))
+            left -= len(group[:left])
         if len(c.seats) > seat_cap:
             put([(f"  +{len(c.seats) - seat_cap} more: tz agents", "dim")])
     if c.asks and ask_cap:
         head("ASKS", f"{len(c.asks)} open")
         for asker, target, text, ts in c.asks[:ask_cap]:
             a, t = ("you" if asker == me else asker), ("you" if target == me else target)
-            put([("  ", ""), (cut(a, NAME), f"seat:{asker}" if a != "you" else "bold"), (" → ", "dim"), (cut(t, NAME), f"seat:{target}" if t != "you" else "bold"), ("  " + text, "")], _since(ts, now))
+            put([("  ", ""), (cut(a, NAME), f"seat:{asker}" if a != "you" else "bold"), (" → ", "dim"), (cut(t, NAME), f"seat:{target}" if t != "you" else "bold"), ("  " + text, "")], _waiting(ts, now))
         if len(c.asks) > ask_cap:
             put([(f"  +{len(c.asks) - ask_cap} more: tz agents", "dim")])
     if sum(c.trend) or (c.latest and event_cap):

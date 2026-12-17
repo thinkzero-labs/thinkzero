@@ -56,7 +56,7 @@ class Frame(unittest.TestCase):
         c.mine = [{"key": f"handoff/plan-{n}", "from": f"plan-{n}", "ask": "Who may steer? Release after PR3 or PR7? A long question that runs past the edge " * 3, "decider": None, "ts": NOW - 960} for n in "abc"]
         c.asks = [("sh1", "me", "Please confirm the manifest sha", NOW - 700)]
         c.latest = [(NOW - 60 * i, "seat1", "put note/x: hello") for i in range(3)]
-        c.hidden = {"lapsed claims": 5, "contracts": 81, "quiet or closed seats": 221}
+        c.hidden = {"lapsed claims": 5, "contracts": 81, "quiet seats": 221}
         return c
 
     def test_colour_off_is_the_colour_text_with_the_codes_stripped(self) -> None:
@@ -79,10 +79,10 @@ class Frame(unittest.TestCase):
 
     def test_empty_sections_and_zero_counts_are_left_out(self) -> None:
         text = calm.frame(calm.Calm("f", "me", NOW, True))
-        for word in ("DIRECTION", "YOUR MOVE", "WORKING", "ASKS", "LATELY", "hidden"):
+        for word in ("DIRECTION", "YOUR MOVE", "RUNNING", "ASKS", "LATELY", "hidden"):
             self.assertNotIn(word, text)
         shown = calm.frame(self.busy())
-        self.assertIn("5 lapsed claims · 81 contracts · 221 quiet or closed seats", shown)
+        self.assertIn("5 lapsed claims · 81 contracts · 221 quiet seats", shown)
         self.assertNotIn("rules", shown)
 
 
@@ -139,7 +139,7 @@ class Width(unittest.TestCase):
         c.mine = [{"key": "handoff/" + n, "from": n, "ask": wide * 3, "decider": None, "ts": NOW - 90} for n in (long, wide)]
         c.asks = [(long, wide, wide, NOW - 30), ("me", long, "q", NOW - 5)]
         c.latest = [(NOW - 3, n, wide) for n in (long, wide, "ok")]
-        c.hidden = {"lapsed claims": 1000, "quiet or closed seats": 12345}
+        c.hidden = {"lapsed claims": 1000, "quiet seats": 12345}
         for width in range(40, 201, 7):
             for color in (False, True):
                 for line in ANSI.sub("", calm.frame(c, width, 50, color=color)).split("\n"):
@@ -375,8 +375,9 @@ class Roster(TtyCase):
         c = calm.load("f", self.tmp, "me", {}, self.now)
         self.assertEqual([s.seat for s in c.seats], ["busy"])
         self.assertEqual(c.asks, [])
-        self.assertEqual({k: v for k, v in c.hidden.items() if v}, {"lapsed claims": 1, "asks older than a day": 1, "quiet or closed seats": 3})  # quiet1, quiet2 and the seat that left
-        self.assertIn("1 lapsed claim · 1 ask older than a day · 3 quiet or closed seats", calm.frame(c, 120))
+        self.assertEqual({k: v for k, v in c.hidden.items() if v}, {"lapsed claims": 1, "asks older than a day": 1, "blocked or assigned for over a day": 1, "finished seats": 1, "quiet seats": 1})  # quiet2 waits on quiet1, the seat that left is finished
+        for words in ("1 lapsed claim", "1 ask older than a day", "1 seat blocked or assigned for over a day", "1 finished seat", "1 quiet seat"):
+            self.assertIn(words, calm.frame(c, 120))
 
     def test_a_seat_that_left_is_not_working_even_a_minute_after_it_acted(self) -> None:
         self.assertNotIn("left", [s.seat for s in calm.load("f", self.tmp, "me", {}, self.now).seats])
