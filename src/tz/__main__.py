@@ -680,7 +680,7 @@ def _cmd_world(args: argparse.Namespace) -> int:
         return run_pr(args.fleet, args.home, args.pr, json_out=args.json or args.agent)
     if args.screen:
         return run_screen(args.fleet, args.home)
-    return run_world(args.fleet, args.home, agent=args.agent, json_out=args.json, animate=not args.no_anim)
+    return run_world(args.fleet, args.home, agent=args.agent, json_out=args.json, animate=not args.no_anim, every=args.all)
 
 
 def _cmd_claim(args: argparse.Namespace) -> int:
@@ -1150,6 +1150,7 @@ def build_parser() -> argparse.ArgumentParser:
     _world_flags(wd)
     wd.add_argument("--no-anim", action="store_true", help=argparse.SUPPRESS)
     wd.add_argument("--agent", action="store_true", help="Emit the compact agent snapshot")
+    wd.add_argument("--all", action="store_true", help="On a terminal, print the long view: every claim, contract and event, as before the calm screen")
     view = wd.add_mutually_exclusive_group()
     view.add_argument("--screen", action="store_true", help="Print the fleet screen as plain text: work, asks, handbacks, log. Joins nothing and moves no cursor")
     view.add_argument("--pr", metavar="URL", help="Read a GitHub PR via gh and show local tasks and notes for that revision. No cursor change")

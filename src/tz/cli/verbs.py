@@ -387,6 +387,19 @@ def render_tty(fleet: str, home: str | None, snap: dict[str, Any]) -> bool:
     return complete
 
 
+def render_calm(fleet: str, home: str | None, me: str, snap: dict[str, Any]) -> bool:
+    """The calm screen: one page, what needs the reader first. It lists no news, so it counts as complete only when there is none to hide."""
+    from ..ui.banner import truecolor
+    from ..ui.calm import frame, load
+    from ..ui.top import supports_style
+
+    size = shutil.get_terminal_size((100, 30))
+    color = supports_style(sys.stdout)
+    sys.stdout.write(frame(load(fleet, home, me, snap), size.columns - 1, size.lines, color=color, deep=truecolor(os.environ)) + "\n")
+    sys.stdout.flush()
+    return not snap.get("news")
+
+
 def run_screen(fleet: str | None, home: str | None) -> int:
     """The fleet screen once, on any stdout. Only reads: no seat is joined and no news cursor moves."""
     from ..ui.top import frame, load, supports_style
@@ -398,7 +411,7 @@ def run_screen(fleet: str | None, home: str | None) -> int:
     return 0
 
 
-def run_world(fleet: str | None, home: str | None, *, agent: bool = False, json_out: bool = False, animate: bool = True) -> int:
+def run_world(fleet: str | None, home: str | None, *, agent: bool = False, json_out: bool = False, animate: bool = True, every: bool = False) -> int:
     name, _root = resolve_repo_fleet(fleet=fleet)
     me = _held_agent(name, home)
     renew_seat(name, me, home)
@@ -408,8 +421,10 @@ def run_world(fleet: str | None, home: str | None, *, agent: bool = False, json_
         sys.stdout.write(text + "\n")
         sys.stdout.flush()
         complete = json.loads(text).get("news") == snap.get("news")
-    else:
+    elif every:
         complete = render_tty(name, home, snap)
+    else:
+        complete = render_calm(name, home, me, snap)
     # Partial previews are repeatable. Never acknowledge events arriving during rendering.
     if complete:
         from .inbox import save_seen
