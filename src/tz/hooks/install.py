@@ -903,7 +903,13 @@ def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | Non
     if os.path.isfile(crule_path) and _is_tz_cursor_rule(crule_path):
         os.unlink(crule_path)
         done(crule_path, "dropped")
-    _drop_seeded_mirror(abs_dir, lines)
+    try:
+        from ..cli.handoff import workspace_root
+
+        root, certain = workspace_root(abs_dir)  # init seeds .tz/ at the checkout's root, so that is where to look
+    except Exception:
+        root, certain = abs_dir, False
+    _drop_seeded_mirror(root if certain else abs_dir, lines)
     from ..daemon.process import git_common_dir
     if common := git_common_dir(abs_dir):
         mark_path = os.path.join(common, "tz-fleet")

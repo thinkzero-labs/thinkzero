@@ -171,10 +171,12 @@ def session_seat(fleet: str, session: str | None = None, home: str | None = None
     next comes the seat the session's CLI or MCP relay joined as.
     """
     sess = session or session_id()
-    if not os.environ.get("TZ_AGENT") and sess and not (session is None and person_name()):
+    if not os.environ.get("TZ_AGENT") and sess:
         from ..cli.client import session_agent
 
-        if (saved := session_agent(fleet, sess)) and (name := _agent_name(saved)) and saved_seat_ok(name):
+        if (saved := session_agent(fleet, sess, joined=True)) and (name := _agent_name(saved)):
+            return name  # a seat joined with a code is the tab's seat, for the person too: the daemon writes as it
+        if not (session is None and person_name()) and (saved := session_agent(fleet, sess)) and (name := _agent_name(saved)) and saved_seat_ok(name):
             return name
     return auto_session_name(session, home)
 
@@ -710,9 +712,10 @@ def auto_join(fleet: str | None = None, home: str | None = None, cwd: str | None
         from .auth import TicketError
 
         raise TicketError(lost)  # the joined seat is gone: refuse, never fall back to a local seat
-    if os.environ.get("TZ_JOIN_CODE") or os.environ.get("TZ_TICKET_FILE"):
-        return name
     saved = _load_cli_seat(_state_path(name))
+    lent = saved.get("fleet") == name and saved.get("role") == LOCAL_ROLE and not os.environ.get("TZ_AGENT") and not saved_seat_ok(saved.get("agent"))
+    if os.environ.get("TZ_TICKET_FILE") or (os.environ.get("TZ_JOIN_CODE") and not lent):  # the tab holds the person's seat and the caller is not the person: go on and give it its own
+        return name
     if saved.get("fleet") == name and isinstance(saved.get("ticket"), str) and saved.get("role") != LOCAL_ROLE:
         renew_seat(name, str(saved.get("agent") or ""), home)
         return name  # a joined seat wins over $TZ_AGENT; never respawn its stand as an auto stand

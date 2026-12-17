@@ -100,6 +100,71 @@ class PersonSeat(unittest.TestCase):
             run_init_remove(directory=work, stream=io.StringIO())
             self.assertFalse(os.path.exists(folder))
 
+    def test_remove_from_a_subfolder_finds_the_brief_init_seeded_at_the_root(self) -> None:
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as work:
+            work = os.path.realpath(work)
+            subprocess.run(["git", "init", "-q", work], check=True)
+            folder, deep = os.path.join(work, ".tz"), os.path.join(work, "sub", "deep")
+            os.makedirs(folder)
+            os.makedirs(deep)
+            for name, text in (("brief.md", "x"), (".gitignore", "*\n"), ("brief.json", json.dumps({"fleet": "f", "direction": None, "handoffs": []}))):
+                with open(os.path.join(folder, name), "w") as fh:
+                    fh.write(text)
+            run_init_remove(directory=deep, stream=io.StringIO())
+            self.assertFalse(os.path.exists(os.path.join(folder, "brief.md")))
+
+
+class PersonTab(unittest.TestCase):
+    """The real CLI on one terminal tab: who writes, and as whom."""
+
+    def test_a_joined_person_keeps_the_joined_name_and_a_harness_with_a_join_code_does_not_steer(self) -> None:
+        import pty
+        import subprocess
+        import sys
+
+        from tz.daemon.lifecycle import stand_stop
+
+        me = os_user()
+        if not me:
+            self.skipTest("this OS user name is not a seat name")
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = os.path.realpath(tmp)
+            repo, home, user = (os.path.join(tmp, d) for d in ("repo", "fleets", "user"))
+            for d in (repo, home, user, os.path.join(tmp, "t")):
+                os.makedirs(d)
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            src = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "src")
+            base = {"PATH": os.environ["PATH"], "HOME": user, "TZ_HOME": home, "TMPDIR": os.path.join(tmp, "t"), "PYTHONPATH": src, "TZ_TELEMETRY": "0", "LANG": "en_US.UTF-8"}
+            master, slave = pty.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
+
+            def tz(*args: str, tty: bool = True, **env: str) -> str:
+                r = subprocess.run([sys.executable, "-P", "-m", "tz", *args], cwd=repo, env=base | env, stdin=slave if tty else subprocess.DEVNULL,
+                                   capture_output=True, text=True, timeout=60)
+                return r.stdout + r.stderr
+
+            try:
+                tz("init", "-f", "demo", TERM_SESSION_ID="tab-1")
+                self.assertIn("ok steer", tz("steer", "first", "-f", "demo", TERM_SESSION_ID="tab-1"))
+                carol, bob = (tz("invite", n, "-f", "demo", TERM_SESSION_ID="tab-1").split()[0] for n in ("carol", "bob"))
+                # a person who joined with a code is that seat, in what tz says and in what it writes
+                self.assertIn("as carol", tz("join", carol, "-f", "demo", TERM_SESSION_ID="tab-2"))
+                self.assertIn("seat/carol", tz("me", "-f", "demo", TERM_SESSION_ID="tab-2"))
+                self.assertIn("ok handoff handoff/carol", tz("handoff", "x", "-f", "demo", TERM_SESSION_ID="tab-2"))
+                # a harness on the person's tab is not the person, with a real join code or a made-up one
+                for code, marker in ((bob, {"CODEX_THREAD_ID": "th9"}), ("aaaa-bbbb-cccc", {"CLAUDECODE": "1"})):
+                    out = tz("steer", "not mine", "-f", "demo", tty=False, TERM_SESSION_ID="tab-1", TZ_JOIN_CODE=code, **marker)
+                    self.assertIn("Proposed, not steered", out)
+                self.assertIn("ok steer", tz("steer", "last", "-f", "demo", TERM_SESSION_ID="tab-1"))  # the person still steers after it
+                with open(os.path.join(home, "demo", "log.jsonl"), encoding="utf-8") as fh:
+                    steers = [json.loads(line) for line in fh if '"steer/now"' in line]
+                self.assertEqual({e["agent"] for e in steers if e.get("kind") == "claim"}, {me})
+            finally:
+                stand_stop("demo", home=home, wait=10.0)
+
 
 if __name__ == "__main__":
     unittest.main()
