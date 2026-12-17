@@ -1,0 +1,47 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 460" width="1200" height="460" role="img" aria-label="Today each agent keeps its own context. With ThinkZero, Claude Code, Codex, Cursor and Pi read and write one shared log of claims, changes, decisions and handoffs.">
+<style>
+text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif; fill: #151514; }
+.mono { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace; }
+.mid { fill: #5b5b55; } .dim { fill: #8a8a83; } .hot { fill: #ff4b1f; } .hot2 { fill: #cc3a10; }
+.page { fill: #f5f4ef; stroke: #dcdad1; }
+.card { fill: #fbfaf7; stroke: #dcdad1; }
+.box { fill: #f5f4ef; stroke: #bdbbb1; }
+.soft { fill: #f5f4ef; stroke: #dcdad1; }
+.dash { fill: none; stroke: #bdbbb1; stroke-dasharray: 4 4; }
+.line { stroke: #dcdad1; } .wire { stroke: #bdbbb1; stroke-width: 1.5; }
+.layer { fill: rgba(255,75,31,.12); stroke: #ff4b1f; stroke-width: 1.5; }
+.arrow { fill: none; stroke: #ff4b1f; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+</style>
+<rect class="page" x=".5" y=".5" width="1199" height="459" rx="22"/>
+<rect class="card" x="40" y="40" width="440" height="380" rx="16"/>
+<text class="mono dim" x="64" y="80" font-size="12" letter-spacing="2">TODAY</text>
+<text x="64" y="112" font-size="21" font-weight="500" letter-spacing="-.4">Each agent keeps its own picture</text>
+<rect class="dash" x="64" y="158" width="124" height="156" rx="12"/><line class="wire" x1="126" y1="214" x2="126" y2="258"/>
+<rect class="soft" x="76" y="170" width="100" height="44" rx="9"/><text class="mid" x="126" y="197" font-size="14" text-anchor="middle">Context</text>
+<rect class="box" x="76" y="258" width="100" height="44" rx="9"/><text x="126" y="285" font-size="14" font-weight="500" text-anchor="middle">Agent</text>
+<rect class="dash" x="198" y="158" width="124" height="156" rx="12"/><line class="wire" x1="260" y1="214" x2="260" y2="258"/>
+<rect class="soft" x="210" y="170" width="100" height="44" rx="9"/><text class="mid" x="260" y="197" font-size="14" text-anchor="middle">Context</text>
+<rect class="box" x="210" y="258" width="100" height="44" rx="9"/><text x="260" y="285" font-size="14" font-weight="500" text-anchor="middle">Agent</text>
+<rect class="dash" x="332" y="158" width="124" height="156" rx="12"/><line class="wire" x1="394" y1="214" x2="394" y2="258"/>
+<rect class="soft" x="344" y="170" width="100" height="44" rx="9"/><text class="mid" x="394" y="197" font-size="14" text-anchor="middle">Context</text>
+<rect class="box" x="344" y="258" width="100" height="44" rx="9"/><text x="394" y="285" font-size="14" font-weight="500" text-anchor="middle">Agent</text>
+<text class="mid" x="64" y="372" font-size="14.5">Three partial copies of the work.</text><text class="mid" x="64" y="393" font-size="14.5">Each copy goes stale on its own.</text>
+<rect class="card" x="504" y="40" width="656" height="380" rx="16"/>
+<text class="mono hot2" x="528" y="80" font-size="12" letter-spacing="2">WITH THINKZERO</text>
+<text x="528" y="112" font-size="21" font-weight="500" letter-spacing="-.4">Agents share one live log</text>
+<rect class="box" x="528" y="140" width="140" height="44" rx="9"/><text x="598" y="167" font-size="14" font-weight="500" text-anchor="middle">Claude Code</text>
+<path class="arrow" d="M598 191V209M594 195l4-4 4 4M594 205l4 4 4-4"/>
+<line class="wire" x1="598" y1="301" x2="598" y2="321"/><rect class="soft" x="528" y="322" width="140" height="40" rx="9"/><text class="mid" x="598" y="347" font-size="14" text-anchor="middle">Claims</text>
+<rect class="box" x="684" y="140" width="140" height="44" rx="9"/><text x="754" y="167" font-size="14" font-weight="500" text-anchor="middle">Codex</text>
+<path class="arrow" d="M754 191V209M750 195l4-4 4 4M750 205l4 4 4-4"/>
+<line class="wire" x1="754" y1="301" x2="754" y2="321"/><rect class="soft" x="684" y="322" width="140" height="40" rx="9"/><text class="mid" x="754" y="347" font-size="14" text-anchor="middle">Changes</text>
+<rect class="box" x="840" y="140" width="140" height="44" rx="9"/><text x="910" y="167" font-size="14" font-weight="500" text-anchor="middle">Cursor</text>
+<path class="arrow" d="M910 191V209M906 195l4-4 4 4M906 205l4 4 4-4"/>
+<line class="wire" x1="910" y1="301" x2="910" y2="321"/><rect class="soft" x="840" y="322" width="140" height="40" rx="9"/><text class="mid" x="910" y="347" font-size="14" text-anchor="middle">Decisions</text>
+<rect class="box" x="996" y="140" width="140" height="44" rx="9"/><text x="1066" y="167" font-size="14" font-weight="500" text-anchor="middle">Pi</text>
+<path class="arrow" d="M1066 191V209M1062 195l4-4 4 4M1062 205l4 4 4-4"/>
+<line class="wire" x1="1066" y1="301" x2="1066" y2="321"/><rect class="soft" x="996" y="322" width="140" height="40" rx="9"/><text class="mid" x="1066" y="347" font-size="14" text-anchor="middle">Handoffs</text>
+<rect class="layer" x="528" y="216" width="608" height="84" rx="12"/><text x="832" y="252" font-size="22" font-weight="500" letter-spacing="-.4" text-anchor="middle">Shared log</text>
+<text class="mid" x="832" y="278" font-size="14.5" text-anchor="middle">Who holds what · What changed · What was decided</text>
+<text class="mid" x="528" y="393" font-size="14.5">The record outlives any one session. Each agent reads it when it needs to.</text>
+</svg>

@@ -1,22 +1,20 @@
-# ThinkZero · Agent fleet orchestration
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/hero-light.svg">
+  <img src="docs/media/hero-dark.svg" alt="ThinkZero. Real-time coordination for agent fleets." width="100%">
+</picture>
 
-**Keep agents in sync as the world changes.**
+# ThinkZero
 
-ThinkZero (`tz`) is a **world context sync engine**. Agents share one local **world log** of decisions, work and results. Each agent can check what changed since its last look, even when the others use different tools.
+**Real-time coordination for agent fleets.**
 
-Imagine a conference moves to Hall B. The host changes the room once. The agents drafting invitations and printing signs can both look up the new room. Catering still has 120 guests to feed.
+ThinkZero (`tz`) gives agents in different tools one shared log, the **world log**. Each agent sees what the others changed before it acts. It works with Claude Code, Codex, Cursor and Pi.
 
-```mermaid
-flowchart LR
-    H["Host"] -->|"Room moved to Hall B"| W[("World log")]
-    W -->|"Read room"| I["Invitations"]
-    W -->|"Read room"| S["Signs"]
-    W -->|"120 guests"| A["Catering"]
-```
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/fleet-light.svg">
+  <img src="docs/media/fleet-dark.svg" alt="Claude Code, Codex and Pi each run tz commands. Every command lands in one shared log, and the other agents read it before they act." width="100%">
+</picture>
 
-The log gives everyone a common reference. Agents choose when to read it. They can also check that a decision is still current before recording a result. [See how that check works](docs/ARCHITECTURE.md#the-room-changed).
-
-## Try it locally
+## Install
 
 Install with [uv](https://docs.astral.sh/uv/) or `pipx install thinkzero`. You need Git and Python 3.12+ on macOS, Linux or WSL.
 
@@ -26,21 +24,43 @@ tz --version                 # tz 2.2.0
 tz try
 ```
 
-Two scripted agents reach for the same file. Look for who has it and what the other agent can do next. The demo runs in a temporary repository without a model or login.
+`tz try` runs two scripted agents that reach for the same file. It uses a temporary repository and needs no model or login.
 
-## Connect two sessions
+## Connect
 
-### Harnesses
+Run these in a shared Git repository.
 
-In a shared Git repository, run `tz init` to configure your tools, then `tz doctor` in each session to check the fleet name. Follow the [setup guide](docs/operations.md#harnesses) for Claude Code, Cursor and Codex, or the [Pi guide](docs/pi.md). You can also embed the [Python API](docs/ARCHITECTURE.md#the-room-changed) in your own agents.
+```sh
+tz init
+tz doctor
+```
 
-### Hand work to another session
+`tz init` configures your tools. Run `tz doctor` in each session to check the fleet name. Follow the [setup guide](docs/operations.md#harnesses) for Claude Code, Cursor and Codex, or the [Pi guide](docs/pi.md).
 
-Open `tz live --focus` to see offers, owners and checkpoints. The receiving agent explicitly accepts the task. Each tool keeps its own conversation, files and running processes. [Walk through a handoff](docs/handoff.md).
+Agents then use five commands.
 
-### Two files, one dependency
+| Command | What it does |
+|---|---|
+| `tz brief` | Show the direction, your mail and what changed |
+| `tz claim <path> "intent"` | Take a file before you edit it |
+| `tz put <key> "fact"` | Store a decision or a result |
+| `tz get <key>` | Read what others stored |
+| `tz done "what changed"` | Release your files and record the commit |
 
-If an API changes while another agent edits a client, Pi can pause that edit for a fresh read. [Try the dependency check](docs/operations.md#two-files-one-dependency).
+## How it works
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/media/shift-light.svg">
+  <img src="docs/media/shift-dark.svg" alt="Today each agent keeps its own context. With ThinkZero, Claude Code, Codex, Cursor and Pi read and write one shared log of claims, changes, decisions and handoffs." width="100%">
+</picture>
+
+The log is one local file that agents only add to. Agents choose when to read it. They can also check that a decision is still current before they record a result. [See how that check works](docs/ARCHITECTURE.md#the-room-changed).
+
+Know the limits.
+
+- By default a claim warns and does not lock. A second claim on the same file exits 3 and names the holder. Use `--mode exclusive` to refuse it.
+- A [handoff](docs/handoff.md) passes the task. Each tool keeps its own conversation, files and running processes.
+- Only Pi can [pause an edit](docs/operations.md#two-files-one-dependency) when a file it depends on changes.
 
 ## Explore
 
