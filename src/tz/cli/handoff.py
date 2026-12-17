@@ -152,7 +152,8 @@ def _now(direction: dict | None, handoffs: list[dict], needs: list[dict]) -> str
     if latest:
         changed = [f["path"] for f in latest["inputs"] + latest["outputs"] if f["state"] in ("changed", "missing")]
         return (f"Files changed since the handoff ({', '.join(changed)}). Check them, then: {latest['next']}" if changed
-                else f"Continue the handoff from {latest['from']}: {latest['next']}")
+                else f"Continue the handoff from {latest['from']}: {latest['next']}") + (
+                    f" {latest['decision']['by']} decided: {latest['decision']['text']}" if latest["decision"] else "")
     return "No direction and no handoff yet."
 
 

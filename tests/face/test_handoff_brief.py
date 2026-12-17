@@ -46,7 +46,7 @@ class ViewTest(unittest.TestCase):
         self.assertIn('tz steer --answer handoff/codex "your decision"', render(v, now=0))
         events.append(put(4, "sam", "steer/now", {"text": "Keep it.", "answers": "handoff/codex"}))
         v = view(events)
-        self.assertEqual((v["needs_you"], v["handoffs"][0]["decision"]["text"], v["now"]), ([], "Keep it.", "Continue the handoff from codex: ship"))
+        self.assertEqual((v["needs_you"], v["handoffs"][0]["decision"]["text"], v["now"]), ([], "Keep it.", "Continue the handoff from codex: ship sam decided: Keep it."))
         self.assertEqual(view(events + [put(5, "sam", "steer/now", None)])["needs_you"][0]["ask"], "Keep order_id?")  # answer withdrawn
         events.append(put(5, "codex", "handoff/codex", {"next": "ship", "ask": "And the v1 URL?"}))  # a new question is open again
         self.assertEqual(view(events)["needs_you"][0]["ask"], "And the v1 URL?")
