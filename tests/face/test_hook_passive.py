@@ -129,6 +129,11 @@ class PassiveHookTest(unittest.TestCase):
         line = self.context(self.hook("alice", None, tool="Bash"))
         self.assertIn("untrusted", line)
         self.assertNotIn("| new direction", line)
+        self.assertEqual(self.tz("bob", "handoff", "\ufdfa" * 400 + " ok \u2759 \u05c0 \u0964 \u258f \u2551 end").returncode, 0)
+        line = self.context(self.hook("alice", None, tool="Bash"))
+        self.assertLess(len(line), 400)  # the cap counts what is printed, after NFKC
+        for bar in "\u2759\u05c0\u0964\u258f\u2551":
+            self.assertNotIn(bar, line)
         touch = os.path.join(self.home, "pas", "touch")
         os.makedirs(touch, exist_ok=True)
         now = __import__("time").time()
@@ -224,6 +229,11 @@ class PassiveHookTest(unittest.TestCase):
         self.assertEqual(line.count('"'), 2)
         self.assertNotIn("\uff5c", line)
         self.assertNotIn("| new direction", line)
+        self.assertEqual(self.tz("bob", "handoff", "\ufdfa" * 400 + " ok \u2759 \u05c0 \u0964 \u258f \u2551 end").returncode, 0)
+        line = self.context(self.hook("alice", None, tool="Bash"))
+        self.assertLess(len(line), 400)  # the cap counts what is printed, after NFKC
+        for bar in "\u2759\u05c0\u0964\u258f\u2551":
+            self.assertNotIn(bar, line)
         self.assertEqual(self.tz("lead", "steer", "Z" * 40000).returncode, 0)
         self.assertIn("ZZZZ", self.context(self.hook("alice", None, tool="Bash")))
         self.assertEqual(self.tz("lead", "ask", "alice", "status?").returncode, 0)
@@ -235,6 +245,33 @@ class PassiveHookTest(unittest.TestCase):
             with open(path, "w") as f:
                 json.dump(mark, f)
         self.assertNotEqual(self.hook("alice", None, tool="Bash", later=1000), "")
+
+    def test_passive_seats_see_each_others_edits_with_the_daemon_stopped(self) -> None:  # D1
+        self.assertEqual(self.tz("nia", "me", "plan=x").returncode, 0)
+        self.assertEqual(self.tz("oz", "me", "plan=x").returncode, 0)
+        stand_stop("pas", home=self.home, wait=3)
+        self.hook("nia", "a.py")
+        self.assertIn("nia edited a.py", self.context(self.hook("oz", "a.py")))
+
+    def test_a_seat_is_not_denied_its_own_exclusive_file_when_the_daemon_is_down(self) -> None:  # D2
+        self.assertEqual(self.tz("own", "claim", "b.py", "mine", "--mode", "exclusive").returncode, 0)
+        self.assertEqual(self.tz("own", "me", "plan=x").returncode, 0)
+        stand_stop("pas", home=self.home, wait=3)
+        self.assertEqual(self.hook("own", "b.py", TZ_AGENT=""), "")
+        self.assertIn("deny", self.hook("other", "b.py"))
+
+    def test_a_task_writer_who_appears_after_a_read_shows_on_the_next_read(self) -> None:  # D3
+        self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
+        self.assertEqual(self.hook("alice", "a.py", tool="Read"), "")
+        stand_stop("pas", home=self.home, wait=3)  # the log scan answers now, so the line below is what the Read can learn from
+        log = os.path.join(self.home, "pas", "log.jsonl")
+        with open(log, encoding="utf-8") as f:
+            seq = max(json.loads(line).get("seq", 0) for line in f if line.strip())
+        with open(log, "a", encoding="utf-8") as f:
+            for i, (kind, body) in enumerate([("task.add", {"id": "t9", "agent": "bob", "key": "work/a"}), ("task.take", {"agent": "bob"}),
+                                              ("task.note", {"text": "editing a", "writes": ["a.py"]})], 1):
+                f.write(json.dumps({"seq": seq + i, "t": "2026-01-01T00:00:00Z", "kind": kind, "agent": "bob", "task": "t9", "body": body}, separators=(",", ":")) + "\n")
+        self.assertIn("bob", self.context(self.hook("alice", "a.py", tool="Read")))
 
 
 if __name__ == "__main__":

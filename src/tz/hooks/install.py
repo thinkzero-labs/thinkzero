@@ -306,7 +306,7 @@ class _Gate:
                             events.append(ev)
                     except Exception:  # RecursionError too: one poisoned record costs only itself
                         pass
-                if (b'"kind":"msg' in line or b"task.cancel" in line or b'"kind":"resource.tx"' in line or b'"key":"claim/' in line
+                if (b'"kind":"msg' in line or b'"kind":"task.' in line or b'"kind":"resource.tx"' in line or b'"key":"claim/' in line
                         or (b'"about":[' in line and b'"about":[]' not in line) or (mine and mine in line)):
                     relevant = True
         else:
@@ -361,9 +361,13 @@ _QUOTES = dict.fromkeys(map(ord, "\u201c\u201d\u201e\u201f\u00ab\u00bb\u2039\u20
 _BARS = dict.fromkeys(map(ord, "|\u00a6\u2502\u2503\u2223\u2225\u2016\u01c0\u23d0\u2758\ufe31\ufe32\uff5c\u2502\u239c\u239f"), "/")
 
 
+_PLAIN = " .,:;!?-_()/'+=@#%&*[]{}<>~$^\\"
+
+
 def _quote(text: object, cap: int) -> str:
     """Peer text as one quoted run. Quote-like and bar-like characters, in any width, cannot end the quote or start a part."""
-    plain = unicodedata.normalize("NFKC", _clean(text, cap)).translate(_QUOTES).translate(_BARS).replace('"', "'")
+    plain = _clean(unicodedata.normalize("NFKC", str(text if text is not None else "")), cap).translate(_QUOTES).translate(_BARS)
+    plain = "".join(ch if (ch.isalnum() or ch in _PLAIN) else "?" for ch in plain)  # no lookalike quote or bar survives
     return '"' + plain + '"'
 
 
@@ -645,7 +649,7 @@ def _write_check(fleet_name, home, sock_path, scopes, session_id, seat, agent, t
         try:
             from ..daemon.autostart import hook_check
 
-            warn = hook_check(fleet_name, unsure, home=os.fspath(home) if home is not None else None, session=session_id, cwd=cwd, agent=who)
+            warn = hook_check(fleet_name, unsure, home=os.fspath(home) if home is not None else None, session=session_id, cwd=cwd, agent=me or who)
         except Exception:
             warn = None
     if warn and warn.startswith("exclusive:"):
@@ -948,7 +952,7 @@ def run_hook(
                     lease_warn = " | ".join(filter(None, [lease_warn, fallback_warn]))
                 if touches := peer_touches(fdir, guess_self, root, rel_path, now):
                     lease_warn = " | ".join(filter(None, [lease_warn, "touch (unverified): " + "; ".join(touches)]))
-                if passive and holds is not None:
+                if passive:
                     note_touch(fdir, guess_self, root, rel_path, now)
             except Exception:
                 pass
