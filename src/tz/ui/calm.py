@@ -58,6 +58,9 @@ class Calm:
     direction: dict[str, Any] | None = None
     mine: list[dict[str, Any]] = field(default_factory=list)  # handoffs whose decision waits on me
     others: list[dict[str, Any]] = field(default_factory=list)  # handoffs whose decision waits on someone else
+    steers: list[dict[str, Any]] = field(default_factory=list)  # open steer proposals: ones the reader may accept, or ones that wait on a captain
+    can_accept: bool = False  # the reader may steer, so `steers` are their move
+    captains: str = ""  # who may steer, for the WAITING ON line
     seats: list[SeatRow] = field(default_factory=list)  # working, newest first
     asks: list[tuple[str, str, str, float]] = field(default_factory=list)  # asker, target, question, ts; open and worth showing
     trend: list[int] = field(default_factory=list)  # events a minute, oldest first
@@ -128,6 +131,9 @@ def fold(top: Snap, state: dict[str, Any], harness: dict[str, str], rows: list[t
     now, mine_name = top.now, short(me)
     c = Calm(top.fleet, me, now, top.daemon, trend=trend)
     c.direction, c.mine, c.others = decisions(state, me)
+    c.steers = [{"seat": p["seat"], "text": p["text"], "ts": _when(p.get("t"))} for p in sorted((state.get("proposals") or {}).values(), key=lambda p: -p["seq"])]
+    c.can_accept = me in (state.get("stewards") or [])
+    c.captains = ", ".join(state.get("stewards") or [])
     c.unseen = sum(1 for h in state["handoffs"].values() if h["seq"] > since and not (h.get("ask") and h["key"] not in state["answered"]))  # a plain handoff has no section here
     shut = {short(n) for n in closed}
     live: dict[str, list[tuple[str, str]]] = {}
@@ -151,7 +157,7 @@ def fold(top: Snap, state: dict[str, Any], harness: dict[str, str], rows: list[t
     for asker, target, text, ts in top.asks:
         if target == mine_name or now - ts < ASK_FRESH_S:
             c.asks.append((asker, target, text, ts))
-    meaningful = [r for r in rows if r[2] not in _NOISE and not r[3].startswith(("put handoff/", "put steer/"))]  # those two have their own sections
+    meaningful = [r for r in rows if r[2] not in _NOISE and not r[3].startswith(("put handoff/", "put steer/", "put proposal/steer-"))]  # those have their own sections
     c.latest = [(ts, seat, words) for ts, seat, _k, words in meaningful[:EVENT_CAP]]
     fresh = next(((ts, seat, words) for ts, seat, _k, words in meaningful[EVENT_CAP:] if now - ts <= CONTRACT_S and words.startswith(("put contract/", "put frontier/"))), None)
     if fresh:  # a contract changed in the last two hours is shown, however many events came after it
@@ -161,7 +167,7 @@ def fold(top: Snap, state: dict[str, Any], harness: dict[str, str], rows: list[t
     h["asks older than a day"] = sum(1 for a in top.asks if a not in c.asks)
     h["contracts"] = len(snap.get("contracts") or [])
     h["rules"] = len(snap.get("rules") or [])
-    h["decisions waiting on others"] = len(c.others) if c.mine else 0
+    h["decisions waiting on others"] = (len(c.others) + len(c.steers) * (not c.can_accept)) if c.mine else 0
     h["quiet or closed seats"] = len(names - set(working) - {mine_name})
     h["unread"] = len(snap.get("unread") or [])
     h["news"] = len(snap.get("news") or [])
@@ -286,23 +292,31 @@ def move_lines(c: Calm, width: int, ink: Ink, row_cap: int = 5) -> list[str]:
         d = c.direction
         out.append("")
         put([(" DIRECTION", "ember"), ("  " + d["text"], "")], f"{cut(d['by'], NAME)}  {_since(d['ts'], now)}".strip())
-    if c.mine or c.others:
-        rows, mine = (c.mine, True) if c.mine else (c.others, False)
+    props = [{"key": "proposal/steer-" + p["seat"], "from": p["seat"], "ask": "proposes: " + p["text"], "ts": p["ts"], "steer": True} for p in c.steers]
+    if c.mine or c.others or props:
+        mine = bool(c.mine or (props and c.can_accept))
+        rows = (c.mine + (props if c.can_accept else [])) if mine else c.others + props
         if mine:
-            head("YOUR MOVE", _plural(len(rows), "decision waits", "decisions wait") + " on you", "move")
+            n_dec, n_prop = len(c.mine), len(props) * c.can_accept
+            note = (_plural(n_dec, "decision waits", "decisions wait") if not n_prop else _plural(n_prop, "steer proposal waits", "steer proposals wait") if not n_dec
+                    else f"{n_dec + n_prop} items wait") + " on you"
+            head("YOUR MOVE", note, "move")
         else:
-            who = {r["decider"] for r in rows}
-            head("WAITING ON " + (next(iter(who)) if len(who) == 1 and None not in who else "others"), _plural(len(rows), "decision"))
+            who = {r["decider"] for r in rows if not r.get("steer")} | ({c.captains or "a captain"} if props else set())
+            head("WAITING ON " + (next(iter(who)) if len(who) == 1 and None not in who else "others"), _plural(len(rows), "item" if props else "decision"))
         shown = rows[:row_cap]
-        kw = min(14, max(sum(_w(ch) for ch in r["key"].split("/", 1)[-1]) for r in shown))
-        for i, r in enumerate(shown, 1):
-            name = r["key"].split("/", 1)[-1]
+        names = [r["from"] if r.get("steer") else r["key"].split("/", 1)[-1] for r in shown]
+        kw = min(14, max(sum(_w(ch) for ch in n) for n in names))
+        for i, (r, name) in enumerate(zip(shown, names), 1):
             put([(f"  {i}" if mine else "   ", "move"), ("  ", ""), (_col(name, kw), f"seat:{short(r['from'])}"), ("  ", ""), (r["ask"], "")], _since(r["ts"], now))
         if len(rows) > len(shown):
             put([(f"     +{len(rows) - len(shown)} more: tz brief", "dim")])
         if mine:
-            first = shown[0]["key"]
-            put([("     " + ("answer one:  " if len(rows) > 1 else "answer:  "), "dim"), (f'tz steer --answer {first} "your decision"', "")])
+            decs = [r for r in shown if not r.get("steer")]
+            if decs:
+                put([("     " + ("answer one:  " if len(c.mine) > 1 else "answer:  "), "dim"), (f'tz steer --answer {decs[0]["key"]} "your decision"', "")])
+            if steers := [r for r in shown if r.get("steer")]:
+                put([("     accept:  ", "dim"), (f"tz steer --accept {steers[0]['from']}", "")])
     return out
 
 

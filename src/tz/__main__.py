@@ -718,9 +718,15 @@ def _cmd_brief(args: argparse.Namespace) -> int:
 
 
 def _cmd_steer(args: argparse.Namespace) -> int:
-    from .cli.handoff import run_steer
+    from .cli.handoff import run_accept, run_steer
     from .cli.output import fail
 
+    if args.accept:
+        if args.text:
+            return fail("steer", "--accept takes a seat, not text", "tz steer --accept SEAT")
+        return run_accept(args.fleet, args.home, args.accept)
+    if not args.text:
+        args.steer_parser.error("the following arguments are required: text")
     try:
         text = _body_arg(args.text, None, "steer")
     except (OSError, ValueError) as err:
@@ -1229,10 +1235,11 @@ def build_parser() -> argparse.ArgumentParser:
     bf.set_defaults(fn=_cmd_brief)
 
     st = sub.add_parser("steer", help="Change direction. Every seat reads it first in tz brief and in .tz/brief.md")
-    st.add_argument("text", nargs="+", help="The direction, or - for stdin")
+    st.add_argument("text", nargs="*", help="The direction, or - for stdin")
+    st.add_argument("--accept", metavar="SEAT", help="Steer with the proposal that seat stored when it could not steer (captains only)")
     st.add_argument("--answer", metavar="HANDOFF", help="This settles the decision that handoff asked for, e.g. handoff/claude-a")
     _world_flags(st)
-    st.set_defaults(fn=_cmd_steer)
+    st.set_defaults(fn=_cmd_steer, steer_parser=st)
 
     ho = sub.add_parser("handoff", help="Stop here so another seat, on any harness, can start from tz brief")
     ho.add_argument("next", nargs="+", help="What the next seat does first, or - for stdin")

@@ -495,14 +495,22 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
     overlaps_out: list[str] | None = None if leases_status != "ok" else shared
     lapsed_out: list[str] | None = None if leases_status != "ok" else lapsed
     if json_out:
-        w.write(json.dumps({"fleet": name, "seat": me, "since": since, "seq": tip, "offers": offers, "unread": mail, "news": fresh, "leases_status": leases_status, "overlaps": overlaps_out, "lapsed": lapsed_out}, ensure_ascii=False, separators=(",", ":")) + "\n")
+        doc: dict[str, Any] = {"fleet": name, "seat": me, "since": since, "seq": tip, "offers": offers, "unread": mail, "news": fresh, "leases_status": leases_status, "overlaps": overlaps_out, "lapsed": lapsed_out}
+        try:  # a new key, present only while a steer proposal is open
+            from .handoff import _loader, fold, proposals_of
+
+            if props := proposals_of(fold(events, _loader(fleet_dir(name, home)))):
+                doc["steer_proposals"] = props
+        except Exception:
+            pass
+        w.write(json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n")
     else:
         # Hooks clip the text after the cursor advances. Don't let repeated
         # offers push one-time news or unread questions out of the preview.
         from .handoff import brief_text
 
         try:  # direction, handoff and open decisions come first, with their text
-            short, short_new = brief_text(name, home, since, events)
+            short, short_new = brief_text(name, home, since, events, me)
         except Exception as err:  # this section must never cost a seat its mail and news
             short, short_new = "", False
             print(f"tz brief: the steer and handoff section could not be read ({type(err).__name__}). The rest follows.", file=sys.stderr)
