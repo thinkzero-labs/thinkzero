@@ -105,6 +105,15 @@ class Injection(unittest.TestCase):
         top = build("f", events, {}, NOW)
         return calm.fold(top, handoff.fold(events), {}, log_rows(events, NOW), trends(events, NOW)["events"], "me", {})
 
+    def test_text_that_reorders_the_screen_is_flattened(self) -> None:
+        events = [put(1, "bad", "ask/me/bad-1", "pay \u202eeno on \u2066x\u2069", 300), put(2, "b\u202ead", "note/x", "n\u200f", 100)]
+        from tz.cli.live import log_rows, trends
+
+        c = calm.fold(build("f", events, {}, NOW), handoff.fold(events), {}, log_rows(events, NOW), trends(events, NOW)["events"], "me", {})
+        shown = calm.frame(c, 120)
+        self.assertIn("pay", shown)
+        self.assertFalse(set(shown) & set("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069"))
+
     def test_no_control_byte_reaches_the_terminal_from_calm_or_live(self) -> None:
         from tz.cli.live import View, World, screen
 
