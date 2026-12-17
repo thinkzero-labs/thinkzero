@@ -10,6 +10,7 @@ from typing import Any
 
 from ..core.types import SYSTEM_NAMES
 from .cards import cards_from, parent_of
+from ..ui.seat_state import RUNNING_S, SeatState, seat_states
 from ..ui.top import Snap, age, short
 
 STALE_S = 600.0  # idle this long while claims, asks or mail wait on it: someone should know
@@ -53,31 +54,54 @@ def seat_rows(snap: Snap, core: list[dict[str, Any]], now: float, cards: dict[st
     return out
 
 
+def with_states(rows: list[dict[str, Any]], events: list[dict[str, Any]], snap: Snap, hand: dict[str, Any], now: float) -> dict[str, SeatState]:
+    """Adds `state` and `state_reason` to every row and returns the full result by seat. A name that never joined is `quiet`: it is not a seat."""
+    live: dict[str, list[str]] = {}
+    for w in snap.work:
+        if w.live:
+            live.setdefault(w.seat, []).append(w.target)
+    real = [r for r in rows if r.get("joined", True)]
+    got = seat_states(
+        events, now, seats=[r["seat"] for r in real], live=live, closed={r["seat"]: str(r["closed"]) for r in real if r.get("closed")},
+        unread={r["seat"]: r["unread"] for r in real}, asks=snap.asks, handoffs=hand["handoffs"], answered=hand["answered"],
+    )
+    for r in rows:
+        st = got.get(r["seat"]) or SeatState("quiet", "never joined: it wrote to the log but took no seat")
+        r["state"], r["state_reason"] = st.state, st.reason
+    return got
+
+
 def pick(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The default view: seats active in the last hour, stale ones from the last day, and closed ones that still hold or owe."""
     return [r for r in rows if r["acted_s"] is not None and ((r["holds"] or r["owes"]) and r["acted_s"] <= OLD_S if r.get("closed") else r["acted_s"] <= RECENT_S or (r["stale"] and r["acted_s"] <= OLD_S))]
 
 
 def render(rows: list[dict[str, Any]], fleet: str, seq: int, hidden: list[dict[str, Any]]) -> str:
+    """Seats that never joined are not rows: they are counted on the last line, with the hidden ones."""
+    nameless = [r for r in rows + hidden if not r.get("joined", True)]
+    hidden = [r for r in hidden if r.get("joined", True)]
     cols = ("SEAT", "ACTED", "BEHIND", "UNREAD", "OWES", "HOLDS")
+    rows = [r for r in rows if r.get("joined", True)]  # a name that never joined is counted below, not listed as a seat
     w = max([14] + [len(short(r["seat"])) for r in rows])
     t = lambda v: "-" if v is None else age(v)  # noqa: E731
-    lines = [f"tz agents  {fleet}  seq {seq}", f"{cols[0]:<{w}}  " + "  ".join(f"{c:>6}" for c in cols[1:])]
+    lines = [f"tz agents  {fleet}  seq {seq}", f"{cols[0]:<{w}}  " + "  ".join(f"{c:>6}" for c in cols[1:]) + f"  {'STATE':<8}  WHY"]
     for r in rows:
         cells = (t(r["acted_s"]), "-" if r["behind"] is None else str(r["behind"]), str(r["unread"]), str(r["owes"]), str(r["holds"]))
-        lines.append(f"{short(r['seat']):<{w}}  " + "  ".join(f"{c:>6}" for c in cells) + ("  stale" if r["stale"] else "") + (f"  closed ({r['closed']})" if r.get("closed") else "") + ("" if r.get("joined", True) else "  no seat"))
+        lines.append(f"{short(r['seat']):<{w}}  " + "  ".join(f"{c:>6}" for c in cells) + f"  {r.get('state', '-'):<8}  {r.get('state_reason', '')}" + ("  stale" if r["stale"] else "") + (f"  closed ({r['closed']})" if r.get("closed") and str(r["closed"]) not in r.get("state_reason", "") else ""))
     if not rows:
         lines.append("no seat acted in the last hour")
     if hidden:
         old, shut = sum(1 for r in hidden if r["stale"]), sum(1 for r in hidden if r.get("closed"))
         quiet = [f"+{len(hidden) - shut} quiet seats" + (f", {old} of them with asks, mail or claims left for a day or more" if old else "")] * bool(len(hidden) - shut) + [f"+{shut} closed"] * bool(shut)
         lines.append(", ".join(quiet) + ": tz agents --all")
+    if nameless:
+        lines.append(f"+{len(nameless)} names never joined, so they are not seats. They wrote to the log, a resource lock say. Nothing to close")
     if rows:
         lines.append("harness, model, worktree and plan of each: tz agents --tree")
     if any(r.get("closed") and r["holds"] for r in rows):
         lines.append("closed with holds: its claims were released when it closed. A task it holds stays until a captain cancels it: tz cancel <task>")
-    if not all(r.get("joined", True) for r in rows):
-        lines.append("no seat: the name wrote to the log but never joined. There is nothing to close")
+    if rows:
+        lines.append(f"state is read from the log. running: a write in the last {age(RUNNING_S)}. blocked: an open ask or decision. It cannot see a process")
     if any(r["stale"] for r in rows):
         lines.append(f"stale: idle {age(STALE_S)}+ while claims, asks or mail wait on it. Mail reaches it on its next tz call. If its session is over, a captain closes it: tz close <seat> \"why\"")
     return "\n".join(lines)
@@ -108,20 +132,24 @@ def tree(rows: list[dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
     return out
 
 
-def render_tree(rows: list[dict[str, Any]], fleet: str, seq: int, hidden: int, closed: int = 0) -> str:
+def render_tree(rows: list[dict[str, Any]], fleet: str, seq: int, hidden: int, closed: int = 0, nameless: int = 0) -> str:
+    nameless += sum(1 for r in rows if not r.get("joined", True))
+    rows = [r for r in rows if r.get("joined", True)]  # a name that never joined is counted, not listed as a seat
     placed = tree(rows)
     names = ["  " * d + short(r["seat"]) for d, r in placed]
     cells = [(n, r["card"].get("harness") or r.get("harness") or "-", r["card"].get("model", "-"), "@".join(x for x in (r["card"].get("worktree"), r["card"].get("branch")) if x) or "-") for n, (_d, r) in zip(names, placed)]
     wide = [max([len(c[i]) for c in cells] + [4]) for i in range(4)]
     lines = [f"tz agents  {fleet}  seq {seq}"]
     for c, (_d, r) in zip(cells, placed):
-        left = [f"holds {r['holds']}"] * bool(r["holds"]) + [f"owes {r['owes']}"] * bool(r["owes"]) + [f"unread {r['unread']}"] * bool(r["unread"]) + ["stale"] * r["stale"] + [f"closed ({r.get('closed')})"] * bool(r.get("closed")) + ["no seat"] * (not r.get("joined", True))
-        tail = [("-" if r["acted_s"] is None else age(r["acted_s"])), *left] + [f"plan: {p[:80]}" for p in (r["card"].get("plan"),) if p]
+        left = [f"holds {r['holds']}"] * bool(r["holds"]) + [f"owes {r['owes']}"] * bool(r["owes"]) + [f"unread {r['unread']}"] * bool(r["unread"]) + ["stale"] * r["stale"] + [f"closed ({r.get('closed')})"] * bool(r.get("closed")) + []
+        tail = [("-" if r["acted_s"] is None else age(r["acted_s"])), *([r["state"]] if r.get("state") else []), *left] + [f"plan: {p[:80]}" for p in (r["card"].get("plan"),) if p]
         lines.append("  ".join(f"{v:<{w}}" for v, w in zip(c, wide)) + "  " + "  ".join(tail))
     if not rows:
         lines.append("no seat acted in the last hour")
     if hidden:
         lines.append(", ".join([f"+{hidden - closed} quiet seats"] * bool(hidden - closed) + [f"+{closed} closed"] * bool(closed)) + ": tz agents --tree --all")
+    if nameless:
+        lines.append(f"+{nameless} names never joined, so they are not seats")
     if any("model" not in r["card"] for r in rows):
         lines.append("- means the seat has not said. A seat fills in its own card: tz me model=<model id> plan=\"...\". Every field of every card: tz agents --json")
     return "\n".join(lines)
@@ -151,11 +179,15 @@ def run_agents(fleet: str | None, home: str | None, *, every: bool = False, json
         core = []  # a damaged field: still show who acted and what they hold
         print("tz agents: the log has a damaged entry, so BEHIND, UNREAD and task counts are left out. Check it: tz doctor", file=sys.stderr)
     rows = seat_rows(snap, core, now, cards_from(events))
+    from . import handoff
+
+    with_states(rows, events, snap, handoff.fold(events, handoff._loader(folder)), now)
     shown = rows if every else pick(rows)
     if json_out:
         print(json.dumps({"fleet": name, "seq": snap.seq, "agents": shown}, ensure_ascii=False))
     elif as_tree:
-        print(render_tree(shown, name, snap.seq, len(rows) - len(shown), sum(1 for r in rows if r not in shown and r.get("closed"))))
+        left = [r for r in rows if r.get("joined", True) and r not in shown]
+        print(render_tree(shown, name, snap.seq, len(left), sum(1 for r in left if r.get("closed")), sum(1 for r in rows if not r.get("joined", True) and r not in shown)))
     else:
         print(render(shown, name, snap.seq, [r for r in rows if r not in shown]))
     return 0
