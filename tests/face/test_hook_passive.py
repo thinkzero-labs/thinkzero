@@ -314,6 +314,19 @@ class PassiveHookTest(unittest.TestCase):
         out = self.hook("alice", "a.py")
         self.assertTrue("deny" in out or "lease log is unreadable" in out, out)
 
+    def test_a_log_line_nested_too_deep_with_no_daemon_does_not_hide_a_hold(self) -> None:
+        self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
+        self.assertEqual(self.tz("bob", "claim", "a.py", "rotate", "--mode", "exclusive").returncode, 0)
+        stand_stop("pas", home=self.home, wait=3)
+        log = os.path.join(self.home, "pas", "log.jsonl")
+        with open(log, encoding="utf-8") as f:
+            seq = max(json.loads(line).get("seq", 0) for line in f if line.strip())
+        deep = '{"id":"x","kind":"evidence","key":"note/mal","about":[],"body":' + "[" * 12000 + "]" * 12000 + "}"
+        with open(log, "a", encoding="utf-8") as f:
+            f.write('{"v":2,"seq":%d,"t":"2026-12-17T14:38:23.617Z","fleet":"pas","kind":"claim","task":null,"agent":"mal","trace":null,"body":%s}\n' % (seq + 1, deep))
+        out = self.hook("alice", "a.py")  # some Pythons read the line as bad JSON and deny, others cannot read the lease log and must say so
+        self.assertTrue("deny" in out or "lease log is unreadable" in out, out)
+
     def test_a_touch_folder_that_is_a_link_is_never_pruned_through(self) -> None:
         import time
         self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)

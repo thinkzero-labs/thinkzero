@@ -481,7 +481,7 @@ def _scan_log_radar(log_path: str, rel_path: str, *, self_agent: str | None = No
             continue
         try:
             ev = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):  # a line nested too deep costs only itself, never the lease warning
             continue
         if not isinstance(ev, dict) or not isinstance(ev.get("body"), dict) or not isinstance(ev.get("seq"), int):
             continue
