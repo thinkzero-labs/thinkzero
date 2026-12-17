@@ -850,9 +850,22 @@ class _VerbParser(argparse.ArgumentParser):
             self._plain = False
 
 
+class _VersionAction(argparse.Action):
+    """Looks up the commit only when --version is asked for."""
+
+    def __init__(self, option_strings: list[str], dest: str = argparse.SUPPRESS, default: str = argparse.SUPPRESS, help: str | None = "show program's version number and exit") -> None:
+        super().__init__(option_strings, dest, nargs=0, default=default, help=help)
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace, values: Any, option_string: str | None = None) -> None:
+        from .cli.buildid import version_string
+
+        sys.stdout.write(f"tz {version_string(__import__('tz').__version__)}\n")
+        parser.exit()
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tz", description="Thinkzero v2: multi-agent fleet kernel & CLI")
-    p.add_argument("--version", action="version", version=f"tz {__import__('tz').__version__}")
+    p.add_argument("--version", action=_VersionAction)
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=_VerbParser)
 
     u = sub.add_parser("up", help="Start a standing fleet daemon from a program.py file, or the repo fleet")
