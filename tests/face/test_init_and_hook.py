@@ -275,7 +275,7 @@ class TestTzInit(InitHookTestBase):
             self.assertTrue(res["program_created"])
             prog = load_program(prog_path)
             self.assertEqual(prog.name, fleet_name)
-            self.assertEqual(prog.fleet.get("captains"), ["lead"])
+            self.assertEqual(prog.fleet.get("captains")[0], "lead")  # the person at a bare terminal may follow
 
             # 2. Verify .mcp.json preserves prior server and configures tz with -I -m tz relay
             with open(mcp_cfg, "r", encoding="utf-8") as f:
