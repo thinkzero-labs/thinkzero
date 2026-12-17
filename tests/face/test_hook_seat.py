@@ -84,7 +84,7 @@ class HookTests(unittest.TestCase):
         self.server.start()
         self.addCleanup(self.server.close)
         self.env = {**os.environ, "PYTHONPATH": SRC, "TZ_HOME": self.home, "TZ_FLEET": "demo",
-                    "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": self.home}
+                    "PYTHONDONTWRITEBYTECODE": "1", "TMPDIR": self.home, "TZ_HOOK_LEASES": "1"}  # these check which seat a lease names
         for k in ("TZ_AGENT", "TZ_JOIN_CODE", "TZ_TICKET_FILE", "TZ_SEAT_FILE", "TZ_SESSION"):
             self.env.pop(k, None)
         self.repo = Path(self.home) / "repo"

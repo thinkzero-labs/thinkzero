@@ -36,7 +36,7 @@ Each session gets a 5 letter name from its session id, such as `zadom`. Ask each
 
 ## Warning
 
-Session `zadom` edits `src/auth/jwt.py`. The hook claims the file for it with a 120 second lease that each tool call renews. You do not tell Claude to claim.
+By default the hook takes no lease on an edit and writes nothing to the log. It shows a peer's explicit claim, and a recent edit by another seat. Set `TZ_HOOK_LEASES=1` in the hook's environment and it claims every edited file for 120 seconds, as in 2.2. The example below is that mode. See [Overhead](overhead.md).
 
 Then `gefuh` is about to edit the same file. The hook returns:
 
