@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 536" width="1200" height="536" role="img" aria-label="Claude Code, Codex and Pi work in one repository. Each writes to one shared log and reads it before it edits.">
+<style>
+text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvetica, Arial, sans-serif; fill: #151514; }
+.mono { font-family: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace; }
+.mid { fill: #5b5b55; } .dim { fill: #8a8a83; } .hot { fill: #ff4b1f; } .hot2 { fill: #cc3a10; }
+.page { fill: #f5f4ef; stroke: #dcdad1; }
+.card { fill: #fbfaf7; stroke: #dcdad1; }
+.box { fill: #f5f4ef; stroke: #bdbbb1; }
+.soft { fill: #f5f4ef; stroke: #dcdad1; }
+.dash { fill: none; stroke: #bdbbb1; stroke-dasharray: 4 4; }
+.line { stroke: #dcdad1; } .wire { stroke: #bdbbb1; stroke-width: 1.5; }
+.layer { fill: rgba(255,75,31,.12); stroke: #ff4b1f; stroke-width: 1.5; }
+.arrow { fill: none; stroke: #ff4b1f; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.s, .p { opacity: 0; }
+@keyframes s1 { 0%, 4.44% { opacity: 0; } 6.04%, 97% { opacity: 1; } 100% { opacity: 0; } }
+.s1 { animation: s1 18.0s linear infinite; }
+@keyframes w1 { 0%, 4.44% { opacity: 0; transform: translateY(0px); } 4.54% { opacity: 1; transform: translateY(0px); } 8.44% { opacity: 1; transform: translateY(38px); } 8.54%, 100% { opacity: 0; transform: translateY(38px); } }
+.w1 { animation: w1 18.0s linear infinite; }
+@keyframes r1 { 0%, 4.44% { opacity: 0; transform: translateY(38px); } 4.54% { opacity: 1; transform: translateY(38px); } 8.44% { opacity: 1; transform: translateY(0px); } 8.54%, 100% { opacity: 0; transform: translateY(0px); } }
+.r1 { animation: r1 18.0s linear infinite; }
+@keyframes s2 { 0%, 10.56% { opacity: 0; } 12.16%, 97% { opacity: 1; } 100% { opacity: 0; } }
+.s2 { animation: s2 18.0s linear infinite; }
+@keyframes w2 { 0%, 10.56% { opacity: 0; transform: translateY(0px); } 10.66% { opacity: 1; transform: translateY(0px); } 14.56% { opacity: 1; transform: translateY(38px); } 14.66%, 100% { opacity: 0; transform: translateY(38px); } }
+.w2 { animation: w2 18.0s linear infinite; }
+@keyframes r2 { 0%, 10.56% { opacity: 0; transform: translateY(38px); } 10.66% { opacity: 1; transform: translateY(38px); } 14.56% { opacity: 1; transform: translateY(0px); } 14.66%, 100% { opacity: 0; transform: translateY(0px); } }
+.r2 { animation: r2 18.0s linear infinite; }
+@keyframes s3 { 0%, 16.67% { opacity: 0; } 18.27%, 97% { opacity: 1; } 100% { opacity: 0; } }
+.s3 { animation: s3 18.0s linear infinite; }
+@keyframes w3 { 0%, 16.67% { opacity: 0; transform: translateY(0px); } 16.77% { opacity: 1; transform: translateY(0px); } 20.67% { opacity: 1; transform: translateY(38px); } 20.77%, 100% { opacity: 0; transform: translateY(38px); } }
+.w3 { animation: w3 18.0s linear infinite; }
+@keyframes r3 { 0%, 16.67% { opacity: 0; transform: translateY(38px); } 16.77% { opacity: 1; transform: translateY(38px); } 20.67% { opacity: 1; transform: translateY(0px); } 20.77%, 100% { opacity: 0; transform: translateY(0px); } }
+.r3 { animation: r3 18.0s linear infinite; }
+@keyframes s4 { 0%, 22.78% { opacity: 0; } 24.38%, 97% { opacity: 1; } 100% { opacity: 0; } }
+.s4 { animation: s4 18.0s linear infinite; }
+@keyframes w4 { 0%, 22.78% { opacity: 0; transform: translateY(0px); } 22.88% { opacity: 1; transform: translateY(0px); } 26.78% { opacity: 1; transform: translateY(38px); } 26.88%, 100% { opacity: 0; transform: translateY(38px); } }
+.w4 { animation: w4 18.0s linear infinite; }
+@keyframes r4 { 0%, 22.78% { opacity: 0; transform: translateY(38px); } 22.88% { opacity: 1; transform: translateY(38px); } 26.78% { opacity: 1; transform: translateY(0px); } 26.88%, 100% { opacity: 0; transform: translateY(0px); } }
+.r4 { animation: r4 18.0s linear infinite; }
+@keyframes s5 { 0%, 28.89% { opacity: 0; } 30.49%, 97% { opacity: 1; } 100% { opacity: 0; } }
+.s5 { animation: s5 18.0s linear infinite; }
+@keyframes w5 { 0%, 28.89% { opacity: 0; transform: translateY(0px); } 28.99% { opacity: 1; transform: translateY(0px); } 32.89% { opacity: 1; transform: translateY(38px); } 32.99%, 100% { opacity: 0; transform: translateY(38px); } }
+.w5 { animation: w5 18.0s linear infinite; }
+@keyframes r5 { 0%, 28.89% { opacity: 0; transform: translateY(38px); } 28.99% { opacity: 1; transform: translateY(38px); } 32.89% { opacity: 1; transform: translateY(0px); } 32.99%, 100% { opacity: 0; transform: translateY(0px); } }
+.r5 { animation: r5 18.0s linear infinite; }
+@keyframes s6 { 0%, 35.00% { opacity: 0; } 36.60%, 97% { opacity: 1; } 100% { opacity: 0; } }
+.s6 { animation: s6 18.0s linear infinite; }
+@keyframes w6 { 0%, 35.00% { opacity: 0; transform: translateY(0px); } 35.10% { opacity: 1; transform: translateY(0px); } 39.00% { opacity: 1; transform: translateY(38px); } 39.10%, 100% { opacity: 0; transform: translateY(38px); } }
+.w6 { animation: w6 18.0s linear infinite; }
+@keyframes r6 { 0%, 35.00% { opacity: 0; transform: translateY(38px); } 35.10% { opacity: 1; transform: translateY(38px); } 39.00% { opacity: 1; transform: translateY(0px); } 39.10%, 100% { opacity: 0; transform: translateY(0px); } }
+.r6 { animation: r6 18.0s linear infinite; }
+@keyframes s7 { 0%, 41.11% { opacity: 0; } 42.71%, 97% { opacity: 1; } 100% { opacity: 0; } }
+.s7 { animation: s7 18.0s linear infinite; }
+@keyframes w7 { 0%, 41.11% { opacity: 0; transform: translateY(0px); } 41.21% { opacity: 1; transform: translateY(0px); } 45.11% { opacity: 1; transform: translateY(38px); } 45.21%, 100% { opacity: 0; transform: translateY(38px); } }
+.w7 { animation: w7 18.0s linear infinite; }
+@keyframes r7 { 0%, 41.11% { opacity: 0; transform: translateY(38px); } 41.21% { opacity: 1; transform: translateY(38px); } 45.11% { opacity: 1; transform: translateY(0px); } 45.21%, 100% { opacity: 0; transform: translateY(0px); } }
+.r7 { animation: r7 18.0s linear infinite; }
+@keyframes s8 { 0%, 47.22% { opacity: 0; } 48.82%, 97% { opacity: 1; } 100% { opacity: 0; } }
+.s8 { animation: s8 18.0s linear infinite; }
+@keyframes w8 { 0%, 47.22% { opacity: 0; transform: translateY(0px); } 47.32% { opacity: 1; transform: translateY(0px); } 51.22% { opacity: 1; transform: translateY(38px); } 51.32%, 100% { opacity: 0; transform: translateY(38px); } }
+.w8 { animation: w8 18.0s linear infinite; }
+@keyframes r8 { 0%, 47.22% { opacity: 0; transform: translateY(38px); } 47.32% { opacity: 1; transform: translateY(38px); } 51.22% { opacity: 1; transform: translateY(0px); } 51.32%, 100% { opacity: 0; transform: translateY(0px); } }
+.r8 { animation: r8 18.0s linear infinite; }
+@keyframes s9 { 0%, 53.33% { opacity: 0; } 54.93%, 97% { opacity: 1; } 100% { opacity: 0; } }
+.s9 { animation: s9 18.0s linear infinite; }
+@keyframes w9 { 0%, 53.33% { opacity: 0; transform: translateY(0px); } 53.43% { opacity: 1; transform: translateY(0px); } 57.33% { opacity: 1; transform: translateY(38px); } 57.43%, 100% { opacity: 0; transform: translateY(38px); } }
+.w9 { animation: w9 18.0s linear infinite; }
+@keyframes r9 { 0%, 53.33% { opacity: 0; transform: translateY(38px); } 53.43% { opacity: 1; transform: translateY(38px); } 57.33% { opacity: 1; transform: translateY(0px); } 57.43%, 100% { opacity: 0; transform: translateY(0px); } }
+.r9 { animation: r9 18.0s linear infinite; }
+@keyframes s10 { 0%, 59.44% { opacity: 0; } 61.04%, 97% { opacity: 1; } 100% { opacity: 0; } }
+.s10 { animation: s10 18.0s linear infinite; }
+@keyframes w10 { 0%, 59.44% { opacity: 0; transform: translateY(0px); } 59.54% { opacity: 1; transform: translateY(0px); } 63.44% { opacity: 1; transform: translateY(38px); } 63.54%, 100% { opacity: 0; transform: translateY(38px); } }
+.w10 { animation: w10 18.0s linear infinite; }
+@keyframes r10 { 0%, 59.44% { opacity: 0; transform: translateY(38px); } 59.54% { opacity: 1; transform: translateY(38px); } 63.44% { opacity: 1; transform: translateY(0px); } 63.54%, 100% { opacity: 0; transform: translateY(0px); } }
+.r10 { animation: r10 18.0s linear infinite; }
+@keyframes s11 { 0%, 65.56% { opacity: 0; } 67.16%, 97% { opacity: 1; } 100% { opacity: 0; } }
+.s11 { animation: s11 18.0s linear infinite; }
+@keyframes w11 { 0%, 65.56% { opacity: 0; transform: translateY(0px); } 65.66% { opacity: 1; transform: translateY(0px); } 69.56% { opacity: 1; transform: translateY(38px); } 69.66%, 100% { opacity: 0; transform: translateY(38px); } }
+.w11 { animation: w11 18.0s linear infinite; }
+@keyframes r11 { 0%, 65.56% { opacity: 0; transform: translateY(38px); } 65.66% { opacity: 1; transform: translateY(38px); } 69.56% { opacity: 1; transform: translateY(0px); } 69.66%, 100% { opacity: 0; transform: translateY(0px); } }
+.r11 { animation: r11 18.0s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .s { animation: none; opacity: 1; } .p { animation: none; opacity: 0; } }
+</style>
+<rect class="page" x=".5" y=".5" width="1199" height="535" rx="22"/>
+<rect class="card" x="40" y="40" width="352" height="196" rx="12"/><line class="line" x1="40" y1="80" x2="392" y2="80"/>
+<circle cx="60" cy="60" r="4" fill="#bdbbb1"/><text x="74" y="65" font-size="15" font-weight="500">Claude Code</text>
+<text class="mono dim" x="376" y="65" font-size="13" text-anchor="end">claude</text>
+<line class="wire" x1="216" y1="237" x2="216" y2="283"/>
+<text class="mono s s1" x="58" y="108" font-size="13.5" xml:space="preserve"><tspan class="dim">$ </tspan>tz claim billing.py</text>
+<text class="mono s s4 dim" x="58" y="133" font-size="13.5" xml:space="preserve"># renames total to amount</text>
+<text class="mono s s5" x="58" y="158" font-size="13.5" xml:space="preserve"><tspan class="dim">$ </tspan>tz done billing.py "total → amount"</text>
+<rect class="card" x="424" y="40" width="352" height="196" rx="12"/><line class="line" x1="424" y1="80" x2="776" y2="80"/>
+<circle cx="444" cy="60" r="4" fill="#bdbbb1"/><text x="458" y="65" font-size="15" font-weight="500">Codex</text>
+<text class="mono dim" x="760" y="65" font-size="13" text-anchor="end">codex</text>
+<line class="wire" x1="600" y1="237" x2="600" y2="283"/>
+<text class="mono s s2" x="442" y="108" font-size="13.5" xml:space="preserve"><tspan class="dim">$ </tspan>tz claim billing.py</text>
+<text class="mono s s3 hot2" x="442" y="133" font-size="13.5" xml:space="preserve">↑ exit 3 · claude holds it</text>
+<circle class="p r3" cx="600" cy="241" r="4" fill="#ff4b1f"/>
+<text class="mono s s4 dim" x="442" y="158" font-size="13.5" xml:space="preserve"># takes the tests instead</text>
+<text class="mono s s8" x="442" y="183" font-size="13.5" xml:space="preserve"><tspan class="dim">$ </tspan>tz brief</text>
+<text class="mono s s9 hot2" x="442" y="208" font-size="13.5" xml:space="preserve">↑ claude: total → amount</text>
+<circle class="p r9" cx="600" cy="241" r="4" fill="#ff4b1f"/>
+<rect class="card" x="808" y="40" width="352" height="196" rx="12"/><line class="line" x1="808" y1="80" x2="1160" y2="80"/>
+<circle cx="828" cy="60" r="4" fill="#bdbbb1"/><text x="842" y="65" font-size="15" font-weight="500">Pi</text>
+<text class="mono dim" x="1144" y="65" font-size="13" text-anchor="end">pi</text>
+<line class="wire" x1="984" y1="237" x2="984" y2="283"/>
+<text class="mono s s6" x="826" y="108" font-size="13.5" xml:space="preserve"><tspan class="dim">$ </tspan>tz brief</text>
+<text class="mono s s7 hot2" x="826" y="133" font-size="13.5" xml:space="preserve">↑ claude: total → amount</text>
+<circle class="p r7" cx="984" cy="241" r="4" fill="#ff4b1f"/>
+<text class="mono s s10" x="826" y="158" font-size="13.5" xml:space="preserve"><tspan class="dim">$ </tspan>tz claim report.py</text>
+<text class="mono s s11 dim" x="826" y="183" font-size="13.5" xml:space="preserve"># writes amount in the report</text>
+<rect x="40" y="284" width="1120" height="212" rx="12" fill="#fbfaf7" stroke="#bdbbb1"/>
+<text x="64" y="318" font-size="16" font-weight="500">Shared log</text><text class="dim" x="1136" y="318" font-size="14" text-anchor="end">One local file. Append only.</text>
+<line class="line" x1="64" y1="336" x2="1136" y2="336"/>
+<g class="mono s s1" font-size="14"><text class="dim" x="64" y="361">1</text><text x="100" y="361">claude</text><text class="hot2" x="196" y="361">claim</text><text class="mid" x="300" y="361">billing.py</text></g>
+<circle class="p w1" cx="216" cy="241" r="4" fill="#ff4b1f"/>
+<line class="line" x1="64" y1="374" x2="1136" y2="374"/>
+<g class="mono s s2" font-size="14"><text class="dim" x="64" y="399">2</text><text x="100" y="399">codex</text><text class="hot2" x="196" y="399">overlap</text><text class="mid" x="300" y="399">billing.py</text></g>
+<circle class="p w2" cx="600" cy="241" r="4" fill="#ff4b1f"/>
+<line class="line" x1="64" y1="412" x2="1136" y2="412"/>
+<g class="mono s s5" font-size="14"><text class="dim" x="64" y="437">3</text><text x="100" y="437">claude</text><text class="hot2" x="196" y="437">done</text><text class="mid" x="300" y="437">billing.py · total → amount</text></g>
+<circle class="p w5" cx="216" cy="241" r="4" fill="#ff4b1f"/>
+<line class="line" x1="64" y1="450" x2="1136" y2="450"/>
+<g class="mono s s10" font-size="14"><text class="dim" x="64" y="475">4</text><text x="100" y="475">pi</text><text class="hot2" x="196" y="475">claim</text><text class="mid" x="300" y="475">report.py</text></g>
+<circle class="p w10" cx="984" cy="241" r="4" fill="#ff4b1f"/>
+</svg>
