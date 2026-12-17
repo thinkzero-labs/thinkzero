@@ -107,6 +107,23 @@ class LogChain(unittest.TestCase):
             self.assertGreaterEqual(chain.marks, 1)
             self.assertIsNone(chain.broken)
 
+    def test_a_line_nested_too_deep_is_one_damaged_line_and_the_fleet_still_opens(self) -> None:
+        """Some Pythons raise RecursionError on deep JSON, which is not a ValueError. One such line stopped status, claim and brief."""
+        from tz.daemon.checks import _scan_log
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = busy_fleet(tmp, 3)
+            before = len(read_log(path)[0])
+            deep = "[" * 12000 + "]" * 12000
+            with open(path, "ab") as fh:
+                fh.write(('{"v":2,"seq":%d,"t":"2026-12-17T00:00:00.000Z","fleet":"chain","kind":"claim","task":null,"agent":"x","trace":null,"body":{"body":%s}}\n' % (before + 1, deep)).encode())
+            events, torn = read_log(path)
+            self.assertEqual(len(events) + torn, before + 1)  # damaged where the parser gives up, a record where it does not
+            self.assertIn(_scan_log(path)[0], (before, before + 1))
+            with Fleet("chain", home=tmp, captains=("lead",)) as f:
+                f.join("lead").call("publish", {"claim": {"kind": "evidence", "priority": "low", "body": "after"}, "key": "k/after"})
+            self.assertGreater(len(read_log(path)[0]), before)  # writes go on past the damaged line
+
 
 class ReplyStamp(unittest.TestCase):
     def test_a_stamp_names_the_history_and_still_checks_after_more_writes(self) -> None:
