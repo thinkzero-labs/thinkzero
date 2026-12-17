@@ -848,6 +848,8 @@ def _drop_seeded_mirror(abs_dir: str, lines: list[str]) -> None:
     Once a seat has steered or handed off, the brief is the team's work and stays."""
     folder = os.path.join(abs_dir, ".tz")
     try:
+        if os.path.islink(folder):
+            return  # a link: what is behind it is not init's to delete
         with open(os.path.join(folder, "brief.json"), encoding="utf-8") as fh:
             view = json.load(fh)
         if not (isinstance(view, dict) and view.get("fleet") and not view.get("direction") and not view.get("handoffs") and not view.get("proposals")):
@@ -1129,7 +1131,7 @@ def run_init(
                 for line in fh:
                     if '"fleet.open"' in line and isinstance(body := json.loads(line).get("body"), dict) and (old := body.get("captains") or body.get("admins")):
                         captains = [str(c) for c in old]
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             pass
     if prog_created:
         _atomic_write_text(
