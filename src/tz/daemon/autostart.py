@@ -17,7 +17,7 @@ import threading
 import time
 from typing import Any, Iterator
 
-from ..core.types import overlap_scope, valid_name
+from ..core.types import SYSTEM_NAMES, overlap_scope, valid_name
 from .paths import default_home, fleet_dir, session_id
 from .process import git_common_dir, popen_detached
 from .auth import sock_path as _face_sock
@@ -121,7 +121,8 @@ def os_user() -> str | None:
         raw = pwd.getpwuid(os.getuid()).pw_name
     except (ImportError, KeyError, OSError):
         raw = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
-    return _agent_name(raw) if raw.strip() else None
+    name = _agent_name(raw) if raw.strip() else None
+    return None if name in SYSTEM_NAMES else name  # `coach` and the program's own name are refused as a seat: fall back to an ordinary one
 
 
 def person_name() -> str | None:
@@ -155,16 +156,25 @@ def auto_session_name(session: str | None = None, home: str | None = None) -> st
     return _agent_name(f"sh{os.getppid()}") or "local"
 
 
+def saved_seat_ok(name: str | None) -> bool:
+    """May a caller reuse this saved seat? The person's seat only goes to a caller that is the person right now.
+
+    A tab id outlives the process that saved it: a harness inheriting `TERM_SESSION_ID` must not get the person's seat.
+    """
+    return bool(name) and (name != os_user() or person_name() is not None)
+
+
 def session_seat(fleet: str, session: str | None = None, home: str | None = None) -> str:
     """The seat a harness session acts as, the same for its hook and its shell.
 
-    `$TZ_AGENT` wins. A hook rarely has it, so next comes the seat the session's CLI or MCP relay joined as.
+    `$TZ_AGENT` wins. A person at a bare terminal is next, whatever the tab saved. A hook rarely has `TZ_AGENT`, so
+    next comes the seat the session's CLI or MCP relay joined as.
     """
     sess = session or session_id()
-    if not os.environ.get("TZ_AGENT") and sess:
+    if not os.environ.get("TZ_AGENT") and sess and not (session is None and person_name()):
         from ..cli.client import session_agent
 
-        if (saved := session_agent(fleet, sess)) and (name := _agent_name(saved)):
+        if (saved := session_agent(fleet, sess)) and (name := _agent_name(saved)) and saved_seat_ok(name):
             return name
     return auto_session_name(session, home)
 
@@ -662,8 +672,8 @@ def ensure_local_seat(fleet: str, home: str | None = None) -> dict[str, Any]:
     path = _state_path(fleet)
     saved = _load_cli_seat(path)
     sess = session_id()
-    kept = saved.get("agent") if sess and not os.environ.get("TZ_AGENT") and saved.get("fleet") == fleet else None  # a session that joined before names were assigned keeps the one it has
-    agent = kept if isinstance(kept, str) and valid_name(kept) else auto_session_name(home=home)
+    kept = saved.get("agent") if sess and not os.environ.get("TZ_AGENT") and saved.get("fleet") == fleet and not person_name() else None  # a session that joined before names were assigned keeps the one it has
+    agent = kept if isinstance(kept, str) and valid_name(kept) and saved_seat_ok(kept) else auto_session_name(home=home)
     key = ensure_key(fdir)
     ticket = saved.get("ticket")
     if (
