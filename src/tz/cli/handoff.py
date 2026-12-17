@@ -82,7 +82,7 @@ def _proposal(ev: dict[str, Any], load: Callable[[Any], Any]) -> dict[str, Any] 
     if isinstance(body, str):
         try:
             body = json.loads(body)
-        except ValueError:
+        except (ValueError, RecursionError):
             body = None
         if not isinstance(body, dict):
             body = {"text": load(ev["body"].get("body"))}  # a plain-text body is the text itself

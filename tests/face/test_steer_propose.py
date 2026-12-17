@@ -42,6 +42,7 @@ class FoldTest(unittest.TestCase):
         self.assertEqual([p["seat"] for p in self.view(events + [put(4, "lead", "steer/now", {"text": "Do X."}), put(5, "ann", "proposal/steer-ann", {"text": "third"})])["proposals"]], ["ann"])
         self.assertEqual([p["seat"] for p in self.view(events + [put(4, "bob", "proposal/steer-bob", None)])["proposals"]], ["ann"])  # withdrawn
         self.assertNotIn("proposals", self.view([put(1, "bob", "proposal/steer-ann", {"text": "forged"})]))  # only a seat writes its own
+        self.assertEqual(sorted(p["seat"] for p in self.view(events + [put(4, "cy", "proposal/steer-cy", "[" * 12000)])["proposals"]), ["ann", "bob", "cy"])  # nested too deep to parse: read as plain words, the brief stands
 
     def test_the_brief_names_the_accept_command_only_to_a_reader_who_may_steer(self) -> None:
         v = self.view([opened(captains=["lead"], rights={"kim": ["steer"]}), put(1, "ann", "proposal/steer-ann", {"text": "Ship\x1b[2J it"})])
