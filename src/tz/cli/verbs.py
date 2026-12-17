@@ -546,7 +546,7 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
             if short_new:
                 fresh = fresh or [{}]  # a new direction or handoff, or a decision still open: exit 0
             w.write(short + "\n")
-        w.write("\n".join(lines or [f"nothing new for {me} since seq {since}. Every stored key: tz get"]) + "\n")
+        w.write("\n".join(lines or [f"Nothing else is new for {me} since seq {since}." if short else f"nothing new for {me} since seq {since}. Every stored key: tz get"]) + "\n")
     w.flush()
     if not keep:
         save_seen(name, home, me, seq=tip)

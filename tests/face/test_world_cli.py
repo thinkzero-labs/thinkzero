@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+from unittest.mock import patch
 import shlex
 import shutil
 import signal
@@ -750,12 +751,14 @@ class TestDay0AndChaos(WorldTest):
         self.assertTrue(any(item.get("kind") == "drift" and item.get("path") == "src/a.py" for item in second["overlaps"]))
         digest = hashlib.sha256(b"two\n").hexdigest()
         pre = json.dumps({"hook_event_name": "PreToolUse", "session_id": "s1", "cwd": repo, "tool_name": "Edit", "tool_input": {"file_path": path}})
-        self.assertEqual(run_hook("hk", home=home, repo=repo, stdin=io.StringIO(pre), stream=io.StringIO()), 0)
-        with open(path, "w", encoding="utf-8") as handle:
-            handle.write("three\n")
+        with patch.dict(os.environ, {"TZ_HOOK_LEASES": "1"}):  # the hook refreshes a lease only when asked to take one
+            self.assertEqual(run_hook("hk", home=home, repo=repo, stdin=io.StringIO(pre), stream=io.StringIO()), 0)
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("three\n")
         post = json.dumps({"hook_event_name": "PostToolUse", "session_id": "s1", "cwd": repo, "tool_name": "Edit", "tool_input": {"file_path": path}})
         out = io.StringIO()
-        self.assertEqual(run_hook("hk", home=home, repo=repo, stdin=io.StringIO(post), stream=out), 0)
+        with patch.dict(os.environ, {"TZ_HOOK_LEASES": "1"}):
+            self.assertEqual(run_hook("hk", home=home, repo=repo, stdin=io.StringIO(post), stream=out), 0)
         self.assertEqual(out.getvalue(), "")
         fresh = hashlib.sha256(b"three\n").hexdigest()
         hashes = []
