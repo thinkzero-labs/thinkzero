@@ -77,10 +77,6 @@ class LazyImports(unittest.TestCase):
             tz.no_such_name
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class VersionNamesTheBuild(unittest.TestCase):
     SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "src")
 
@@ -95,3 +91,15 @@ class VersionNamesTheBuild(unittest.TestCase):
         with tempfile.TemporaryDirectory() as out:
             shutil.copytree(os.path.join(self.SRC, "tz"), os.path.join(out, "tz"), ignore=shutil.ignore_patterns("__pycache__"))
             self.assertEqual(self._version(out), f"tz {__version__}")
+
+    def test_an_install_from_a_folder_or_git_says_so(self) -> None:
+        from tz.cli.buildid import local_tag
+
+        self.assertEqual(local_tag('{"url":"file:///work/cli","dir_info":{}}'), "+local")
+        self.assertEqual(local_tag('{"url":"https://x/y.git","vcs_info":{"vcs":"git","commit_id":"0123456789abcdef"}}'), "+g0123456")
+        for plain in (None, "", "not json", "[]", '{"url":"https://files.example/tz.whl","archive_info":{}}'):
+            self.assertEqual(local_tag(plain), "")
+
+
+if __name__ == "__main__":
+    unittest.main()
