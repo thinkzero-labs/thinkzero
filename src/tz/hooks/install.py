@@ -274,7 +274,7 @@ class _Gate:
         self.relevant = True
         self._valid, self._old, self._size, self._ino, self._news_seq = False, {}, 0, 0, 0
         self._asked: list[str] = []
-        self._holding = self._due = False
+        self._holding = self._due = self._marked = False
         self._committed = False
         try:
             self._load(fdir, fleet, session, me, agent_id)
@@ -294,6 +294,7 @@ class _Gate:
         self._old = mark
         if not mark or mark["ino"] != st.st_ino or mark["off"] > st.st_size or st.st_size - mark["off"] > MAX_TAIL:
             return
+        self._marked = True
         off, urgent_t = mark["off"], mark.get("urgent_t")
         self._holding, self._news_seq, self._asked = mark["holding"], mark.get("news_seq", 0), list(mark.get("asked", []))
         relevant, events = False, []
@@ -462,6 +463,32 @@ def query_overlaps(
 
 def _claim_rank(c: dict[str, Any]) -> tuple[int, int]:
     return (3 if c.get("priority") == "standing" else (2 if c.get("kind") in ("decision", "question") else 1), int(c.get("seq") or 0))
+
+
+def _may_hold(log_path: str, seat: str, gate: "_Gate | None" = None) -> bool:
+    """With no daemon, could this seat hold a lease? Renewing replays the whole log, so a seat that holds nothing skips it.
+
+    Yes if the daemon last said so, or if a lease record names the seat since the daemon last said it held nothing.
+    """
+    if not seat:
+        return False
+    if gate is not None and gate._holding:  # the daemon's last word, or the gate's doubt
+        return True
+    try:
+        with open(log_path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return False
+    names = (seat.encode(), json.dumps(seat)[1:-1].encode())
+    pos = data.find(b"resource.tx", gate._old["off"] if gate is not None and gate._marked else 0)
+    while pos != -1:
+        end = data.find(b"\n", pos)
+        end = len(data) if end < 0 else end
+        line = data[data.rfind(b"\n", 0, pos) + 1:end]
+        if any(n in line for n in names):
+            return True
+        pos = data.find(b"resource.tx", end)
+    return False
 
 
 def _scan_log_radar(log_path: str, rel_path: str, *, self_agent: str | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -976,9 +1003,10 @@ def run_hook(
 
             kick_daemon(os.path.basename(fdir), os.path.dirname(fdir))  # the repo stand exits when idle: start it for the next edit, do not wait
             try:
-                from ..daemon.autostart import renew_seat
+                if _may_hold(os.path.join(fdir, "log.jsonl"), guess_self or "", gate):
+                    from ..daemon.autostart import renew_seat
 
-                renew_seat(fleet_name, guess_self or "", os.fspath(home) if home is not None else None)  # no daemon to renew a holder's claims: do it here. Writes a quarter TTL apart
+                    renew_seat(fleet_name, guess_self or "", os.fspath(home) if home is not None else None)  # no daemon to renew a holder's claims: do it here. Writes a quarter TTL apart
             except Exception:
                 pass
             writers, claims = _scan_log_radar(os.path.join(fdir, "log.jsonl"), rel_path, self_agent=self_agent) if rel_path else ([], [])
