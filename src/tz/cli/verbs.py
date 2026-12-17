@@ -67,7 +67,7 @@ def perception(fleet: str, home: str | None = None, agent: str | None = None) ->
     folder = fleet_dir(fleet, home)
     if os.path.isdir(folder):
         try:
-            leases = LeaseStore(fleet, home=home).reap()
+            leases = LeaseStore(fleet, home=home).reap(events)  # the log was read above: do not parse it twice
         except OSError:
             leases = {"leases": {}}
     hot: list[str] = []
@@ -387,6 +387,20 @@ def render_tty(fleet: str, home: str | None, snap: dict[str, Any]) -> bool:
     return complete
 
 
+def render_calm(fleet: str, home: str | None, me: str, snap: dict[str, Any]) -> bool:
+    """The calm screen: one page, what needs the reader first. It lists no news, so it counts as complete only when no news and no new handoff is left out."""
+    from ..ui.banner import truecolor
+    from ..ui.calm import frame, load
+    from ..ui.top import supports_style
+
+    size = shutil.get_terminal_size((100, 30))
+    color = supports_style(sys.stdout)
+    c = load(fleet, home, me, snap)
+    sys.stdout.write(frame(c, size.columns - 1, size.lines, color=color, deep=truecolor(os.environ)) + "\n")
+    sys.stdout.flush()
+    return not snap.get("news") and not c.unseen  # a handoff with no open question has no row here, and `tz brief` still has to show it
+
+
 def run_screen(fleet: str | None, home: str | None) -> int:
     """The fleet screen once, on any stdout. Only reads: no seat is joined and no news cursor moves."""
     from ..ui.top import frame, load, supports_style
@@ -398,8 +412,8 @@ def run_screen(fleet: str | None, home: str | None) -> int:
     return 0
 
 
-def run_world(fleet: str | None, home: str | None, *, agent: bool = False, json_out: bool = False, animate: bool = True) -> int:
-    name, _root = resolve_repo_fleet(fleet=fleet)
+def run_world(fleet: str | None, home: str | None, *, agent: bool = False, json_out: bool = False, animate: bool = True, every: bool = False) -> int:
+    name, _root = resolve_repo_fleet(fleet=fleet, root_needed=False)  # the root is not used here, so a named fleet needs no git
     me = _held_agent(name, home)
     renew_seat(name, me, home)
     snap = perception(name, home, me)
@@ -408,8 +422,10 @@ def run_world(fleet: str | None, home: str | None, *, agent: bool = False, json_
         sys.stdout.write(text + "\n")
         sys.stdout.flush()
         complete = json.loads(text).get("news") == snap.get("news")
-    else:
+    elif every:
         complete = render_tty(name, home, snap)
+    else:
+        complete = render_calm(name, home, me, snap)
     # Partial previews are repeatable. Never acknowledge events arriving during rendering.
     if complete:
         from .inbox import save_seen
@@ -435,14 +451,17 @@ def _typed_here(rec: dict[str, Any], path: str) -> str:
     return shown
 
 
-def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_out: bool = False, out: TextIO | None = None) -> int:
+BRIEF_NEWS_MAX = 12  # text `tz brief` prints this many news lines, so a new seat is not buried in old news
+
+
+def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_out: bool = False, show_all: bool = False, out: TextIO | None = None) -> int:
     """`tz brief`: pending offers and mail, plus changes since the last look."""
     from ..core.fleet import State
     from ..core.types import head_line
     from .inbox import HOUSEKEEPING, NEWS_PREFIXES, load_seen, news, news_rows, public_facts, save_seen, unread, unread_rows
 
     w = out or sys.stdout
-    name, _root = resolve_repo_fleet(fleet=fleet)
+    name, _root = resolve_repo_fleet(fleet=fleet, root_needed=False)
     me = _held_agent(name, home)
     renew_seat(name, me, home)
     __import__("tz.cli.cards", fromlist=["touch"]).touch(name, home, me)
@@ -459,7 +478,7 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
               for tid in tasks.open_ids if (task := tasks.tasks[tid])["status"] == "ready" and task["agent"] == me]
     leases_status = "ok"
     try:
-        recs = list(LeaseStore(name, home=home).reap().get("leases", {}).values()) if os.path.isdir(fleet_dir(name, home)) else []
+        recs = list(LeaseStore(name, home=home).reap(events).get("leases", {}).values()) if os.path.isdir(fleet_dir(name, home)) else []
     except OSError:
         recs = []
         leases_status = "unavailable"
@@ -476,19 +495,30 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
     overlaps_out: list[str] | None = None if leases_status != "ok" else shared
     lapsed_out: list[str] | None = None if leases_status != "ok" else lapsed
     if json_out:
-        w.write(json.dumps({"fleet": name, "seat": me, "since": since, "seq": tip, "offers": offers, "unread": mail, "news": fresh, "leases_status": leases_status, "overlaps": overlaps_out, "lapsed": lapsed_out}, ensure_ascii=False, separators=(",", ":")) + "\n")
+        doc: dict[str, Any] = {"fleet": name, "seat": me, "since": since, "seq": tip, "offers": offers, "unread": mail, "news": fresh, "leases_status": leases_status, "overlaps": overlaps_out, "lapsed": lapsed_out}
+        try:  # a new key, present only while a steer proposal is open
+            from .handoff import _loader, fold, proposals_of
+
+            if props := proposals_of(fold(events, _loader(fleet_dir(name, home)))):
+                doc["steer_proposals"] = props
+        except Exception:
+            pass
+        w.write(json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n")
     else:
         # Hooks clip the text after the cursor advances. Don't let repeated
         # offers push one-time news or unread questions out of the preview.
         from .handoff import brief_text
 
         try:  # direction, handoff and open decisions come first, with their text
-            short, short_new = brief_text(name, home, since)
+            short, short_new = brief_text(name, home, since, events, me)
         except Exception as err:  # this section must never cost a seat its mail and news
             short, short_new = "", False
             print(f"tz brief: the steer and handoff section could not be read ({type(err).__name__}). The rest follows.", file=sys.stderr)
         lines = [f"unread {row}" for row in unread_rows(mail)]
-        lines += [f"news {row}" if n.get('withdrawn') else f"news {row}: {n['head']}" for row, n in zip(news_rows(fresh), fresh)]
+        shown_news = fresh if show_all else fresh[:BRIEF_NEWS_MAX]  # news comes newest first, so these are the newest; the cursor still moves past all of them
+        lines += [f"news {row}" if n.get('withdrawn') else f"news {row}: {n['head']}" for row, n in zip(news_rows(shown_news), shown_news)]
+        if len(shown_news) < len(fresh):
+            lines.append(f"and {len(fresh) - len(shown_news):,} older changes since seq {since}. List them: tz find --since {since} --sort recent")
         if offers:
             lines.extend(f"offer {t['id']}  {t['goal']}" for t in offers[:3])
             more = f"{len(offers) - 3} more. " if len(offers) > 3 else ""
@@ -994,6 +1024,9 @@ def run_get(
                 if isinstance(addr, str) and addr not in seen and row.get("key"):  # keys only: keyless log notes are not for reading here
                     seen.add(addr)
                     merged.append(row)
+            if target and not merged and "/" in target and not target.endswith("/") and not about:  # `finding/dogfood` is the start of `finding/dogfood-gc-1`: list those like `finding/`
+                parent = target.rsplit("/", 1)[0]
+                merged = [r for r in _find(name, home, {"key": parent, "limit": 256}) if r.get("key") and str(r["key"]).startswith(target)][:20]
             full = full or (len(merged) == 1 and merged[0].get("key") == target)  # one key asked for and found: show all of it
             items = _read_bodies(name, home, merged, full=full)
     except Exception as err:

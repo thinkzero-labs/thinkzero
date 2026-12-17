@@ -595,7 +595,8 @@ What a shell agent can read and fake is in [Shell limits](PROTOCOL.md#shell-limi
 | `src/tz/mcp/detect_harness.py` | Detects claude, codex, cursor, pi |
 | `src/tz/cli/optimize.py` | `tz optimize`: folds log friction into dead-shell cleanup, stale-key hygiene, hotspot alerts and TTL policy tuning |
 | `src/tz/SKILL.md` | Packaged copy of `skills/tz/SKILL.md` so wheel installs and `tz init` ship the agent skill |
-| `src/tz/ui/top.py` | The fleet screen bare `tz` prints on a terminal: work, asks, handbacks, log. `tz agents` and the narrator reuse its fold |
+| `src/tz/ui/top.py` | The long fleet screen (`tz world --all`, `tz world --screen`): work, asks, handbacks, log. `tz agents` and the narrator reuse its fold |
+| `src/tz/ui/calm.py` | The calm screen bare `tz` prints on a terminal. `load` folds the log once, `frame` is pure text (data in, string out), and `step` is the line editor `tz live` uses for `d` and `s`. Fleet text has its control characters cleaned before it is drawn. Only a terminal run loads it |
 | `src/tz/ui/fold.py` | The log in plain words: seats, work threads, event feed. The narrator reads it |
 | `src/tz/face/`, `src/tz/stand/` | Old names. Re-exports only. `stand/git_hook.py` runs installed hooks |
 | `src/tz/runner/` | Harness adapters, role pools, check-agent, SSH link, `tz try` |

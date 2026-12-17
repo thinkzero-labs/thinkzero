@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import os
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 from tz import __version__
@@ -49,7 +52,8 @@ class RestartHint(unittest.TestCase):
                 off_path = tz_command()
                 self.assertNotEqual(off_path, "tz")
                 ran = subprocess.run([*shlex.split(off_path), "--version"], capture_output=True, text=True, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)})
-                self.assertEqual((ran.returncode, ran.stdout.strip()), (0, f"tz {__version__}"), ran.stderr)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                self.assertRegex(ran.stdout.strip(), rf"^tz {re.escape(__version__)}(\+g[0-9a-f]{{7}}(\.dirty)?)?$")  # a checkout adds its commit
                 tz = os.path.join(bin_dir, "tz")
                 with open(tz, "w") as f:
                     f.write("#!/bin/sh\n")
@@ -71,6 +75,30 @@ class LazyImports(unittest.TestCase):
         self.assertIs(tz.Fleet, tz.core.Fleet)
         with self.assertRaises(AttributeError):
             tz.no_such_name
+
+
+class VersionNamesTheBuild(unittest.TestCase):
+    SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "src")
+
+    def _version(self, src: str) -> str:
+        env = {**os.environ, "PYTHONPATH": src}
+        ran = subprocess.run([sys.executable, "-m", "tz", "--version"], capture_output=True, text=True, env=env, cwd=tempfile.gettempdir(), timeout=20)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        return ran.stdout.strip()
+
+    def test_a_checkout_names_its_commit_and_a_plain_copy_names_the_release(self) -> None:
+        self.assertRegex(self._version(self.SRC), r"^tz \d+\.\d+\.\d+\+g[0-9a-f]{7,}(\.dirty)?$")
+        with tempfile.TemporaryDirectory() as out:
+            shutil.copytree(os.path.join(self.SRC, "tz"), os.path.join(out, "tz"), ignore=shutil.ignore_patterns("__pycache__"))
+            self.assertEqual(self._version(out), f"tz {__version__}")
+
+    def test_an_install_from_a_folder_or_git_says_so(self) -> None:
+        from tz.cli.buildid import local_tag
+
+        self.assertEqual(local_tag('{"url":"file:///work/cli","dir_info":{}}'), "+local")
+        self.assertEqual(local_tag('{"url":"https://x/y.git","vcs_info":{"vcs":"git","commit_id":"0123456789abcdef"}}'), "+g0123456")
+        for plain in (None, "", "not json", "[]", '{"url":"https://files.example/tz.whl","archive_info":{}}'):
+            self.assertEqual(local_tag(plain), "")
 
 
 if __name__ == "__main__":

@@ -295,9 +295,13 @@ def _w(ch: str) -> int:
     return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
 
 
+_BIDI = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+
+
 def cut(text: str, width: int) -> str:
-    """Cut plain text to `width` cells, ending in `…` when anything was dropped. Control characters become spaces."""
-    text = "".join(" " if ch < " " or "\x7f" <= ch <= "\x9f" else ch for ch in text)
+    """Cut plain text to `width` cells, ending in `…` when anything was dropped. Control characters become spaces,
+    and so do the marks that reorder text on screen (bidi overrides and isolates)."""
+    text = "".join(" " if ch < " " or "\x7f" <= ch <= "\x9f" or ch in _BIDI else ch for ch in text)
     if width <= 0:
         return ""
     if sum(_w(ch) for ch in text) <= width:

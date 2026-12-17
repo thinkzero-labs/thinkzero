@@ -398,7 +398,7 @@ _LIST_ONLY = {  # the verb list only: these verbs keep their full parser help on
 }
 _SHORT = {  # the verb list and -h
     "history": "What landed, newest first, a lane per seat. tz history <path>: what happened to it",
-    "live": "The fleet screen, kept current. --focus for task handoffs. Keys: q quit, f filter the log, c clear it, t tree or flat, a all seats",
+    "live": "The fleet screen, kept current. --focus for task handoffs. Keys: q quit, f filter the log, c clear it, t tree or flat, a all seats, d answer a decision, s steer",
     "status": "Is the fleet daemon up?",
     "claim": "Take a file before you edit it. Others see it",
     "brief": "The direction, the last handoff, what waits on you, then offers, mail and changes",
@@ -413,7 +413,7 @@ _SHORT = {  # the verb list and -h
     "done": "Release your files and record HEAD",
     "doctor": "Show the fleet each door uses, machine checks, and what init would change",
     "try": "See a collision in a throwaway repo, in a few seconds",
-    "world": "Same as a bare tz. --screen: plain fleet screen, --agent: JSON snapshot",
+    "world": "Same as a bare tz: one calm screen on a terminal (--all: the long view), JSON when piped. --screen: plain fleet screen, --agent: JSON snapshot",
     "init": "Wire this repo's hook, MCP and plugin to its fleet. --remove undoes it",
     "telemetry": "Opt-in usage counts: on, off, or status to see what is sent",
     "up": "Start a fleet daemon by hand (claim starts one for you)",

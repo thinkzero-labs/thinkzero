@@ -55,6 +55,26 @@ class ViewsOnADaemon(base.WorldTest):
         self._tz(repo, home, "newseat", "brief")  # a cold card for a new seat used to start the daemon to write it
         self.assertFalse(daemon_up(fleet, home))
 
+    def test_a_new_seats_text_brief_keeps_the_newest_twelve_news_lines(self) -> None:
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+        for i in range(30):
+            self.assertEqual(self._tz(repo, home, "ann", "put", f"finding/n{i:02d}", f"change {i}").returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        news = lambda r: [line for line in r.stdout.splitlines() if line.startswith("news ")]  # noqa: E731
+        first = self._tz(repo, home, "bob", "brief")
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual([line.split()[1] for line in news(first)], [f"finding/n{i:02d}" for i in range(29, 17, -1)])  # newest first, as before
+        older = [line for line in first.stdout.splitlines() if line.startswith("and 18 older changes since seq 0.")]
+        self.assertEqual(len(older), 1, first.stdout)
+        self.assertIn("tz find --since 0", older[0])
+        self.assertEqual(len(news(self._tz(repo, home, "cy", "brief", "--all"))), 30)
+        listed = json.loads(self._tz(repo, home, "dee", "brief", "--json").stdout)
+        self.assertEqual(len(listed["news"]), 30)
+        again = self._tz(repo, home, "bob", "brief")  # the cursor moved past the cut lines too
+        self.assertEqual((again.returncode, news(again)), (1, []))
+
     def test_a_deleted_folder_says_so_once(self) -> None:
         repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
         gone = os.path.join(self.tmp, "gone")

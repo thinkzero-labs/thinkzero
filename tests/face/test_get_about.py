@@ -33,6 +33,29 @@ class GetOnADaemon(base.WorldTest):
         self.assertEqual(tz('put', 'plan/overflow', 'second', '--about', 'extra').returncode, 0)
         self.assertEqual(tz('get', 'plan/overflow', '--about', 'extra').returncode, 0)
 
+    def test_get_lists_a_key_prefix_without_the_slash(self) -> None:
+        repo, home = os.path.join(self.tmp, 'repo'), os.path.join(self.tmp, 'home')
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+
+        def tz(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, '-m', 'tz', *args], cwd=repo, env={**self._env(home, 'ann'), 'TZ_HOME': home},
+                                  capture_output=True, text=True, encoding='utf-8', timeout=20)
+
+        for key in ('finding/dogfood-gc-1', 'finding/dogfood-gc-2', 'finding/other'):
+            self.assertEqual(tz('put', key, 'text ' + key).returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        keys = lambda r: sorted(line.split('\t')[0] for line in r.stdout.splitlines() if '\t' in line)  # noqa: E731
+        listed = tz('get', 'finding/dogfood')
+        self.assertEqual((listed.returncode, keys(listed)), (0, ['finding/dogfood-gc-1', 'finding/dogfood-gc-2']), listed.stderr)
+        self.assertEqual(keys(tz('get', 'finding/')), ['finding/dogfood-gc-1', 'finding/dogfood-gc-2', 'finding/other'])
+        none = tz('get', 'finding/nope')
+        self.assertEqual((none.returncode, none.stdout), (1, ''))
+        self.assertIn('nothing matches finding/nope', none.stderr)
+        self.assertEqual(tz('put', 'finding/dogfood', 'exact').returncode, 0)  # an exact key that prefixes others prints alone
+        exact = tz('get', 'finding/dogfood')
+        self.assertEqual((exact.returncode, keys(exact)), (0, ['finding/dogfood']), exact.stdout)
+
     def test_about_narrows_a_key_never_word_searches_and_lapsed_claims_say_so(self) -> None:
         repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
         base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]

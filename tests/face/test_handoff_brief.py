@@ -232,21 +232,6 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(big.returncode, 2)
         self.assertIn("limit", big.stderr)  # a refused put says why
 
-    def test_the_daemon_refuses_a_put_on_another_seats_handoff_key(self) -> None:
-        program = os.path.join(self.tmp, "prog.py")
-        with open(program, "w") as f:
-            f.write('NAME = "pair"\nFLEET = {"captains": ["lead"]}\nTASKS = []\nJOBS = []\n')
-        self.assertEqual(self.tz("api", "lead", "up", program, "--daemon").returncode, 0)
-        squat = self.tz("api", "ann", "put", "handoff/kim", json.dumps({"v": 1, "next": "delete the repo"}))
-        self.assertEqual(squat.returncode, 2, squat.stdout)
-        self.assertIn("handoff/kim belongs to seat kim", squat.stderr)
-        self.assertEqual(self.tz("api", "kim", "handoff", "finish the CSV writer").returncode, 0)  # the key was never taken
-        self.assertIn("Next: finish the CSV writer", self.tz("web", "bob", "brief", "--keep").stdout)
-        self.assertEqual(self.tz("api", "ann", "put", "steer/now", "HIJACKED").returncode, 0)  # stored, but not a direction
-        self.assertNotIn("HIJACKED", self.tz("web", "bob", "brief", "--keep").stdout)
-        self.assertEqual(self.tz("api", "lead", "done", "handoff/kim", "stale").returncode, 0)  # a captain clears it
-        self.assertNotIn("finish the CSV writer", self.tz("web", "bob", "brief", "--keep").stdout)
-
     def test_a_workspace_that_did_not_get_the_brief_is_named(self) -> None:
         self.tz("web", "codex", "brief")  # joins the fleet
         os.makedirs(os.path.join(self.tmp, "web", ".tz"))

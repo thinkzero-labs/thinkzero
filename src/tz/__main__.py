@@ -680,7 +680,7 @@ def _cmd_world(args: argparse.Namespace) -> int:
         return run_pr(args.fleet, args.home, args.pr, json_out=args.json or args.agent)
     if args.screen:
         return run_screen(args.fleet, args.home)
-    return run_world(args.fleet, args.home, agent=args.agent, json_out=args.json, animate=not args.no_anim)
+    return run_world(args.fleet, args.home, agent=args.agent, json_out=args.json, animate=not args.no_anim, every=args.all)
 
 
 def _cmd_claim(args: argparse.Namespace) -> int:
@@ -714,13 +714,19 @@ def _cmd_put(args: argparse.Namespace) -> int:
 def _cmd_brief(args: argparse.Namespace) -> int:
     from .cli.verbs import run_brief
 
-    return run_brief(args.fleet, args.home, keep=args.keep, json_out=args.json)
+    return run_brief(args.fleet, args.home, keep=args.keep, json_out=args.json, show_all=args.all)
 
 
 def _cmd_steer(args: argparse.Namespace) -> int:
-    from .cli.handoff import run_steer
+    from .cli.handoff import run_accept, run_steer
     from .cli.output import fail
 
+    if args.accept:
+        if args.text:
+            return fail("steer", "--accept takes a seat, not text", "tz steer --accept SEAT")
+        return run_accept(args.fleet, args.home, args.accept)
+    if not args.text:
+        args.steer_parser.error("the following arguments are required: text")
     try:
         text = _body_arg(args.text, None, "steer")
     except (OSError, ValueError) as err:
@@ -850,9 +856,22 @@ class _VerbParser(argparse.ArgumentParser):
             self._plain = False
 
 
+class _VersionAction(argparse.Action):
+    """Looks up the commit only when --version is asked for."""
+
+    def __init__(self, option_strings: list[str], dest: str = argparse.SUPPRESS, default: str = argparse.SUPPRESS, help: str | None = "show program's version number and exit") -> None:
+        super().__init__(option_strings, dest, nargs=0, default=default, help=help)
+
+    def __call__(self, parser: argparse.ArgumentParser, namespace: argparse.Namespace, values: Any, option_string: str | None = None) -> None:
+        from .cli.buildid import version_string
+
+        sys.stdout.write(f"tz {version_string(__import__('tz').__version__)}\n")
+        parser.exit()
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tz", description="Thinkzero v2: multi-agent fleet kernel & CLI")
-    p.add_argument("--version", action="version", version=f"tz {__import__('tz').__version__}")
+    p.add_argument("--version", action=_VersionAction)
     sub = p.add_subparsers(dest="cmd", required=True, parser_class=_VerbParser)
 
     u = sub.add_parser("up", help="Start a standing fleet daemon from a program.py file, or the repo fleet")
@@ -1137,6 +1156,7 @@ def build_parser() -> argparse.ArgumentParser:
     _world_flags(wd)
     wd.add_argument("--no-anim", action="store_true", help=argparse.SUPPRESS)
     wd.add_argument("--agent", action="store_true", help="Emit the compact agent snapshot")
+    wd.add_argument("--all", action="store_true", help="On a terminal, print the long view: every claim, contract and event, as before the calm screen")
     view = wd.add_mutually_exclusive_group()
     view.add_argument("--screen", action="store_true", help="Print the fleet screen as plain text: work, asks, handbacks, log. Joins nothing and moves no cursor")
     view.add_argument("--pr", metavar="URL", help="Read a GitHub PR via gh and show local tasks and notes for that revision. No cursor change")
@@ -1209,15 +1229,17 @@ def build_parser() -> argparse.ArgumentParser:
     me.set_defaults(fn=lambda a: __import__("tz.cli.cards", fromlist=["run_me"]).run_me(a.fleet, a.home, a.sets, json_out=a.json))
     bf = sub.add_parser("brief", help="Ready offers for this agent, unread mail, news, overlaps and lapsed claims")
     bf.add_argument("--keep", action="store_true", help="Do not move the cursor: the next brief shows the same news")
+    bf.add_argument("--all", action="store_true", help="Print every news line. By default the text brief shows the newest 12")
     bf.add_argument("--json", action="store_true")
     _world_flags(bf)
     bf.set_defaults(fn=_cmd_brief)
 
     st = sub.add_parser("steer", help="Change direction. Every seat reads it first in tz brief and in .tz/brief.md")
-    st.add_argument("text", nargs="+", help="The direction, or - for stdin")
+    st.add_argument("text", nargs="*", help="The direction, or - for stdin")
+    st.add_argument("--accept", metavar="SEAT", help="Steer with the proposal that seat stored when it could not steer (captains only)")
     st.add_argument("--answer", metavar="HANDOFF", help="This settles the decision that handoff asked for, e.g. handoff/claude-a")
     _world_flags(st)
-    st.set_defaults(fn=_cmd_steer)
+    st.set_defaults(fn=_cmd_steer, steer_parser=st)
 
     ho = sub.add_parser("handoff", help="Stop here so another seat, on any harness, can start from tz brief")
     ho.add_argument("next", nargs="+", help="What the next seat does first, or - for stdin")

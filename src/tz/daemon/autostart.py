@@ -340,16 +340,18 @@ def wired_fleet(cwd: str | None = None) -> str | None:
     return None
 
 
-def resolve_repo_fleet(cwd: str | None = None, *, fleet: str | None = None, wired: bool = True) -> tuple[str, str]:
+def resolve_repo_fleet(cwd: str | None = None, *, fleet: str | None = None, wired: bool = True, root_needed: bool = True) -> tuple[str, str]:
     """Return `(fleet_name, identity_root)`.
 
     Worktrees of one repo share `repo-<sha12>` of the git common dir, kept in a mark
     there so a moved repo keeps its fleet. Outside git, the name is `dir-<sha12>` of
     the cwd. An explicit `fleet` argument wins, then `$TZ_FLEET`, then the fleet
-    `tz init` wired this folder to (skip that with `wired=False`).
+    `tz init` wired this folder to (skip that with `wired=False`). A caller that drops the root
+    (`root_needed=False`) and names the fleet skips the two git calls that find it.
     """
     here = os.path.realpath(cwd or os.getcwd())
-    common = git_common_dir(here)
+    named = bool(fleet or os.environ.get("TZ_FLEET"))
+    common = None if named and not root_needed else git_common_dir(here)
     root = common or here
     override = fleet if fleet else os.environ.get("TZ_FLEET")
     if override:
