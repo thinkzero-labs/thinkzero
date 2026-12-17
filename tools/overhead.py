@@ -83,6 +83,7 @@ class Sandbox:
         self.instr.mkdir()
         (self.instr / "sitecustomize.py").write_text(SITECUSTOMIZE)
         self.repo.mkdir()
+        (self.root / "tmp").mkdir()  # the hook keeps its marker and seen files here; without it they land in /tmp, uncounted
         subprocess.run(["git", "-C", str(self.repo), "init", "-q"], check=True)
         for i in range(10):
             (self.repo / f"mod{i}.py").write_text(f"def f{i}():\n    return {i}\n")

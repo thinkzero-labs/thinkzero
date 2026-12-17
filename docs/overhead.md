@@ -4,7 +4,7 @@ What tz adds to one agent session, measured offline.
 
 ## Session
 
-`python3.12 tools/overhead.py` runs one scripted Claude Code session on a throwaway fleet, through the real CLI and the real hook command. It has 10 edits, 3 reads, 5 shell calls, a steer after edit 5, a handoff and a close.
+`python3.12 tools/overhead.py` runs one scripted Claude Code session on a throwaway fleet, through the real CLI and the real hook command. It has 10 edits, 3 reads, 5 shell calls, a steer after edit 5, a handoff and a close. It is a best case: one seat, ten different files, no `tz claim`.
 
 ## Numbers
 
@@ -13,8 +13,8 @@ What tz adds to one agent session, measured offline.
 | RPCs to the daemon | 75 | 38 |
 | RPCs from the hook | 46 | 13 |
 | Log records | 44 | 12 |
-| Files opened to read | 256 | 202 |
-| Files opened to write | 22 | 31 |
+| Files opened to read | 282 | 270 |
+| Files opened to write | 30 | 49 |
 | Chars into context | 629 | 543 |
 | Chars that carried the steer | 0 | 88 |
 | Edits made before the agent saw the steer | 5 | 0 |
