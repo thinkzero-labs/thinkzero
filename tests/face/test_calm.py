@@ -36,7 +36,7 @@ def iso(epoch: float) -> str:
 
 
 def put(seq: int, agent: str, key: str, body: object, ago: float, kind: str = "claim") -> dict:
-    inner = {"id": f"id{next(IDS)}", "kind": "evidence", "priority": "low", "board": None, "key": key, "about": [], "cites": [], "replaces": None, "if_seq": None, "body": body}
+    inner = {"id": f"id{next(IDS)}", "kind": "decision" if key == "steer/now" else "evidence", "priority": "low", "board": None, "key": key, "about": [], "cites": [], "replaces": None, "if_seq": None, "body": body}
     return {"v": 2, "seq": seq, "t": iso(NOW - ago), "fleet": "f", "kind": kind, "task": None, "agent": agent, "trace": None, "body": inner}
 
 
@@ -95,7 +95,7 @@ class Injection(unittest.TestCase):
     def calm(self) -> calm.Calm:
         events = [
             put(1, "lead", "steer/now", json.dumps({"v": 1, "text": "go " + EVIL, "answers": None}), 500),
-            put(2, "bad" + EVIL, "handoff/bad", json.dumps({"v": 1, "next": "n", "ask": "pick " + EVIL, "decider": None}), 400),
+            put(2, "bad" + EVIL, "handoff/bad" + EVIL, json.dumps({"v": 1, "next": "n", "ask": "pick " + EVIL, "decider": None}), 400),
             put(3, "bad", "ask/me/bad-1", "q " + EVIL, 300),
             put(4, "bad", "claim/bad/src/x.py", "intent " + EVIL, 200),
             put(5, "bad", "note/x", "note " + EVIL, 100),
