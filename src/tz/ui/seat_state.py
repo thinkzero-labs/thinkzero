@@ -81,25 +81,27 @@ def seat_states(
         if not isinstance(ev, dict):
             continue
         kind, who = str(ev.get("kind") or ""), short(ev.get("agent") or "")
+        body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
+        tid = str(ev.get("task") or body.get("id") or "")
+        if kind == "task.add" and body.get("agent") and who:  # tasks first: the program adds some, and a hand is not a write
+            tasks[tid] = (short(body["agent"]), who, _ts(ev.get("t"), now), _clip(body.get("objective") or ""))
+        elif kind == "task.hand" and body.get("to") and who:
+            tasks[tid] = (short(body["to"]), who, _ts(ev.get("t"), now), tasks[tid][3] if tid in tasks else "")
+        elif kind in ("task.end", "task.cancel"):
+            tasks.pop(tid, None)
         if kind not in _WORK_KINDS or not who or who in SYSTEM_NAMES:
             continue
-        body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
-        when = _ts(ev.get("t"), now)
+        when = _ts(ev.get("t"), -1.0)
+        if when < 0:
+            continue  # no usable time: it cannot make a seat running or finished
         last_write[who] = max(last_write.get(who, 0.0), when)
         key = str(body.get("key") or "") if kind == "claim" else ""
         if (kind == "claim" and body.get("body") is None) or (kind == "resource.tx" and body.get("op") not in ("acquire", "renew")):
             pass  # a release or a withdrawal is the end of work, not more of it
-        elif key.startswith(_DONE_KEYS) or kind == "task.end":
+        elif key.startswith(_DONE_KEYS) or (kind == "task.end" and body.get("status") != "failed"):
             last_done[who] = max(last_done.get(who, 0.0), when)
         else:
             last_work[who] = max(last_work.get(who, 0.0), when)
-        tid = str(ev.get("task") or body.get("id") or "")
-        if kind == "task.add" and body.get("agent"):
-            tasks[tid] = (short(body["agent"]), who, when, _clip(body.get("objective") or ""))
-        elif kind == "task.hand" and body.get("to"):
-            tasks[tid] = (short(body["to"]), who, when, tasks[tid][3] if tid in tasks else "")
-        elif kind in ("task.end", "task.cancel"):
-            tasks.pop(tid, None)
     sent: dict[str, list[tuple[float, str, str]]] = {}  # asker -> (ts, waits on, what)
     arrived: dict[str, list[tuple[float, str, str, str]]] = {}  # target -> (ts, from, verb, text)
     for asker, target, text, ts in asks:
@@ -134,7 +136,8 @@ def _one(seat: str, now: float, wrote: float | None, work: float, done: float, l
         return SeatState("running", f"{holds}, wrote {ago(wrote)} ago")
     if sent:
         ts, on, what = sent[0]
-        more = f" (+{len(sent) - 1} more)" if len(sent) > 1 else ""
+        oldest = min(x[0] for x in sent)
+        more = f" (+{len(sent) - 1} more{f', oldest {ago(oldest)}' * (now - oldest >= OLD_ASK_S)})" if len(sent) > 1 else ""
         return SeatState("blocked", f"waits on {on} for {ago(ts)}{' (old)' * (now - ts >= OLD_ASK_S)}: {what}{more}", on, ts, what)
     fresh = [a for a in arrived if wrote is None or a[0] > wrote]
     if fresh:

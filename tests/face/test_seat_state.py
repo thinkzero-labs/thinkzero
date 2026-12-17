@@ -70,6 +70,31 @@ class Precedence(unittest.TestCase):
         self.assertNotEqual(state([write("a", 9000)], handoffs=h, answered={"handoff/a": {}})[0], "blocked")
 
 
+class FoldedFacts(unittest.TestCase):
+    def test_a_handed_task_moves_to_the_new_seat_and_a_program_task_is_assigned(self) -> None:
+        add = {"kind": "task.add", "agent": "lead", "t": iso(900), "task": None, "body": {"id": "t1", "objective": "fix x", "agent": "a"}}
+        hand = {"kind": "task.hand", "agent": "lead", "t": iso(600), "task": "t1", "body": {"task": "t1", "from": "a", "to": "b"}}
+        got = seat_states([add, hand], NOW, seats=["a", "b"], live={}, closed={}, unread={}, asks=[], handoffs={}, answered={})
+        self.assertEqual((got["a"].state, got["b"].state), ("quiet", "assigned"))
+        by_program = {**add, "agent": "_tz"}
+        self.assertEqual(state([by_program])[0], "assigned")
+
+    def test_a_record_with_no_usable_time_is_not_a_recent_write(self) -> None:
+        for t in ("garbage", None):
+            ev = {"kind": "claim", "agent": "a", "t": t, "body": {"key": "n/x", "body": "hi"}}
+            self.assertEqual(state([ev], live={"a": ["x/"]}), ("quiet", "holds 1 live claim: x/, never wrote"))
+
+    def test_a_failed_task_end_is_not_a_handoff(self) -> None:
+        end = {"kind": "task.end", "agent": "a", "t": iso(10), "task": "t1", "body": {"status": "failed", "note": "broke"}}
+        self.assertNotIn("handed off", state([end])[1])
+        self.assertIn("handed off", state([{**end, "body": {"status": "completed"}}])[1])
+
+    def test_an_old_ask_is_marked_when_a_newer_one_is_shown(self) -> None:
+        got = state([], asks=[("a", "b", "old q", NOW - 3 * 3600), ("a", "c", "new q", NOW - 60)])
+        self.assertEqual(got[0], "blocked")
+        self.assertIn("oldest 3h", got[1])
+
+
 class OneSeatOnAFleet(WorldTest):
     def test_a_seat_walks_through_assigned_running_blocked_and_finished(self) -> None:
         repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")

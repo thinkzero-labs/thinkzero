@@ -417,17 +417,15 @@ class SeatClose(unittest.TestCase):
         self.assertIn("+1 closed: tz agents --tree --all", render_tree(pick(rows), "close", 9, 1, 1))
         self.assertIn("closed (left)", render(rows, "close", 9, []))
 
-    def test_a_name_that_never_joined_is_counted_and_not_listed_as_a_seat(self) -> None:
+    def test_a_name_that_never_joined_is_marked_as_no_seat(self) -> None:
         snap = Snap(fleet="close", now=1000.0)
         snap.heard = {"alice": 990.0, "ghost": 100.0}  # ghost took a resource lock and never joined
         rows = seat_rows(snap, [{"name": "alice", "inbox_unread": 0}], 1000.0)
         self.assertEqual({r["seat"]: r["joined"] for r in rows}, {"alice": True, "ghost": False})
         out = render(rows, "close", 9, [])
-        self.assertEqual([ln.split()[0] for ln in out.splitlines() if ln.startswith(("alice", "ghost"))], ["alice"])
-        self.assertIn("+1 names never joined", out)
-        tree_out = render_tree(rows, "close", 9, 0, 0)
-        self.assertNotIn("ghost", tree_out.replace("+1 names never joined", ""))
-        self.assertIn("+1 names never joined", tree_out)
+        self.assertEqual([ln.endswith("no seat") for ln in out.splitlines() if ln.startswith(("alice", "ghost"))], [False, True])
+        self.assertIn("nothing to close", out)
+        self.assertIn("no seat", next(ln for ln in render_tree(rows, "close", 9, 0, 0).splitlines() if ln.lstrip().startswith("ghost")))
 
 
 if __name__ == "__main__":
