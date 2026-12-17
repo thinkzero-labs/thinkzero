@@ -953,14 +953,14 @@ def run_hook(
             else:
                 reply = query_overlaps(sock_path, path=rel_path, write=is_write, session=session_id, seat=seat, agent=self_agent,
                                        ticket=ticket, self_agent=guess_self, space=space, timeout=timeout)
+        if fallback_warn:  # for apply_patch too, which names no single file
+            lease_warn = " | ".join(filter(None, [lease_warn, fallback_warn]))
         if is_write and rel_path and not outside_scratch and not block:
             try:
                 now = time.time()
                 root = os.path.realpath(cwd_root or "") or None
                 if holds:
                     lease_warn = " | ".join(filter(None, [lease_warn, "lease: " + "; ".join(dict.fromkeys(f"{_clean(h.get('holder'), 40)} holds {_clean(h.get('scope'), 120)}" for h in holds))[:300]]))
-                if fallback_warn:
-                    lease_warn = " | ".join(filter(None, [lease_warn, fallback_warn]))
                 if touches := peer_touches(fdir, guess_self, root, rel_path, now):
                     lease_warn = " | ".join(filter(None, [lease_warn, "touch (unverified): " + "; ".join(touches)]))
                 if passive:
@@ -975,6 +975,12 @@ def run_hook(
             from ..daemon.autostart import kick_daemon
 
             kick_daemon(os.path.basename(fdir), os.path.dirname(fdir))  # the repo stand exits when idle: start it for the next edit, do not wait
+            try:
+                from ..daemon.autostart import renew_seat
+
+                renew_seat(fleet_name, guess_self or "", os.fspath(home) if home is not None else None)  # no daemon to renew a holder's claims: do it here. Writes a quarter TTL apart
+            except Exception:
+                pass
             writers, claims = _scan_log_radar(os.path.join(fdir, "log.jsonl"), rel_path, self_agent=self_agent) if rel_path else ([], [])
             p = query_peek(sock_path, agent=self_agent, seat=seat, session=session_id, ticket=ticket, timeout=timeout) if ticket else None
             peek_info = p if (p and p.get("ok")) else None

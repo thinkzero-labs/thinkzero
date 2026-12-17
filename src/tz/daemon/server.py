@@ -638,8 +638,8 @@ class Server:
                     holds = [{"holder": str(g.get("holder") or ""), "scope": str(g.get("scope") or ""), "mode": g.get("mode"), "note": str(g.get("note") or "")}
                              for g in resources_store.active(rel_path, space=hello.get("space") if isinstance(hello.get("space"), str) and hello.get("space") else None)
                              if g.get("holder") and g["holder"] not in names and not str(g.get("scope") or "").startswith("read:")][:5]
-                if found_agent:
-                    holding = sum(1 for g in resources_store.active() if g.get("holder") == found_agent)
+            if resources_store is not None and found_agent:  # the seat's own count, so an isolated fleet renews its claims too
+                holding = sum(1 for g in resources_store.active() if g.get("holder") == found_agent)
 
             if rel_path and claims_store is not None:
                 last_seen_seq = int(seat_rec.get("last_state_out") or 0) if seat_rec is not None else None

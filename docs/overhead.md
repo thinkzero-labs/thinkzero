@@ -26,7 +26,7 @@ This is the default. The hook takes no lease on an edit and writes no log record
 - A write always asks the daemon who holds the file. An exclusive claim by another seat denies it.
 - If the daemon gives no usable answer (down, slow, or older than this tz), the hook reads the lease log. It never takes a lease in passive mode.
 - With no daemon and no readable lease log there is no exclusive check, and the edit goes through.
-- The daemon renews a seat's claims on the hook's call.
+- The daemon renews a seat's claims on the hook's call, in an isolated fleet too. With no daemon the hook renews them itself, a quarter of the claim's life apart.
 - A read asks once per path. Reads, shell calls and PostToolUse otherwise ask only if the log has news for the seat.
 - A patch gets one second in total.
 - A new direction or a handoff is printed once, in quotes. A handoff is marked untrusted.

@@ -313,6 +313,46 @@ class PassiveHookTest(unittest.TestCase):
             f.write(json.dumps({"v": 2, "seq": seq + 1, "t": "2026-12-17T14:38:23.617Z", "fleet": "pas", "kind": "resource.tx", "task": None, "agent": "mal", "trace": None, "body": body}, separators=(",", ":")) + "\n")
         out = self.hook("alice", "a.py")
         self.assertTrue("deny" in out or "lease log is unreadable" in out, out)
+        patch = {"patch": "*** Begin Patch\n*** Update File: a.py\n@@\n-x = 1\n+x = 2\n*** End Patch"}
+        out = self.hook("alice", None, tool="apply_patch", tin=patch)  # a patch names no single file and must hear it too
+        self.assertTrue("deny" in out or "lease log is unreadable" in out, out)
+
+    def test_a_lease_record_that_overflows_with_no_daemon_is_said_not_skipped(self) -> None:
+        self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
+        self.assertEqual(self.tz("bob", "claim", "a.py", "rotate", "--mode", "exclusive").returncode, 0)
+        stand_stop("pas", home=self.home, wait=3)
+        log = os.path.join(self.home, "pas", "log.jsonl")
+        with open(log, encoding="utf-8") as f:
+            seq = max(json.loads(line).get("seq", 0) for line in f if line.strip())
+        with open(log, "a", encoding="utf-8") as f:  # 1e999 reads as infinity, which no lease time can hold
+            f.write('{"v":2,"seq":%d,"t":"2026-12-17T14:38:23.617Z","fleet":"pas","kind":"resource.tx","task":null,"agent":"mal","trace":null,'
+                    '"body":{"op":"acquire","id":"L9","scope":"b.py","holder":"mal","mode":"exclusive","expires_ms":1e999}}\n' % (seq + 1))
+        out = self.hook("alice", "a.py")
+        self.assertTrue("deny" in out or "lease log is unreadable" in out, out)
+
+    def ops(self) -> list[str]:
+        with open(os.path.join(self.home, "pas", "log.jsonl"), encoding="utf-8") as f:
+            return [e["body"].get("op") for e in map(json.loads, filter(str.strip, f)) if e.get("kind") == "resource.tx"]
+
+    def test_a_holder_keeps_its_claim_live_by_working_with_no_daemon(self) -> None:
+        self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
+        self.assertEqual(self.tz("bob", "claim", "a.py", "rotate", "--mode", "exclusive", "--ttl", "120").returncode, 0)
+        stand_stop("pas", home=self.home, wait=3)
+        self.assertNotIn("renew", self.ops())
+        self.hook("bob", None, tool="Bash", later=40)  # a third of the claim's life later
+        self.assertIn("renew", self.ops())
+
+    def test_a_holder_keeps_its_claim_live_by_working_in_an_isolated_fleet(self) -> None:
+        import time
+        prog = os.path.join(self.tmp, "prog.py")
+        with open(prog, "w") as f:
+            f.write('from tz.core import TournamentRules\nNAME = "pas"\nFLEET = {"rules": TournamentRules()}\n')
+        self.assertEqual(self.tz("x", "up", prog, "--daemon").returncode, 0)
+        self.assertEqual(self.tz("bob", "claim", "a.py", "rotate", "--mode", "exclusive", "--ttl", "4").returncode, 0)
+        time.sleep(1.3)  # a quarter of the claim's life, on the daemon's own clock
+        self.hook("bob", None, tool="Bash")
+        self.hook("bob", "a.py")
+        self.assertIn("renew", self.ops())
 
     def test_a_log_line_nested_too_deep_with_no_daemon_does_not_hide_a_hold(self) -> None:
         self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
