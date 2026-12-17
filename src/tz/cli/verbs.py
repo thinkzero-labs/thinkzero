@@ -480,6 +480,9 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
     else:
         # Hooks clip the text after the cursor advances. Don't let repeated
         # offers push one-time news or unread questions out of the preview.
+        from .handoff import brief_text
+
+        short = brief_text(name, home)  # direction, handoff and open decisions come first, with their text
         lines = [f"unread {row}" for row in unread_rows(mail)]
         lines += [f"news {row}" if n.get('withdrawn') else f"news {row}: {n['head']}" for row, n in zip(news_rows(fresh), fresh)]
         if offers:
@@ -491,13 +494,16 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
         else:
             lines += [f"overlap {row}" for row in shared] + [f"lapsed {shown_here.get(p, p)} (tz claim {shown_here.get(p, p)} to take it again)" for p in lapsed]
         if not since and not seen.get('sub'):  # discovery hints only on an unfiltered first look
-            skip = HOUSEKEEPING + NEWS_PREFIXES
+            skip = HOUSEKEEPING + NEWS_PREFIXES + (("steer/", "handoff/") if short else ())  # already shown in full above
             live = {ev['body']['key']: str(ev.get('agent') or '?') for ev in public_facts(events)
                     if not ev['body']['key'].startswith(skip) and ev.get('agent') != me}
             if live:
                 fresh = fresh or [{}]  # something to read: exit 0
                 keys = list(live)[:8]
                 lines.append("stored " + ", ".join(f"{k} ({live[k]})" for k in keys) + (f" and {len(live) - 8} more" if len(live) > 8 else "") + ". Read one: tz get <key>. List all: tz get")
+        if short:
+            fresh = fresh or [{}]  # something to read: exit 0
+            w.write(short + "\n")
         w.write("\n".join(lines or [f"nothing new for {me} since seq {since}. Every stored key: tz get"]) + "\n")
     w.flush()
     if not keep:
