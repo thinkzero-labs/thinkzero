@@ -1,6 +1,6 @@
 # Overhead
 
-What tz adds to one normal agent session, measured offline.
+What tz adds to one agent session, measured offline.
 
 ## Session
 
@@ -37,7 +37,7 @@ Set `TZ_HOOK_LEASES=1` in the hook's environment. The hook then takes a 120 seco
 
 ## Not measured
 
-- No real model. Context cost is the hook text only.
+- No real model.
 - No run with several seats. The log gate saves less when many seats write all the time.
 - Drift warnings need leases, so they appear only with `TZ_HOOK_LEASES=1`.
 - The `call` receipt written for every RPC is in core. It is the read cursor, so it was not cut.
