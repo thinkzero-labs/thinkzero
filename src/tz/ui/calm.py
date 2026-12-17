@@ -131,7 +131,7 @@ def fold(top: Snap, state: dict[str, Any], harness: dict[str, str], rows: list[t
     now, mine_name = top.now, short(me)
     c = Calm(top.fleet, me, now, top.daemon, trend=trend)
     c.direction, c.mine, c.others = decisions(state, me)
-    c.steers = [{"seat": p["seat"], "text": p["text"], "ts": _when(p.get("t"))} for p in sorted((state.get("proposals") or {}).values(), key=lambda p: -p["seq"])]
+    c.steers = [{"seat": p["seat"], "text": p["text"], "seq": p["seq"], "ts": _when(p.get("t"))} for p in sorted((state.get("proposals") or {}).values(), key=lambda p: -p["seq"])]
     c.can_accept = me in (state.get("stewards") or [])
     c.captains = ", ".join(state.get("stewards") or [])
     c.unseen = sum(1 for h in state["handoffs"].values() if h["seq"] > since and not (h.get("ask") and h["key"] not in state["answered"]))  # a plain handoff has no section here
@@ -292,7 +292,7 @@ def move_lines(c: Calm, width: int, ink: Ink, row_cap: int = 5) -> list[str]:
         d = c.direction
         out.append("")
         put([(" DIRECTION", "ember"), ("  " + d["text"], "")], f"{cut(d['by'], NAME)}  {_since(d['ts'], now)}".strip())
-    props = [{"key": "proposal/steer-" + p["seat"], "from": p["seat"], "ask": "proposes: " + p["text"], "ts": p["ts"], "steer": True} for p in c.steers]
+    props = [{"key": "proposal/steer-" + p["seat"], "from": p["seat"], "ask": "proposes: " + p["text"], "ts": p["ts"], "seq": p["seq"], "steer": True} for p in c.steers]
     if c.mine or c.others or props:
         mine = bool(c.mine or (props and c.can_accept))
         rows = (c.mine + (props if c.can_accept else [])) if mine else c.others + props
@@ -316,7 +316,7 @@ def move_lines(c: Calm, width: int, ink: Ink, row_cap: int = 5) -> list[str]:
             if decs:
                 put([("     " + ("answer one:  " if len(c.mine) > 1 else "answer:  "), "dim"), (f'tz steer --answer {decs[0]["key"]} "your decision"', "")])
             if steers := [r for r in shown if r.get("steer")]:
-                put([("     accept:  ", "dim"), (f"tz steer --accept {steers[0]['from']}", "")])
+                put([("     accept:  ", "dim"), (f"tz steer --accept {steers[0]['from']}:{steers[0]['seq']}", "")])
     return out
 
 

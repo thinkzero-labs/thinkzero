@@ -44,7 +44,7 @@ class FoldTest(unittest.TestCase):
 
     def test_the_brief_names_the_accept_command_only_to_a_reader_who_may_steer(self) -> None:
         v = self.view([opened(captains=["lead"], rights={"kim": ["steer"]}), put(1, "ann", "proposal/steer-ann", {"text": "Ship\x1b[2J it"})])
-        self.assertIn("Accept: tz steer --accept ann", render(v, now=0, reader="kim"))
+        self.assertIn("Accept: tz steer --accept ann:1", render(v, now=0, reader="kim"))
         for text in (render(v, now=0, reader="ann"), render(v)):
             self.assertNotIn("Accept:", text)
             self.assertIn("ann proposed: Ship [2J it (waiting on kim, lead)", text)
@@ -55,7 +55,7 @@ class FoldTest(unittest.TestCase):
         snap = Snap("f", 0.0)
         lead, ann = (calm.frame(calm.fold(snap, state, {}, [], [], me, {}), 100) for me in ("lead", "ann"))
         self.assertIn("YOUR MOVE", lead)
-        self.assertIn("accept:  tz steer --accept ann", lead)
+        self.assertIn("accept:  tz steer --accept ann:3", lead)
         self.assertIn("WAITING ON lead", ann)
         self.assertNotIn("--accept", ann)
 
@@ -98,7 +98,9 @@ class FleetTest(unittest.TestCase):
         self.tz("ann", "steer", "Ship it faster")  # replaces her own
         mine = self.tz("lead", "brief", "--keep").stdout
         self.assertIn("Proposed by ann (", mine)
-        self.assertIn("Accept: tz steer --accept ann", mine)
+        hint = next(l for l in mine.splitlines() if l.startswith("Accept: "))[len("Accept: tz steer --accept "):]
+        self.assertRegex(hint, r"^ann:\d+$")
+        self.assertNotIn('"text"', next(l for l in mine.splitlines() if l.startswith("unread")))  # the mail reads as plain text
         self.assertEqual(mine.count("Ship it faster"), 1 + mine.count("unread") + mine.count("news"), mine)  # once in the section; mail and news quote the raw note
         other = self.tz("kim", "brief", "--keep").stdout
         self.assertIn("ann proposed: Ship it faster (waiting on lead)", other)
@@ -108,12 +110,24 @@ class FleetTest(unittest.TestCase):
         self.assertEqual(self.tz("lead", "steer", "text", "--accept", "ann").returncode, 2)  # text and --accept do not mix
         self.assertEqual(self.tz("lead", "steer", "--accept", "kim").returncode, 2)  # no proposal from kim
         self.assertEqual(self.tz("ann", "steer", "--accept", "ann").returncode, 2)  # she may not steer
-        self.assertEqual(self.tz("lead", "steer", "--accept", "ann").returncode, 0)
-        self.assertIn("Ship it faster (proposed by ann)", self.direction())
+        self.tz("ann", "steer", "Ship something else")  # she swaps it after the captain read it
+        swapped = self.tz("lead", "steer", "--accept", hint)
+        self.assertEqual((swapped.returncode, swapped.stdout), (2, ""))
+        self.assertIn("ann changed its proposal since you read it", swapped.stderr)
+        self.assertEqual(self.direction(), "")
+        new = next(l for l in self.tz("lead", "brief", "--keep").stdout.splitlines() if l.startswith("Accept: "))[len("Accept: tz steer --accept "):]
+        self.assertNotEqual(new, hint)
+        done = self.tz("lead", "steer", "--accept", new)
+        self.assertEqual((done.returncode, "Accepting" in done.stdout), (0, False), done.stderr)
+        self.assertIn("Ship something else (proposed by ann)", self.direction())
         after = self.tz("lead", "brief", "--keep").stdout
         self.assertNotIn("Proposed by", after)
-        self.assertIn("Ship it faster (proposed by ann)", after)
+        self.assertIn("Ship something else (proposed by ann)", after)
         self.assertNotIn("steer_proposals", json.loads(self.tz("lead", "brief", "--json", "--keep").stdout))
+        self.tz("kim", "steer", "Kim's idea")
+        bare = self.tz("lead", "steer", "--accept", "kim")  # typed by hand: it prints what it accepts
+        self.assertEqual(bare.returncode, 0)
+        self.assertIn("Accepting kim: Kim's idea", bare.stdout)
 
     def test_only_a_rights_refusal_becomes_a_proposal(self) -> None:
         self.assertEqual(self.tz("lead", "up", self.program, "--daemon").returncode, 0)

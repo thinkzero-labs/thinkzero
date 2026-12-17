@@ -23,6 +23,7 @@ import time
 from typing import Any, Callable, Iterable
 
 STEER_KEY = "steer/now"
+REFUSED = "steer right"  # the words core's `require` uses when a seat may not steer. Built in core, which stays as it is: the text is the only signal that reaches the CLI
 PROPOSAL_PREFIX = "proposal/steer-"  # a seat without the steer right stores its idea here; a captain accepts it
 HANDOFF_PREFIX = "handoff/"
 MIRROR_DIR = ".tz"
@@ -82,7 +83,9 @@ def _proposal(ev: dict[str, Any], load: Callable[[Any], Any]) -> dict[str, Any] 
         try:
             body = json.loads(body)
         except ValueError:
-            body = {"text": body}
+            body = None
+        if not isinstance(body, dict):
+            body = {"text": load(ev["body"].get("body"))}  # a plain-text body is the text itself
     text = _line(_clean(body.get("text"), 400)) if isinstance(body, dict) and isinstance(body.get("text"), str) else None
     if text is None:
         return None
@@ -237,7 +240,7 @@ def render(view: dict[str, Any], now: float | None = None, reader: str | None = 
     deciders = view.get("proposal_deciders") or []
     for p in view.get("proposals", [])[:3]:
         if reader and reader in deciders:
-            out += ["", "## Proposed", f"Proposed by {p['seat']} ({_ago(p['t'], now).removesuffix(' ago')}): {p['text']}", f"Accept: tz steer --accept {p['seat']}"]
+            out += ["", "## Proposed", f"Proposed by {p['seat']} ({_ago(p['t'], now).removesuffix(' ago')}): {p['text']}", f"Accept: tz steer --accept {p['seat']}:{p['seq']}"]
         else:
             out += ["", "## Proposed", f"{p['seat']} proposed: {p['text']} (waiting on {', '.join(deciders) or 'a captain'})"]
     if len(view.get("proposals", [])) > 3:
@@ -454,12 +457,12 @@ def _warn_skipped(skipped: list[str]) -> None:
 
 # ---- verbs ----
 
-def _put_said(fleet: str | None, home: str | None, key: str, body: dict[str, Any], **kw: Any) -> tuple[int, str]:
+def _put_said(fleet: str | None, home: str | None, key: str, body: dict[str, Any] | str, **kw: Any) -> tuple[int, str]:
     """`tz put` for one key: the exit code and, when it failed, the words it printed."""
     from .verbs import run_put
 
     said = io.StringIO()
-    code = run_put(fleet, home, key, json.dumps(body, ensure_ascii=False, sort_keys=True), about=[], hint=False, out=said, **kw)
+    code = run_put(fleet, home, key, body if isinstance(body, str) else json.dumps(body, ensure_ascii=False, sort_keys=True), about=[], hint=False, out=said, **kw)
     return code, said.getvalue() if code else ""
 
 
@@ -510,7 +513,7 @@ def run_steer(fleet: str | None, home: str | None, text: str, *, answer: str | N
             why = f"only {target['decider']} can answer it" if target["decider"] else "the seat that asked cannot answer its own question"
             return fail("steer", f"{answer} is not yours to answer: {why}", "tz brief")
     code, why = _put_said(fleet, home, STEER_KEY, {"v": 1, "text": text, "answers": answer}, kind="decision", priority="high")
-    if code and "steer right" in why:  # this seat may not steer: keep the idea where a captain will see it
+    if code and REFUSED in why:  # this seat may not steer: keep the idea where a captain will see it
         return _propose(fleet, home, name, root, me, text, answer, code, why, w)
     if code:
         sys.stderr.write(why)
@@ -530,7 +533,7 @@ def _landed(name: str, home: str | None, root: str, w) -> int:
 
 def _propose(fleet: str | None, home: str | None, name: str, root: str, me: str, text: str, answer: str | None, code: int, why: str, w) -> int:
     """A refused steer becomes the seat's one open proposal. The exit code stays the refusal's, so a script still sees the steer did not land."""
-    stored, said = _put_said(fleet, home, PROPOSAL_PREFIX + me, {"v": 1, "text": text, "answers": answer})
+    stored, said = _put_said(fleet, home, PROPOSAL_PREFIX + me, {"v": 1, "text": text, "answers": answer} if answer else text)  # plain text reads well in the captain's mail
     if stored:
         sys.stderr.write(why + said)
         return code
@@ -551,9 +554,14 @@ def run_accept(fleet: str | None, home: str | None, seat: str, *, out=None) -> i
     w = out or sys.stdout
     name, root, _roots, me = _context(fleet, home)
     state = fold_now(name, home)
+    seat, _, seen = seat.rpartition(":") if seat.rpartition(":")[2].isdigit() and seat.rpartition(":")[0] else (seat, "", "")
     prop = state["proposals"].get(seat)
     if prop is None:
         return fail("steer", f"{seat} has no open steer proposal", "tz brief")
+    if seen and int(seen) != prop["seq"]:
+        return fail("steer", f"{seat} changed its proposal since you read it", "tz brief")
+    if not seen:
+        w.write(f"Accepting {seat}: {prop['text']}\n")
     target = state["handoffs"].get(prop["answers"] or "")
     answer = prop["answers"] if target and may_answer(target, me) else None  # only if it still settles something this seat may settle
     code = _put(fleet, home, STEER_KEY, {"v": 1, "text": f"{prop['text']} (proposed by {seat})", "answers": answer}, kind="decision", priority="high")
