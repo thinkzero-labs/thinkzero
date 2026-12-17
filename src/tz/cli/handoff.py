@@ -330,13 +330,15 @@ def _loader(folder: str) -> Callable[[Any], Any]:
     return load
 
 
-def _state(fleet: str, home: str | None) -> tuple[str, dict[str, Any], int]:
-    """The fleet folder, the folded view state and the tip seq, from one read of the log. No socket."""
+def _state(fleet: str, home: str | None, events: list[dict[str, Any]] | None = None) -> tuple[str, dict[str, Any], int]:
+    """The fleet folder, the folded view state and the tip seq, from one read of the log, or from `events`
+    when the caller has just read it. No socket."""
     from ..core.log import read_log
     from ..daemon.paths import fleet_dir, fleet_log_path
 
     folder, log_path = fleet_dir(fleet, home), fleet_log_path(fleet, home)
-    events = read_log(log_path)[0] if os.path.isfile(log_path) else []
+    if events is None:
+        events = read_log(log_path)[0] if os.path.isfile(log_path) else []
     return folder, fold(events, _loader(folder)), int(events[-1]["seq"]) if events else 0
 
 
@@ -381,11 +383,12 @@ def write_mirror(root: str, view: dict[str, Any]) -> bool:
         return False  # a read-only or vanished workspace does not block the others
 
 
-def write_mirrors(fleet: str, home: str | None, here: str, *, join: bool = True, skipped: list[str] | None = None) -> dict[str, Any]:
+def write_mirrors(fleet: str, home: str | None, here: str, *, join: bool = True, events: list[dict[str, Any]] | None = None,
+                  skipped: list[str] | None = None) -> dict[str, Any]:
     """Refresh the mirror in every workspace of the fleet. Returns this workspace's view.
     A fleet with no direction and no handoff gets no new .tz folder: only existing mirrors are updated.
     `skipped` collects the workspaces whose mirror could not be written."""
-    folder, state, tip = _state(fleet, home)
+    folder, state, tip = _state(fleet, home, events)
     roots = register(folder, here) if join else roots_of(folder)
     empty = not state["direction"] and not state["handoffs"]
     mine = None
@@ -495,13 +498,13 @@ def run_handoff(fleet: str | None, home: str | None, nxt: str, *, left: list[str
     return 0
 
 
-def brief_text(fleet: str, home: str | None, since: int = 0) -> tuple[str, bool]:
+def brief_text(fleet: str, home: str | None, since: int = 0, events: list[dict[str, Any]] | None = None) -> tuple[str, bool]:
     """The short section `tz brief` prints first, and whether it holds something this seat has not seen
     or a decision still open. Empty when the fleet has no direction and no handoff."""
     from ..daemon.paths import fleet_dir
 
     root, sure = workspace_root(known=roots_of(fleet_dir(fleet, home)))
-    view = write_mirrors(fleet, home, root, join=sure)
+    view = write_mirrors(fleet, home, root, join=sure, events=events)
     if not (view["direction"] or view["handoffs"]):
         return "", False
     seqs = [h["seq"] for h in view["handoffs"]] + ([view["direction"]["seq"]] if view["direction"] else [])

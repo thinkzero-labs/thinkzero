@@ -409,15 +409,16 @@ class LeaseStore:
         self.folder = fleet_dir(fleet, home)
         self.path = fleet_log_path(fleet, home)
 
-    def grants(self) -> list[dict[str, Any]]:
+    def grants(self, events: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+        """Open grants. A caller that has just read the log passes its `events`, so a large log is parsed once."""
         if self.live is not None:
             with self.live._lock:
                 return [dict(g) for g in self.live.state.resources.grants.values()]
-        if not os.path.isfile(self.path):
+        if events is None and not os.path.isfile(self.path):
             return []
         store = ResourceStore(self.fleet)
         try:
-            for ev in read_log(self.path)[0]:
+            for ev in read_log(self.path)[0] if events is None else events:
                 if ev.get("kind") in _KINDS:
                     store.fold(ev)
         except (OSError, ValueError, KeyError, TypeError) as err:
@@ -435,9 +436,9 @@ class LeaseStore:
                 store.fold(ev)
         return {scope: row["etag"] for (board, scope), row in store.etags.items() if board is None}
 
-    def reap(self) -> dict[str, Any]:
+    def reap(self, events: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """Every open lease, live or stale. Reads only."""
-        return {"leases": {**legacy_rows(self.folder), **lease_rows(self.grants())}}
+        return {"leases": {**legacy_rows(self.folder), **lease_rows(self.grants(events))}}
 
     def _do(self, req: dict[str, Any]) -> Any:
         try:

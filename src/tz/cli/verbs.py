@@ -67,7 +67,7 @@ def perception(fleet: str, home: str | None = None, agent: str | None = None) ->
     folder = fleet_dir(fleet, home)
     if os.path.isdir(folder):
         try:
-            leases = LeaseStore(fleet, home=home).reap()
+            leases = LeaseStore(fleet, home=home).reap(events)  # the log was read above: do not parse it twice
         except OSError:
             leases = {"leases": {}}
     hot: list[str] = []
@@ -478,7 +478,7 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
               for tid in tasks.open_ids if (task := tasks.tasks[tid])["status"] == "ready" and task["agent"] == me]
     leases_status = "ok"
     try:
-        recs = list(LeaseStore(name, home=home).reap().get("leases", {}).values()) if os.path.isdir(fleet_dir(name, home)) else []
+        recs = list(LeaseStore(name, home=home).reap(events).get("leases", {}).values()) if os.path.isdir(fleet_dir(name, home)) else []
     except OSError:
         recs = []
         leases_status = "unavailable"
@@ -502,7 +502,7 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
         from .handoff import brief_text
 
         try:  # direction, handoff and open decisions come first, with their text
-            short, short_new = brief_text(name, home, since)
+            short, short_new = brief_text(name, home, since, events)
         except Exception as err:  # this section must never cost a seat its mail and news
             short, short_new = "", False
             print(f"tz brief: the steer and handoff section could not be read ({type(err).__name__}). The rest follows.", file=sys.stderr)
