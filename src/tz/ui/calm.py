@@ -78,6 +78,19 @@ def waits_on(handoff: dict[str, Any], me: str) -> bool:
     return handoff["decider"] == me if handoff.get("decider") else handoff["by"] != me
 
 
+def decisions(state: dict[str, Any], me: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]]]:
+    """Pure. The direction, the open decisions that wait on `me`, and the ones that wait on someone else."""
+    d = state.get("direction")
+    direction = {"text": d["text"], "by": d["by"], "ts": _when(d.get("t"))} if d else None
+    mine: list[dict[str, Any]] = []
+    others: list[dict[str, Any]] = []
+    for k, h in sorted(state["handoffs"].items(), key=lambda kv: -kv[1]["seq"]):
+        if h.get("ask") and k not in state["answered"]:
+            row = {"key": h["key"], "from": h["by"], "ask": h["ask"], "decider": h.get("decider"), "ts": _when(h.get("t"))}
+            (mine if waits_on(h, me) else others).append(row)
+    return direction, mine, others
+
+
 def load(fleet: str, home: str | None, me: str, snap: dict[str, Any] | None = None, now: float | None = None) -> Calm:
     """Read the log once and fold it. `snap` is the world snapshot `tz world --agent` prints: it counts rules, contracts and news."""
     from ..cli import handoff
@@ -100,13 +113,7 @@ def fold(top: Snap, state: dict[str, Any], harness: dict[str, str], rows: list[t
     """Pure. Decide what shows and count what does not. `snap` is the full perception, so its lists are whole."""
     now, mine_name = top.now, short(me)
     c = Calm(top.fleet, me, now, top.daemon, trend=trend)
-    d = state.get("direction")
-    if d:
-        c.direction = {"text": d["text"], "by": d["by"], "ts": _when(d.get("t"))}
-    waiting = [h for k, h in sorted(state["handoffs"].items(), key=lambda kv: -kv[1]["seq"]) if h.get("ask") and k not in state["answered"]]
-    for h in waiting:
-        row = {"key": h["key"], "from": h["by"], "ask": h["ask"], "decider": h.get("decider"), "ts": _when(h.get("t"))}
-        (c.mine if waits_on(h, me) else c.others).append(row)
+    c.direction, c.mine, c.others = decisions(state, me)
     live: dict[str, list[tuple[str, str]]] = {}
     lapsed = 0
     for w in top.work:
@@ -240,21 +247,13 @@ def frame(c: Calm, width: int = 100, height: int | None = None, *, color: bool =
     return "\n".join(lines)
 
 
-def _lines(c: Calm, width: int, ink: Ink, row_cap: int, seat_cap: int, hold_cap: int, ask_cap: int, event_cap: int) -> list[str]:
+def move_lines(c: Calm, width: int, ink: Ink, row_cap: int = 5) -> list[str]:
+    """DIRECTION, then YOUR MOVE (or WAITING ON someone). Empty when there is neither. `tz live` shows the same block."""
     now, wide = c.now, width >= 60
-    me = short(c.me)
     out: list[str] = []
 
     def put(segs: list[Seg], age_text: str = "") -> None:
         out.append(_line(segs, width, ink, age_text, wide))
-
-    clock = time.strftime("%H:%M", time.localtime(now))
-    dot, up = ("●", "green") if c.daemon else ("○", "dim")
-    right = [(dot, up), (f" daemon {'up' if c.daemon else 'down'}   {clock}", "dim")]
-    left: list[Seg] = [(" thinkzero", "wordmark"), (f"  {c.fleet}", "dim")]
-    gap = width - _size(left) - _size(right)
-    out.append(_line(left + [(" " * gap, "")] + right, width, ink) if gap >= 2 else _line(left, width, ink))
-    out.append(_line([(" " + "─" * (width - 2), "dim")], width, ink))
 
     def head(title: str, note: str = "", style: str = "ember") -> None:
         out.append("")
@@ -281,6 +280,30 @@ def _lines(c: Calm, width: int, ink: Ink, row_cap: int, seat_cap: int, hold_cap:
         if mine:
             first = shown[0]["key"]
             put([("     " + ("answer one:  " if len(rows) > 1 else "answer:  "), "dim"), (f'tz steer --answer {first} "your decision"', "")])
+    return out
+
+
+def _lines(c: Calm, width: int, ink: Ink, row_cap: int, seat_cap: int, hold_cap: int, ask_cap: int, event_cap: int) -> list[str]:
+    now, wide = c.now, width >= 60
+    me = short(c.me)
+    out: list[str] = []
+
+    def put(segs: list[Seg], age_text: str = "") -> None:
+        out.append(_line(segs, width, ink, age_text, wide))
+
+    clock = time.strftime("%H:%M", time.localtime(now))
+    dot, up = ("●", "green") if c.daemon else ("○", "dim")
+    right = [(dot, up), (f" daemon {'up' if c.daemon else 'down'}   {clock}", "dim")]
+    left: list[Seg] = [(" thinkzero", "wordmark"), (f"  {c.fleet}", "dim")]
+    gap = width - _size(left) - _size(right)
+    out.append(_line(left + [(" " * gap, "")] + right, width, ink) if gap >= 2 else _line(left, width, ink))
+    out.append(_line([(" " + "─" * (width - 2), "dim")], width, ink))
+
+    def head(title: str, note: str = "", style: str = "ember") -> None:
+        out.append("")
+        put([(" " + title, style)] + [("  " + note, "bold" if style == "move" else "")] * bool(note))
+
+    out += move_lines(c, width, ink, row_cap)
     if c.seats and seat_cap:
         head("WORKING", _plural(len(c.seats), "seat"))
         for s in c.seats[:seat_cap]:
@@ -325,3 +348,50 @@ def _lines(c: Calm, width: int, ink: Ink, row_cap: int, seat_cap: int, hold_cap:
         tips = ["tz world --all  everything"] + ["tz brief  news and mail"] * bool(c.hidden.get("news") or c.hidden.get("unread")) + ["tz live  watch"]
         put([("          " + " · ".join(tips), "dim")])
     return out
+
+
+# --- typing a line (tz live: d decide, s steer) -----------------------------
+
+
+@dataclass(frozen=True)
+class Entry:
+    """A line being typed on the bottom row. `kind` is `decide` (pick a number, then answer it) or `steer`."""
+
+    kind: str
+    text: str = ""
+    picks: int = 0  # decide: how many decisions can be picked; 0 once one is chosen
+    key: str | None = None  # decide: the handoff key chosen
+    sent: bool = False  # Enter pressed on a line with text
+
+
+def prompt(e: Entry) -> str:
+    """The bottom row's words for this state. Text ends in `_`, the cursor."""
+    if e.kind == "decide" and e.key is None:
+        return f"decide 1-{e.picks}: {e.text}_   Enter pick  Esc cancel"
+    label = "steer" if e.kind == "steer" else f"answer {e.key.split('/', 1)[-1]}" if e.key else "answer"
+    return f"{label}: {e.text}_   Enter send  Esc cancel"
+
+
+def step(e: Entry, data: str, keys: list[str]) -> Entry | None:
+    """Pure. One read of keys moves the entry on. None: cancelled. A `sent` entry is the caller's to act on; nothing is written here.
+
+    Printable characters add, Backspace removes, Enter finishes a line that has text, Esc alone cancels. Arrow keys and other
+    escape sequences are ignored. `keys` are the handoff keys a number picks from.
+    """
+    if data.startswith("\x1b"):
+        return None if data == "\x1b" else e
+    for ch in data:
+        if ch in "\r\n":
+            if not e.text.strip():
+                continue
+            if e.kind == "decide" and e.key is None:
+                n = int(e.text) if e.text.isdigit() else 0
+                if 1 <= n <= len(keys):
+                    return Entry("decide", "", 0, keys[n - 1])
+                return Entry("decide", "", e.picks)  # not a number on the list: ask again
+            return Entry(e.kind, e.text.strip(), e.picks, e.key, True)
+        if ch in "\x7f\x08":
+            e = Entry(e.kind, e.text[:-1], e.picks, e.key)
+        elif ch.isprintable() and not (e.kind == "decide" and e.key is None and not ch.isdigit()):
+            e = Entry(e.kind, e.text + ch, e.picks, e.key)
+    return e

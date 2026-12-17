@@ -101,6 +101,43 @@ class Decisions(unittest.TestCase):
         self.assertEqual([r["key"] for r in world([*self.EVENTS, answer], "me").mine], ["handoff/plan-envs"])
 
 
+class Typing(unittest.TestCase):
+    KEYS = ["handoff/plan-cli", "handoff/plan-site"]
+
+    def feed(self, e: calm.Entry | None, *chunks: str) -> calm.Entry | None:
+        for chunk in chunks:
+            e = calm.step(e, chunk, self.KEYS) if e else None
+        return e
+
+    def test_decide_picks_a_number_from_the_list_then_takes_the_answer(self) -> None:
+        e = self.feed(calm.Entry("decide", "", 2), "7", "\r")  # 7 is not on the list: ask again, nothing chosen
+        self.assertEqual((e.key, e.text, e.sent), (None, "", False))
+        e = self.feed(e, "x", "2", "\r")  # a letter cannot be typed where a number goes
+        self.assertEqual((e.key, e.sent), ("handoff/plan-site", False))
+        e = self.feed(e, "go", "\x7f", "ne", "\r")
+        self.assertEqual((e.text, e.sent, e.key), ("gne", True, "handoff/plan-site"))
+
+    def test_escape_cancels_and_enter_on_nothing_sends_nothing(self) -> None:
+        self.assertIsNone(self.feed(calm.Entry("steer"), "hello", "\x1b"))
+        e = self.feed(calm.Entry("steer"), "  ", "\r", "\x1b[A")  # blanks, Enter and an arrow key change nothing
+        self.assertEqual((e.text, e.sent), ("  ", False))
+
+    def test_live_shows_the_block_and_offers_d_only_when_a_decision_waits(self) -> None:
+        from tz.cli.live import View, World, screen
+        from tz.ui.top import Snap
+
+        snap = Snap("f", NOW)
+        for me, has in (("me", True), ("plan-cli", False)):
+            c = calm.Calm("f", me, NOW)
+            c.direction, c.mine, c.others = calm.decisions(handoff.fold(Decisions.EVENTS), me)
+            world = World(snap, calm=c)
+            on, off = screen(world, View(), NOW, width=100, height=30, color=True), screen(world, View(), NOW, width=100, height=30)
+            self.assertEqual(ANSI.sub("", on), off)
+            self.assertEqual("YOUR MOVE" in off, has)
+            self.assertEqual("d decide" in off, has)
+            self.assertIn("s steer", off)
+
+
 class Terminal(unittest.TestCase):
     """The real CLI on a throwaway fleet: a terminal gets the calm screen, a pipe the one line of JSON it always got."""
 

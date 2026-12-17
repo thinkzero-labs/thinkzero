@@ -8,6 +8,7 @@ Piped, `--once` or TERM=dumb, it prints one frame.
 from __future__ import annotations
 
 import os
+import re
 import select
 import shutil
 import signal
@@ -16,16 +17,20 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from ..ui import calm
+from ..ui.banner import truecolor
 from ..ui.top import BOLD, DIM, RED, RST, _QUIET, Snap, _share, _ts, _words, age, cut, overlap_with, short
 from .agents import pick, seat_rows, tree
 
 SPARK = "▁▂▃▄▅▆▇█"
+ANSI = re.compile(r"\033\[[0-9;]*m")
 BUCKET_S = 60  # one trend cell a minute
 WINDOW_S = 3600  # trends cover the last hour
 TRENDS = (("events", "what the log shows"), ("claims", "files claimed"), ("overlaps", "claims and task notes that warned: another agent held the file"), ("asks", "questions asked"), ("landed", "done and handback records, finished tasks, commits"))
 KINDS = ("claim", "overlap", "ask", "done", "put", "msg", "task", "join", "refused", "commit")
 CAPS = {"SEATS": 12, "HOLDS": 8, "ASKS": 6, "LOG": 10}  # rows per section when nothing sets a height (piped)
 KEYS = "q quit  f filter  c clear  t tree/flat  a all seats"
+KEYS_STEER = "  s steer"  # `d decide` goes in front when a decision waits on this seat
 FILTER_HELP = "seat=<name> kind=<kind>[,<kind>] (" + " ".join(KINDS) + "), other words match the text"
 
 
@@ -35,6 +40,8 @@ class View:
     flat: bool = False
     every: bool = False  # all seats, not only the ones that acted in the last hour
     typing: str | None = None  # the filter being typed; None when not typing
+    entry: calm.Entry | None = None  # a decision or a steer being typed on the bottom row
+    note: str = ""  # what the last send said, shown in the footer until the next key
 
 
 @dataclass
@@ -44,6 +51,7 @@ class World:
     trends: dict[str, list[int]] = field(default_factory=dict)
     log: list[tuple[float, str, str, str]] = field(default_factory=list)  # (ts, seat, kind, words), newest first
     damaged: bool = False
+    calm: calm.Calm | None = None  # the direction and the decisions, when the seat is known
 
 
 # --- pure -----------------------------------------------------------------
@@ -180,16 +188,22 @@ def screen(world: World, view: View, now: float, *, width: int = 100, height: in
 
     blocks = [("SEATS", seat_title, seats), ("TRENDS", "TRENDS  last hour, one cell a minute", trend), ("HOLDS", "HOLDS", holds), ("ASKS", "ASKS", asks), ("LOG", log_title, log)]
     blocks = [b for b in blocks if b[2]]
-    footer = f"{KEYS}   every {every_s:g}s"
-    if view.typing is not None:
+    mine = world.calm.mine if world.calm else []
+    footer = KEYS + ("  d decide" if mine else "") + KEYS_STEER * bool(world.calm) + f"   every {every_s:g}s"
+    if view.note:
+        footer = view.note
+    if view.entry is not None:
+        footer = calm.prompt(view.entry)
+    elif view.typing is not None:
         typed = view.typing if len(view.typing) < width - 10 else "…" + view.typing[-max(1, width - 11) :]  # the end is what is being typed
         footer = f"filter: {typed}_   Enter apply  Esc cancel  ({FILTER_HELP})"
+    block = calm.move_lines(world.calm, width, calm.Ink(color, deep=truecolor(os.environ)), 4) if world.calm else []
     if height is None:
         rooms = [min(len(rows) + 1, CAPS.get(name, len(rows)) + 1) for name, _t, rows in blocks]
     else:
         fixed = {"TRENDS": len(trend) + 1}
         wants = [fixed.get(name, len(rows) + 1) for name, _t, rows in blocks]
-        rooms = _share(wants, height - 3 - 1 - len(blocks))  # head, stats, blank before the footer, footer; one blank per block
+        rooms = _share(wants, height - 3 - 1 - len(blocks) - len(block))  # head, stats, blank before the footer, footer; one blank per block
         rooms = [min(r, w) for r, w in zip(rooms, wants)]
     lines = [head, stats]
     for (name, title, rows), room in zip(blocks, rooms):
@@ -201,10 +215,17 @@ def screen(world: World, view: View, now: float, *, width: int = 100, height: in
     if world.damaged:
         lines.append("the log has a damaged entry: BEHIND, UNREAD and task counts are left out. Check it: tz doctor")
     lines = [cut(line, width) for line in lines]
+    fixed_at = 2 if block else 0  # the block is painted already and is not cut again; `_paint` leaves it alone
+    lines[2:2] = block
     if height is not None:
         body = lines[: max(0, height - 1)]
         lines = (body + [""] * (height - 1 - len(body)) + [cut(footer, width)])[-height:] if height > 0 else []
-    return "\n".join(_paint(line, {t for _n, t, _r in blocks}) for line in lines) if color else "\n".join(lines)
+    titles = {t for _n, t, _r in blocks}
+    return "\n".join(line if fixed_at <= i < fixed_at + len(block) else _paint(line, titles) for i, line in enumerate(lines)) if color else "\n".join(_strip(line) for line in lines)
+
+
+def _strip(line: str) -> str:
+    return ANSI.sub("", line)
 
 
 def _paint(line: str, titles: set[str]) -> str:
@@ -216,7 +237,7 @@ def _paint(line: str, titles: set[str]) -> str:
             j = line.find("  ", i + len(word))
             j = len(line) if j < 0 else j
             return line[:i] + RED + line[i:j] + RST + line[j:]
-    if line.startswith((KEYS, "filter: ")):
+    if line.startswith((KEYS, "filter: ", "decide ", "answer", "steer: ")):
         return DIM + line + RST
     return line
 
@@ -251,7 +272,7 @@ class Tail:
         return bool(new)
 
 
-def load_world(fleet: str, home: str | None, now: float, events: list[dict]) -> World:
+def load_world(fleet: str, home: str | None, now: float, events: list[dict], me: str | None = None) -> World:
     from ..core.fleet import State
     from ..core.sync import build_agents
     from ..core.types import PROGRAM_CALLER
@@ -265,14 +286,24 @@ def load_world(fleet: str, home: str | None, now: float, events: list[dict]) -> 
         core = build_agents(State.from_events(fleet, events), PROGRAM_CALLER, include_gone=True)
     except (KeyError, TypeError, ValueError, AttributeError):
         core, damaged = [], True
-    return World(snap, seat_rows(snap, core, now, cards_from(events)), trends(events, now), log_rows(events, now), damaged)
+    mood = None
+    if me:
+        from ..daemon.paths import fleet_dir
+        from . import handoff
+
+        mood = calm.Calm(fleet, me, now, snap.daemon)
+        mood.direction, mood.mine, mood.others = calm.decisions(handoff.fold(events, handoff._loader(fleet_dir(fleet, home))), me)
+    return World(snap, seat_rows(snap, core, now, cards_from(events)), trends(events, now), log_rows(events, now), damaged, mood)
 
 
 # --- the terminal ---------------------------------------------------------
 
 
-def _key(view: View, data: str) -> bool:
-    """Apply keys to the view. False means quit."""
+def _key(view: View, data: str, mine: list[str] | None = None, can_steer: bool = False) -> bool:
+    """Apply keys to the view. False means quit. `mine` are the keys of the decisions that wait on this seat."""
+    if view.entry is not None:  # nothing is written here: a finished entry (`sent`) is the loop's to send
+        view.entry = calm.step(view.entry, data, mine or [])
+        return True
     if view.typing is not None:
         if data.startswith("\x1b"):
             if data == "\x1b":
@@ -289,9 +320,16 @@ def _key(view: View, data: str) -> bool:
         return True
     if data.startswith("\x1b"):
         return True  # F-keys and arrows: \x1b[1;5Q holds a Q that must not quit
+    view.note = ""
     for ch in data:
         if ch in "qQ":
             return False
+        if ch == "d" and mine:
+            view.entry = calm.Entry("decide", "", len(mine), mine[0] if len(mine) == 1 else None)
+            return True
+        if ch == "s" and can_steer:
+            view.entry = calm.Entry("steer")
+            return True
         if ch in "f/":
             view.typing = view.filter
             return True
@@ -302,6 +340,33 @@ def _key(view: View, data: str) -> bool:
         elif ch == "a":
             view.every = not view.every
     return True
+
+
+def send(fleet: str | None, home: str | None, entry: calm.Entry) -> str:
+    """Run what `tz steer` runs, for a finished entry, and return its words for the status line."""
+    import contextlib
+    import io
+
+    from . import handoff
+
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = handoff.run_steer(fleet, home, entry.text, answer=entry.key if entry.kind == "decide" else None, out=out)
+    except Exception as exc:  # the screen stays up whatever the daemon says
+        return f"steer failed: {exc}"
+    said = (out.getvalue() if code == 0 else err.getvalue() or out.getvalue()).strip().splitlines()
+    return (said[0] if said else f"steer exited {code}")
+
+
+def _seat(fleet: str, home: str | None) -> str | None:
+    """The seat this terminal speaks as, read without joining or renewing anything."""
+    from .verbs import _held_agent
+
+    try:
+        return _held_agent(fleet, home)
+    except Exception:
+        return None
 
 
 def seconds(text: str) -> float:
@@ -328,6 +393,7 @@ def run_live(fleet: str | None, home: str | None, *, every_s: float = 2.0, text:
         print(f"tz live: fleet {name} has no log yet. Start: tz claim <path> \"what you will change\"", file=sys.stderr)
         return 1
     view = View(filter=text, every=all_seats)
+    me = _seat(name, home)
     every_s = max(0.2, every_s)  # -n 0 would spin a core redrawing the same frame
     tail = Tail(path)
     tail.read()
@@ -335,7 +401,7 @@ def run_live(fleet: str | None, home: str | None, *, every_s: float = 2.0, text:
     if once or not (out.isatty() and sys.stdin.isatty()) or os.environ.get("TERM", "") in ("", "dumb"):
         now = time.time()
         cols = shutil.get_terminal_size((100, 30)).columns - 1
-        out.write(screen(load_world(name, home, now, tail.events), view, now, width=cols, color=supports_style(out), every_s=every_s) + "\n")
+        out.write(screen(load_world(name, home, now, tail.events, me), view, now, width=cols, color=supports_style(out), every_s=every_s) + "\n")
         return 0
     import termios
     import tty
@@ -388,7 +454,7 @@ def run_live(fleet: str | None, home: str | None, *, every_s: float = 2.0, text:
             now = time.time()
             if world is None or (not keyed and (now - built >= 10 or (now - built >= gap and tail.read()))):  # a key only redraws
                 tail.read()
-                world, built = load_world(name, home, now, tail.events), now
+                world, built = load_world(name, home, now, tail.events, me), now
             size = shutil.get_terminal_size((100, 30))
             frame_ = screen(world, view, now, width=size.columns - 1, height=size.lines, color=color, every_s=every_s)
             out.write("\033[H" + "\033[K\n".join(frame_.split("\n")) + "\033[K\033[J")
@@ -400,8 +466,11 @@ def run_live(fleet: str | None, home: str | None, *, every_s: float = 2.0, text:
                 except OSError:
                     pass
             keyed = fd in ready
-            if keyed and not _key(view, os.read(fd, 64).decode("utf-8", "ignore")):
+            mine = [r["key"] for r in world.calm.mine] if world.calm else []
+            if keyed and not _key(view, os.read(fd, 64).decode("utf-8", "ignore"), mine, bool(me)):
                 break
+            if view.entry is not None and view.entry.sent:  # Enter on a finished line is the only thing that writes
+                view.note, view.entry, world = send(name, home, view.entry), None, None
     except KeyboardInterrupt:
         pass
     finally:
