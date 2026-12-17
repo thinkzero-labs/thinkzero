@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any
 
 from .banner import EMBER, EMBER_256, truecolor
-from .top import SYSTEM_NAMES, Snap, _w, age, cut, short
+from .top import SYSTEM_NAMES, Snap, _col, _w, age, cut, short
 
 RECENT_S = 3600.0  # a seat is working if it acted this recently, or holds a live claim
 ASK_FRESH_S = 86400.0  # an ask for someone else shows only while it is this young
@@ -24,6 +24,7 @@ CONTRACT_S = 7200.0  # a contract changed this recently is an event like any oth
 GREEN_S, YELLOW_S = 600.0, 3600.0
 AIM = 25  # lines: one screen, with room under it
 EVENT_CAP = 3
+NAME = 16  # cells a seat name may take on this screen; a longer one ends in `…`
 PALETTE = ((86, 182, 194), (229, 192, 123), (198, 120, 221), (152, 195, 121), (97, 175, 239), (224, 108, 117), (209, 154, 102), (130, 190, 170))  # one per seat, picked by name
 SPARK = "▁▂▃▄▅▆▇█"
 RST, BOLD, DIM = "\033[0m", "\033[1m", "\033[2m"
@@ -229,9 +230,10 @@ def _clean(segs: list[Seg]) -> list[Seg]:
 def _line(segs: list[Seg], width: int, ink: Ink, age_text: str = "", show_age: bool = True) -> str:
     """One row: the left part cut to fit, the age flush right. Below 60 columns the age goes."""
     segs, age_text = _clean(segs), cut(age_text, 1 << 30)
-    if age_text and show_age:
-        left = _fit(segs, max(1, width - len(age_text) - 2))
-        gap = width - _size(left) - len(age_text)
+    if age_text and show_age and _size([(age_text, "")]) * 2 <= width:
+        aw = _size([(age_text, "")])
+        left = _fit(segs, max(1, width - aw - 2))
+        gap = width - _size(left) - aw
         segs = left + [(" " * max(1, gap), ""), (age_text, "dim")]
     else:
         segs = _fit(segs, width)
@@ -283,7 +285,7 @@ def move_lines(c: Calm, width: int, ink: Ink, row_cap: int = 5) -> list[str]:
     if c.direction:
         d = c.direction
         out.append("")
-        put([(" DIRECTION", "ember"), ("  " + d["text"], "")], f"{d['by']}  {_since(d['ts'], now)}".strip())
+        put([(" DIRECTION", "ember"), ("  " + d["text"], "")], f"{cut(d['by'], NAME)}  {_since(d['ts'], now)}".strip())
     if c.mine or c.others:
         rows, mine = (c.mine, True) if c.mine else (c.others, False)
         if mine:
@@ -292,10 +294,10 @@ def move_lines(c: Calm, width: int, ink: Ink, row_cap: int = 5) -> list[str]:
             who = {r["decider"] for r in rows}
             head("WAITING ON " + (next(iter(who)) if len(who) == 1 and None not in who else "others"), _plural(len(rows), "decision"))
         shown = rows[:row_cap]
-        kw = min(14, max(len(r["key"].split("/", 1)[-1]) for r in shown))
+        kw = min(14, max(sum(_w(ch) for ch in r["key"].split("/", 1)[-1]) for r in shown))
         for i, r in enumerate(shown, 1):
             name = r["key"].split("/", 1)[-1]
-            put([(f"  {i}" if mine else "   ", "move"), ("  ", ""), (cut(name, kw).ljust(kw), f"seat:{short(r['from'])}"), ("  ", ""), (r["ask"], "")], _since(r["ts"], now))
+            put([(f"  {i}" if mine else "   ", "move"), ("  ", ""), (_col(name, kw), f"seat:{short(r['from'])}"), ("  ", ""), (r["ask"], "")], _since(r["ts"], now))
         if len(rows) > len(shown):
             put([(f"     +{len(rows) - len(shown)} more: tz brief", "dim")])
         if mine:
@@ -330,11 +332,11 @@ def _lines(c: Calm, width: int, ink: Ink, row_cap: int, seat_cap: int, hold_cap:
         for s in c.seats[:seat_cap]:
             a = s.acted_s
             dot, style = ("●", "green") if a is not None and a < GREEN_S else ("●", "yellow") if a is not None and a < YELLOW_S else ("○", "dim")
-            put([("  ", ""), (dot, style), (" " + s.seat, f"seat:{s.seat}")] + [("  " + s.harness, "dim")] * (s.harness not in ("", "unknown")), "" if a is None else age(a))
+            put([("  ", ""), (dot, style), (" " + cut(s.seat, NAME), f"seat:{s.seat}")] + [("  " + cut(s.harness, 10), "dim")] * (s.harness not in ("", "unknown")), "" if a is None else age(a))
             if hold_cap:
-                tw = min(24, max(len(t) for t, _i in s.holds)) if s.holds else 0
+                tw = min(24, max(sum(_w(ch) for ch in t) for t, _i in s.holds)) if s.holds else 0
                 for target, intent in s.holds[:hold_cap]:
-                    put([("      " + cut(target, tw).ljust(tw), "dim"), ("  " + intent, "")])
+                    put([("      " + _col(target, tw), "dim"), ("  " + intent, "")])
                 if len(s.holds) > hold_cap:
                     put([(f"      +{len(s.holds) - hold_cap} more holds", "dim")])
         if len(c.seats) > seat_cap:
@@ -343,7 +345,7 @@ def _lines(c: Calm, width: int, ink: Ink, row_cap: int, seat_cap: int, hold_cap:
         head("ASKS", f"{len(c.asks)} open")
         for asker, target, text, ts in c.asks[:ask_cap]:
             a, t = ("you" if asker == me else asker), ("you" if target == me else target)
-            put([("  ", ""), (a, f"seat:{asker}" if a != "you" else "bold"), (" → ", "dim"), (t, f"seat:{target}" if t != "you" else "bold"), ("  " + text, "")], _since(ts, now))
+            put([("  ", ""), (cut(a, NAME), f"seat:{asker}" if a != "you" else "bold"), (" → ", "dim"), (cut(t, NAME), f"seat:{target}" if t != "you" else "bold"), ("  " + text, "")], _since(ts, now))
         if len(c.asks) > ask_cap:
             put([(f"  +{len(c.asks) - ask_cap} more: tz agents", "dim")])
     if sum(c.trend) or (c.latest and event_cap):
@@ -353,7 +355,7 @@ def _lines(c: Calm, width: int, ink: Ink, row_cap: int, seat_cap: int, hold_cap:
         put([(" LATELY", "ember"), ("  ", ""), (spark(c.trend[len(c.trend) - room :]), "spark"), (f"   {_plural(total, 'event')} this hour", "dim")] if total else [(" LATELY", "ember")])
         for ts, seat, words in c.latest[: max(event_cap, 0) + (1 if len(c.latest) > EVENT_CAP and event_cap else 0)]:
             sw = 14
-            put([("  " + time.strftime("%H:%M", time.localtime(ts)), "dim"), ("  ", ""), (cut(seat, sw).ljust(sw), f"seat:{seat}"), ("  ", ""), (words, "")])
+            put([("  " + time.strftime("%H:%M", time.localtime(ts)), "dim"), ("  ", ""), (_col(seat, sw), f"seat:{seat}"), ("  ", ""), (words, "")])
     parts = [f"{n} {one if n == 1 else many}" for key, (one, many) in _LABELS.items() if (n := c.hidden.get(key, 0))]
     if parts:
         out.append("")

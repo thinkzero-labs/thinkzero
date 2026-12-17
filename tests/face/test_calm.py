@@ -121,6 +121,23 @@ class Injection(unittest.TestCase):
                     self.assertEqual(out, bare)
 
 
+class Width(unittest.TestCase):
+    def test_no_line_is_wider_than_the_screen_with_long_and_wide_names(self) -> None:
+        from tz.ui.top import _w
+
+        long, wide = "n" * 64, "日本語🙂" * 12
+        c = calm.Calm("f", "me", NOW, True, {"text": "go " + wide, "by": long, "ts": NOW - 60}, seats=[calm.SeatRow(n, wide, 5.0, [(wide, wide), ("wt/" + long, "edit"), ("x", "y")]) for n in (long, wide, "47" * 24)], trend=[1] * 60)
+        c.mine = [{"key": "handoff/" + n, "from": n, "ask": wide * 3, "decider": None, "ts": NOW - 90} for n in (long, wide)]
+        c.asks = [(long, wide, wide, NOW - 30), ("me", long, "q", NOW - 5)]
+        c.latest = [(NOW - 3, n, wide) for n in (long, wide, "ok")]
+        c.hidden = {"lapsed claims": 1000, "quiet or closed seats": 12345}
+        for width in range(40, 201, 7):
+            for color in (False, True):
+                for line in ANSI.sub("", calm.frame(c, width, 50, color=color)).split("\n"):
+                    self.assertLessEqual(sum(_w(ch) for ch in line), min(width, 110), line)
+        self.assertIn("go ", calm.frame(c, 60))  # a long name leaves the direction its words
+
+
 class Decisions(unittest.TestCase):
     EVENTS = [ask_handoff(1, "plan-cli", None), ask_handoff(2, "plan-site", "lead"), ask_handoff(3, "plan-envs", "me")]
 
