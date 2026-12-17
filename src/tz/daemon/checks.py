@@ -122,7 +122,7 @@ def _scan_log(path: str) -> tuple[int, int, int]:
             continue
         try:
             ev = json.loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
+        except (UnicodeDecodeError, ValueError, RecursionError):
             ev = None
         if ev is not None and valid_envelope(ev, seq + 1):
             seq += 1

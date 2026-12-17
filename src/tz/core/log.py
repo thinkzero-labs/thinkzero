@@ -32,13 +32,13 @@ def valid_envelope(event: object, expected_seq: int) -> bool:
 def _parse_one(raw: bytes, expected_seq: int) -> dict | None:
     try:
         ev = json.loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):  # a line nested too deep is a damaged line, not a crash
         return None
     return ev if valid_envelope(ev, expected_seq) else None
 
 def _loose(raw: bytes) -> object:
     try: return json.loads(raw)
-    except ValueError: return None
+    except (ValueError, RecursionError): return None
 
 def scan_bytes(data: bytes, seq: int = 0, final: bool = True, chain: Chain | None = None) -> tuple[list[dict], int, int, int]:
     events, torn, used, parts = [], 0, 0, data.split(b"\n")
