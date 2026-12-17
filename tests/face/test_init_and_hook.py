@@ -267,6 +267,7 @@ class TestTzInit(InitHookTestBase):
                 environ={"HOME": fake_user_home},
                 home_dir=fake_user_home,
                 which_fn=lambda name: f"/usr/local/bin/{name}" if name in ("claude", "cursor") else None,
+                verbose=True,  # the harness lines live behind -v
             )
 
             # 1. Verify fleet_program.py generated and loadable
@@ -275,7 +276,7 @@ class TestTzInit(InitHookTestBase):
             self.assertTrue(res["program_created"])
             prog = load_program(prog_path)
             self.assertEqual(prog.name, fleet_name)
-            self.assertEqual(prog.fleet.get("captains"), ["lead"])
+            self.assertEqual(prog.fleet.get("captains")[0], "lead")  # the person at a bare terminal may follow
 
             # 2. Verify .mcp.json preserves prior server and configures tz with -I -m tz relay
             with open(mcp_cfg, "r", encoding="utf-8") as f:

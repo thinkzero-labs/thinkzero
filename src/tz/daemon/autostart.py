@@ -17,7 +17,7 @@ import threading
 import time
 from typing import Any, Iterator
 
-from ..core.types import overlap_scope, valid_name
+from ..core.types import SYSTEM_NAMES, overlap_scope, valid_name
 from .paths import default_home, fleet_dir, session_id
 from .process import git_common_dir, popen_detached
 from .auth import sock_path as _face_sock
@@ -110,25 +110,73 @@ def assigned_name(raw: str, home: str | None = None) -> str:
     return f"{first}{int(owner[:6], 16) % 1000}"  # every name tried is another id's: a longer one, still the same for this id
 
 
+_HARNESS_ENV = ("TZ_SESSION", "TZ_HARNESS", "TZ_HARNESS_PID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CURSOR_AGENT", "CURSOR_CONVERSATION_ID")
+
+
+def os_user() -> str | None:
+    """The OS user name, cleaned into a seat name. None when there is no usable one."""
+    try:
+        import pwd
+
+        raw = pwd.getpwuid(os.getuid()).pw_name
+    except (ImportError, KeyError, OSError):
+        raw = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
+    name = _agent_name(raw) if raw.strip() else None
+    return None if name in SYSTEM_NAMES else name  # `coach` and the program's own name are refused as a seat: fall back to an ordinary one
+
+
+def person_name() -> str | None:
+    """The seat name of the person at a bare terminal: the OS user name. None for anything that is not a person typing.
+
+    A person typing has a terminal on stdin and no harness marker. Such a shell gets one stable name (`tz steer`
+    reads "from <name>") instead of a new one per tab. A program with no `TZ_AGENT` (an agent from a harness tz does
+    not know, a script, cron) has no terminal on stdin, so it keeps a made-up name and cannot write as the person.
+    """
+    if any(os.environ.get(k, "").strip() for k in _HARNESS_ENV):
+        return None
+    try:
+        if not sys.stdin.isatty():
+            return None
+    except (AttributeError, ValueError, OSError):
+        return None
+    return os_user()
+
+
 def auto_session_name(session: str | None = None, home: str | None = None) -> str:
-    """The local seat name, with no join code. `$TZ_AGENT` wins. A session id gets its 5 letter name. A shell with neither is `sh<pid>`."""
+    """The local seat name, with no join code. `$TZ_AGENT` wins. A bare terminal is its person, by OS user name.
+
+    A harness session id gets its 5 letter name. A shell with neither is `sh<pid>`.
+    """
     if (raw := os.environ.get("TZ_AGENT")) and raw.strip() and (name := _agent_name(raw)):
+        return name
+    if session is None and (name := person_name()):
         return name
     if (raw := session if isinstance(session, str) and session.strip() else session_id()):
         return assigned_name(raw.strip(), home)
     return _agent_name(f"sh{os.getppid()}") or "local"
 
 
+def saved_seat_ok(name: str | None) -> bool:
+    """May a caller reuse this saved seat? The person's seat only goes to a caller that is the person right now.
+
+    A tab id outlives the process that saved it: a harness inheriting `TERM_SESSION_ID` must not get the person's seat.
+    """
+    return bool(name) and (name != os_user() or person_name() is not None)
+
+
 def session_seat(fleet: str, session: str | None = None, home: str | None = None) -> str:
     """The seat a harness session acts as, the same for its hook and its shell.
 
-    `$TZ_AGENT` wins. A hook rarely has it, so next comes the seat the session's CLI or MCP relay joined as.
+    `$TZ_AGENT` wins. A person at a bare terminal is next, whatever the tab saved. A hook rarely has `TZ_AGENT`, so
+    next comes the seat the session's CLI or MCP relay joined as.
     """
     sess = session or session_id()
     if not os.environ.get("TZ_AGENT") and sess:
         from ..cli.client import session_agent
 
-        if (saved := session_agent(fleet, sess)) and (name := _agent_name(saved)):
+        if (saved := session_agent(fleet, sess, joined=True)) and (name := _agent_name(saved)):
+            return name  # a seat joined with a code is the tab's seat, for the person too: the daemon writes as it
+        if not (session is None and person_name()) and (saved := session_agent(fleet, sess)) and (name := _agent_name(saved)) and saved_seat_ok(name):
             return name
     return auto_session_name(session, home)
 
@@ -626,8 +674,8 @@ def ensure_local_seat(fleet: str, home: str | None = None) -> dict[str, Any]:
     path = _state_path(fleet)
     saved = _load_cli_seat(path)
     sess = session_id()
-    kept = saved.get("agent") if sess and not os.environ.get("TZ_AGENT") and saved.get("fleet") == fleet else None  # a session that joined before names were assigned keeps the one it has
-    agent = kept if isinstance(kept, str) and valid_name(kept) else auto_session_name(home=home)
+    kept = saved.get("agent") if sess and not os.environ.get("TZ_AGENT") and saved.get("fleet") == fleet and not person_name() else None  # a session that joined before names were assigned keeps the one it has
+    agent = kept if isinstance(kept, str) and valid_name(kept) and saved_seat_ok(kept) else auto_session_name(home=home)
     key = ensure_key(fdir)
     ticket = saved.get("ticket")
     if (
@@ -664,9 +712,10 @@ def auto_join(fleet: str | None = None, home: str | None = None, cwd: str | None
         from .auth import TicketError
 
         raise TicketError(lost)  # the joined seat is gone: refuse, never fall back to a local seat
-    if os.environ.get("TZ_JOIN_CODE") or os.environ.get("TZ_TICKET_FILE"):
-        return name
     saved = _load_cli_seat(_state_path(name))
+    lent = saved.get("fleet") == name and saved.get("role") == LOCAL_ROLE and not os.environ.get("TZ_AGENT") and not saved_seat_ok(saved.get("agent"))
+    if os.environ.get("TZ_TICKET_FILE") or (os.environ.get("TZ_JOIN_CODE") and not lent):  # the tab holds the person's seat and the caller is not the person: go on and give it its own
+        return name
     if saved.get("fleet") == name and isinstance(saved.get("ticket"), str) and saved.get("role") != LOCAL_ROLE:
         renew_seat(name, str(saved.get("agent") or ""), home)
         return name  # a joined seat wins over $TZ_AGENT; never respawn its stand as an auto stand

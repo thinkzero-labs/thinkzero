@@ -215,13 +215,21 @@ def hook_who(fleet_name: str, session: str, agent_id: str | None, command: str |
     return who if isinstance(who, str) and who else None
 
 
-def session_agent(fleet_name: str, session: str) -> str | None:
-    """The seat name the CLI, then the MCP relay, saved for `session`. Never reads out the ticket."""
+def session_agent(fleet_name: str, session: str, *, joined: bool = False) -> str | None:
+    """The seat name the CLI, then the MCP relay, saved for `session`. Never reads out the ticket.
+
+    `joined` asks only for a seat that came in with a code (`tz join`), not a local one.
+    """
     for p in (hook_seat_file(fleet_name, session), _mcp_ticket_path(fleet_name, session)):
         saved = _load_cli_seat(p)
-        if saved.get("fleet") == fleet_name and isinstance(saved.get("agent"), str) and saved["agent"]:
+        if saved.get("fleet") == fleet_name and isinstance(saved.get("agent"), str) and saved["agent"] and (not joined or is_joined(saved)):
             return saved["agent"]
     return None
+
+
+def is_joined(saved: dict[str, Any]) -> bool:
+    """A saved seat that came in with a code. The daemon writes as it, whoever is typing."""
+    return isinstance(saved.get("ticket"), str) and "role" in saved and saved["role"] != "local"  # the CLI always saves a role, None for a plain invite. The relay's own file has none.
 
 
 def _mcp_ticket_path(fleet_name: str, session: str) -> str:
@@ -371,6 +379,11 @@ def call_cli(
     sock_path = os.path.abspath(socket_path) if socket_path else _face_sock(fdir)
     spath = _state_path(fleet_name, seat_file)
     saved = _load_cli_seat(spath)
+    if saved.get("role") == "local" and not os.environ.get("TZ_AGENT"):
+        from ..daemon.autostart import saved_seat_ok
+
+        if not saved_seat_ok(saved.get("agent")):
+            saved = {}  # the person's own seat is never lent to a harness on the same tab, whatever let it get this far
 
     ticket = None
     seat_id = None

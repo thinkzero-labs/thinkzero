@@ -160,6 +160,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
             fleet=args.fleet,
             home=args.home,
             no_daemon=args.no_daemon,
+            verbose=args.verbose,
         )
     except Exception as err:
         print(f"tz init: {err}", file=sys.stderr)
@@ -952,6 +953,7 @@ def build_parser() -> argparse.ArgumentParser:
     ini.add_argument("--home", help="Base fleets state directory")
     ini.add_argument("--no-daemon", action="store_true", help="Write workspace files and invite without starting daemon")
     ini.add_argument("--remove", action="store_true", help="Undo tz init here: restore the files it changed, drop the ones it made")
+    ini.add_argument("--verbose", "-v", action="store_true", help="Print everything init found and did: harness checks, join code, each file")
     ini.set_defaults(fn=_cmd_init)
 
     tl = sub.add_parser("telemetry", help="Opt-in usage counts: on, off, or status (what would be sent). Off by default. TZ_TELEMETRY=0 always wins")

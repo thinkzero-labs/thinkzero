@@ -431,9 +431,10 @@ def write_mirror(root: str, view: dict[str, Any]) -> bool:
 
 
 def write_mirrors(fleet: str, home: str | None, here: str, *, join: bool = True, events: list[dict[str, Any]] | None = None,
-                  skipped: list[str] | None = None) -> dict[str, Any]:
+                  skipped: list[str] | None = None, seed: bool = False) -> dict[str, Any]:
     """Refresh the mirror in every workspace of the fleet. Returns this workspace's view.
     A fleet with no direction and no handoff gets no new .tz folder: only existing mirrors are updated.
+    `seed` (tz init) also writes this workspace's first mirror, a file that says there is no direction yet.
     `skipped` collects the workspaces whose mirror could not be written."""
     folder, state, tip = _state(fleet, home, events)
     roots = register(folder, here) if join else roots_of(folder)
@@ -443,7 +444,7 @@ def write_mirrors(fleet: str, home: str | None, here: str, *, join: bool = True,
         view = shape(state, tip, fleet=fleet, here=root, roots=roots, sha_of=pin_sha)
         if root == here:
             mine = view
-        if root in roots and os.path.isdir(root) and not (empty and not os.path.isdir(os.path.join(root, MIRROR_DIR))):
+        if root in roots and os.path.isdir(root) and not (empty and not (seed and root == here) and not os.path.isdir(os.path.join(root, MIRROR_DIR))):
             if not write_mirror(root, view) and skipped is not None:
                 skipped.append(root)
     return mine
