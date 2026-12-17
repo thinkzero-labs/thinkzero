@@ -17,8 +17,6 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
-from ..ui import calm
-from ..ui.banner import truecolor
 from ..ui.top import BOLD, DIM, RED, RST, _QUIET, Snap, _share, _ts, _words, age, cut, overlap_with, short
 from .agents import pick, seat_rows, tree
 
@@ -53,6 +51,13 @@ class World:
     log: list[tuple[float, str, str, str]] = field(default_factory=list)  # (ts, seat, kind, words), newest first
     damaged: bool = False
     calm: calm.Calm | None = None  # the direction and the decisions, when the seat is known
+
+
+def _calm() -> Any:
+    """The calm screen's module, loaded when a decision block or a prompt is drawn: `tz history` shares this file and does not need it."""
+    from ..ui import calm
+
+    return calm
 
 
 # --- pure -----------------------------------------------------------------
@@ -194,11 +199,13 @@ def screen(world: World, view: View, now: float, *, width: int = 100, height: in
     if view.note:
         footer = view.note
     if view.entry is not None:
-        footer = calm.prompt(view.entry, width)
+        footer = _calm().prompt(view.entry, width)
     elif view.typing is not None:
         typed = view.typing if len(view.typing) < width - 10 else "…" + view.typing[-max(1, width - 11) :]  # the end is what is being typed
         footer = f"filter: {typed}_   Enter apply  Esc cancel  ({FILTER_HELP})"
-    block = calm.move_lines(world.calm, width, calm.Ink(color, deep=truecolor(os.environ)), LIVE_ROWS) if world.calm else []
+    from ..ui.banner import truecolor
+
+    block = _calm().move_lines(world.calm, width, _calm().Ink(color, deep=truecolor(os.environ)), LIVE_ROWS) if world.calm else []
     if height is None:
         rooms = [min(len(rows) + 1, CAPS.get(name, len(rows)) + 1) for name, _t, rows in blocks]
     else:
@@ -292,8 +299,8 @@ def load_world(fleet: str, home: str | None, now: float, events: list[dict], me:
         from ..daemon.paths import fleet_dir
         from . import handoff
 
-        mood = calm.Calm(fleet, me, now, snap.daemon)
-        mood.direction, mood.mine, mood.others = calm.decisions(handoff.fold(events, handoff._loader(fleet_dir(fleet, home))), me)
+        mood = _calm().Calm(fleet, me, now, snap.daemon)
+        mood.direction, mood.mine, mood.others = _calm().decisions(handoff.fold(events, handoff._loader(fleet_dir(fleet, home))), me)
     return World(snap, seat_rows(snap, core, now, cards_from(events)), trends(events, now), log_rows(events, now), damaged, mood)
 
 
@@ -304,7 +311,7 @@ def _key(view: View, data: str, mine: list[str] | None = None, can_steer: bool =
     """Apply keys to the view. False means quit. `mine` are the keys of the decisions that wait on this seat."""
     mine = (mine or [])[:LIVE_ROWS]
     if view.entry is not None:  # nothing is written here: a finished entry (`sent`) is the loop's to send
-        view.entry = calm.step(view.entry, data, mine)
+        view.entry = _calm().step(view.entry, data, mine)
         if view.entry is not None and view.entry.stale:
             view.entry, view.note = None, "that decision is no longer waiting on you. Nothing sent"
         return True
@@ -329,10 +336,10 @@ def _key(view: View, data: str, mine: list[str] | None = None, can_steer: bool =
         if ch in "qQ":
             return False
         if ch == "d" and mine:
-            view.entry = calm.Entry("decide", "", len(mine), mine[0] if len(mine) == 1 else None)
+            view.entry = _calm().Entry("decide", "", len(mine), mine[0] if len(mine) == 1 else None)
             return True
         if ch == "s" and can_steer:
-            view.entry = calm.Entry("steer")
+            view.entry = _calm().Entry("steer")
             return True
         if ch in "f/":
             view.typing = view.filter
@@ -373,7 +380,7 @@ def waiting(fleet: str, home: str | None, me: str | None, events: list[dict]) ->
 
     if not me:
         return []
-    return [r["key"] for r in calm.decisions(handoff.fold(events, handoff._loader(fleet_dir(fleet, home))), me)[1]]
+    return [r["key"] for r in _calm().decisions(handoff.fold(events, handoff._loader(fleet_dir(fleet, home))), me)[1]]
 
 
 def _seat(fleet: str, home: str | None) -> str | None:
