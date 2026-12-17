@@ -113,14 +113,8 @@ def assigned_name(raw: str, home: str | None = None) -> str:
 _HARNESS_ENV = ("TZ_SESSION", "TZ_HARNESS", "TZ_HARNESS_PID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CURSOR_AGENT", "CURSOR_CONVERSATION_ID")
 
 
-def person_name() -> str | None:
-    """The seat name of the person at a bare terminal: the OS user name, cleaned. None when a harness started this shell or the name is unusable.
-
-    A shell that no harness started has no `TZ_AGENT` and, at best, a terminal id. It is the person typing, so it
-    gets one stable name (`tz steer` reads "from <name>") instead of a new one per terminal tab or per shell.
-    """
-    if any(os.environ.get(k, "").strip() for k in _HARNESS_ENV):
-        return None
+def os_user() -> str | None:
+    """The OS user name, cleaned into a seat name. None when there is no usable one."""
     try:
         import pwd
 
@@ -128,6 +122,23 @@ def person_name() -> str | None:
     except (ImportError, KeyError, OSError):
         raw = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
     return _agent_name(raw) if raw.strip() else None
+
+
+def person_name() -> str | None:
+    """The seat name of the person at a bare terminal: the OS user name. None for anything that is not a person typing.
+
+    A person typing has a terminal on stdin and no harness marker. Such a shell gets one stable name (`tz steer`
+    reads "from <name>") instead of a new one per tab. A program with no `TZ_AGENT` (an agent from a harness tz does
+    not know, a script, cron) has no terminal on stdin, so it keeps a made-up name and cannot write as the person.
+    """
+    if any(os.environ.get(k, "").strip() for k in _HARNESS_ENV):
+        return None
+    try:
+        if not sys.stdin.isatty():
+            return None
+    except (AttributeError, ValueError, OSError):
+        return None
+    return os_user()
 
 
 def auto_session_name(session: str | None = None, home: str | None = None) -> str:

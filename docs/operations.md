@@ -11,7 +11,7 @@ tz init                      # writes the selected harness settings
 tz doctor                    # check which fleet each integration uses
 ```
 
-The files `tz init` writes (`.mcp.json`, `.claude/`, `.claude-plugin/`, `.cursor/`) hold paths on your machine, so keep them out of git. Init ends with what to try first: `tz steer "what to build"`, then `tz brief`. `tz init -v` prints everything it found. A terminal that no agent harness started is you: your seat is your OS user name, the same in every tab, and `tz steer` reads "from <you>". `.tz/brief.md` exists from the first init, saying there is no direction yet.
+The files `tz init` writes (`.mcp.json`, `.claude/`, `.claude-plugin/`, `.cursor/`) hold paths on your machine, so keep them out of git. Init ends with what to try first: `tz steer "what to build"`, then `tz brief`. `tz init -v` prints everything it found. A terminal that no agent harness started is you: your seat is your OS user name, the same in every tab, and `tz steer` reads "from <you>". `.tz/brief.md` exists from the first init, saying there is no direction yet. A person typing at a terminal that no harness started is one seat, named by their OS user name, and `tz init` lists that name as a captain of a named fleet. A program with no `TZ_AGENT` and no terminal keeps a made-up name.
 
 `tz init --remove` cleanly restores or removes everything `tz init` wrote. Each git repository (including all its `git worktree` checkouts) shares one fleet automatically (`repo-<sha12>`), with a background daemon that starts on demand and exits after 15 idle minutes.
 

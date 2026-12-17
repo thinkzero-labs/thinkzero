@@ -16,8 +16,11 @@ _ENV = ("TZ_AGENT", "TZ_SESSION", "TZ_HARNESS", "TZ_HARNESS_PID", "CLAUDECODE", 
 
 
 class PersonSeat(unittest.TestCase):
-    def env(self, **extra: str):
+    def env(self, tty: bool = True, **extra: str):
         clean = {k: "" for k in _ENV}
+        stdin = mock.patch("sys.stdin", mock.Mock(isatty=lambda: tty))
+        stdin.start()
+        self.addCleanup(stdin.stop)
         patch = mock.patch.dict("os.environ", clean | extra)
         patch.start()
         self.addCleanup(patch.stop)
@@ -38,11 +41,14 @@ class PersonSeat(unittest.TestCase):
         self.assertNotEqual(auto_session_name(home="/nonexistent"), "Sam.Fazel")
         self.env(TERM_SESSION_ID="tab-1")
         self.assertNotEqual(auto_session_name("hook-session", home="/nonexistent"), "Sam.Fazel")  # a hook passes its session id
+        self.env(tty=False, TERM_SESSION_ID="tab-1")  # a program tz does not know, with no terminal on stdin
+        self.assertNotEqual(auto_session_name(home="/nonexistent"), "Sam.Fazel")
         self.env(TERM_SESSION_ID="tab-1", TZ_AGENT="ann")
         self.assertEqual(session_seat("f", None, "/nonexistent"), "ann")
 
     def test_init_makes_the_person_a_captain_of_a_named_fleet(self) -> None:
-        for extra, want in (({}, ["lead", "Sam.Fazel"]), ({"CLAUDECODE": "1"}, ["lead"])):  # an agent's shell does not name itself captain
+        for extra in ({}, {"CLAUDECODE": "1"}):  # the person can steer even when an agent ran init for them
+            want = ["lead", "Sam.Fazel"]
             self.env(**extra)
             with tempfile.TemporaryDirectory() as work:
                 run_init(directory=work, fleet="steerable", home=os.path.join(work, "h"), no_daemon=True, stream=io.StringIO(), environ={"HOME": work}, home_dir=work, which_fn=lambda _n: None)

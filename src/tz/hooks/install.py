@@ -1099,9 +1099,9 @@ def run_init(
     prog_created = named and not st.get("running") and not os.path.exists(prog_path)  # a running fleet needs no program here
     for path in filter(None, (mcp_path, claude_path, plugin_path, cursor_path)):
         _load_json_dict(path)  # a bad file aborts here, before anything is written
-    from ..daemon.autostart import person_name
+    from ..daemon.autostart import os_user
 
-    captains = ["lead", *([me] if (me := person_name()) and me != "lead" else [])]  # the person who runs init can steer; an agent's shell has no person name
+    captains = ["lead", *([me] if (me := os_user()) and me != "lead" else [])]  # the person whose machine this is can steer, whoever ran init; an agent cannot take that seat name by default
     if prog_created:
         _atomic_write_text(
             prog_path,
