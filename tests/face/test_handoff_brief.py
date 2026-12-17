@@ -196,6 +196,19 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(big.returncode, 2)
         self.assertIn("limit", big.stderr)  # a refused put says why
 
+    def test_a_workspace_that_did_not_get_the_brief_is_named(self) -> None:
+        self.tz("web", "codex", "brief")  # joins the fleet
+        os.makedirs(os.path.join(self.tmp, "web", ".tz"))
+        with open(os.path.join(self.tmp, "web", ".tz", "theirs.txt"), "w") as f:
+            f.write("here first\n")
+        done = self.tz("api", "claude", "handoff", "finish the CSV writer")
+        self.assertEqual(done.returncode, 0, done.stderr)  # the handoff is on the fleet either way
+        self.assertIn("ok handoff", done.stdout)
+        note = [line for line in done.stderr.splitlines() if "brief.md not written in" in line]
+        self.assertEqual(len(note), 1, done.stderr)
+        self.assertTrue(note[0].rstrip().endswith("web. A seat there runs: tz brief"), note[0])
+        self.assertFalse(os.path.exists(os.path.join(self.tmp, "web", ".tz", "brief.md")))
+
 
 if __name__ == "__main__":
     unittest.main()

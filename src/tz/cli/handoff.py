@@ -364,9 +364,10 @@ def write_mirror(root: str, view: dict[str, Any]) -> bool:
         return False  # a read-only or vanished workspace does not block the others
 
 
-def write_mirrors(fleet: str, home: str | None, here: str, *, join: bool = True) -> dict[str, Any]:
+def write_mirrors(fleet: str, home: str | None, here: str, *, join: bool = True, skipped: list[str] | None = None) -> dict[str, Any]:
     """Refresh the mirror in every workspace of the fleet. Returns this workspace's view.
-    A fleet with no direction and no handoff gets no new .tz folder: only existing mirrors are updated."""
+    A fleet with no direction and no handoff gets no new .tz folder: only existing mirrors are updated.
+    `skipped` collects the workspaces whose mirror could not be written."""
     folder, state, tip = _state(fleet, home)
     roots = register(folder, here) if join else roots_of(folder)
     empty = not state["direction"] and not state["handoffs"]
@@ -376,8 +377,15 @@ def write_mirrors(fleet: str, home: str | None, here: str, *, join: bool = True)
         if root == here:
             mine = view
         if root in roots and os.path.isdir(root) and not (empty and not os.path.isdir(os.path.join(root, MIRROR_DIR))):
-            write_mirror(root, view)
+            if not write_mirror(root, view) and skipped is not None:
+                skipped.append(root)
     return mine
+
+
+def _warn_skipped(skipped: list[str]) -> None:
+    """A seat that reads only the file would start from an old brief, so say which folders have one."""
+    for root in skipped:
+        sys.stderr.write(f"note: {MIRROR_DIR}/brief.md not written in {root}. A seat there runs: tz brief\n")
 
 
 # ---- verbs ----
@@ -434,7 +442,9 @@ def run_steer(fleet: str | None, home: str | None, text: str, *, answer: str | N
     code = _put(fleet, home, STEER_KEY, {"v": 1, "text": text, "answers": answer}, kind="decision", priority="high")
     if code:
         return code
-    view = write_mirrors(name, home, root)
+    skipped: list[str] = []
+    view = write_mirrors(name, home, root, skipped=skipped)
+    _warn_skipped(skipped)
     w.write(f"ok steer seq={view['direction']['seq']}. Every seat reads it in tz brief and in {MIRROR_DIR}/brief.md\n")
     if view["needs_you"]:
         w.write(f"still open: {view['needs_you'][0]['ask']} Answer: tz steer --answer {view['needs_you'][0]['key']} \"...\"\n")
@@ -458,7 +468,9 @@ def run_handoff(fleet: str | None, home: str | None, nxt: str, *, left: list[str
     code = _put(fleet, home, key, body)
     if code:
         return code
-    view = write_mirrors(name, home, root)
+    skipped: list[str] = []
+    view = write_mirrors(name, home, root, skipped=skipped)
+    _warn_skipped(skipped)
     seq = next((h["seq"] for h in view["handoffs"] if h["key"] == key), view["seq"])
     w.write(f"ok handoff {key} seq={seq}. The next seat starts from tz brief or {MIRROR_DIR}/brief.md\n")
     if ask:
