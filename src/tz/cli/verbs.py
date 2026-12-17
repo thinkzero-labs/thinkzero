@@ -435,7 +435,10 @@ def _typed_here(rec: dict[str, Any], path: str) -> str:
     return shown
 
 
-def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_out: bool = False, out: TextIO | None = None) -> int:
+BRIEF_NEWS_MAX = 12  # text `tz brief` prints this many news lines, so a new seat is not buried in old news
+
+
+def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_out: bool = False, show_all: bool = False, out: TextIO | None = None) -> int:
     """`tz brief`: pending offers and mail, plus changes since the last look."""
     from ..core.fleet import State
     from ..core.types import head_line
@@ -488,7 +491,10 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
             short, short_new = "", False
             print(f"tz brief: the steer and handoff section could not be read ({type(err).__name__}). The rest follows.", file=sys.stderr)
         lines = [f"unread {row}" for row in unread_rows(mail)]
-        lines += [f"news {row}" if n.get('withdrawn') else f"news {row}: {n['head']}" for row, n in zip(news_rows(fresh), fresh)]
+        shown_news = fresh if show_all else fresh[:BRIEF_NEWS_MAX]  # news comes newest first, so these are the newest; the cursor still moves past all of them
+        lines += [f"news {row}" if n.get('withdrawn') else f"news {row}: {n['head']}" for row, n in zip(news_rows(shown_news), shown_news)]
+        if len(shown_news) < len(fresh):
+            lines.append(f"and {len(fresh) - len(shown_news):,} older changes since seq {since}. List them: tz find --since {since} --sort recent")
         if offers:
             lines.extend(f"offer {t['id']}  {t['goal']}" for t in offers[:3])
             more = f"{len(offers) - 3} more. " if len(offers) > 3 else ""

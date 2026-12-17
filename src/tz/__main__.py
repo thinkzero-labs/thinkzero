@@ -714,7 +714,7 @@ def _cmd_put(args: argparse.Namespace) -> int:
 def _cmd_brief(args: argparse.Namespace) -> int:
     from .cli.verbs import run_brief
 
-    return run_brief(args.fleet, args.home, keep=args.keep, json_out=args.json)
+    return run_brief(args.fleet, args.home, keep=args.keep, json_out=args.json, show_all=args.all)
 
 
 def _cmd_steer(args: argparse.Namespace) -> int:
@@ -1209,6 +1209,7 @@ def build_parser() -> argparse.ArgumentParser:
     me.set_defaults(fn=lambda a: __import__("tz.cli.cards", fromlist=["run_me"]).run_me(a.fleet, a.home, a.sets, json_out=a.json))
     bf = sub.add_parser("brief", help="Ready offers for this agent, unread mail, news, overlaps and lapsed claims")
     bf.add_argument("--keep", action="store_true", help="Do not move the cursor: the next brief shows the same news")
+    bf.add_argument("--all", action="store_true", help="Print every news line. By default the text brief shows the newest 12")
     bf.add_argument("--json", action="store_true")
     _world_flags(bf)
     bf.set_defaults(fn=_cmd_brief)
