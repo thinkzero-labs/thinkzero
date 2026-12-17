@@ -412,7 +412,7 @@ def run_screen(fleet: str | None, home: str | None) -> int:
 
 
 def run_world(fleet: str | None, home: str | None, *, agent: bool = False, json_out: bool = False, animate: bool = True, every: bool = False) -> int:
-    name, _root = resolve_repo_fleet(fleet=fleet)
+    name, _root = resolve_repo_fleet(fleet=fleet, root_needed=False)  # the root is not used here, so a named fleet needs no git
     me = _held_agent(name, home)
     renew_seat(name, me, home)
     snap = perception(name, home, me)
@@ -460,7 +460,7 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
     from .inbox import HOUSEKEEPING, NEWS_PREFIXES, load_seen, news, news_rows, public_facts, save_seen, unread, unread_rows
 
     w = out or sys.stdout
-    name, _root = resolve_repo_fleet(fleet=fleet)
+    name, _root = resolve_repo_fleet(fleet=fleet, root_needed=False)
     me = _held_agent(name, home)
     renew_seat(name, me, home)
     __import__("tz.cli.cards", fromlist=["touch"]).touch(name, home, me)

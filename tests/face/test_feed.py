@@ -156,11 +156,11 @@ class Feed(unittest.TestCase):
               patch('sys.stdout', new_callable=io.StringIO) as out):
             out.isatty = lambda: True
             snap['news'] = [f'intent/{i}' for i in range(9)]
-            run_world('drill', None)
+            run_world('drill', None, every=True)
             self.assertIn('tz brief', out.getvalue())
             save.assert_not_called()
             snap['news'] = ['intent/goal']
-            run_world('drill', None)
+            run_world('drill', None, every=True)
             save.assert_called_once_with('drill', None, 'api', seq=42)
 
 
