@@ -46,13 +46,14 @@ def _pins(items: Any) -> list[dict[str, Any]]:
 
 
 def _record(ev: dict[str, Any], load: Callable[[Any], Any]) -> dict[str, Any] | None:
-    """A stored steer or handoff with every field checked. Anyone can `tz put` these keys, so trust nothing."""
+    """A stored steer or handoff with every field checked. Anyone can `tz put` these keys, so trust nothing.
+    `fold` drops a steer that is not a decision claim before it gets here."""
     key, body = ev["body"]["key"], load(ev["body"].get("body"))
     if isinstance(body, str):
         try:
             body = json.loads(body)
         except ValueError:
-            body = {"text": body, "next": body}  # a plain `tz put steer/now "..."` still counts
+            body = {"text": body, "next": body}  # plain words, not JSON
     if not isinstance(body, dict):
         return None
     main = _line(body.get("text" if key == STEER_KEY else "next"))
@@ -77,6 +78,8 @@ def fold(events: Iterable[dict[str, Any]], load: Callable[[Any], Any] = lambda b
         key = body.get("key")
         if not isinstance(key, str) or not (key == STEER_KEY or key.startswith(HANDOFF_PREFIX)):
             continue
+        if key == STEER_KEY and body.get("body") is not None and body.get("kind") != "decision":
+            continue  # a plain put: core gives the decision kind only to a seat with the steer right
         if body.get("body") is None:  # withdrawn
             if key == STEER_KEY:  # a withdrawn answer no longer settles anything
                 answered = {k: r for k, r in answered.items() if r is not direction}
