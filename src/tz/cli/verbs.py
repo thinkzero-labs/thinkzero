@@ -309,7 +309,10 @@ def _held_agent(fleet: str, home: str | None = None) -> str:
 
     if os.environ.get("TZ_AGENT"):  # with no session id, seats share one seat file that holds the last caller
         return auto_session_name()
-    return str(held_ticket(fleet).get("agent") or auto_session_name(home=home))  # the same names folder the join uses
+    from ..daemon.autostart import person_name, saved_seat_ok
+
+    kept = held_ticket(fleet).get("agent")  # the join's own rule: a tab's saved seat is kept unless it is the person's and the caller is not
+    return str(kept) if kept and not person_name() and saved_seat_ok(str(kept)) else auto_session_name(home=home)  # the same names folder the join uses
 
 
 def _find(fleet: str, home: str | None, args: dict[str, Any]) -> list[dict[str, Any]]:
