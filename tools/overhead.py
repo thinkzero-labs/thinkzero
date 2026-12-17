@@ -190,13 +190,13 @@ def run_session(leases: bool = False) -> dict[str, Any]:
         go("start: tz brief", [PY, "-m", "tz", "brief"])
         for i in range(10):
             state["edit"] = i + 1
-            if state["steered"] and steer_seen_at is None:
-                edits_after_steer += 1  # this edit starts after the steer and the agent has not seen it
             if i in (2, 5, 8):  # three reads
                 hook(f"read {i // 3 + 1} pre", "PreToolUse", "Read", f"mod{i}.py")
                 hook(f"read {i // 3 + 1} post", "PostToolUse", "Read", f"mod{i}.py")
             if i in (1, 4, 6, 7, 9):  # five ordinary shell calls
                 hook(f"bash {i}", "PreToolUse", "Bash", command="python -m pytest -q")
+            if state["steered"] and steer_seen_at is None:
+                edits_after_steer += 1  # this edit starts after the steer and the agent has not seen it
             hook(f"edit {i + 1} pre", "PreToolUse", "Edit", f"mod{i}.py")
             with (box.repo / f"mod{i}.py").open("a") as f:
                 f.write(f"# edit {i}\n")
@@ -232,6 +232,7 @@ def totals(run: dict[str, Any]) -> dict[str, Any]:
         "hook_calls": len(hooks), "hook_rpcs": sum(s["rpcs"] for s in hooks), "hook_records": sum(s["records_total"] for s in hooks),
         "hook_ctx_chars": sum(s["ctx_chars"] for s in hooks), "hook_wall_s": round(sum(s["wall_s"] for s in hooks), 2),
         "hook_reads": sum(s["reads"] for s in hooks), "hook_writes": sum(s["writes"] for s in hooks),
+        "steer_ctx_chars": sum(s["ctx_chars"] for s in hooks if STEER_TEXT in s["ctx"]),
         "steer_seen_at_edit": run["steer_seen_at_edit"], "edits_after_steer_unseen": run["edits_after_steer_unseen"],
     }
 
@@ -240,7 +241,7 @@ ROWS = [("rpcs", "RPCs to the daemon"), ("records", "log records written"), ("re
         ("writes", "files opened to write"), ("ctx_chars", "chars into agent context"), ("ctx_tokens", "tokens (chars/4)"),
         ("wall_s", "wall time, s"), ("hook_calls", "hook calls"), ("hook_rpcs", "  RPCs from hooks"), ("hook_records", "  records from hooks"),
         ("hook_ctx_chars", "  chars from hooks"), ("hook_wall_s", "  wall time of hooks, s"),
-        ("edits_after_steer_unseen", "edits after the steer, before the agent saw it")]
+        ("steer_ctx_chars", "chars that carried the steer to the agent"), ("edits_after_steer_unseen", "edits after the steer, before the agent saw it")]
 
 
 def print_table(now: dict[str, Any], before: dict[str, Any] | None = None, out=sys.stdout) -> None:

@@ -556,6 +556,8 @@ class Server:
         claims: list[dict] = []
         updated_writes = False
         peek_info: dict | None = None
+        holds: list[dict] = []
+        holding = 0
 
         state = getattr(self.fleet, "state", None)
         tasks_store = getattr(state, "tasks", None)
@@ -628,6 +630,15 @@ class Server:
                         }
                     )
 
+            if resources_store is not None and not isolated:
+                names = {x for x in (found_agent, hello.get("self_agent")) if isinstance(x, str) and x}
+                if rel_path and is_write:  # a write learns who holds this file, so a passive hook can warn or deny without taking a lease
+                    holds = [{"holder": str(g.get("holder") or ""), "scope": str(g.get("scope") or ""), "mode": g.get("mode"), "note": str(g.get("note") or "")}
+                             for g in resources_store.active(rel_path, space=hello.get("space") if isinstance(hello.get("space"), str) and hello.get("space") else None)
+                             if g.get("holder") and g["holder"] not in names and not str(g.get("scope") or "").startswith("read:")][:5]
+                if found_agent:
+                    holding = sum(1 for g in resources_store.active() if g.get("holder") == found_agent)
+
             if rel_path and claims_store is not None:
                 last_seen_seq = int(seat_rec.get("last_state_out") or 0) if seat_rec is not None else None
                 for c in claims_store.claims.values():
@@ -678,6 +689,13 @@ class Server:
             if isinstance(raw_peek, dict):
                 peek_info = {k: v for k, v in raw_peek.items() if k not in ("ok", "token", "cursor")}
 
+        if holding:  # a seat that holds a claim keeps it live with every tool call, as before. A quarter TTL apart, so it rarely writes
+            try:
+                from .leases import apply as _lease_apply
+
+                _lease_apply(self.fleet, {"op": "renew", "seat": found_agent})
+            except Exception:
+                pass
         self._reply_and_close(
             conn,
             {
@@ -689,6 +707,8 @@ class Server:
                 "writers": writers,
                 "claims": claims,
                 "peek": peek_info,
+                "holds": holds,
+                "holding": holding,
             },
         )
 
