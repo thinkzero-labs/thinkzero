@@ -342,6 +342,39 @@ class PassiveHookTest(unittest.TestCase):
         self.hook("bob", None, tool="Bash", later=40)  # a third of the claim's life later
         self.assertIn("renew", self.ops())
 
+    def test_a_holder_the_daemon_could_not_name_still_renews_with_no_daemon(self) -> None:
+        """bob claims from a shell that lacks the harness session id. The daemon cannot tie the session to bob and says "holding nothing". That word is not about bob."""
+        self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
+        bare = {k: v for k, v in self.env("").items() if k != "TZ_SEAT_FILE"}
+        text = "TZ_AGENT=bob tz claim a.py rotate --mode exclusive --ttl 120"
+
+        def hook(event: str = "PreToolUse", cmd: str = "ls", later: int = 0, edit: str = "") -> None:
+            tin = {"file_path": os.path.join(self.repo, edit)} if edit else {"command": cmd}
+            payload = {"hook_event_name": event, "tool_name": "Edit" if edit else "Bash", "session_id": "cc-1", "cwd": self.repo, "tool_input": tin}
+            code = f"import time,sys,runpy\n_t=time.time\ntime.time=lambda: _t()+{later}\nsys.argv=['tz','hook','--fleet','pas']\nrunpy.run_module('tz', run_name='__main__')"
+            done = subprocess.run([sys.executable, "-P", "-c", code], input=json.dumps(payload), cwd=self.repo, env=bare, capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+
+        hook(cmd=text)
+        claim = subprocess.run([sys.executable, "-m", "tz", "claim", "a.py", "rotate", "--mode", "exclusive", "--ttl", "120"], cwd=self.repo,
+                               env=bare | {"TZ_AGENT": "bob", "TERM_SESSION_ID": "term-9"}, capture_output=True, text=True, timeout=30)
+        self.assertEqual(claim.returncode, 0, claim.stderr)
+        hook("PostToolUse", cmd=text)
+        hook()
+        stand_stop("pas", home=self.home, wait=3)
+        self.assertNotIn("renew", self.ops())
+        hook(later=40, edit="b.py")  # a write always asks, so it finds the daemon gone
+        self.assertIn("renew", self.ops())
+
+    def test_a_seat_that_holds_nothing_writes_nothing_with_no_daemon(self) -> None:
+        self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
+        self.assertEqual(self.tz("bob", "claim", "a.py", "rotate", "--mode", "exclusive", "--ttl", "120").returncode, 0)
+        self.hook("alice", "b.py", tool="Read")
+        stand_stop("pas", home=self.home, wait=3)
+        before = self.kinds()
+        self.hook("alice", None, tool="Bash", later=40)
+        self.assertEqual(self.kinds(), before)
+
     def test_a_holder_keeps_its_claim_live_by_working_in_an_isolated_fleet(self) -> None:
         import time
         prog = os.path.join(self.tmp, "prog.py")

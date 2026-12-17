@@ -336,7 +336,7 @@ class _Gate:
         """A call that is not a write may skip the daemon: nothing relevant is new, this seat holds no claim, no reminder is due, and this path was asked about."""
         return self._valid and bool(self._old) and not self.relevant and not self._holding and not self._due and (rel_path is None or rel_path in self._asked)
 
-    def commit(self, holding: bool | None = None, urgent: bool | None = None, asked: str | None = None) -> None:
+    def commit(self, holding: bool | None = None, urgent: bool | None = None, asked: str | None = None, named: bool | None = None) -> None:
         """Move the marker to what this call read. `urgent` None keeps the old reminder clock."""
         if not self._valid:
             return
@@ -350,7 +350,7 @@ class _Gate:
                 clock = old if _num(old) and 0 <= now - old < PEEK_REMIND_S else now
             asked_list = list(dict.fromkeys([*self._asked, *([asked] if asked else [])]))[-32:]
             mark = {"ino": self._ino, "off": self._size, "holding": bool(self._old.get("holding")) if holding is None else holding, "urgent_t": clock,
-                    "news_seq": self._news_seq, "asked": asked_list}
+                    "news_seq": self._news_seq, "asked": asked_list, "named": bool(self._old.get("named")) if named is None else named}
             if mark != self._old:
                 _write_json(self._mark_path, mark)
             self._committed = True
@@ -480,7 +480,7 @@ def _may_hold(log_path: str, seat: str, gate: "_Gate | None" = None) -> bool:
     except OSError:
         return False
     names = (seat.encode(), json.dumps(seat)[1:-1].encode())
-    pos = data.find(b"resource.tx", gate._old["off"] if gate is not None and gate._marked else 0)
+    pos = data.find(b"resource.tx", gate._old["off"] if gate is not None and gate._marked and gate._old.get("named") else 0)
     while pos != -1:
         end = data.find(b"\n", pos)
         end = len(data) if end < 0 else end
@@ -1003,7 +1003,9 @@ def run_hook(
 
             kick_daemon(os.path.basename(fdir), os.path.dirname(fdir))  # the repo stand exits when idle: start it for the next edit, do not wait
             try:
-                if _may_hold(os.path.join(fdir, "log.jsonl"), guess_self or "", gate):
+                from ..daemon.paths import fleet_log_path as _flp
+                _own = _flp(fleet_name, os.fspath(home) if home is not None else None)
+                if _may_hold(_own, guess_self or "", gate if os.path.realpath(_own) == os.path.realpath(os.path.join(fdir, "log.jsonl")) else None):
                     from ..daemon.autostart import renew_seat
 
                     renew_seat(fleet_name, guess_self or "", os.fspath(home) if home is not None else None)  # no daemon to renew a holder's claims: do it here. Writes a quarter TTL apart
@@ -1016,7 +1018,7 @@ def run_hook(
             if reply.get("quiet"):
                 gate.commit()
             else:
-                gate.commit(bool(reply.get("holding")), _is_peek_urgent(peek_info), rel_path)
+                gate.commit(bool(reply.get("holding")), _is_peek_urgent(peek_info), rel_path, named=bool(guess_self) and reply.get("agent") == guess_self)
         if gate is not None and gate.news:
             gate.commit_news()  # printed below at most once, even when the marker could not move
 
