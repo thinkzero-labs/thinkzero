@@ -395,6 +395,14 @@ class LiveKeys(TtyCase):
         self.keys((1.5, b"d"), (0.5, b"some answer"), (0.5, b"\x1b"), (0.5, b"d"), (0.5, b"\r"), (0.5, b"x\x1b"))  # one decision waits, so d goes straight to the answer
         self.assertEqual(self.log_bytes(), before)
 
+    def test_enter_in_the_live_loop_answers_the_decision_once(self) -> None:
+        out = self.keys((1.5, b"d"), (0.5, b"go left"), (0.5, b"\r"), (4.0, b""))
+        state = handoff.fold_now("f", self.tmp)
+        self.assertEqual(state["answered"]["handoff/plan-cli"]["text"], "go left")
+        with open(os.path.join(self.tmp, "f", "log.jsonl")) as f:
+            self.assertEqual(sum(1 for line in f if '"steer/now"' in line), 1)
+        self.assertIn("ok steer", out)  # the status line says what happened
+
     def test_a_real_send_writes_the_steer_and_an_answer_settles_the_decision(self) -> None:
         from tz.cli import live
 
