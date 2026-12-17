@@ -556,7 +556,7 @@ class Server:
         claims: list[dict] = []
         updated_writes = False
         peek_info: dict | None = None
-        holds: list[dict] = []
+        holds: list[dict] | None = []  # None in an isolated fleet: no key, so a hook reads the lease log itself
         holding = 0
 
         state = getattr(self.fleet, "state", None)
@@ -566,6 +566,8 @@ class Server:
         lock = getattr(self.fleet, "_lock", None) or contextlib.nullcontext()
         rules = getattr(self.fleet, "_rules", None)
         isolated = getattr(rules, "want_buckets", None) == ()
+        if isolated:
+            holds = None
 
         with lock:
             caller = None
@@ -707,7 +709,7 @@ class Server:
                 "writers": writers,
                 "claims": claims,
                 "peek": peek_info,
-                "holds": holds,
+                **({"holds": holds} if holds is not None else {}),
                 "holding": holding,
             },
         )

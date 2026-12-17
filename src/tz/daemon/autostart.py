@@ -772,7 +772,7 @@ def _paths_hit(left: list[str], right: list[str]) -> list[str]:
 def hook_check(fleet: str, paths: list[str], *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None) -> str | None:
     """Read the lease log for another seat's hold on `paths`. Takes nothing and writes nothing. Returns the deny text
     for an exclusive hold, a `lease:` warning for a shared one, None when clear or unreadable."""
-    from .leases import LeaseStore, repo_id
+    from .leases import LeaseFileError, LeaseStore, repo_id
 
     if not os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")):
         return None
@@ -781,6 +781,8 @@ def hook_check(fleet: str, paths: list[str], *, home: str | None = None, session
         base = os.path.abspath(cwd or os.getcwd())
         mine = repo_id(worktree_root(base))
         rows = LeaseStore(fleet, home=home, timeout=0.25).reap()["leases"].values()
+    except (LeaseFileError, RecursionError):
+        return "lease: the lease log is unreadable, overlap unknown"  # never fail open silently
     except Exception:
         return None
     shared: list[str] = []

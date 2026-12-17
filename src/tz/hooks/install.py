@@ -193,7 +193,8 @@ def _read_json(path: str) -> dict[str, Any]:
 
 
 def _num(x: object) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool)
+    """A real time or count: not a bool, and small enough that no later sum or compare can overflow."""
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and abs(x) < 1e15
 
 
 def note_touch(fdir: str, me: str, root: str | None, rel_path: str, now: float) -> None:
@@ -207,13 +208,20 @@ def note_touch(fdir: str, me: str, root: str | None, rel_path: str, now: float) 
     if now - paths.get(rel_path, 0) < 60:
         return
     paths[rel_path] = now
+    tdir = os.path.dirname(path)
     try:
-        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-        for e in list(os.scandir(os.path.dirname(path)))[:512]:  # a seat gone for an hour leaves nothing behind
+        os.makedirs(tdir, mode=0o700, exist_ok=True)
+        dfd = os.open(tdir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)  # a `touch` that is a link is refused, never followed
+    except OSError:
+        return
+    try:
+        for e in list(os.scandir(dfd))[:512]:  # a seat gone for an hour leaves nothing behind
             if e.name.endswith(".json") and e.name != f"{me}.json" and e.is_file(follow_symlinks=False) and now - e.stat(follow_symlinks=False).st_mtime > 3600:
-                os.unlink(e.path)
+                os.unlink(e.name, dir_fd=dfd)
     except OSError:
         pass
+    finally:
+        os.close(dfd)
     _write_json(path, {"root": root, "paths": dict(sorted(paths.items(), key=lambda kv: kv[1])[-16:])})
 
 
@@ -261,7 +269,7 @@ class _Gate:
     means: ask the daemon, no news. The gate never raises.
     """
 
-    def __init__(self, fdir: str, fleet: str, session: str, me: str | None) -> None:
+    def __init__(self, fdir: str, fleet: str, session: str, me: str | None, agent_id: str | None = None) -> None:
         self.news: str | None = None
         self.relevant = True
         self._valid, self._old, self._size, self._ino, self._news_seq = False, {}, 0, 0, 0
@@ -269,12 +277,12 @@ class _Gate:
         self._holding = self._due = False
         self._committed = False
         try:
-            self._load(fdir, fleet, session, me)
+            self._load(fdir, fleet, session, me, agent_id)
         except Exception:
             self.news, self.relevant, self._holding = None, True, True
 
-    def _load(self, fdir: str, fleet: str, session: str, me: str | None) -> None:
-        key = hashlib.sha256(json.dumps([fleet, session, me]).encode()).hexdigest()[:40]
+    def _load(self, fdir: str, fleet: str, session: str, me: str | None, agent_id: str | None = None) -> None:
+        key = hashlib.sha256(json.dumps([fleet, session, me] + ([agent_id] if agent_id else [])).encode()).hexdigest()[:40]
         self._mark_path = _dedupe_path(f"mark-{key}")
         log = os.path.join(fdir, "log.jsonl")
         try:
@@ -596,7 +604,7 @@ def _soft_lease(fleet_name: str, home: str | os.PathLike[str] | None, rel_path: 
         return None
 
 
-def _post_news(fleet_name, home, socket_path, session_id, who, stream):
+def _post_news(fleet_name, home, socket_path, session_id, who, stream, agent_id=None):
     """After a tool call: say a new direction or handoff once, from the log file, and only when the new records held
     nothing else for this seat. Otherwise leave the marker, and the next Pre call asks the daemon and says it all."""
     from ..daemon.autostart import session_seat as _session_seat
@@ -609,7 +617,7 @@ def _post_news(fleet_name, home, socket_path, session_id, who, stream):
         fdir = socket_fleet_dir(os.path.abspath(os.fspath(socket_path))) or find_fleet_dir(fleet_name, home=home, prefer=("sock", "joins")) if socket_path is not None else find_fleet_dir(fleet_name, home=home, prefer=("sock", "joins"))
     except TicketError:
         return 0
-    gate = _Gate(fdir, fleet_name, session_id or seat or "default", me)
+    gate = _Gate(fdir, fleet_name, session_id or seat or "default", me, agent_id)
     if gate.news and not gate.relevant:
         gate.commit()
         out = stream if stream is not None else sys.stdout
@@ -873,7 +881,7 @@ def run_hook(
             if leases_on and is_write and rel_path and not outside_scratch:
                 _soft_lease(fleet_name, home, rel_path, session_id, lease_root or hook_cwd, who)
             if passive:
-                return _post_news(fleet_name, home, socket_path, session_id, who, stream)
+                return _post_news(fleet_name, home, socket_path, session_id, who, stream, raw_agent if isinstance(raw_agent, str) and raw_agent else None)
             return 0
         lease_warn = None
         if is_write and rel_path and not outside_scratch:
@@ -927,12 +935,15 @@ def run_hook(
             denied, holds, reply, fallback_warn = _write_check(fleet_name, home, sock_path, patch_scopes or write_scopes, session_id, seat, self_agent, ticket,
                                                                guess_self, who, cwd_root, timeout, space)
             if denied:
+                if patch_scopes and denied.startswith("exclusive: ") and " holds " in denied:  # the text apply_patch always had, with the holder after it
+                    _, _, held = denied[11:].partition(" holds ")
+                    denied = f"exclusive conflict on {held.partition('. Run tz wait ')[0]}. Wait for the scope before retrying. {denied[11:]}"
                 return _blocked(denied, stream, exit_2)
             if patch_scopes:
                 holds, reply = None, None
         # 2. The rest only adds news and radar. A failure here means no news and no quiet, never silence for the alerts.
         try:
-            gate = _Gate(fdir, fleet_name, session_id or seat or "default", guess_self) if passive else None
+            gate = _Gate(fdir, fleet_name, session_id or seat or "default", guess_self, raw_agent if isinstance(raw_agent, str) and raw_agent else None) if passive else None
         except Exception:
             gate = None
         quiet = bool(gate is not None and not is_write and gate.quiet_for(rel_path))
