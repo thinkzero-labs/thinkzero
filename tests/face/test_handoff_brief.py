@@ -109,9 +109,10 @@ class ViewTest(unittest.TestCase):
         self.assertEqual((len(got["handoffs"][0]["left"]), max(len(x) for x in got["handoffs"][0]["left"])), (32, 240))
 
     def test_a_body_nested_too_deep_to_parse_does_not_take_the_brief_down(self) -> None:
-        events = [put(1, "sam", "steer/now", {"text": "Export JSON."}), put(2, "kim", "handoff/kim", {"next": "ship the writer"}), put(3, "ann", "handoff/ann", "[" * 12000), put(4, "kim", "handoff/kim", "[" * 12000)]
+        """Python 3.12 raises RecursionError on this body and 3.14 calls it bad JSON. Both must read it as plain words."""
+        events = [put(1, "sam", "steer/now", {"text": "Export JSON."}), put(2, "kim", "handoff/kim", {"next": "ship the writer"}), put(3, "ann", "handoff/ann", "[" * 12000)]
         got = view(events)
-        self.assertEqual((got["direction"]["text"], [(h["from"], h["next"]) for h in got["handoffs"]]), ("Export JSON.", [("kim", "ship the writer")]))
+        self.assertEqual((got["direction"]["text"], sorted((h["from"], h["next"][:15], len(h["next"])) for h in got["handoffs"])), ("Export JSON.", [("ann", "[" * 15, 4000), ("kim", "ship the writer", 15)]))
 
     def test_other_notes_and_withdrawals_do_not_move_the_brief(self) -> None:
         events = [put(1, "sam", "steer/now", {"text": "Export JSON."}), put(2, "claude", "handoff/claude", {"next": "add tests"})]

@@ -54,9 +54,7 @@ def _record(ev: dict[str, Any], load: Callable[[Any], Any]) -> dict[str, Any] | 
     if isinstance(body, str):
         try:
             body = json.loads(body)
-        except RecursionError:
-            return None  # nested too deep to parse: unreadable, so the last good one stands
-        except ValueError:
+        except (ValueError, RecursionError):  # nested too deep is bad JSON on some Pythons and a RecursionError on others
             body = {"text": body, "next": body}  # plain words, not JSON
     if not isinstance(body, dict):
         return None
