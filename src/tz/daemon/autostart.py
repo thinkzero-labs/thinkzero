@@ -769,6 +769,35 @@ def _paths_hit(left: list[str], right: list[str]) -> list[str]:
     return list(dict.fromkeys(hits))
 
 
+def hook_check(fleet: str, paths: list[str], *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None) -> str | None:
+    """Read the lease log for another seat's hold on `paths`. Takes nothing and writes nothing. Returns the deny text
+    for an exclusive hold, a `lease:` warning for a shared one, None when clear or unreadable."""
+    from .leases import LeaseStore, repo_id
+
+    if not os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")):
+        return None
+    me = (_agent_name(agent) if agent else None) or session_seat(fleet, session, home)
+    try:
+        base = os.path.abspath(cwd or os.getcwd())
+        mine = repo_id(worktree_root(base))
+        rows = LeaseStore(fleet, home=home, timeout=0.25).reap()["leases"].values()
+    except Exception:
+        return None
+    shared: list[str] = []
+    for rec in rows:
+        if rec.get("seat") == me or rec.get("status") != "live" or not isinstance(rec.get("paths"), list):
+            continue
+        root = rec.get("root") if isinstance(rec.get("root"), str) else None
+        if mine and root and not rec.get("any_root") and repo_id(root) != mine:
+            continue
+        if not (hit := _paths_hit(paths, [p for p in rec["paths"] if isinstance(p, str)])):
+            continue
+        if rec.get("exclusive") and _paths_hit(paths, [p for p in rec["exclusive"] if isinstance(p, str)]):
+            return f"exclusive: {rec.get('seat')} holds {hit[0]}. Run tz wait {hit[0]}."
+        shared.append(f"{rec.get('seat')} holds {hit[0]}")
+    return ("lease: " + "; ".join(list(dict.fromkeys(shared))[:3])) if shared else None
+
+
 def hook_touch(
     fleet: str,
     path: str | None,
