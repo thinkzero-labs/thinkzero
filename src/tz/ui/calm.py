@@ -206,8 +206,14 @@ def _fit(segs: list[Seg], width: int) -> list[Seg]:
     return out + [("…", out[-1][1] if out else "")]
 
 
+def _clean(segs: list[Seg]) -> list[Seg]:
+    """Fleet text is data, not terminal commands: a control character becomes a space, however short the text is."""
+    return [(cut(t, 1 << 30), st) for t, st in segs]
+
+
 def _line(segs: list[Seg], width: int, ink: Ink, age_text: str = "", show_age: bool = True) -> str:
     """One row: the left part cut to fit, the age flush right. Below 60 columns the age goes."""
+    segs, age_text = _clean(segs), cut(age_text, 1 << 30)
     if age_text and show_age:
         left = _fit(segs, max(1, width - len(age_text) - 2))
         gap = width - _size(left) - len(age_text)

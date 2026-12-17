@@ -82,6 +82,41 @@ class Frame(unittest.TestCase):
         self.assertNotIn("rules", shown)
 
 
+EVIL = "\x1b]0;PWNED\x07\x1b[2J\x1b[31mred\r\x9b2J"
+
+
+class Injection(unittest.TestCase):
+    """Fleet text is data: no seat can put a control sequence on the reader's terminal."""
+
+    def calm(self) -> calm.Calm:
+        events = [
+            put(1, "lead", "steer/now", json.dumps({"v": 1, "text": "go " + EVIL, "answers": None}), 500),
+            put(2, "bad" + EVIL, "handoff/bad", json.dumps({"v": 1, "next": "n", "ask": "pick " + EVIL, "decider": None}), 400),
+            put(3, "bad", "ask/me/bad-1", "q " + EVIL, 300),
+            put(4, "bad", "claim/bad/src/x.py", "intent " + EVIL, 200),
+            put(5, "bad", "note/x", "note " + EVIL, 100),
+        ]
+        from tz.cli.live import log_rows, trends
+
+        top = build("f", events, {}, NOW)
+        return calm.fold(top, handoff.fold(events), {}, log_rows(events, NOW), trends(events, NOW)["events"], "me", {})
+
+    def test_no_control_byte_reaches_the_terminal_from_calm_or_live(self) -> None:
+        from tz.cli.live import View, World, screen
+
+        c = self.calm()
+        self.assertIn("pick", calm.frame(c, 120))
+        top = build("f", [], {}, NOW)
+        for color in (False, True):
+            outs = [calm.frame(c, w, 40, color=color) for w in (40, 120)] + [screen(World(top, calm=c), View(note="ok " + EVIL), NOW, width=120, height=40, color=color)]
+            for out in outs:
+                bare = ANSI.sub("", out)  # what is left once the renderer's own colour codes are gone
+                for bad in ("\x1b", "\x07", "\r", "\x9b"):
+                    self.assertNotIn(bad, bare)
+                if not color:
+                    self.assertEqual(out, bare)
+
+
 class Decisions(unittest.TestCase):
     EVENTS = [ask_handoff(1, "plan-cli", None), ask_handoff(2, "plan-site", "lead"), ask_handoff(3, "plan-envs", "me")]
 
