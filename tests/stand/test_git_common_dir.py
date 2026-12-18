@@ -1,4 +1,4 @@
-"""`git_common_dir` answers a plain folder from files alone. It must still agree with git everywhere."""
+"""`git_common_dir` and `git_text` answer a plain folder with no git spawn. They must still agree with git everywhere."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tz.daemon.process import git_common_dir
+from tz.daemon.process import git_common_dir, git_text
 
 
 def _git(cwd: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -57,12 +57,17 @@ class GitCommonDirTest(unittest.TestCase):
         found = [git_common_dir(cwd) for cwd in layouts]
         self.assertEqual(found, [_asked(cwd) for cwd in layouts])
         self.assertEqual([bool(f) for f in found], [False, False, True, True, True, True, True, True, True, False, False])
+        for args in (["status", "--porcelain"], ["rev-parse", "HEAD"], ["rev-parse", "--show-toplevel"], ["rev-parse", "--git-dir"]):  # what tz asks
+            said = [(lambda proc: proc.stdout if proc.returncode == 0 else "")(_git(cwd, *args)) for cwd in layouts]
+            self.assertEqual([git_text(cwd, args) for cwd in layouts], said, args)
 
     def test_plain_folder_does_not_run_git(self) -> None:
         """A real `git` first on PATH that leaves a mark when it runs."""
-        plain, stray, shim, mark = self._path("plain"), self._path("stray"), self._path("bin"), self._path("ran")
-        for path in (plain, stray, shim):
+        plain, stray, shim, mark, repo = self._path("plain"), self._path("stray"), self._path("bin"), self._path("ran"), self._path("repo")
+        for path in (plain, stray, shim, repo):
             os.makedirs(path)
+        _git(repo, "init", "-q")
+        _git(repo, "commit", "-q", "--allow-empty", "-m", "one")
         with open(os.path.join(stray, "HEAD"), "w", encoding="utf-8") as handle:
             handle.write("not a repo\n")
         with open(os.path.join(shim, "git"), "w", encoding="utf-8") as handle:
@@ -70,7 +75,13 @@ class GitCommonDirTest(unittest.TestCase):
         os.chmod(os.path.join(shim, "git"), 0o755)
         with mock.patch.dict(os.environ, {"PATH": shim + os.pathsep + os.environ["PATH"]}):
             self.assertIsNone(git_common_dir(plain))
+            self.assertEqual(git_text(plain, ["status", "--porcelain"]), "")
+            self.assertEqual(git_text(plain, ["rev-parse", "HEAD"]), "")
             self.assertFalse(os.path.exists(mark), "git ran for a folder with no .git or HEAD above it")
+            with mock.patch.dict(os.environ, {"GIT_DIR": os.path.join(repo, ".git")}):  # git obeys GIT_DIR from any folder, so it is asked
+                self.assertEqual(len(git_text(plain, ["rev-parse", "HEAD"]).strip()), 40)
+            self.assertTrue(os.path.exists(mark))
+            os.unlink(mark)
             self.assertIsNone(git_common_dir(stray))
             self.assertTrue(os.path.exists(mark), "a stray HEAD must still be put to git")
 
