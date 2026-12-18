@@ -119,7 +119,7 @@ tz done exp://l2 --etag run-v2 --produces artifact://ckpt
 tz claim artifact://eval "eval" --depends-on artifact://ckpt=run-v2
 ```
 
-`stale input: artifact://ckpt is now run-v3 (by alice), you built on run-v2` means an input changed after you read it. The claim holds and exits `3`. Read the input again before you build on it. While your claim lives, a later `tz done` on that input mails you the new version, from any worktree.
+`stale input: artifact://ckpt is now run-v3 (by alice), you built on run-v2` means an input changed after you read it. The claim holds and exits `3`. Read the input again before you build on it. While you hold the claim, a later `tz done` on that input mails you the new version, from any worktree. A `tz done` on something your input was built on mails you too.
 
 ## Questions and answers
 

@@ -285,7 +285,7 @@ def _release(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
                 shared.update(new)
             else:
                 shared.difference_update(new)
-    _tell_dependents(fl, who, moved, shared)
+    _tell_dependents(fl, who, moved, shared, now)
     return {"ok": True, "released": gone, "etags": etags}
 
 
@@ -293,16 +293,19 @@ def _dep_key(space: str | None, scope: str) -> tuple[str | None, str]:
     return (None if "://" in scope else space, scope)  # a named resource is one thing in every repo; a path is a file of one repo
 
 
-def _built_on(rs: Any, moved: dict[tuple[str | None, str], str], shared: set[tuple[str | None, str]]) -> dict[tuple[str | None, str], tuple[str | None, str]]:
+def _built_on(rs: Any, moved: dict[tuple[str | None, str], str], shared: set[tuple[str | None, str]]) -> tuple[dict[tuple[str | None, str], tuple[str | None, str]], dict[tuple[str | None, str], set[str]]]:
     """What sits on an input that just moved, through any chain of recorded inputs: its key -> the key of the moved input.
+    Also every version each scope has shipped, so a claim on a version nobody shipped is left alone.
 
     The link is the claim that made a scope's version and the inputs that claim named. A version made on the new
     version already is current. Links and moved inputs on a board are left out: a chain must not name them to a seat off it.
     """
     made: dict[tuple[str | None, str], dict[str, Any]] = {}
+    shipped: dict[tuple[str | None, str], set[str]] = {}
     for g in sorted((g for g in rs.grants.values() if g["etag"] and g["board"] is None), key=lambda g: g["released_seq"]):
         for sc in (g["scope"], *g["produces"]):
             k = _dep_key(g.get("space"), sc)
+            shipped.setdefault(k, set()).add(g["etag"])
             if g["depends_on"] or made.get(k, g)["etag"] != g["etag"]:  # a done that names no inputs and leaves the version as it was keeps the record of what it was built on
                 made[k] = g
     users: dict[tuple[str | None, str], list[tuple[str | None, str]]] = {}
@@ -319,39 +322,43 @@ def _built_on(rs: Any, moved: dict[tuple[str | None, str], str], shared: set[tup
             if user not in out and user not in moved:
                 out[user] = root
                 todo.append((user, root))
-    return out
+    return out, shipped
 
 
 _NAMED = 8  # stale inputs one mail names before it counts the rest
 
 
-def _tell_dependents(fl: Any, who: Caller, moved: dict[tuple[str | None, str], str], shared: set[tuple[str | None, str]]) -> None:
+def _tell_dependents(fl: Any, who: Caller, moved: dict[tuple[str | None, str], str], shared: set[tuple[str | None, str]], now: int) -> None:
     """A claim built on an input that just moved, or on an input that sits on one: tell its holder now, not at its next claim.
 
     A lapsed claim is told too, until the sweep releases it or its holder claims the scope again: the seat that went
     quiet is the one that most needs it. Same repo only, any worktree.
     """
     rs = fl.state.resources
-    newest: dict[tuple[Any, ...], dict[str, Any]] = {}
-    for g in rs.grants.values() if moved else ():
-        if g["released_seq"] is None and g["holder"] != who.agent:
-            k = (g["holder"], g["board"], *_dep_key(g.get("space"), g["scope"]))
-            if k not in newest or newest[k]["fence"] < g["fence"]:
-                newest[k] = g  # a scope claimed again speaks for the lapsed claim it replaced
-    rows = [(g, [(dep, had, _dep_key(g.get("space"), dep)) for dep, had in g["depends_on"].items()]) for g in newest.values() if g["depends_on"]]
-    via = _built_on(rs, moved, shared) if any(dk not in moved for _, deps in rows for _, _, dk in deps) else {}  # no walk unless some claim names an input that did not move itself
+    held = [g for g in rs.grants.values() if g["released_seq"] is None and g["holder"] != who.agent] if moved else []
+    spot = lambda g: (g["holder"], g["board"], *_dep_key(g.get("space"), g["scope"]))  # noqa: E731
+    newest: dict[tuple[Any, ...], int] = {}
+    for g in held:
+        newest[spot(g)] = max(newest.get(spot(g), 0), g["fence"])
+    rows = [(g, [(dep, had, _dep_key(g.get("space"), dep)) for dep, had in g["depends_on"].items()]) for g in held
+            if g["depends_on"] and (g["expires_ms"] > now or g["fence"] == newest[spot(g)])]  # a lapsed claim speaks only if its holder has not claimed the scope again
+    via, shipped = _built_on(rs, moved, shared) if any(dk not in moved for _, deps in rows for _, _, dk in deps) else ({}, {})  # no walk unless some claim names an input that did not move itself
     mails: list[tuple[str, str]] = []
-    chained: dict[tuple[str, tuple[str | None, str]], list[str]] = {}
+    told: set[tuple[str, str]] = set()
+    chained: dict[tuple[str, tuple[str | None, str]], dict[str, str]] = {}
     for g, deps in rows:
         direct = {dk for _, had, dk in deps if moved.get(dk) not in (None, had)}
-        mails += [(g["holder"], f"{who.agent} changed {dep}, now {moved[dk]}. Your claim on {g['scope']} was built on {had}. Read {dep} again, then: tz claim {g['scope']} --depends-on {dep}={moved[dk]}")
-                  for dep, had, dk in deps if dk in direct]
-        for dep, _, dk in deps:
-            if dk not in moved and via.get(dk) not in (None, *direct):  # a claim told its own input moved needs no second mail about what sits on that input
-                chained.setdefault((g["holder"], via[dk]), []).append(f"{dep} (an input of your claim on {g['scope']})")
+        for dep, had, dk in deps:
+            if dk in direct and (g["holder"], dep) not in told:  # one mail per holder and input, as before
+                told.add((g["holder"], dep))
+                mails.append((g["holder"], f"{who.agent} changed {dep}, now {moved[dk]}. Your claim on {g['scope']} was built on {had}. Read {dep} again, then: tz claim {g['scope']} --depends-on {dep}={moved[dk]}"))
+            elif dk not in moved and via.get(dk) not in (None, *direct) and had in shipped.get(dk, ()):
+                # not for a claim that names the moved input itself, nor for one on a version nobody has shipped: that one may be ahead
+                chained.setdefault((g["holder"], via[dk]), {}).setdefault(dep, g["scope"])
     for (holder, root), stale in chained.items():
-        more = f" and {len(stale) - _NAMED} more" if len(stale) > _NAMED else ""
-        mails.append((holder, f"{who.agent} changed {root[1]}, now {moved[root]}. Built on an older {root[1]}: {', '.join(stale[:_NAMED])}{more}. Rebuild {'it' if len(stale) == 1 else 'each'} on the new one before you ship."))
+        names = [f"{dep} (an input of your claim on {scope})" for dep, scope in stale.items()]
+        more = f" and {len(names) - _NAMED} more" if len(names) > _NAMED else ""
+        mails.append((holder, f"{who.agent} changed {root[1]}, now {moved[root]}. Built on an older {root[1]}: {', '.join(names[:_NAMED])}{more}. Rebuild {'it' if len(names) == 1 else 'each'} on the new one before you ship."))
     for holder, text in mails:
         try:
             fl.send(holder, text, notice=True, _caller=who)  # a notice: it answers no ask the holder is owed
