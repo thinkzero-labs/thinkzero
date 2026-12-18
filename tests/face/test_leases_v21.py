@@ -557,6 +557,49 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TestWhoHearsAMovedInput(unittest.TestCase):
+    def test_every_live_claim_one_mail_per_input_and_nothing_false_or_across_a_board(self) -> None:
+        from tz.daemon.leases import _caller, apply
+
+        def claim(fl: Fleet, seat: str, paths: list[str], deps: dict[str, str] | None = None, **kw: str) -> None:
+            self.assertTrue(apply(fl, {"op": "acquire", "seat": seat, "paths": paths, "intent": "w", "depends_on": deps or {}, **kw})["ok"])
+
+        def ship(fl: Fleet, seat: str, scope: str, etag: str, deps: dict[str, str] | None = None) -> None:
+            claim(fl, seat, [scope], deps)
+            apply(fl, {"op": "release", "seat": seat, "paths": [scope], "etag": etag})
+
+        def mail(fl: Fleet, to: str) -> list[str]:
+            return [m["body"] for m in fl.state.messages.messages.values() if m["to"] == to]
+
+        with tempfile.TemporaryDirectory() as tmp, Fleet("two-trees", home=tmp) as fl:
+            ship(fl, "alice", "rule://tax", "v1")
+            claim(fl, "carol", ["a.py"], {"rule://tax": "v1"}, root="/r/wt1", repo="/r/.git")
+            claim(fl, "carol", ["a.py"], root="/r/wt2", repo="/r/.git")  # the same file in a second worktree, no inputs named
+            ship(fl, "alice", "rule://tax", "v2")
+            self.assertEqual(len(mail(fl, "carol")), 1)  # the older claim is live, so it still hears
+        with tempfile.TemporaryDirectory() as tmp, Fleet("many-files", home=tmp) as fl:
+            ship(fl, "alice", "rule://tax", "v1")
+            ship(fl, "bob", "lib://tax", "b1", {"rule://tax": "v1"})
+            claim(fl, "carol", [f"f{i}.py" for i in range(64)], {"rule://tax": "v1"}, root="/r", repo="/r/.git")
+            claim(fl, "dave", [f"g{i}.py" for i in range(64)], {"lib://tax": "b1"}, root="/r", repo="/r/.git")
+            ship(fl, "alice", "rule://tax", "v2")
+            self.assertEqual(len(mail(fl, "carol")), 1)  # one per holder and input, not one per file
+            self.assertEqual(mail(fl, "dave"), ["alice changed rule://tax, now v2. Built on an older rule://tax: lib://tax (an input of your claim on g0.py). Rebuild it on the new one before you ship."])
+        with tempfile.TemporaryDirectory() as tmp, Fleet("ahead", home=tmp) as fl:
+            ship(fl, "alice", "rule://tax", "v1")
+            ship(fl, "bob", "lib://tax", "b1", {"rule://tax": "v1"})
+            claim(fl, "carol", ["pkg://tax"], {"lib://tax": "b2"})  # b2: bob built it on v2 and has not shipped it
+            ship(fl, "alice", "rule://tax", "v2")
+            self.assertEqual(mail(fl, "carol"), [])
+        with tempfile.TemporaryDirectory() as tmp, Fleet("board", home=tmp, boards={"sec": ["alice", "bob"]}) as fl:
+            ship(fl, "alice", "rule://tax", "v1")
+            made = fl.acquire_resource("lib://secret", board="sec", depends_on={"rule://tax": "v1"}, ttl_ms=60000, _caller=_caller(fl, "bob"))["grant"]["id"]
+            fl.release_resource(made, etag="s1", _caller=_caller(fl, "bob"))
+            claim(fl, "carol", ["pkg://tax"], {"lib://secret": "s1"})
+            ship(fl, "alice", "rule://tax", "v2")
+            self.assertEqual(mail(fl, "carol"), [])  # a link made on a board is not walked for a seat off it
+
+
 class TestTheDoorTrustsNoClient(unittest.TestCase):
     def test_the_door_refuses_more_paths_than_a_client_may_send(self) -> None:
         from tz.daemon.leases import apply
