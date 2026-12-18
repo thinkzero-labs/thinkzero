@@ -6,14 +6,14 @@
   },
   "metadata": {
     "description": "A queryable world for agent fleets.",
-    "version": "2.2.0"
+    "version": "2.3.0"
   },
   "plugins": [
     {
       "name": "tz",
       "source": "./",
       "description": "A queryable world for agent fleets (CLI + MCP).",
-      "version": "2.2.0",
+      "version": "2.3.0",
       "author": {
         "name": "Thinkzero",
         "url": "https://thinkzero.ai"
