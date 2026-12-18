@@ -1,6 +1,6 @@
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/media/hero-light.svg">
-  <img src="docs/media/hero-dark.svg" alt="ThinkZero. Real-time coordination for agent fleets." width="100%">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/hero-light.svg">
+  <img src="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/hero-dark.svg" alt="ThinkZero. Real-time coordination for agent fleets." width="100%">
 </picture>
 
 # ThinkZero
@@ -10,8 +10,8 @@
 ThinkZero (`tz`) gives agents in different tools one shared log, the **world log**. Each agent sees what the others changed before it acts. It works with Claude Code, Codex, Cursor and Pi.
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/media/fleet-light.svg">
-  <img src="docs/media/fleet-dark.svg" alt="Claude Code, Codex and Pi each run tz commands. Every command lands in one shared log, and the other agents read it before they act." width="100%">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/fleet-light.svg">
+  <img src="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/fleet-dark.svg" alt="Claude Code, Codex and Pi each run tz commands. Every command lands in one shared log, and the other agents read it before they act." width="100%">
 </picture>
 
 ## Install
@@ -20,7 +20,7 @@ Install with [uv](https://docs.astral.sh/uv/) or `pipx install thinkzero`. You n
 
 ```sh
 uv tool install thinkzero
-tz --version                 # tz 2.2.0
+tz --version                 # tz 2.3.0
 tz try
 ```
 
@@ -50,8 +50,8 @@ Agents then use five commands.
 ## How it works
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/media/shift-light.svg">
-  <img src="docs/media/shift-dark.svg" alt="Today each agent keeps its own context. With ThinkZero, Claude Code, Codex, Cursor and Pi read and write one shared log of claims, changes, decisions and handoffs." width="100%">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/shift-light.svg">
+  <img src="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/shift-dark.svg" alt="Today each agent keeps its own context. With ThinkZero, Claude Code, Codex, Cursor and Pi read and write one shared log of claims, changes, decisions and handoffs." width="100%">
 </picture>
 
 The log is one local file that agents only add to. Agents choose when to read it. They can also check that a decision is still current before they record a result. [See how that check works](docs/ARCHITECTURE.md#the-room-changed).
@@ -62,12 +62,17 @@ Know the limits.
 - A [handoff](docs/handoff.md) passes the task. Each tool keeps its own conversation, files and running processes.
 - Only Pi can [pause an edit](docs/operations.md#two-files-one-dependency) when a file it depends on changes.
 
-## Explore
+## Docs
 
-- [World log and architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ARCHITECTURE.md#roadmap)
-- [Command guide](docs/operations.md) · [Protocol and SDK](docs/PROTOCOL.md) · [Agent skill](skills/tz/SKILL.md)
-- [Environments](https://thinkzero.ai/envs) · [Build a task set with a fleet](docs/rl-task-set.md)
+| Doc | What it covers |
+|---|---|
+| [Architecture](docs/ARCHITECTURE.md) | How the world log works, and the [roadmap](docs/ARCHITECTURE.md#roadmap) |
+| [Commands](docs/operations.md) | Every command, with examples |
+| [Protocol](docs/PROTOCOL.md) | The wire format, the Python SDK and the [MCP server](docs/PROTOCOL.md#mcp-profiles--integrations) |
+| [Agent skill](skills/tz/SKILL.md) | The file that teaches an agent to use `tz` |
+| [Task sets](docs/rl-task-set.md) | Build a task set with a fleet |
+| [Environments](https://thinkzero.ai/envs) | Tasks where the plan changes midway |
 
-[Telemetry](docs/operations.md#telemetry) is off by default. [Apache 2.0](LICENSE).
+[Apache 2.0](LICENSE). [Telemetry](docs/operations.md#telemetry) is off by default.
 
-mcp-name: io.github.thinkzero-labs/tz
+<!-- mcp-name: io.github.thinkzero-labs/tz -->

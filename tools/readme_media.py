@@ -101,6 +101,7 @@ LINES = [
 LOG = [(1, "claude", "claim", "billing.py"), (2, "codex", "overlap", "billing.py"),
        (5, "claude", "done", "billing.py · total → amount"), (10, "pi", "claim", "report.py")]
 LOOP, FIRST, GAP = 18.0, 0.8, 1.1
+START = 14.0  # the loop opens on its full frame, so a paused or still render shows every line
 
 
 def fleet(t: dict[str, str]) -> str:
@@ -109,12 +110,12 @@ def fleet(t: dict[str, str]) -> str:
     for step in range(1, 12):
         p = at(step)
         css.append(f"@keyframes s{step} {{ 0%, {p:.2f}% {{ opacity: 0; }} {p + 1.6:.2f}%, 97% {{ opacity: 1; }} 100% {{ opacity: 0; }} }}")
-        css.append(f".s{step} {{ animation: s{step} {LOOP}s linear infinite; }}")
+        css.append(f".s{step} {{ animation: s{step} {LOOP}s linear -{START}s infinite; }}")
         # The ember dot on the wire: down for a write, up for a read.
         for name, a, b in (("w", 0, 38), ("r", 38, 0)):
             css.append(f"@keyframes {name}{step} {{ 0%, {p:.2f}% {{ opacity: 0; transform: translateY({a}px); }} {p + .1:.2f}% {{ opacity: 1; transform: translateY({a}px); }} "
                        f"{p + 4:.2f}% {{ opacity: 1; transform: translateY({b}px); }} {p + 4.1:.2f}%, 100% {{ opacity: 0; transform: translateY({b}px); }} }}")
-            css.append(f".{name}{step} {{ animation: {name}{step} {LOOP}s linear infinite; }}")
+            css.append(f".{name}{step} {{ animation: {name}{step} {LOOP}s linear -{START}s infinite; }}")
     css.append("@media (prefers-reduced-motion: reduce) { .s { animation: none; opacity: 1; } .p { animation: none; opacity: 0; } }")
     out, xs = [], {}
     for k, (seat, name) in enumerate(TERMS):

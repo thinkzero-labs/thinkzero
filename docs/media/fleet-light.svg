@@ -13,71 +13,71 @@ text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Helvet
 .arrow { fill: none; stroke: #ff4b1f; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .s, .p { opacity: 0; }
 @keyframes s1 { 0%, 4.44% { opacity: 0; } 6.04%, 97% { opacity: 1; } 100% { opacity: 0; } }
-.s1 { animation: s1 18.0s linear infinite; }
+.s1 { animation: s1 18.0s linear -14.0s infinite; }
 @keyframes w1 { 0%, 4.44% { opacity: 0; transform: translateY(0px); } 4.54% { opacity: 1; transform: translateY(0px); } 8.44% { opacity: 1; transform: translateY(38px); } 8.54%, 100% { opacity: 0; transform: translateY(38px); } }
-.w1 { animation: w1 18.0s linear infinite; }
+.w1 { animation: w1 18.0s linear -14.0s infinite; }
 @keyframes r1 { 0%, 4.44% { opacity: 0; transform: translateY(38px); } 4.54% { opacity: 1; transform: translateY(38px); } 8.44% { opacity: 1; transform: translateY(0px); } 8.54%, 100% { opacity: 0; transform: translateY(0px); } }
-.r1 { animation: r1 18.0s linear infinite; }
+.r1 { animation: r1 18.0s linear -14.0s infinite; }
 @keyframes s2 { 0%, 10.56% { opacity: 0; } 12.16%, 97% { opacity: 1; } 100% { opacity: 0; } }
-.s2 { animation: s2 18.0s linear infinite; }
+.s2 { animation: s2 18.0s linear -14.0s infinite; }
 @keyframes w2 { 0%, 10.56% { opacity: 0; transform: translateY(0px); } 10.66% { opacity: 1; transform: translateY(0px); } 14.56% { opacity: 1; transform: translateY(38px); } 14.66%, 100% { opacity: 0; transform: translateY(38px); } }
-.w2 { animation: w2 18.0s linear infinite; }
+.w2 { animation: w2 18.0s linear -14.0s infinite; }
 @keyframes r2 { 0%, 10.56% { opacity: 0; transform: translateY(38px); } 10.66% { opacity: 1; transform: translateY(38px); } 14.56% { opacity: 1; transform: translateY(0px); } 14.66%, 100% { opacity: 0; transform: translateY(0px); } }
-.r2 { animation: r2 18.0s linear infinite; }
+.r2 { animation: r2 18.0s linear -14.0s infinite; }
 @keyframes s3 { 0%, 16.67% { opacity: 0; } 18.27%, 97% { opacity: 1; } 100% { opacity: 0; } }
-.s3 { animation: s3 18.0s linear infinite; }
+.s3 { animation: s3 18.0s linear -14.0s infinite; }
 @keyframes w3 { 0%, 16.67% { opacity: 0; transform: translateY(0px); } 16.77% { opacity: 1; transform: translateY(0px); } 20.67% { opacity: 1; transform: translateY(38px); } 20.77%, 100% { opacity: 0; transform: translateY(38px); } }
-.w3 { animation: w3 18.0s linear infinite; }
+.w3 { animation: w3 18.0s linear -14.0s infinite; }
 @keyframes r3 { 0%, 16.67% { opacity: 0; transform: translateY(38px); } 16.77% { opacity: 1; transform: translateY(38px); } 20.67% { opacity: 1; transform: translateY(0px); } 20.77%, 100% { opacity: 0; transform: translateY(0px); } }
-.r3 { animation: r3 18.0s linear infinite; }
+.r3 { animation: r3 18.0s linear -14.0s infinite; }
 @keyframes s4 { 0%, 22.78% { opacity: 0; } 24.38%, 97% { opacity: 1; } 100% { opacity: 0; } }
-.s4 { animation: s4 18.0s linear infinite; }
+.s4 { animation: s4 18.0s linear -14.0s infinite; }
 @keyframes w4 { 0%, 22.78% { opacity: 0; transform: translateY(0px); } 22.88% { opacity: 1; transform: translateY(0px); } 26.78% { opacity: 1; transform: translateY(38px); } 26.88%, 100% { opacity: 0; transform: translateY(38px); } }
-.w4 { animation: w4 18.0s linear infinite; }
+.w4 { animation: w4 18.0s linear -14.0s infinite; }
 @keyframes r4 { 0%, 22.78% { opacity: 0; transform: translateY(38px); } 22.88% { opacity: 1; transform: translateY(38px); } 26.78% { opacity: 1; transform: translateY(0px); } 26.88%, 100% { opacity: 0; transform: translateY(0px); } }
-.r4 { animation: r4 18.0s linear infinite; }
+.r4 { animation: r4 18.0s linear -14.0s infinite; }
 @keyframes s5 { 0%, 28.89% { opacity: 0; } 30.49%, 97% { opacity: 1; } 100% { opacity: 0; } }
-.s5 { animation: s5 18.0s linear infinite; }
+.s5 { animation: s5 18.0s linear -14.0s infinite; }
 @keyframes w5 { 0%, 28.89% { opacity: 0; transform: translateY(0px); } 28.99% { opacity: 1; transform: translateY(0px); } 32.89% { opacity: 1; transform: translateY(38px); } 32.99%, 100% { opacity: 0; transform: translateY(38px); } }
-.w5 { animation: w5 18.0s linear infinite; }
+.w5 { animation: w5 18.0s linear -14.0s infinite; }
 @keyframes r5 { 0%, 28.89% { opacity: 0; transform: translateY(38px); } 28.99% { opacity: 1; transform: translateY(38px); } 32.89% { opacity: 1; transform: translateY(0px); } 32.99%, 100% { opacity: 0; transform: translateY(0px); } }
-.r5 { animation: r5 18.0s linear infinite; }
+.r5 { animation: r5 18.0s linear -14.0s infinite; }
 @keyframes s6 { 0%, 35.00% { opacity: 0; } 36.60%, 97% { opacity: 1; } 100% { opacity: 0; } }
-.s6 { animation: s6 18.0s linear infinite; }
+.s6 { animation: s6 18.0s linear -14.0s infinite; }
 @keyframes w6 { 0%, 35.00% { opacity: 0; transform: translateY(0px); } 35.10% { opacity: 1; transform: translateY(0px); } 39.00% { opacity: 1; transform: translateY(38px); } 39.10%, 100% { opacity: 0; transform: translateY(38px); } }
-.w6 { animation: w6 18.0s linear infinite; }
+.w6 { animation: w6 18.0s linear -14.0s infinite; }
 @keyframes r6 { 0%, 35.00% { opacity: 0; transform: translateY(38px); } 35.10% { opacity: 1; transform: translateY(38px); } 39.00% { opacity: 1; transform: translateY(0px); } 39.10%, 100% { opacity: 0; transform: translateY(0px); } }
-.r6 { animation: r6 18.0s linear infinite; }
+.r6 { animation: r6 18.0s linear -14.0s infinite; }
 @keyframes s7 { 0%, 41.11% { opacity: 0; } 42.71%, 97% { opacity: 1; } 100% { opacity: 0; } }
-.s7 { animation: s7 18.0s linear infinite; }
+.s7 { animation: s7 18.0s linear -14.0s infinite; }
 @keyframes w7 { 0%, 41.11% { opacity: 0; transform: translateY(0px); } 41.21% { opacity: 1; transform: translateY(0px); } 45.11% { opacity: 1; transform: translateY(38px); } 45.21%, 100% { opacity: 0; transform: translateY(38px); } }
-.w7 { animation: w7 18.0s linear infinite; }
+.w7 { animation: w7 18.0s linear -14.0s infinite; }
 @keyframes r7 { 0%, 41.11% { opacity: 0; transform: translateY(38px); } 41.21% { opacity: 1; transform: translateY(38px); } 45.11% { opacity: 1; transform: translateY(0px); } 45.21%, 100% { opacity: 0; transform: translateY(0px); } }
-.r7 { animation: r7 18.0s linear infinite; }
+.r7 { animation: r7 18.0s linear -14.0s infinite; }
 @keyframes s8 { 0%, 47.22% { opacity: 0; } 48.82%, 97% { opacity: 1; } 100% { opacity: 0; } }
-.s8 { animation: s8 18.0s linear infinite; }
+.s8 { animation: s8 18.0s linear -14.0s infinite; }
 @keyframes w8 { 0%, 47.22% { opacity: 0; transform: translateY(0px); } 47.32% { opacity: 1; transform: translateY(0px); } 51.22% { opacity: 1; transform: translateY(38px); } 51.32%, 100% { opacity: 0; transform: translateY(38px); } }
-.w8 { animation: w8 18.0s linear infinite; }
+.w8 { animation: w8 18.0s linear -14.0s infinite; }
 @keyframes r8 { 0%, 47.22% { opacity: 0; transform: translateY(38px); } 47.32% { opacity: 1; transform: translateY(38px); } 51.22% { opacity: 1; transform: translateY(0px); } 51.32%, 100% { opacity: 0; transform: translateY(0px); } }
-.r8 { animation: r8 18.0s linear infinite; }
+.r8 { animation: r8 18.0s linear -14.0s infinite; }
 @keyframes s9 { 0%, 53.33% { opacity: 0; } 54.93%, 97% { opacity: 1; } 100% { opacity: 0; } }
-.s9 { animation: s9 18.0s linear infinite; }
+.s9 { animation: s9 18.0s linear -14.0s infinite; }
 @keyframes w9 { 0%, 53.33% { opacity: 0; transform: translateY(0px); } 53.43% { opacity: 1; transform: translateY(0px); } 57.33% { opacity: 1; transform: translateY(38px); } 57.43%, 100% { opacity: 0; transform: translateY(38px); } }
-.w9 { animation: w9 18.0s linear infinite; }
+.w9 { animation: w9 18.0s linear -14.0s infinite; }
 @keyframes r9 { 0%, 53.33% { opacity: 0; transform: translateY(38px); } 53.43% { opacity: 1; transform: translateY(38px); } 57.33% { opacity: 1; transform: translateY(0px); } 57.43%, 100% { opacity: 0; transform: translateY(0px); } }
-.r9 { animation: r9 18.0s linear infinite; }
+.r9 { animation: r9 18.0s linear -14.0s infinite; }
 @keyframes s10 { 0%, 59.44% { opacity: 0; } 61.04%, 97% { opacity: 1; } 100% { opacity: 0; } }
-.s10 { animation: s10 18.0s linear infinite; }
+.s10 { animation: s10 18.0s linear -14.0s infinite; }
 @keyframes w10 { 0%, 59.44% { opacity: 0; transform: translateY(0px); } 59.54% { opacity: 1; transform: translateY(0px); } 63.44% { opacity: 1; transform: translateY(38px); } 63.54%, 100% { opacity: 0; transform: translateY(38px); } }
-.w10 { animation: w10 18.0s linear infinite; }
+.w10 { animation: w10 18.0s linear -14.0s infinite; }
 @keyframes r10 { 0%, 59.44% { opacity: 0; transform: translateY(38px); } 59.54% { opacity: 1; transform: translateY(38px); } 63.44% { opacity: 1; transform: translateY(0px); } 63.54%, 100% { opacity: 0; transform: translateY(0px); } }
-.r10 { animation: r10 18.0s linear infinite; }
+.r10 { animation: r10 18.0s linear -14.0s infinite; }
 @keyframes s11 { 0%, 65.56% { opacity: 0; } 67.16%, 97% { opacity: 1; } 100% { opacity: 0; } }
-.s11 { animation: s11 18.0s linear infinite; }
+.s11 { animation: s11 18.0s linear -14.0s infinite; }
 @keyframes w11 { 0%, 65.56% { opacity: 0; transform: translateY(0px); } 65.66% { opacity: 1; transform: translateY(0px); } 69.56% { opacity: 1; transform: translateY(38px); } 69.66%, 100% { opacity: 0; transform: translateY(38px); } }
-.w11 { animation: w11 18.0s linear infinite; }
+.w11 { animation: w11 18.0s linear -14.0s infinite; }
 @keyframes r11 { 0%, 65.56% { opacity: 0; transform: translateY(38px); } 65.66% { opacity: 1; transform: translateY(38px); } 69.56% { opacity: 1; transform: translateY(0px); } 69.66%, 100% { opacity: 0; transform: translateY(0px); } }
-.r11 { animation: r11 18.0s linear infinite; }
+.r11 { animation: r11 18.0s linear -14.0s infinite; }
 @media (prefers-reduced-motion: reduce) { .s { animation: none; opacity: 1; } .p { animation: none; opacity: 0; } }
 </style>
 <rect class="page" x=".5" y=".5" width="1199" height="535" rx="22"/>
