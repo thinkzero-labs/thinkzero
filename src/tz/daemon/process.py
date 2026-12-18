@@ -8,6 +8,14 @@ from typing import Any
 
 
 def git_text(cwd: str, args: list[str], *, timeout: float = 2.0) -> str:
+    """Stdout of `git <args>` in `cwd`, or "" when it fails. For questions about a repo only.
+
+    With no repo above `cwd` every such question fails, so it is answered "" with no spawn:
+    `tz put` in a plain folder spent 12 of its 13 ms on a `git status` that could not succeed.
+    Do not use it for a command that works outside a repo.
+    """
+    if not (os.environ.get("GIT_DIR") or os.environ.get("GIT_COMMON_DIR")) and _no_repo_above(cwd):
+        return ""
     try:
         proc = subprocess.run(["git", "-C", cwd, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
