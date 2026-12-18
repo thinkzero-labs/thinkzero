@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "thinkzero"
 dynamic = ["version"]
-description = "A queryable world for agent fleets."
+description = "Real-time coordination for agent fleets."
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"
