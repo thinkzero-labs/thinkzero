@@ -26,7 +26,7 @@ class PersonSeat(unittest.TestCase):
         patch = mock.patch.dict("os.environ", clean | extra)
         patch.start()
         self.addCleanup(patch.stop)
-        user = mock.patch("pwd.getpwuid", return_value=mock.Mock(pw_name="Sam.Fazel"))
+        user = mock.patch("pwd.getpwuid", return_value=mock.Mock(pw_name="Ada.Byron"))
         user.start()
         self.addCleanup(user.stop)
 
@@ -34,17 +34,17 @@ class PersonSeat(unittest.TestCase):
         self.env(TERM_SESSION_ID="tab-1")
         one = auto_session_name(home="/nonexistent")
         self.env(TERM_SESSION_ID="tab-2")
-        self.assertEqual((one, auto_session_name(home="/nonexistent")), ("Sam.Fazel", "Sam.Fazel"))
+        self.assertEqual((one, auto_session_name(home="/nonexistent")), ("Ada.Byron", "Ada.Byron"))
 
     def test_agents_keep_their_own_names(self) -> None:
         self.env(TERM_SESSION_ID="tab-1", CODEX_THREAD_ID="t")  # a harness in a terminal
-        self.assertNotEqual(auto_session_name(home="/nonexistent"), "Sam.Fazel")
+        self.assertNotEqual(auto_session_name(home="/nonexistent"), "Ada.Byron")
         self.env(TERM_SESSION_ID="tab-1", CLAUDECODE="1")
-        self.assertNotEqual(auto_session_name(home="/nonexistent"), "Sam.Fazel")
+        self.assertNotEqual(auto_session_name(home="/nonexistent"), "Ada.Byron")
         self.env(TERM_SESSION_ID="tab-1")
-        self.assertNotEqual(auto_session_name("hook-session", home="/nonexistent"), "Sam.Fazel")  # a hook passes its session id
+        self.assertNotEqual(auto_session_name("hook-session", home="/nonexistent"), "Ada.Byron")  # a hook passes its session id
         self.env(tty=False, TERM_SESSION_ID="tab-1")  # a program tz does not know, with no terminal on stdin
-        self.assertNotEqual(auto_session_name(home="/nonexistent"), "Sam.Fazel")
+        self.assertNotEqual(auto_session_name(home="/nonexistent"), "Ada.Byron")
         self.env(TERM_SESSION_ID="tab-1", TZ_AGENT="ann")
         self.assertEqual(session_seat("f", None, "/nonexistent"), "ann")
 
@@ -52,13 +52,13 @@ class PersonSeat(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work, mock.patch.dict("os.environ", {"HOME": work, "XDG_STATE_HOME": work, "XDG_CACHE_HOME": work, "TZ_HOME": work}):
             tab = {"TERM_SESSION_ID": "tab-1"}
             self.env(**tab)
-            self.assertEqual(ensure_local_seat("f", work)["agent"], "Sam.Fazel")
+            self.assertEqual(ensure_local_seat("f", work)["agent"], "Ada.Byron")
             self.env(tty=False, CODEX_THREAD_ID="th", **tab)  # a harness inherits the tab id: not the person
-            self.assertNotEqual(ensure_local_seat("f", work)["agent"], "Sam.Fazel")
+            self.assertNotEqual(ensure_local_seat("f", work)["agent"], "Ada.Byron")
             self.env(tty=False, **tab)  # a program with no terminal and no marker
-            self.assertNotEqual(ensure_local_seat("f", work)["agent"], "Sam.Fazel")
+            self.assertNotEqual(ensure_local_seat("f", work)["agent"], "Ada.Byron")
             self.env(**tab)  # the person is back, whatever the tab saved last
-            self.assertEqual(ensure_local_seat("f", work)["agent"], "Sam.Fazel")
+            self.assertEqual(ensure_local_seat("f", work)["agent"], "Ada.Byron")
 
     def test_an_os_user_that_is_not_a_seat_name_is_nobody(self) -> None:
         self.env()
@@ -68,7 +68,7 @@ class PersonSeat(unittest.TestCase):
 
     def test_init_makes_the_person_a_captain_of_a_named_fleet(self) -> None:
         for extra in ({}, {"CLAUDECODE": "1"}):  # the person can steer even when an agent ran init for them
-            want = ["lead", "Sam.Fazel"]
+            want = ["lead", "Ada.Byron"]
             self.env(**extra)
             with tempfile.TemporaryDirectory() as work:
                 run_init(directory=work, fleet="steerable", home=os.path.join(work, "h"), no_daemon=True, stream=io.StringIO(), environ={"HOME": work}, home_dir=work, which_fn=lambda _n: None)
