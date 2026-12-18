@@ -179,6 +179,87 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual([o["count"] for o in offers], [5])
         self.assertEqual(self.call(self.peer, "tz_post", {"to": "ask:alice", "text": "later"})["delivery"], "queued_no_driver")
 
+    def driver(self, code, *args, once=True):
+        return subprocess.Popen([sys.executable, "-m", "tz", "wake-driver", "-f", "demo", *(["--once"] if once else []), "--",
+                                 sys.executable, "-c", code, *map(str, args)], cwd=self.repo, env=self.env,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def reach(self, address, want):
+        end = time.time() + 6
+        while (got := rpc(self.peer, "tz/reach", {"message": address})["delivery"]) != want and time.time() < end:
+            time.sleep(0.05)
+        return got
+
+    def test_a_failed_resume_frees_the_seat_and_its_mail_is_offered_again_three_times(self):
+        keep = "import sys; f=open(sys.argv[1],'ab'); f.write(sys.stdin.buffer.read()); f.close()"
+        marker = self.repo / "offers"
+        first = self.call(self.peer, "tz_post", {"to": "ask:alice", "text": "one"})["address"]
+        missing = self.cli("alice", ["wake-driver", "--once", "--", str(self.repo / "no-such-command")])
+        self.assertEqual((missing.returncode, "No such file" in missing.stderr), (2, True), missing.stderr)  # a command that cannot start is a failed resume too
+        self.assertEqual(rpc(self.unix, "tz/driver.status", {}), {"status": "queued_no_driver", "offer": None})
+        for state in ("queued_no_driver", "resume_failed"):  # each failed resume closes its offer, so the next driver attaches and is offered the same mail
+            with self.driver(keep + "; sys.exit(1)", marker) as failing:
+                self.assertEqual(failing.wait(timeout=8), 2)
+            self.assertEqual(rpc(self.unix, "tz/driver.status", {}), {"status": state, "offer": None})
+        with self.driver(keep, marker) as good:
+            try:
+                self.assertEqual(self.reach(first, "resume_failed"), "resume_failed")
+                time.sleep(1)  # the driver is attached by now. A fourth try on the same mail would show below as one more 1
+                self.call(self.peer, "tz_post", {"to": "ask:alice", "text": "two"})
+                self.assertEqual(good.wait(timeout=8), 0)  # new mail is offered, and the old mail with it
+            finally:
+                good.kill()
+        self.assertEqual([json.loads(s)["count"] for s in marker.read_text().splitlines()], [1, 1, 2])
+
+    def test_a_driver_killed_while_it_waits_frees_the_seat_at_once(self):
+        def status():
+            return rpc(self.unix, "tz/driver.status", {})["status"]
+        with self.driver("pass", once=False) as waiting:
+            end = time.time() + 6
+            while status() != "queued" and time.time() < end:
+                time.sleep(0.05)
+            self.assertEqual(status(), "queued")
+            waiting.kill()
+        end = time.time() + 3  # the lease alone would hold the seat for 45 s and tell senders "queued"
+        while status() != "queued_no_driver" and time.time() < end:
+            time.sleep(0.05)
+        self.assertEqual(status(), "queued_no_driver")
+
+    def test_a_driver_stopped_mid_command_gives_its_offer_back(self):
+        first = self.call(self.peer, "tz_post", {"to": "ask:alice", "text": "one"})["address"]
+        with self.driver("import time; time.sleep(30)") as stopped:
+            self.assertEqual(self.reach(first, "offered"), "offered")
+            stopped.terminate()
+            self.assertEqual(stopped.wait(timeout=8), 143)
+        self.assertEqual(rpc(self.unix, "tz/driver.status", {}), {"status": "queued_no_driver", "offer": None})
+
+    def test_a_long_resume_keeps_its_offer_and_a_dead_driver_s_offer_is_named_and_released(self):
+        pidfile = self.repo / "pid"
+        first = self.call(self.peer, "tz_post", {"to": "ask:alice", "text": "one"})["address"]
+        with self.driver("import os, sys, time; open(sys.argv[1], 'w').write(str(os.getpid())); time.sleep(60)", pidfile) as dead:
+            self.assertEqual(self.reach(first, "offered"), "offered")
+            while not pidfile.read_text() if pidfile.exists() else True:
+                time.sleep(0.05)
+            time.sleep(16)  # longer than a driver is believed alive with no word from it
+            self.assertEqual(rpc(self.unix, "tz/driver.status", {})["status"], "offered")  # the driver said it is still there
+            held = self.cli("alice", ["wake-driver", "--release"])
+            self.assertEqual((held.returncode, "still runs this offer" in held.stderr), (2, True), held.stderr)  # a running resume is not offered twice
+            dead.kill()
+            os.kill(int(pidfile.read_text()), 9)
+        self.assertIn("tz wake-driver --release", self.cli("alice", ["doctor"]).stdout)
+        end = time.time() + 20
+        while self.cli("alice", ["wake-driver", "--release"]).returncode and time.time() < end:
+            time.sleep(1)
+        self.assertEqual(rpc(self.unix, "tz/driver.status", {}), {"status": "queued_no_driver", "offer": None})
+        self.assertNotIn("wake-driver --release", self.cli("alice", ["doctor"]).stdout)
+        marker = self.repo / "offers"
+        with self.driver("import sys; open(sys.argv[1], 'wb').write(sys.stdin.buffer.read())", marker) as good:
+            try:
+                self.assertEqual(good.wait(timeout=8), 0)  # no 45 s wait for the dead driver's lease
+            finally:
+                good.kill()
+        self.assertEqual(json.loads(marker.read_text())["count"], 1)
+
 
     def test_real_tls_https_and_websocket(self):
         import base64
