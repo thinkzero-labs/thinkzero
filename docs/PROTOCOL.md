@@ -256,15 +256,16 @@ The sender is told how far the wake got, as `wake <seat>: <reach>` on stderr:
 |---|---|
 | `queued_no_driver` | No driver runs for the seat. The mail waits in its inbox |
 | `queued` | A driver is attached and will be offered the mail |
-| `offered` | The driver has the offer and its command runs |
-| `delivery_unknown` | An offer is open and its driver has not been heard from for 45 seconds |
-| `resume_failed` | The command failed 3 times on this mail. It is offered again only with new mail |
+| `offered` | The driver has the offer and its command runs. The driver says so every 5 seconds |
+| `delivery_unknown` | An offer is open and no live driver holds it. Its driver went quiet for 15 seconds, or the daemon restarted |
+| `resume_failed` | The resume failed 3 times on this mail, with or without a driver attached now. It is offered again only with new mail |
 
 Three log records follow one offer. `worker.offer` is the batch handed to the driver. `worker.landed` means the command exited 0. `worker.release` means it did not, so the mail waits for the next driver. None of them proves the session ran. Only the `--re` answer does.
 
-- A command that exits non-zero ends the driver with exit 2. The seat stays free, so the next driver is offered the same mail.
+- A command that exits non-zero, or cannot start, ends the driver with exit 2. The seat stays free, so the next driver is offered the same mail.
 - A driver that stops while it waits frees the seat at once. Sends then report `queued_no_driver`.
-- A driver that is killed mid-command leaves its offer open, and new drivers are refused. `tz doctor` names the open offer. If that resume is not running, `tz wake-driver --release` offers its mail again. A resume that did run may then run twice.
+- A driver stopped with Ctrl-C or `kill` while its command runs stops the command and gives the offer back.
+- A driver that dies mid-command (`kill -9`, a crash) leaves its offer open, and new drivers are refused. `tz doctor`, run as that seat, names the open offer. `tz wake-driver --release`, run as that seat, offers its mail again and counts as one failed try. It is refused while a live driver still runs the offer, so wait 15 seconds after you stop one. If the command outlived its driver, it may run twice.
 - Drivers do not survive a daemon restart. Start them again.
 - A fleet takes 50 wakes an hour by default. Each `--wake` send and each `tz put --notify` spends one.
 

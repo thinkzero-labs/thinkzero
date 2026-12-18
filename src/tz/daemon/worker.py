@@ -42,6 +42,7 @@ SCHEME = re.compile(r"[a-z][a-z0-9+.-]{0,31}")
 SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 PAGE = 16
 TRIES = 3  # failed resumes of the same mail before a driver stops being offered it
+IDLE, BUSY = 45, 15  # seconds a driver is believed alive after its last call: while it waits, and while its command runs
 
 
 def check(ok, message):
@@ -252,13 +253,15 @@ class WorkerWorld:
         raise ValueError("daemon closed")
 
     def reach(self, agent):
-        driver = self.drivers.get(agent)
-        attached = driver and driver[1] > time.monotonic()
         if agent in self.offers:
-            return "offered" if attached else "delivery_unknown"
-        if not attached:
-            return "queued_no_driver"
-        return "resume_failed" if self.spent(agent, self.pending(agent)) else "queued"
+            return "offered" if self.attached(agent) else "delivery_unknown"
+        if self.spent(agent, self.pending(agent)):
+            return "resume_failed"
+        return "queued" if self.attached(agent) else "queued_no_driver"
+
+    def attached(self, agent):
+        driver = self.drivers.get(agent)
+        return bool(driver and driver[1] > time.monotonic())
 
     def pending(self, agent):
         store = self.fleet.state.messages
@@ -280,20 +283,22 @@ class WorkerWorld:
         if method == "reconcile":
             offer = self.offers.get(agent)
             check(offer and p.get("offer") == offer["id"] and type(p.get("received")) is bool, "name the open offer and say if it was received")
+            check(p["received"] or not self.attached(agent), f"a driver still runs this offer. If it was stopped, try again in {BUSY} seconds")
             self.event("worker.landed" if p["received"] else "worker.release", offer, agent)
             if not p["received"]:
                 self.drivers.pop(agent, None)  # the operator says that driver is gone: the next one need not wait out its lease
             return {"outcome": "received" if p["received"] else "released"}
         if method == "register":
-            state = self.reach(agent)
-            check(state != "delivery_unknown", "an offer is still open: the last driver stopped before it confirmed it")
-            check(state == "queued_no_driver", "a driver is already attached to this seat")
+            check(agent not in self.offers or self.attached(agent), "an offer is still open: the last driver stopped before it confirmed it")
+            check(not self.attached(agent), "a driver is already attached to this seat")
             token = secrets.token_urlsafe(24)
-            self.drivers[agent] = (token, time.monotonic() + 45)
+            self.drivers[agent] = (token, time.monotonic() + IDLE)
             return {"driver": token}
         live = self.drivers.get(agent)
         check(live and secrets.compare_digest(live[0], str(p.get("driver", ""))), "unknown driver")
-        self.drivers[agent] = (live[0], time.monotonic() + 45)
+        self.drivers[agent] = (live[0], time.monotonic() + (BUSY if agent in self.offers else IDLE))
+        if method == "renew":
+            return {"outcome": "renewed"}  # the driver says it is alive while its command runs
         if method in ("ack", "release"):
             offer = self.offers.get(agent)
             check(offer and offer["id"] == p.get("offer"), "wrong offer")
@@ -322,6 +327,7 @@ class WorkerWorld:
                     continue
                 offer = {"id": secrets.token_hex(12), "through": pending[-1]["seq"], "count": len(pending)}
                 self.event("worker.offer", offer, agent)
+                self.drivers[agent] = (live[0], time.monotonic() + BUSY)
                 return offer
             remaining = deadline - time.monotonic()
             if remaining <= 0:
