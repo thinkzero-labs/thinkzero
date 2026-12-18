@@ -13,11 +13,11 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: "3.12"
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "22"
       - name: Full verification suite (-W error) & coordination replay
@@ -27,7 +27,7 @@ jobs:
           bash tools/gate_smoke.sh
         env:
           PYTHONPATH: src
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
       - name: Build wheel & sdist and run clean package smoke
         run: |
           python -m pip install build && python -m build
@@ -38,17 +38,17 @@ jobs:
         run: test "v$(PYTHONPATH=src python -c 'import tz; print(tz.__version__)')" = "$GITHUB_REF_NAME"
       - name: Upload to TestPyPI (manual run)
         if: github.event_name == 'workflow_dispatch'
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           repository-url: https://test.pypi.org/legacy/
       - name: Upload to PyPI (release)
         if: github.event_name == 'release'
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
       # npm trusted publishing: no token. On npmjs.com the package trusts this workflow file and the pypi environment.
       # It needs npm 11.5.1 or later and Node 22.14 or later, so this step brings its own Node.
       - name: Node for the npm upload
         if: github.event_name == 'release'
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: "24"
           registry-url: https://registry.npmjs.org
