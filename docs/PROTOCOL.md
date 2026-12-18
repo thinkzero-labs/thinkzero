@@ -24,7 +24,10 @@ Each grant carries an `id`, `holder`, `mode`, `expires_ms`, and monotonic `fence
 
 Releasing a scope via `tz done` records the file's `sha256` (or explicit `--etag`) and optional `--produces` scopes. Downstream work can declare `--depends-on <scope>=<etag>`:
 - If the recorded etag already moved before `tz claim`, the CLI prints `stale input: ...` and exits `3`.
-- If an upstream holder runs `tz done` and moves the etag while your dependent grant is live, the daemon mails your seat immediately with the new digest.
+- If an upstream holder runs `tz done` and moves the etag while your dependent grant is unreleased, the daemon mails your seat immediately with the new digest. A lapsed grant is told too, until the sweep releases it or you claim the scope again.
+- A second mail comes when an input you named was itself built on something that moved, through any chain of `--depends-on` records. So a claim can name only its direct inputs. It is one mail per moved input and lists each stale input you named. It is not sent for a claim that was already told the moved input by name. Chains are followed only off boards.
+- These mails are notices. They answer no ask.
+- A `tz put` moves no etag and tells nobody. Run `tz done` to ship a version.
 
 ```python
 import tempfile

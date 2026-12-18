@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -10,8 +11,10 @@ import time
 import unittest
 
 from tz.core import Caller, Fleet, Refused
+from tz.core.fleet import State
 from tz.daemon.autostart import resolve_repo_fleet
 from tz.daemon.leases import LeaseStore
+from tz.daemon.paths import fleet_dir
 
 from . import test_world_cli as base  # a class imported by name would run its tests twice
 
@@ -171,6 +174,82 @@ class TestClaimModesOnADaemon(base.WorldTest):
         again = tz("bob", wt, "claim", "b.txt", "--depends-on", "a.txt=v1", "still v1")
         self.assertEqual(again.returncode, 3)
         self.assertIn("stale input: a.txt is now v2 (by alice), you built on v1", again.stdout)
+
+    def test_a_moved_input_reaches_claims_built_on_what_sits_on_it_and_a_lapsed_claim(self) -> None:
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+
+        def tz(agent: str, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=repo, env={**self._env(home, agent), "TZ_HOME": home}, capture_output=True, text=True, encoding="utf-8", timeout=20)
+
+        def ship(agent: str, scope: str, etag: str, *deps: str) -> None:
+            got = tz(agent, "claim", scope, *[x for d in deps for x in ("--depends-on", d)], "build")
+            self.assertIn(got.returncode, (0, 3), got.stdout + got.stderr)
+            self.assertEqual(tz(agent, "done", scope, "--etag", etag, "built").returncode, 0)
+
+        def changes(agent: str) -> list[str]:
+            return re.findall(r'alice changed[^"\n]*', tz(agent, "recv", "--all").stdout)
+
+        ship("alice", "rule://tax", "v1")
+        self._track(resolve_repo_fleet(repo)[0], home)
+        ship("bob", "lib://tax", "b1", "rule://tax=v1")
+        self.assertEqual(tz("carol", "claim", "pkg://tax", "--depends-on", "lib://tax=b1", "names only what it packs").returncode, 0)
+        self.assertEqual(tz("dave", "claim", "pkg://all", "--depends-on", "lib://tax=b1", "--depends-on", "rule://tax=v1", "--ttl", "1", "names both, then goes quiet").returncode, 0)
+        self.assertEqual(tz("erin", "claim", "audit://books", "no inputs").returncode, 0)
+        time.sleep(1.2)  # dave's claim has lapsed and is not yet released
+        ship("alice", "rule://tax", "v2")
+        self.assertEqual(changes("carol"), ["alice changed rule://tax, now v2. Built on an older rule://tax: lib://tax (an input of your claim on pkg://tax). Rebuild it on the new one before you ship."])
+        self.assertEqual(changes("dave"), ["alice changed rule://tax, now v2. Your claim on pkg://all was built on v1. Read rule://tax again, then: tz claim pkg://all --depends-on rule://tax=v2"])  # once, by the input it named
+        self.assertEqual(changes("erin"), [])
+        self.assertEqual(changes("bob"), [])  # bob holds nothing now
+        ship("bob", "lib://tax", "b2", "rule://tax=v2")  # rebuilt on the new rule
+        ship("alice", "rule://tax", "v2")
+        self.assertEqual(changes("carol"), [])  # the rule did not move
+        ship("alice", "rule://tax", "v3")
+        self.assertEqual(len(changes("carol")), 1)  # the rebuilt lib sits on v2, which is old again
+
+    def test_a_chain_mail_keeps_the_direct_mail_names_every_stale_input_and_answers_no_ask(self) -> None:
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+
+        def tz(agent: str, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=repo, env={**self._env(home, agent), "TZ_HOME": home}, capture_output=True, text=True, encoding="utf-8", timeout=20)
+
+        def ship(agent: str, scope: str, etag: str, *deps: str) -> None:
+            tz(agent, "claim", scope, *[x for d in deps for x in ("--depends-on", d)], "build")
+            self.assertEqual(tz(agent, "done", scope, "--etag", etag, "built").returncode, 0)
+
+        def changes(agent: str) -> list[str]:
+            return re.findall(r'alice changed[^"\n]*', tz(agent, "recv", "--all").stdout)
+
+        ship("alice", "rule://tax", "v1")
+        fleet = resolve_repo_fleet(repo)[0]
+        self._track(fleet, home)
+        ship("bob", "lib://one", "b1", "rule://tax=v1")
+        ship("bob", "lib://two", "c1", "rule://tax=v1")
+        ship("erin", "lib://one", "b1")  # a done that changes nothing and names no inputs: lib://one is still built on v1
+        self.assertEqual(tz("carol", "claim", "pkg://a", "--depends-on", "lib://one=b1", "--depends-on", "lib://two=c1", "packs both libs").returncode, 0)
+        self.assertEqual(tz("carol", "claim", "pkg://b", "--depends-on", "rule://tax=v1", "reads the rule itself").returncode, 0)
+        self.assertEqual(tz("dave", "claim", "pkg://all", "--depends-on", "rule://tax=v1", "--ttl", "1", "goes quiet").returncode, 0)
+        self.assertEqual(tz("carol", "ask", "alice", "ship v2 today?").returncode, 0)
+        time.sleep(1.2)
+        tz("dave", "claim", "pkg://all", "--depends-on", "rule://tax=v2", "back, on the rule alice is about to ship")
+        ship("alice", "rule://tax", "v2")
+        self.assertEqual(changes("carol"), [
+            "alice changed rule://tax, now v2. Your claim on pkg://b was built on v1. Read rule://tax again, then: tz claim pkg://b --depends-on rule://tax=v2",
+            "alice changed rule://tax, now v2. Built on an older rule://tax: lib://one (an input of your claim on pkg://a), lib://two (an input of your claim on pkg://a). Rebuild each on the new one before you ship."])
+        self.assertEqual(changes("dave"), [])  # his new claim is on v2; the lapsed one it replaced says nothing
+        with open(os.path.join(fleet_dir(fleet, home), "log.jsonl"), encoding="utf-8") as fh:
+            state = State.from_events(fleet, [json.loads(line) for line in fh])
+        self.assertEqual([m["body"] for m in state.messages.owed("alice")], ["ship v2 today?"])  # the mail is no answer
+        self.assertEqual(tz("carol", "done", "pkg://b", "packed").returncode, 0)
+        ship("bob", "lib://one", "b2", "rule://tax=v3")  # bob read the rule alice has not shipped yet
+        ship("bob", "lib://two", "c2", "rule://tax=v3")
+        self.assertEqual(tz("carol", "recv", "--all").stdout.count("bob changed lib://"), 2)  # each lib moved under pkg://a
+        ship("alice", "rule://tax", "v3")
+        self.assertEqual(changes("carol"), [])  # both libs were built on v3 already
 
     def test_claim_outside_repo_suggests_a_fleet_scope_and_still_refuses_path(self) -> None:
         repo = os.path.join(self.tmp, "repo")
