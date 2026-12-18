@@ -240,6 +240,33 @@ with tempfile.TemporaryDirectory() as home:
         assert out == {"planned": True, "spec": "POST /v2/tokens"}
 ```
 
+## Wake
+
+`tz send <seat> --ask --wake` asks the fleet to wake the seat. A seat can be woken only while a driver runs for it:
+
+```sh
+tz wake-driver -- <command that resumes the seat's session>
+```
+
+The driver waits for wake mail, then runs the command once per batch with the offer `{id, through, count}` on stdin. The command resumes the session, the session reads its mail with `tz recv` and answers with `tz send <asker> --re <address>`. `--once` stops the driver after one batch.
+
+The sender is told how far the wake got, as `wake <seat>: <reach>` on stderr:
+
+| Reach | Meaning |
+|---|---|
+| `queued_no_driver` | No driver runs for the seat. The mail waits in its inbox |
+| `queued` | A driver is attached and will be offered the mail |
+| `offered` | The driver has the offer and its command runs |
+| `delivery_unknown` | An offer is open and its driver has not been heard from for 45 seconds |
+| `resume_failed` | The command failed 3 times on this mail. It is offered again only with new mail |
+
+Three log records follow one offer. `worker.offer` is the batch handed to the driver. `worker.landed` means the command exited 0. `worker.release` means it did not, so the mail waits for the next driver. None of them proves the session ran. Only the `--re` answer does.
+
+- A command that exits non-zero ends the driver with exit 2. The seat stays free, so the next driver is offered the same mail.
+- A driver that is killed mid-command leaves its offer open, and new drivers are refused. `tz doctor` names the open offer. If that resume is not running, `tz wake-driver --release` offers its mail again. A resume that did run may then run twice.
+- Drivers do not survive a daemon restart. Start them again.
+- A fleet takes 50 wakes an hour by default. Each `--wake` send and each `tz put --notify` spends one.
+
 ## Daemon life
 
 The repo daemon starts automatically on the first write or RPC call and exits cleanly after 900 seconds of inactivity (`TZ_IDLE_EXIT`), when `tz` sources on disk change while no seat is linked, or if its socket/folder is replaced. State is rebuilt by replaying `log.jsonl`, and clean stops write a snapshot to `backups/log.<seq>.jsonl`.

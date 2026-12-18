@@ -281,6 +281,23 @@ def skill_row(root: str) -> str | None:
     return f"behind: .claude/skills/tz/SKILL.md differs from the shipped skill. Refresh it: cp {shlex.quote(shipped)} {shlex.quote(copy)} (or tz init)"
 
 
+def open_offer(fleet: str, home: str | None, seat: str) -> str | None:
+    """When the wake offer to `seat` that nobody confirmed or released was made, read from the log. None when there is none."""
+    import json
+
+    from ..daemon.paths import fleet_log_path
+
+    since = None
+    try:
+        with open(fleet_log_path(fleet, home), encoding="utf-8") as f:
+            for line in f:
+                if '"worker.' in line and (e := json.loads(line)).get("agent") == seat and e.get("kind") in ("worker.offer", "worker.landed", "worker.release"):
+                    since = e.get("t") if e["kind"] == "worker.offer" else None
+    except (OSError, ValueError):
+        return None
+    return since
+
+
 def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, out: TextIO | None = None, prune: bool = False) -> int:
     """Which fleet the CLI, the hook and the MCP door each use, the daemon, and what init would change."""
     import json
@@ -352,7 +369,10 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
     follow_move(cli, here, home)
     if dead := dead_fleets(home):
         print(f"{'dead':<8} {len(dead)} fleet folder{'s' if len(dead) != 1 else ''} whose repo is gone or moved, quiet for a week. Move aside: tz doctor --prune", file=w)
-    print(f"{'agent':<8} {session_seat(cli, None, home)}", file=w)
+    seat = session_seat(cli, None, home)
+    print(f"{'agent':<8} {seat}", file=w)
+    if since := open_offer(cli, home, seat):
+        print(f"{'wake':<8} an offer to {seat} is open since {since}. If no resume is running for it, offer its mail again: tz wake-driver --release", file=w)
     from ..daemon.checks import env_report
 
     env_rows = env_report(fleet_dir(cli, home))
