@@ -207,6 +207,20 @@ class WorkerTests(unittest.TestCase):
                 good.kill()
         self.assertEqual([json.loads(s)["count"] for s in marker.read_text().splitlines()], [1, 1, 1, 2])
 
+    def test_a_driver_killed_while_it_waits_frees_the_seat_at_once(self):
+        def status():
+            return rpc(self.unix, "tz/driver.status", {})["status"]
+        with self.driver("pass", once=False) as waiting:
+            end = time.time() + 6
+            while status() != "queued" and time.time() < end:
+                time.sleep(0.05)
+            self.assertEqual(status(), "queued")
+            waiting.kill()
+        end = time.time() + 3  # the lease alone would hold the seat for 45 s and tell senders "queued"
+        while status() != "queued_no_driver" and time.time() < end:
+            time.sleep(0.05)
+        self.assertEqual(status(), "queued_no_driver")
+
     def test_an_offer_left_by_a_dead_driver_is_named_and_released(self):
         pidfile = self.repo / "pid"
         first = self.call(self.peer, "tz_post", {"to": "ask:alice", "text": "one"})["address"]

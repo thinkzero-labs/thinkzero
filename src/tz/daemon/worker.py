@@ -306,7 +306,11 @@ class WorkerWorld:
         deadline = time.monotonic() + min(30, bounded_ms(p.get("timeout_ms", 30000)))
         coalesce_until = None
         while not self.closed:
-            self.check_cancelled()
+            stop = getattr(self.wait_context, "stop", None)
+            if stop is not None and stop.is_set():
+                if self.drivers.get(agent, (None,))[0] == live[0]:
+                    del self.drivers[agent]  # the driver hung up while it waited: it is gone, so the next one need not wait out its lease
+                raise ValueError("subscription cancelled")
             check(self.drivers.get(agent, (None,))[0] == live[0] and agent not in self.offers, "driver superseded or busy")
             pending = self.pending(agent)
             if pending and not self.spent(agent, pending):

@@ -263,6 +263,7 @@ The sender is told how far the wake got, as `wake <seat>: <reach>` on stderr:
 Three log records follow one offer. `worker.offer` is the batch handed to the driver. `worker.landed` means the command exited 0. `worker.release` means it did not, so the mail waits for the next driver. None of them proves the session ran. Only the `--re` answer does.
 
 - A command that exits non-zero ends the driver with exit 2. The seat stays free, so the next driver is offered the same mail.
+- A driver that stops while it waits frees the seat at once. Sends then report `queued_no_driver`.
 - A driver that is killed mid-command leaves its offer open, and new drivers are refused. `tz doctor` names the open offer. If that resume is not running, `tz wake-driver --release` offers its mail again. A resume that did run may then run twice.
 - Drivers do not survive a daemon restart. Start them again.
 - A fleet takes 50 wakes an hour by default. Each `--wake` send and each `tz put --notify` spends one.
