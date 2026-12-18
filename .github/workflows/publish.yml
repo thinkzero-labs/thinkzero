@@ -44,3 +44,21 @@ jobs:
       - name: Upload to PyPI (release)
         if: github.event_name == 'release'
         uses: pypa/gh-action-pypi-publish@release/v1
+      # npm trusted publishing: no token. On npmjs.com the package trusts this workflow file and the pypi environment.
+      # It needs npm 11.5.1 or later and Node 22.14 or later, so this step brings its own Node.
+      - name: Node for the npm upload
+        if: github.event_name == 'release'
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+          registry-url: https://registry.npmjs.org
+      - name: Upload @thinkzero/pi to npm (release)
+        if: github.event_name == 'release'
+        working-directory: packages/pi-extension
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if npm view "@thinkzero/pi@$version" version >/dev/null 2>&1; then
+            echo "@thinkzero/pi $version is already on npm. Nothing to upload."
+            exit 0
+          fi
+          npm publish --access public

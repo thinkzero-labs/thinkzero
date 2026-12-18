@@ -5,14 +5,14 @@
     "url": "https://thinkzero.ai"
   },
   "metadata": {
-    "description": "A queryable world for agent fleets.",
+    "description": "Real-time coordination for agent fleets.",
     "version": "2.3.0"
   },
   "plugins": [
     {
       "name": "tz",
       "source": "./",
-      "description": "A queryable world for agent fleets (CLI + MCP).",
+      "description": "Real-time coordination for agent fleets (CLI + MCP).",
       "version": "2.3.0",
       "author": {
         "name": "Thinkzero",
