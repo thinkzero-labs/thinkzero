@@ -350,6 +350,8 @@ def apply(fl: Any, req: dict[str, Any], *, key: bytes | None = None) -> Any:
     with fl._lock:
         now = int(round(time.time() * 1000))
         rs = fl.state.resources
+        if op == "leases":  # every open lease, from memory, so a client need not parse the whole log. A read: it does not sweep
+            return lease_rows(rs.grants.values())
         if now - _swept.get(fl.folder, -_SWEEP_EVERY_MS) >= _SWEEP_EVERY_MS:  # at most once a minute in a daemon. With no daemon each call is a new process and sweeps
             _swept[fl.folder] = now
             sweep(fl, now)
@@ -437,8 +439,19 @@ class LeaseStore:
         return {scope: row["etag"] for (board, scope), row in store.etags.items() if board is None}
 
     def reap(self, events: list[dict[str, Any]] | None = None) -> dict[str, Any]:
-        """Every open lease, live or stale. Reads only."""
-        return {"leases": {**legacy_rows(self.folder), **lease_rows(self.grants(events))}}
+        """Every open lease, live or stale. Reads only. A running daemon answers from memory, so `tz done`
+        does not parse the whole log on each call (0.4 s at 80,000 events). Without one the log is read."""
+        rows = self._served() if events is None and self.live is None else None
+        return {"leases": {**legacy_rows(self.folder), **(lease_rows(self.grants(events)) if rows is None else rows)}}
+
+    def _served(self) -> dict[str, dict[str, Any]] | None:
+        """Open leases as the daemon holds them. None when no daemon listens, it is older, or the answer is not whole."""
+        try:
+            reply = _ask(sock_path(self.folder), {"tz": 2, "lease": {"op": "leases"}}, self.timeout)
+        except TimeoutError:
+            return None
+        rows = reply.get("result") if reply and reply.get("ok") and reply.get("lease") is True else None
+        return rows if isinstance(rows, dict) else None
 
     def _do(self, req: dict[str, Any]) -> Any:
         try:
