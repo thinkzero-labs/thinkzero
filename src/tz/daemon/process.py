@@ -49,17 +49,32 @@ def _common_dir_from_files(cwd: str) -> str | None:
         return None
 
 
+def _no_repo_above(cwd: str) -> bool:
+    """True when no folder from `cwd` up holds `.git` or `HEAD`. Git finds no repo there either."""
+    here = os.path.realpath(cwd)
+    while True:
+        if os.path.lexists(os.path.join(here, ".git")) or os.path.lexists(os.path.join(here, "HEAD")):
+            return False
+        up = os.path.dirname(here)
+        if up == here:
+            return True
+        here = up
+
+
 def git_common_dir(cwd: str) -> str | None:
     """Absolute realpath of the git common dir, or None outside a repo.
 
     Read from `.git` files first, so a slow or missing git cannot move a checkout to
     another fleet (one seat timing out once split two seats across two daemons).
-    Git is asked only when `GIT_DIR` is set, no `.git` is found (a bare repo), or
-    the files do not parse.
+    Git is asked only when `GIT_DIR` is set, a `HEAD` is found with no `.git` (a bare
+    repo), or the files do not parse. A plain folder is answered from the files alone:
+    asking git there cost two failed spawns on every call a verb made.
     """
     if not (os.environ.get("GIT_DIR") or os.environ.get("GIT_COMMON_DIR")):
         if common := _common_dir_from_files(cwd):
             return common
+        if _no_repo_above(cwd):
+            return None
     for args in (
         ["rev-parse", "--path-format=absolute", "--git-common-dir"],
         ["rev-parse", "--git-common-dir"],

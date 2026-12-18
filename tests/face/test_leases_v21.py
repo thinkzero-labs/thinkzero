@@ -121,6 +121,27 @@ class TestGrantRules(base.WorldTest):
         self.assertEqual(store.renew("alice", every=0), 2)
         self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "solo"))), ["log.jsonl", "log.jsonl.lease"])
 
+    def test_a_running_daemon_lists_open_leases_and_the_log_is_not_read(self) -> None:
+        from tz.daemon.leases import lease_rows
+        from tz.daemon.server import serve
+
+        os.environ["TZ_SEAT_FILE"] = os.path.join(self.tmp, "seat.json")  # no ticket held: never the caller's own seat file
+        with Fleet("srv", home=self.tmp) as fleet, serve(fleet, home=self.tmp):
+            store = LeaseStore("srv", home=self.tmp)
+            store.acquire("ada", None, ["a.py", "b.py"], "two", self.tmp, exclusive=True, ttl=600)
+            store.acquire("bob", None, ["gpu://lab/1"], "run", self.tmp, observe_files=False, ttl=600)
+            store.release("ada", ["b.py"], root=self.tmp)
+            from_log = {"leases": lease_rows(store.grants())}
+            self.assertEqual(sorted(p for r in from_log["leases"].values() for p in r["paths"]), ["a.py", "gpu://lab/1"])
+            self.assertEqual(store.reap(), from_log)  # the daemon's answer is the fold of the log, field for field
+            seq = fleet.seq
+            store.path = os.path.join(self.tmp, "no-such-log")  # a reap that read the log would now find nothing
+            self.assertEqual(store.reap(), from_log)
+            self.assertEqual(fleet.seq, seq)  # the read wrote no event
+        self.assertIsNone(store._served())  # the daemon is gone: the log answers again
+        store.path = LeaseStore("srv", home=self.tmp).path
+        self.assertEqual(store.reap(), from_log)
+
 
 @unittest.skipUnless(__import__("shutil").which("git"), "git is not on PATH")
 class TestClaimModesOnADaemon(base.WorldTest):
