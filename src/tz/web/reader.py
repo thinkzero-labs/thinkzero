@@ -1,0 +1,304 @@
+"""Reads a fleet log into what the page shows: who needs the person, what changed, which seats are open.
+
+Nothing here writes. State comes from fleet writes only, so a quiet seat may still be working.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+from tz.cli.handoff import fold as handoff_state
+from tz.core.fleet import State
+from tz.core.log import scan_bytes
+from tz.core.types import SYSTEM_NAMES
+from tz.ui.seat_state import _WORK_KINDS, seat_states
+from tz.ui.top import _ask_parts, _ts
+
+DAY = 86400
+KEY = re.compile(r"^[\w./-]{1,145}$", re.ASCII)
+DONE = re.compile(r"^(?:closed|resolved|settled|withdrawn|cancelled|superseded|fixed)\b", re.I)
+KINDS = {"finding": "Finding", "handback": "Report", "change": "Change", "run": "Run", "handoff": "Handoff", "steer": "Direction"}
+# The words after a secret-sounding word go, assigned or not. The lead-in is bounded so one long word cannot stall the page.
+_SECRET = re.compile(
+    r"(?i)(?:(?<!\S)\S{0,80}?)?(?:password|passwd|secret|authorization|api[_-]?key|access[_-]?token|cookie|bearer|private[_-]?key)\S*\s*[:=]?\s*\S+(?:\s+\S+)?"
+    r"|-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----.{0,6000}?(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|$)"
+    r"|(?<![\w-])-u\s+[^\s:]{1,80}:\S+|://[^\s/:@]{1,80}:[^\s/@]{1,200}@")
+_TOKEN = re.compile(r"(?i)(?:sk-|gh[pousr]_|github_pat_|hf_|npm_|xox[baprs]-)[\w./+=-]+|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+                    r"|[A-Za-z0-9_+=]{32,}|[A-Za-z0-9_+=-]{64,}|\bhttps?://\S+[@?]\S+")
+
+
+def safe(value: object, cap: int = 1200) -> str:
+    """One line of text with anything that looks like a key, a token or a signed link taken out."""
+    if not isinstance(value, str):
+        return ""
+    text = " ".join(value[:12000].split())
+    text = _TOKEN.sub("[redacted]", _SECRET.sub("[redacted]", text))
+    text = text.replace(str(Path.home()) + "/", "~/")
+    return text[:cap].rstrip() + ("…" if len(text) > cap else "")
+
+
+def secret(value: str) -> bool:
+    """True when the page would hide part of this text. A request must read the same sent as shown, so such text is not sent."""
+    text = " ".join(value[:12000].split())
+    return bool(_SECRET.search(text) or _TOKEN.search(text))
+
+
+def compact(text: str, n: int = 115) -> str:
+    text = re.sub(r"\s*\((?:handback|proposal|finding|change|contract)/[^)]*\)", "", text)
+    text = re.sub(r"\b(?:handback|proposal|finding|contract)/[\w./-]+", "", text)
+    text = re.sub(r"\s+", " ", text).strip(" ,")
+    if len(text) > n:
+        return text[:n].rsplit(" ", 1)[0].rstrip(".,:") + "…"
+    return text
+
+
+def headline(text: str) -> str:
+    """The first sentence of a record, without the routine lead-in."""
+    text = re.sub(r"^Answer to [^.]+\. ", "", text)
+    text = re.sub(r"^(?:Closed|Done|Update|Verified|Resolved)\s*(?:on )?(?:\d+ \w+)?[.: ]+", "", text, flags=re.I)
+    text = re.sub(r"^Resumed [^.]{1,220}\. ", "", text)
+    first = re.split(r"(?<=[.!?])\s+(?=[A-Z])", text)[0]
+    return compact(first if len(first) > 32 else text)
+
+
+def channel(key: str, text: str, names: list[str]) -> str:
+    """The project a record names. A keyword match is a hint, never proof that the work belongs there."""
+    label = key + " " + text[:330]
+    for name in names:
+        if re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])", label, re.I):
+            return name
+    return ""
+
+
+def connect(notes: dict[str, dict[str, Any]], records: dict[str, dict[str, Any]]) -> None:
+    """Link records by exact mentions, shared task ids, citations and declared dependencies only."""
+    keys = {r["address"]: key for key, r in records.items() if key in notes}
+    edges: dict[str, dict[str, str]] = defaultdict(dict)
+    groups: dict[tuple[str, str], list[str]] = defaultdict(list)
+    for key, it in notes.items():
+        r = records[key]
+        if r["task"]:
+            groups["task", r["task"]].append(key)
+        for a in r["about"]:
+            if isinstance(a, str) and a and a != ".":
+                groups["about", a].append(key)
+                if a in notes:
+                    edges[key][a] = "Dependency"
+        for a in r["cites"]:
+            if isinstance(a, str) and a in keys:
+                edges[key][keys[a]] = "Cited"
+        for ref in re.findall(r"(?:status|finding|handback|handoff|run|change)/[\w./-]+", it["body"]):
+            ref = ref.rstrip(".")
+            if ref in notes:
+                edges[key].setdefault(ref, "Mentioned")
+    for (kind, _), members in groups.items():
+        for k in members:
+            for a in members[:6]:
+                edges[k].setdefault(a, "Same task" if kind == "task" else "Same dependency")
+    for k, rels in list(edges.items()):
+        for a, link in list(rels.items()):
+            if k != a:
+                edges[a].setdefault(k, "References this" if link in ("Cited", "Mentioned", "Dependency") else link)
+    for k, it in notes.items():
+        it["links"] = [dict(seq=notes[a]["seq"], reason=reason) for a, reason in edges[k].items() if a != k][:8]
+
+
+class World:
+    """One fleet log, folded as it grows. `me` is the person's seat name. `names` are display names, when a caller has them."""
+
+    def __init__(self, path: str | Path, fleet: str = "tz", me: str = "human", names: dict[str, str] | None = None) -> None:
+        self.path, self.fleet, self.me, self.names = Path(path), fleet, me, dict(names or {})
+        self.people = {me.lower(), "human"}
+        who = "(?:" + "|".join(sorted(re.escape(p) for p in self.people)) + ")"
+        self.direct = re.compile(
+            rf"\b(?:waiting (?:on|for)|waits (?:on|for)|blocked on|awaiting|needs?|asks?|over to) (?:a decision from )?{who}\b"
+            rf"|\b{who}(?:'s|’s) (?:approval|go|decision) (?:needed|required|pending)\b|\b(?:open|action|left) for {who}\b|\b{who} (?:must|needs to|please)\b", re.I)
+        self.opens = re.compile(rf"^(?:waiting (?:on|for) {who}|needs {who}|blocked on {who}|{who} please|for {who}:|approval needed from {who})", re.I)
+        self.settled = re.compile(rf"(?:already approved|no longer waiting|{who} approved|approval received|approved by {who})", re.I)
+        self.reset()
+
+    def reset(self) -> None:
+        self.signature: tuple[int, int, int, int] | None = None
+        self.cached: dict[str, Any] | None = None
+        self.used = 0
+        self.state = State(self.fleet)
+        self.history: list[dict[str, Any]] = []
+        self.writes: dict[str, int] = {}
+        self.revisions: list[dict[str, Any]] = []
+
+    def read(self) -> None:
+        stat = self.path.stat()
+        sign = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        if sign == self.signature:
+            return
+        if self.signature and (sign[:2] != self.signature[:2] or sign[2] <= self.used):
+            self.reset()
+        with self.path.open("rb") as f:
+            f.seek(self.used)
+            raw = f.read(max(0, stat.st_size - self.used))
+        batch, torn, consumed, _ = scan_bytes(raw, seq=self.state.seq, final=False)
+        if torn or not batch or consumed != len(raw) or any(ev["fleet"] != self.fleet for ev in batch):
+            raise ValueError("Log changed during read or contains invalid records")
+        try:
+            for ev in batch:
+                self.state.fold(ev)
+                body, kind, who = ev["body"], ev["kind"], ev["agent"]
+                if body.get("board") is not None or not who or who in SYSTEM_NAMES:
+                    continue
+                if kind in _WORK_KINDS:
+                    self.writes[who] = int(_ts(ev["t"], 0))
+                    # Only what is needed to infer activity is kept.
+                    b = {k: body[k] for k in ("key", "op", "to", "agent", "status") if k in body}
+                    if kind == "claim":
+                        if body.get("body") is not None:
+                            b["body"] = True
+                        if str(body.get("key", "")).startswith(("steer/", "handoff/", "propose/")):
+                            self.revisions.append(ev)
+                    self.history.append(dict(ev, body=b))
+            if self.state.bad or not self.state.opened or self.state.closed:
+                raise ValueError("Invalid or closed fleet")
+        except Exception:
+            self.reset()
+            raise
+        self.used += consumed
+        self.signature = sign
+
+    def snapshot(self) -> dict[str, Any]:
+        previous = self.signature
+        self.read()
+        old = self.cached
+        if old and 0 <= time.time() - old["time"] < 12 and previous == self.signature:
+            return old
+        self.cached = self.view()
+        return self.cached
+
+    def label(self, seat: str) -> str:
+        return self.names.get(seat) or safe(seat, 40)
+
+    def topics(self) -> list[str]:
+        """Project names a record may be filed under. A subclass that knows the projects says so."""
+        return []
+
+    def info(self, key: str, who: str, seq: int, stamp: object, body: str, kind: str, topics: list[str]) -> dict[str, Any]:
+        txt = safe(body)
+        return dict(key=key, seat=who, name=self.label(who), seq=seq, at=int(_ts(stamp, 0)), channel=channel(key, txt, topics), body=txt, title=headline(txt), kind=kind)
+
+    def view(self, now: float | None = None) -> dict[str, Any]:
+        self.read()
+        now = int(time.time() if now is None else now)
+        s, people, topics = self.state, self.people, self.topics()
+        active = [r for r in s.claims.claims.values() if r["active"] and r["board"] is None and isinstance(r["key"], str) and KEY.fullmatch(r["key"]) and safe(r["key"]) == r["key"]]
+        active.sort(key=lambda r: -r["seq"])
+        h = handoff_state(self.revisions)
+        actions: list[dict[str, Any]] = []
+        feed: list[dict[str, Any]] = []
+        status: dict[str, dict[str, Any]] = {}
+        by_actor: dict[str, dict[str, Any]] = {}
+        ask_rows: list[tuple[str, str, str, int]] = []
+        notes: dict[str, dict[str, Any]] = {}
+        for r in active:
+            key, who = r["key"], r["agent"]
+            prefix = key.split("/")[0]
+            if prefix not in (*KINDS, "ask", "status", "needs", "request", "done"):
+                continue
+            if prefix not in ("ask", "handoff", "needs", "request") and now - _ts(r["t"], 0) > 7 * DAY:
+                continue
+            if prefix == "done":
+                try:
+                    txt = json.loads(r["body"]).get("summary")
+                except (TypeError, ValueError, AttributeError, RecursionError):
+                    continue
+            elif prefix == "handoff":
+                txt = h["handoffs"].get(key, {}).get("next")
+            elif prefix == "steer":
+                txt = (h["direction"] or {}).get("text")
+            else:
+                txt = r["body"]
+            if not isinstance(txt, str) or not txt.strip():
+                continue
+            it = self.info(key, who, r["seq"], r["t"], txt, KINDS.get(prefix, "Update"), topics)
+            if not it["title"]:
+                continue
+            notes[key] = it
+            owner = key.partition("/")[2].split("/")[0].lower()
+            if prefix == "ask":
+                _, target = _ask_parts(key, who)
+                ask_rows.append((who, target, "", it["at"]))
+                if (target.lower() in people or owner in people) and not DONE.match(it["body"]):
+                    actions.append(it)
+                continue
+            if prefix in ("needs", "request") and owner in people:
+                if not DONE.match(it["body"]):
+                    actions.append(it)
+                continue
+            if key == "status/" + who:
+                status[who] = it
+            if now - it["at"] > 7 * DAY:
+                continue
+            direct = (prefix == "status" and key == "status/" + who and self.direct.search(it["body"])) or (prefix in ("finding", "handback", "run") and self.opens.match(it["body"]))
+            if direct and now - it["at"] <= DAY and not DONE.match(it["body"]) and not s.seats.agents.get(who, {}).get("closed") and not self.settled.search(it["body"]):
+                actions.append(it)
+            if prefix in KINDS or prefix == "done" and len(it["body"]) > 24:
+                by_actor.setdefault(who, it)
+                if prefix == "done" or key.startswith(("finding/drift-", "finding/stuck-")):
+                    continue
+                feed.append(it)
+        for k, a in h["handoffs"].items():
+            if a.get("ask") and k not in h["answered"] and (a.get("decider") or "human").lower() in people:
+                actions.append(self.info(k, a["by"], a["seq"], a["t"], a["ask"], "Decision", topics))
+        for tid in s.tasks.open_ids:
+            task = s.tasks.tasks[tid]
+            if task.get("board") is not None:
+                continue
+            holder = task.get("holder") or task.get("agent") or "pool"
+            if holder.lower() in people:
+                actions.append(self.info("task/" + tid, holder, task.get("seq", 0), task.get("t", ""), task["objective"], "Task", topics))
+        connect(notes, {r["key"]: r for r in active})
+        actions.sort(key=lambda a: -a["seq"])
+        for it in actions:
+            refs = re.findall(r"(?:finding|handback|run)/[\w.-]+", it["body"])
+            it["references"] = [dict(key=k, body=notes[k]["body"]) for k in refs[:3] if k in notes and k != it["key"]]
+        linked = {k["key"] for a in actions for k in a["references"]}
+        actions = [a for a in actions if a["key"] not in linked or a["kind"] in ("Task", "Decision")]
+        seen: set[tuple[str, str]] = set()
+        events = []
+        for it in feed:  # a handback and a change note often report the very same merge
+            if it in actions:
+                continue
+            m = re.search(r"\bPR #?(\d+) (?:is on main|merged)", it["body"], re.I)
+            token = (it["seat"], m[1] if m else it["title"])
+            if token in seen:
+                continue
+            seen.add(token)
+            events.append(it)
+        live: dict[str, list[str]] = defaultdict(list)
+        for g in s.resources.active(now_ms=int(now * 1000)):
+            if g.get("board") is None:
+                live[g["holder"]].append(g["scope"])
+        closed = {k: v.get("closed") for k, v in s.seats.agents.items() if v.get("closed")}
+        known = set(self.writes) | set(live) | set(status)
+        states = seat_states(self.history, now, seats=known, live=live, closed=closed, unread={}, asks=ask_rows, handoffs=h["handoffs"], answered=h["answered"])
+        agents = []
+        for name in known:
+            last = self.writes.get(name, 0)
+            if not KEY.fullmatch(name) or safe(name) != name or not last:
+                continue
+            if now - last > DAY and not live.get(name):
+                continue
+            row, last_record, state = status.get(name), by_actor.get(name), states[name].state
+            if name in closed:
+                state = "closed"
+            elif row and row in actions:
+                state = "waiting"
+            elif row and re.match(r"^(?:idle|finished|complete|done)\b", row["body"], re.I) and not live.get(name):
+                state = "finished"
+            if not row or (state in ("closed", "finished", "quiet") and last_record and last_record["seq"] > row["seq"]):
+                row = last_record
+            agents.append({"seat": name, "name": self.label(name), "at": last, "state": state, "holds": len(live.get(name, [])), "report": row})
+        agents.sort(key=lambda a: (a["state"] != "running", a["state"] != "waiting", -a["at"]))
+        return {"seq": s.seq, "time": now, "agents": agents, "needs": actions, "changes": events}

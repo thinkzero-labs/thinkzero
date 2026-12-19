@@ -37,7 +37,7 @@ thinkzero = "tz.__main__:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-tz = ["SKILL.md"]
+tz = ["SKILL.md", "web/static/*"]
 
 [tool.setuptools.dynamic]
 version = {attr = "tz.__version__"}

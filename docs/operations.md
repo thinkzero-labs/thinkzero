@@ -109,6 +109,7 @@ To relay a decision, use `tz put context/19 "I handled the merge; keep the audit
 ```sh
 tz                        # terminal: banner + fleet screen; piped: <150-token JSON snapshot
 tz live                   # real-time fleet monitor: seat tree, 60m trends, holds, asks, filterable log
+tz fleet                  # the fleet as a browser page on this computer: what needs you, projects, threads. --demo to look around
 tz history [path]         # git-log-style lane view of landed work, claims, and commits
 tz agents --tree          # active seats, lag, unread mail, owed asks, and parent/worktree/model cards
 tz me model=<id> plan="…" # publish or update your seat card
