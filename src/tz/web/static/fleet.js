@@ -22,7 +22,9 @@ const btn = (text, cls, onclick, props) => h('button', { type: 'button', class: 
 let W = null, RX = {}, IX = new Map(), KEYS = new Map(), BYSEQ = new Map();
 let stale = true, busy = false, again = false, lastOk = 0, lastRender = 0, pending = false, toastTimer;
 let route = parse();
-const ui = { open: {}, earlier: false, goal: null, verify: null, handoff: {}, switching: null, sending: false, shown: null };
+// Looked up by project, seat and record names, so no inherited names like constructor.
+const bare = o => Object.assign(Object.create(null), o);
+const ui = { open: bare(), earlier: false, goal: null, verify: null, handoff: bare(), switching: null, sending: false, shown: null };
 let draft = null;
 try { draft = JSON.parse(sessionStorage.getItem('tz.fleet.draft')); } catch { draft = null; }
 
@@ -83,7 +85,7 @@ function openKey(key) {
 const lineOf = name => W.threads.find(t => t.line && t.project === name);
 const lineHref = name => { const t = lineOf(name); return t ? '#/t/' + t.id : '#/p/' + name + '/tell'; };
 const workOf = name => W.threads.filter(t => t.project === name && !t.line);
-const WAKE = { failed: 'resume failed', working: 'still working', stuck: 'wake open', quiet: 'no result yet', lost: 'driver lost' };
+const WAKE = { failed: 'resume failed', working: 'still working', lost: 'driver lost' };
 const tagOf = t => WAKE[t.wake] || (t.stale ? ago(t.items.findLast(i => i.kind === 'request').at) : '');
 const keeperOf = name => coordinatorOf(name || (W.projects.find(p => p.threads) || {}).name || '');
 function summaryAsk(name) {
@@ -211,7 +213,6 @@ function attention() {
     else if (t.state === 'unmatched') out.push({ ...base, tone: 'bad', title: 'Check ' + n + '’s answer on ' + q, meta: 'A message came back that names no request' });
     else if (t.wake === 'failed') out.push({ ...base, tone: 'bad', title: n + ' could not be resumed for ' + q, meta: 'Resume failed 3 times. Follow up to try again' });
     else if (t.wake === 'lost') out.push({ ...base, tone: 'bad', title: n + '’s wake driver was lost on ' + q, meta: (t.state === 'replied' ? 'Acknowledged, no result yet' : 'No answer yet') + '. On that seat: tz wake-driver --release' });
-    else if (t.wake === 'stuck' || t.wake === 'quiet') out.push({ ...base, tone: 'wait', title: n + '’s wake is still open on ' + q, meta: (t.wake === 'stuck' ? 'No answer yet' : 'Acknowledged, no result yet') + '. It may be a dead driver' });
     else if (t.state === 'replied' && t.wake === 'released' && t.seq > W.local.caught) out.push({ ...base, tone: 'wait', title: n + '’s wake failed after its reply on ' + q, meta: 'Check the reply. A follow-up tries again' });
     else if (t.stale) out.push({ ...base, tone: 'wait', title: n + ' has not answered ' + q, meta: t.state === 'read' ? 'Read, no answer' : 'Not read', at: last.at });
     else if (t.state === 'replied' && t.wake !== 'working' && t.seq > W.local.caught) out.push({ ...base, tone: 'ok', title: n + ' replied on ' + q, meta: 'Not verified yet' });
@@ -427,7 +428,6 @@ function explain(t, it) {
   const wake = k === 'landed' ? ' A wake driver ran its command at ' + at + '. That shows the command exited. It does not show ' + n + ' resumed.'
     : k === 'released' ? ' A wake driver tried at ' + at + ' and its command failed. ' + n + ' did not resume.' + (it.wake.tries > 1 ? ' That was try ' + it.wake.tries + ' of 3.' : '')
     : k === 'lost' ? ' Its wake driver stopped calling at ' + at + '. The driver is lost and the wake is still open. On that seat: tz wake-driver --release'
-    : k === 'stuck' ? ' Wake still open since ' + at + '. It can be a long task or a dead driver. On that seat: tz doctor'
     : k === 'offered' ? ' A wake driver took it at ' + at + ' and has not finished. That does not show ' + n + ' resumed.'
     : ' No wake driver has acted on it. ' + n + ' sees it the next time its session runs.';
   if (k === 'failed') return ['Resume failed ' + it.wake.tries + ' times.', ' Not tried again until you follow up. The request is still in the fleet log' + (s === 'read' ? ' and was read' : '') + '. ' + n + ' did not answer it.'];
@@ -435,7 +435,6 @@ function explain(t, it) {
   if (s === 'read') return ['Read, not answered.', ' ' + n + '’s session fetched this request, sent ' + since(it.at) + '. A read is not a resume.' + (it.wake ? wake : '') + (t.closed ? ' The seat has since closed.' : '')];
   if (s === 'replied' && k === 'working') return ['Acknowledged, still working.', ' ' + n + ' answered this request by name and its wake turn has not ended. A second reply may follow with the result.'];
   if (s === 'replied' && k === 'lost') return ['Acknowledged, driver lost.', ' ' + n + ' answered this request by name. Its wake driver stopped calling at ' + at + ', so the turn’s end is unknown. On that seat: tz wake-driver --release'];
-  if (s === 'replied' && k === 'quiet') return ['Acknowledged, no result yet.', ' ' + n + ' answered this request by name. Its wake turn has been open since ' + at + '. It can be a long task or a dead driver. On that seat: tz doctor'];
   if (s === 'replied') return ['Replied.', ' ' + n + ' answered this request by name.' + (k === 'finished' ? ' Turn finished at ' + at + '.' : k === 'released' ? ' Its wake command then failed at ' + at + '.' : '') + ' Check the evidence, then mark it verified.'];
   if (s === 'verified') return ['Verified by you.', ' You checked ' + n + '’s answer.'];
   if (s === 'undelivered') return ['Not delivered.', ' ' + n + '’s seat is closed' + (t.closed ? ' (' + t.closed + ')' : '') + '. This request gets no answer. Nothing is retried.'];
@@ -501,7 +500,7 @@ function viewThread() {
 }
 function simulate(t) {
   const act = (label, op) => btn(label, 'link', async () => { const r = await post('/demo', 'demo', op === 'fail' || op === 'limit' || op === 'reset' ? { op } : { op, thread: t.id }); if (!r.ok) toast('The demo refused that.'); else if (op === 'fail' || op === 'limit') toast('The next send will fail.'); await refresh(true); });
-  return h('div', { class: 'sim', 'aria-label': 'Demo controls' }, 'Simulate:', act('seat reads', 'read'), act('seat replies', 'reply'), act('unrelated message', 'unrelated'), act('wake offered', 'offer'), act('driver exits', 'landed'), act('wake fails', 'release'), act('old open wake', 'stuck'), act('driver lost', 'lost'), act('seat closes', 'close'), act('seat rejoins', 'rejoin'), act('next send fails', 'fail'), act('wake limit', 'limit'), act('reset demo', 'reset'));
+  return h('div', { class: 'sim', 'aria-label': 'Demo controls' }, 'Simulate:', act('seat reads', 'read'), act('seat replies', 'reply'), act('unrelated message', 'unrelated'), act('wake offered', 'offer'), act('driver exits', 'landed'), act('wake fails', 'release'), act('driver lost', 'lost'), act('seat closes', 'close'), act('seat rejoins', 'rejoin'), act('next send fails', 'fail'), act('wake limit', 'limit'), act('reset demo', 'reset'));
 }
 
 // ---------- compose, review, send
@@ -550,7 +549,7 @@ const REFUSED = {
   limit: 'The fleet’s wake limit is reached for this hour. Nothing was sent. Try later.',
   conflict: 'This does not match the thread in the fleet log. Nothing was sent. Reopen the thread and write it again.',
   invalid: 'The fleet refused this request. Nothing was sent. Check the title and who it goes to.',
-  secret: 'The page hides text like this as a possible secret: a long code, a link with ? or @, or the words after password, secret, token, cookie or key. Nothing was sent. Reword it, then review again.',
+  secret: 'The page hides text like this as a possible secret: a long code, a link with ? or @, the words after password, secret or cookie, or a value set with token: or key=. Nothing was sent. Reword it, then review again.',
 };
 async function send() {
   if (ui.sending) return;
@@ -767,12 +766,13 @@ async function refresh(force) {
   if (busy) { again ||= !!force; return; }
   busy = true;
   try {
-    const r = await fetch('/live.json', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+    const r = await fetch('/live.json', { cache: 'no-store', signal: AbortSignal.timeout(W ? 10000 : 60000) });   // the first read of a long log is slow
     if (!r.ok) throw 0;
     const next = await r.json();
     if (!next.seq || !next.projects || Math.abs(Date.now() / 1000 - next.time) > 60) throw 0;
     const changed = force || !W || stale || next.seq !== W.seq || Date.now() - lastRender > 60000;
     W = next; stale = false; lastOk = Date.now();
+    for (const k of ['summaries', 'senders', 'targets']) W[k] = bare(W[k]);
     W.me = W.human; W.crew = W.seats.filter(s => s.seat !== W.me);
     const at = 'tz:\\/\\/' + esc(W.fleet) + '\\/msg\\/';
     RX = { regarding: new RegExp('^Regarding ' + at + 'm\\d+(?: —|\\.) '), forked: new RegExp('^Forked from ' + at + 'm\\d+[^\\n]*\\n?'), follows: new RegExp('^Regarding ' + at + '(m\\d+)'),

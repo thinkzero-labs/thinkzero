@@ -27,10 +27,22 @@ KINDS = {"finding": "Finding", "handback": "Report", "change": "Change", "run": 
 _SECRET = re.compile(
     r"(?i)(?:(?<!\S)\S{0,80}?)?(?:password|passwd|secret|authorization|api[_-]?key|access[_-]?token|cookie|bearer|private[_-]?key)\S*\s*[:=]?\s*\S+(?:\s+\S+)?"
     r"|-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----.{0,6000}?(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|$)"
-    r"|(?<![\w-])-u\s+[^\s:]{1,80}:\S+|://[^\s/:@]{1,80}:[^\s/@]{1,200}@")
+    r"|(?<![\w-])-u\s+[^\s:]{1,80}:\S+|://[^\s/:@]{1,80}:[^\s/@]{1,200}@"
+    # A value set with pwd, token or key. Token and key need a digit before any slash, so "key: we ship" and key=ask/ada/x-1 stay.
+    r"|(?<![A-Za-z0-9])pwd\s*[:=]\s*\S+|(?<![A-Za-z0-9])(?:token|key)\s*[:=]\s*(?=[^\s/]{0,80}\d)[^\s/]{6,}\S*")
 # A key prefix counts only at the start of a word, so "task-runner" and "desk-bound" are left alone.
-_TOKEN = re.compile(r"(?i)(?<![A-Za-z0-9])(?:sk-|gh[pousr]_|github_pat_|hf_|npm_|xox[baprs]-)[\w./+=-]+|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
-                    r"|[A-Za-z0-9_+=]{32,}|[A-Za-z0-9_+=-]{64,}|\bhttps?://\S+[@?]\S+")
+_TOKEN = re.compile(r"(?i)(?<![A-Za-z0-9])(?:sk-|gh[pousr]_|github_pat_|glpat-|hf_|npm_|xox[baprs]-)[\w./+=-]+|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+                    r"|[A-Za-z0-9_+=]{32,}|[A-Za-z0-9_+=-]{64,}")
+# A link with ? or @ goes from its scheme on. Tried once per word, so a long run of schemes costs one pass.
+_LINK = re.compile(r"(?<!\S)(\S*?)\bhttps?://(\S+)")
+
+
+def _link(m: re.Match[str]) -> str:
+    return m[1] + "[redacted]" if re.search(r"[@?]", m[2][1:-1]) else m[0]
+
+
+def _hide(text: str) -> str:
+    return _TOKEN.sub("[redacted]", _LINK.sub(_link, _SECRET.sub("[redacted]", text)))
 
 
 def safe(value: object, cap: int = 1200) -> str:
@@ -38,7 +50,7 @@ def safe(value: object, cap: int = 1200) -> str:
     if not isinstance(value, str):
         return ""
     text = " ".join(value[:12000].split())
-    text = _TOKEN.sub("[redacted]", _SECRET.sub("[redacted]", text))
+    text = _hide(text)
     text = text.replace(str(Path.home()) + "/", "~/")
     return text[:cap].rstrip() + ("…" if len(text) > cap else "")
 
@@ -46,7 +58,7 @@ def safe(value: object, cap: int = 1200) -> str:
 def secret(value: str) -> bool:
     """True when the page would hide part of this text. A request must read the same sent as shown, so such text is not sent."""
     text = " ".join(value[:12000].split())
-    return bool(_SECRET.search(text) or _TOKEN.search(text))
+    return _hide(text) != text
 
 
 def coded(name: str) -> bool:

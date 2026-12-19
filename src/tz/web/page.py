@@ -40,8 +40,7 @@ VOICE = re.compile(r"page/coordinator/([A-Za-z0-9][A-Za-z0-9_.-]{0,62})")
 NO = re.compile(r"(?:no|off|stop|closed|withdrawn)\b", re.I)
 SUMMARY = re.compile(r"summary/([a-z0-9][a-z0-9_-]{0,40})(?:/([A-Za-z0-9][A-Za-z0-9_.-]{0,62}))?")
 STALE = 2 * 3600
-STUCK, TRIES = 120, 3  # an open offer this old may be a dead driver. tz stops offering after this many failed tries
-LONG = 1800  # an acknowledged turn still open this long may be a dead driver too
+TRIES = 3  # tz stops offering after this many failed tries
 
 Send = Callable[[str, str, str, str], tuple[str, bool]]
 
@@ -81,7 +80,7 @@ def forked(fleet: str, body: str) -> str:
     return m[1] if m else ""
 
 
-def wake_of(events: list[dict[str, Any]], seq: int, answered: int, now: int) -> dict[str, Any] | None:
+def wake_of(events: list[dict[str, Any]], seq: int, answered: int) -> dict[str, Any] | None:
     """What the wake driver's records say about one request. None of it proves the agent resumed."""
     mine = [e for e in events if e["through"] >= seq and e["seq"] > seq]
     if answered:
@@ -95,8 +94,12 @@ def wake_of(events: list[dict[str, Any]], seq: int, answered: int, now: int) -> 
             return None
         if not end and after:
             return dict(kind="lost", at=after[0]["at"])
-        kind = "finished" if end and end["kind"] == "landed" else "released" if end else "working" if now - offer["at"] <= LONG else "quiet"
+        kind = "finished" if end and end["kind"] == "landed" else "released" if end else "working"
         return dict(kind=kind, at=(end or offer)["at"])
+    # Once a command ran with this request in the inbox, later offers are for other mail.
+    landed = next((i for i, e in enumerate(mine) if e["kind"] == "landed"), None)
+    if landed is not None:
+        del mine[landed + 1:]
     if not mine:
         return None
     last = mine[-1]
@@ -106,7 +109,7 @@ def wake_of(events: list[dict[str, Any]], seq: int, answered: int, now: int) -> 
         # The driver stopped calling while its command ran. The offer is still open, so this is not an end.
         return dict(kind="lost", at=last["at"])
     if last["kind"] == "offer":
-        return dict(kind="stuck" if now - last["at"] > STUCK else "offered", at=last["at"])
+        return dict(kind="offered", at=last["at"])
     tries = 0
     for e in reversed(mine):
         if e["kind"] == "landed":
@@ -190,7 +193,7 @@ def rows(state: Any, voices: dict[str, str], me: str, verified: dict[str, Any], 
             else:
                 st = "undelivered" if closed else "queued"
             it["state"] = st
-            if st in ("queued", "read", "replied", "verified") and (wake := wake_of(events, it["seq"], it["answered"], now)):
+            if st in ("queued", "read", "replied", "verified") and (wake := wake_of(events, it["seq"], it["answered"])):
                 it["wake"] = wake
             del it["cancelled"], it["matched"], it["bounce"], it["answered"]
             last = it
@@ -200,11 +203,16 @@ def rows(state: Any, voices: dict[str, str], me: str, verified: dict[str, Any], 
     return sorted(groups.values(), key=lambda t: -t["seq"])
 
 
+def child_env(environ: Any, fleet: str, sender: str) -> dict[str, str]:
+    """What the sending child may see: where tz lives and the telemetry choice. No key, token or other tool's setting."""
+    keep = ("HOME", "PATH", "LANG", "TMPDIR", "PYTHONPATH", "TZ_HOME", "TZ_FLEET_HOME", "XDG_STATE_HOME", "TZ_TELEMETRY", "DO_NOT_TRACK")
+    return {**{k: environ[k] for k in keep if k in environ}, "TZ_FLEET": fleet, "TZ_AGENT": sender}
+
+
 def wire(fleet: str, home: str | None) -> Send:
     """Send with the tz that runs this page, as the named seat. The page never holds a seat of its own."""
     def send(sender: str, target: str, body: str, key: str) -> tuple[str, bool]:
-        env = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "TMPDIR", "PYTHONPATH", "TZ_HOME", "TZ_FLEET_HOME", "XDG_STATE_HOME", "TZ_TELEMETRY", "DO_NOT_TRACK") if k in os.environ}
-        env.update(TZ_FLEET=fleet, TZ_AGENT=sender)
+        env = child_env(os.environ, fleet, sender)
         cmd = [sys.executable, "-P", "-m", "tz", "send", target, "-", "--ask", "--wake", "--key", key, "--jsonl", "--fleet", fleet, *(["--home", home] if home else [])]
         r = subprocess.run(cmd, env=env, text=True, input=body, capture_output=True, timeout=15)
         if r.returncode:
@@ -255,8 +263,8 @@ def dispatch(data: object, world: "World", send: Send) -> dict[str, Any]:
         if original["target"] != who or original["body"] != text:
             raise Refused("conflict")
         return dict(mid=prior, duplicate=True)
-    if not record:
-        raise Refused("invalid")
+    if not record or not own and sender != world.coordinator(project, known, world.local.load())[0]:
+        raise Refused("invalid")  # a coordinator sends only in the projects it coordinates
     if record.get("closed"):
         raise Refused("closed")
     existing = next((x for x in known if x["id"] == tid), None)
@@ -631,10 +639,10 @@ class Demo:
             self.msg(seat, sender, f"Demo reply to {mid}. Done as asked.\nEvidence: handback/demo-{mid}.", re=mid)
         elif op == "unrelated":
             self.msg(seat, sender, "Demo note about something else. It names no request.")
-        elif op in ("offer", "landed", "release", "stuck", "long", "lost"):
+        elif op in ("offer", "landed", "release", "lost"):
             if op == "lost":
                 self.ev("worker.offer", dict(id="o" + mid, through=through, count=1), seat, 40)
-            self.ev("worker." + ("offer" if op in ("stuck", "long") else op), dict(id="o" + mid, through=through, count=1), seat, dict(stuck=300, long=2400).get(op, 0))
+            self.ev("worker." + op, dict(id="o" + mid, through=through, count=1), seat)
         elif op == "close":
             self.close(seat, mid if t["state"] in ("queued", "read") else None, sender=sender)
         elif op == "rejoin":
@@ -669,6 +677,12 @@ class Web(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
         self.wfile.write(payload)
+
+    def handle(self) -> None:
+        try:
+            super().handle()
+        except (BrokenPipeError, ConnectionResetError, TimeoutError):
+            pass  # the browser gave up on a request. Nothing to report
 
     def do_POST(self) -> None:
         h, srv = self.headers, self.server
@@ -759,6 +773,10 @@ def run(fleet: str | None, home: str | None, *, demo: bool = False, port: int | 
             print(f"tz fleet: port {port} is taken. Pick another with --port", file=sys.stderr)
             return 1
         server = make(0, demo=demo, fleet=name, home=home, me=person, only=set(only or ()))
+    try:
+        server.world.read()  # the first read of a long log is slow. Do it before the browser is sent here
+    except (OSError, ValueError):
+        pass  # the page says the fleet cannot be read
     url = f"http://{server.addr}/"
     what = "a made-up demo fleet. Nothing here reaches a real agent" if demo else f"fleet {name}, as {person}. It sends only on a reviewed click"
     print(f"tz fleet: {url}  {what}. Ctrl-C stops it.", flush=True)

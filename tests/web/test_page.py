@@ -86,12 +86,6 @@ class States(Base):
         act("landed")
         self.assertEqual(self.thread(Demo.T1)["wake"], "finished")
 
-    def test_an_acknowledged_turn_open_for_long_is_flagged(self):
-        act = lambda op: self.d.act(dict(op=op, thread=Demo.T1), self.w)
-        act("long")
-        act("reply")
-        self.assertEqual(self.thread(Demo.T1)["wake"], "quiet")
-
     def test_a_lost_driver_is_not_an_end(self):
         act = lambda op: self.d.act(dict(op=op, thread=Demo.T1), self.w)
         act("lost")
@@ -100,11 +94,6 @@ class States(Base):
         self.assertEqual((self.thread(Demo.T1)["state"], self.thread(Demo.T1)["wake"]), ("replied", "lost"))
         act("landed")  # a stalled driver that comes back still ends the turn
         self.assertEqual(self.thread(Demo.T1)["wake"], "finished")
-
-    def test_an_old_open_offer_is_flagged_and_is_not_a_resume(self):
-        self.d.act(dict(op="stuck", thread=Demo.T1), self.w)
-        t = self.thread(Demo.T1)
-        self.assertEqual((t["state"], t["wake"]), ("queued", "stuck"))
 
     def test_ladder(self):
         act = lambda op: self.d.act(dict(op=op, thread=Demo.T1), self.w)
@@ -192,6 +181,31 @@ class States(Base):
         self.assertIn("finding/desk-check-1", text)
         self.assertIn("finding/password-reset-2", text)
         self.assertNotIn("a1B2a1B2", text)
+
+
+class Wake(unittest.TestCase):
+    """wake_of on plain driver records. Each row is kind, through, seq. The request is at seq 10."""
+    def ev(self, *rows):
+        return [dict(kind=k, through=through, seq=seq, at=seq) for k, through, seq in rows]
+
+    def test_a_command_that_ran_ends_the_story_and_later_mail_does_not_change_it(self):
+        e = self.ev(("offer", 10, 11), ("landed", 10, 12), *((k, 30, 31 + i) for i, k in enumerate(["offer", "release"] * 3)))
+        self.assertEqual(fleet.wake_of(e, 10, 0), dict(kind="landed", at=12))
+        self.assertEqual(fleet.wake_of(e, 30, 0), dict(kind="failed", at=36, tries=3))
+
+    def test_records_for_older_mail_say_nothing(self):
+        self.assertIsNone(fleet.wake_of(self.ev(("offer", 5, 6), ("landed", 5, 7), ("offer", 9, 11), ("release", 9, 12)), 10, 0))
+
+    def test_an_open_offer_is_only_an_offer_however_old(self):
+        self.assertEqual(fleet.wake_of(self.ev(("offer", 10, 11)), 10, 0), dict(kind="offered", at=11))
+
+    def test_an_answer_belongs_to_the_turn_it_came_from(self):
+        e = self.ev(("offer", 10, 11))
+        self.assertEqual(fleet.wake_of(e, 10, 15)["kind"], "working")
+        self.assertEqual(fleet.wake_of(e + self.ev(("landed", 10, 16)), 10, 15)["kind"], "finished")
+        self.assertEqual(fleet.wake_of(e + self.ev(("release", 10, 16)), 10, 15)["kind"], "released")
+        # The turn had ended before the answer came, so the answer was not written inside it.
+        self.assertIsNone(fleet.wake_of(self.ev(("offer", 10, 11), ("landed", 10, 12)), 10, 15))
 
 
 class Roles(Base):
@@ -311,8 +325,12 @@ class Voice(Base):
 
 
 class Wire(unittest.TestCase):
-    """The one place the page writes to a fleet: a real tz send, as the person, to a real daemon in a temp home."""
-    def test_a_reviewed_request_lands_as_a_keyed_ask_from_the_person(self):
+    """The one place the page writes to a fleet: a real tz send to a real daemon in a temp home."""
+    def test_the_child_sees_where_tz_lives_and_nothing_else(self):
+        env = fleet.child_env({"HOME": "/h", "PATH": "/p", "TZ_TELEMETRY": "0", "OPENAI_API_KEY": "x", "TZ_SEAT_FILE": "/s", "TZ_AGENT": "other"}, "f", "ada")
+        self.assertEqual(env, {"HOME": "/h", "PATH": "/p", "TZ_TELEMETRY": "0", "TZ_FLEET": "f", "TZ_AGENT": "ada"})
+
+    def test_a_reviewed_request_lands_as_a_keyed_ask_from_the_person_and_then_from_a_coordinator(self):
         from tz import Fleet
         from tz.daemon.paths import fleet_log_path
         from tz.face.server import serve
@@ -328,8 +346,16 @@ class Wire(unittest.TestCase):
                 sent = dispatch(data, w, fleet.wire("pagefleet", tmp))
                 again = dispatch(data, w, fleet.wire("pagefleet", tmp))
                 t = w.view()["threads"]
+                # Claude offers to coordinate. The page then sends in its name, to another agent.
+                tz = [sys.executable, "-m", "tz"]
+                where = ["--fleet", "pagefleet", "--home", tmp]
+                subprocess.run([*tz, "me", "harness=codex", *where], env=env | {"TZ_AGENT": "reed"}, capture_output=True, timeout=30, check=True)
+                subprocess.run([*tz, "put", "page/coordinator/claude", "yes", "--notify", "none", *where], env=env, capture_output=True, timeout=30, check=True)
+                as_claude = dispatch(data | dict(sender="claude", seat="reed", rid="b" * 16, thread="b" * 16), w, fleet.wire("pagefleet", tmp))
+                t2 = w.view()["threads"]
         self.assertEqual((again["mid"], again["duplicate"]), (sent["mid"], True))
         self.assertEqual([(x["sender"], x["seat"], x["state"], x["latest"]) for x in t], [("ada", "claude", "queued", sent["mid"])])
+        self.assertEqual([(x["sender"], x["seat"], x["state"], x["latest"]) for x in t2][0], ("claude", "reed", "queued", as_claude["mid"]))
 
 
 class Summaries(Base):
@@ -361,6 +387,7 @@ class Hostile(Base):
         self.d.note("reed", "summary/ledger", "[" * 20000, 0)
         self.d.note("reed", "done/reed-1", "[" * 20000, 0)
         self.d.note("reed", "finding/demo-long", "password" + "x" * 12000, 0)
+        self.d.note("reed", "finding/demo-links", "http://" * 1700, 0)
         start = time.monotonic()
         v = self.w.view()
         self.assertLess(time.monotonic() - start, 2)
@@ -369,7 +396,7 @@ class Hostile(Base):
 
 class Dispatch(Base):
     def test_invalid(self):
-        for bad in [dict(seat="unknown"), dict(sender="reed"), dict(sender="claude"), dict(project="../../bad"), dict(after="22"),
+        for bad in [dict(seat="unknown"), dict(sender="reed"), dict(sender="claude", seat="reed"), dict(project="../../bad"), dict(after="22"),
                     dict(body=""), dict(body="x" * 951), dict(title="bad/title"), dict(rid="zz"),
                     dict(rid="b" * 16), dict(body="Forked from tz://demo/msg/m999 x"), dict(body="bell\x07")]:
             self.refused("invalid", **bad)
@@ -378,14 +405,16 @@ class Dispatch(Base):
         self.assertEqual(self.sends, [])
 
     def test_what_the_page_would_hide_is_not_sent(self):
-        for i, body in enumerate(["Fix the sign-in reset flow", "Base is 575d992", str(Path.home() / "work/notes.md")]):
+        plain = ["Fix the sign-in reset flow", "Base is 575d992", str(Path.home() / "work/notes.md"), "The key: we ship today", "sorted(xs, key=lambda r: r.seq)"]
+        for i, body in enumerate(plain):
             rid = f"{i:016x}"
             self.assertIn("mid", self.submit(body=body, rid=rid, thread=rid))
         for body in ["API_KEY=dummy-value", "the password hunter2 works", "use postgres://admin:hunter2@db/x", "token ghp_abcdefghij1234567890",
-                     "curl -u admin:hunter2 http://x", "https://x.example/f?X-Amz-Signature=abcd", "Base is 575d992e0a1b2c3d4e5f60718293a4b5c6d7e8f9"]:
+                     "curl -u admin:hunter2 http://x", "https://x.example/f?X-Amz-Signature=abcd", "Base is 575d992e0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+                     "token: abc123hunter2", "pwd=hunter2", "key=0123456789abcdef", "use glpat-AbCdEf123456"]:
             self.refused("secret", body=body, rid="c" * 16, thread="c" * 16)
             self.assertNotIn(body, fleet.safe(body))
-        self.assertEqual(len(self.sends), 3)
+        self.assertEqual(len(self.sends), len(plain))
 
     def test_a_title_or_project_the_page_would_hide_is_not_sent(self):
         # The page reads the title back out of the sent text. Hidden there, the thread would be sent and never shown.
@@ -431,9 +460,12 @@ class Dispatch(Base):
         t = self.thread("a" * 16)
         self.assertEqual((t["sender"], t["seat"], t["items"][0]["mid"]), ("claude", "nova", r["mid"]))
         self.assertIn("tz send claude --re", json.dumps(self.d.path.read_text()))
-        # The old coordinator's thread cannot be continued as the new one.
-        old = self.thread(Demo.T1)
-        self.refused("invalid", sender="claude", thread=Demo.T1, title="native", rid="b" * 16, after=str(old["seq"]))
+        # The old coordinator's thread cannot be continued as the new one, and the old one no longer sends here.
+        self.d.act(dict(op="rejoin", thread=Demo.T2), self.w)
+        old = self.thread(Demo.T2)
+        self.refused("conflict", sender="claude", seat="iris", thread=Demo.T2, title="review", rid="b" * 16, after=str(old["seq"]))
+        self.refused("invalid", sender="nova", seat="reed", rid="e" * 16, thread="e" * 16)
+        self.assertEqual(len(self.sends), 1)
         with self.assertRaises(Refused):
             self.w.local.apply(dict(op="coordinator", project="Ledger", seat="iris"), self.w)
 
