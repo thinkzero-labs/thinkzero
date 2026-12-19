@@ -335,6 +335,8 @@ class WorkerWorld:
             self.event("worker.landed" if method == "ack" else "worker.release", offer, agent)
             return {"outcome": "received" if method == "ack" else "released"}
         if method == "unregister":
+            if agent in self.offers:  # stopped after it was handed the offer and before its command ran: the mail waits
+                self.event("worker.release", self.offers[agent], agent)
             self.drivers.pop(agent)
             return {"outcome": "closed"}
         check(method == "next" and agent not in self.offers, "offer outstanding")

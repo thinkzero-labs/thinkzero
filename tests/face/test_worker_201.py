@@ -287,6 +287,17 @@ class WorkerTests(unittest.TestCase):
             self.assertEqual(stopped.wait(timeout=8), 143)
         self.assertEqual(rpc(self.unix, "tz/driver.status", {}), {"status": "queued_no_driver", "offer": None})
 
+    def test_a_driver_that_leaves_with_its_offer_open_gives_it_back(self):
+        # A driver stopped after the daemon hands it an offer and before its command starts never learns the offer's id.
+        self.call(self.peer, "tz_post", {"to": "ask:alice", "text": "one"})
+        token = rpc(self.unix, "tz/driver.register", {})["driver"]
+        offer = rpc(self.unix, "tz/driver.next", {"driver": token})
+        self.assertEqual(rpc(self.unix, "tz/driver.unregister", {"driver": token})["outcome"], "closed")
+        self.assertEqual(rpc(self.unix, "tz/driver.status", {}), {"status": "queued_no_driver", "offer": None})
+        self.assertEqual(self.records("worker.release"), [offer])
+        again = rpc(self.unix, "tz/driver.next", {"driver": rpc(self.unix, "tz/driver.register", {})["driver"]})
+        self.assertEqual((again["through"], again["count"]), (offer["through"], offer["count"]))  # the next driver is offered it
+
     def test_a_long_resume_keeps_its_offer_and_a_dead_driver_s_offer_is_named_and_released(self):
         pidfile = self.repo / "pid"
         first = self.call(self.peer, "tz_post", {"to": "ask:alice", "text": "one"})["address"]
