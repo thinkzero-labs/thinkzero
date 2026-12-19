@@ -66,7 +66,7 @@ tz claim src/auth/jwt.py "refresh rotation"   # 2. claim before you edit
 tz done "issuer ready"                        # 4. release all your files and record HEAD
 ```
 
-- `tz brief` shows ready offers addressed to you, unread mail and changes. Pending offers keep exit `0`; exit `1` means clear. `tz take` accepts the next task; use `tz live --focus` in a terminal to choose one. A first look lists stored keys. `tz recv` reads your mail.
+- `tz brief` shows ready offers addressed to you, unread mail and changes. Pending offers keep exit `0`; exit `1` means clear. `tz take` accepts the next task; use `tz live --focus` in a terminal to choose one. It also shows keys other seats stored since your last brief, with a head of each value, and the files other seats hold. `tz recv` reads your mail.
 - `tz claim` prints any stored rule about that file. `tz get --about <path>` shows them again. Follow them.
 - `tz done` also tells you when a file you released is not committed yet.
 - `tz done src/auth/jwt.py` releases one path and keeps the rest. Add text after the path and it is kept with HEAD: `tz done src/auth/jwt.py "issuer ready"`.
