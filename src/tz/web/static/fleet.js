@@ -48,7 +48,7 @@ const seatOf = id => W.seats.find(s => s.seat === id) || { seat: id, name: id ==
 const nameOf = id => seatOf(id).name;
 const harnessOf = id => seatOf(id).harness || 'Harness unknown';
 const projectOf = name => W.projects.find(p => p.name === name) || { name, threads: 0, goal: null, coordinator: '', since: 0 };
-const coordinatorOf = name => projectOf(name).coordinator || Object.keys(W.senders)[0] || W.me;
+const coordinatorOf = name => projectOf(name).coordinator || W.me;
 // No agent has offered to coordinate, so the person does and asks agents directly.
 const solo = name => coordinatorOf(name) === W.me;
 const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

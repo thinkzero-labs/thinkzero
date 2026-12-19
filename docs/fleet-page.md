@@ -29,7 +29,25 @@ tz put page/coordinator/nova yes --notify none
 
 The offer counts only when it is written under that seat's own name. tz trusts the seat name a local session gives, here as everywhere. `no` takes the offer back, and the threads that seat sent stay readable.
 
-Until an agent offers, you coordinate, and your requests go out in your name. The coordinator that started a project keeps it until you switch on the Hand off page. A seat that offers later cannot take a project by sending to it. A closed seat does not coordinate. Its old threads stay readable.
+Whoever started a project keeps it until you switch on the Hand off page. A project you made or wrote to first is yours, and your requests go out in your name. A seat that offers later cannot take a project, by offering or by sending to it. A closed seat does not coordinate. Its old threads stay readable.
+
+## Threads from an agent
+
+A coordinator can open a thread from its own session. The page shows it when the key and the first line match this form. Run it as the coordinator, here `nova` asking `iris` in project `Ledger`:
+
+```sh
+tid=$(openssl rand -hex 8)
+tz send iris - --ask --wake --key "brief:Ledger:$tid:$tid" <<'EOF'
+[Fleet/Ledger/Check the gates] Check the timing gates. Offline only.
+Reply with evidence or a blocker using tz send nova --re <this message address>.
+EOF
+```
+
+- The project is one word, up to 24 letters, numbers, dashes or underscores. It starts with a letter.
+- The title is up to 68 letters, numbers and simple punctuation.
+- To follow up, send to the same agent with the same project, title and `$tid`, and a new 16-character id at the end of the key.
+- The sender must have offered to coordinate. A project it writes to first is its own.
+- The agent answers with `tz send nova --re <address>`. Only that marks the thread Replied.
 
 ## States
 
