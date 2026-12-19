@@ -19,7 +19,7 @@ def _msg_view(m: dict[str, Any], full: bool) -> dict[str, Any]:
 class MessageStore:
     def __init__(self, fleet_name: str, seats: SeatStore, tasks: TaskStore, search: SearchIndex) -> None:
         self.fleet_name, self.seats, self.tasks, self.search, self.seq_id, self.wake_count, self.wake_times = fleet_name, seats, tasks, search, 0, 0, []
-        self.messages, self.by_key, self.by_target, self.by_board, self.by_task, self.open_asks, self.sent = {}, {}, {}, {}, {}, {}, {}
+        self.messages, self.by_key, self.by_target, self.by_board, self.by_task, self.open_asks, self.sent, self.closes = {}, {}, {}, {}, {}, {}, {}, {}  # closes: a message id to the asks it answered
 
     def send(self, fleet: Fleet, caller: Caller, to: str, body: object, re: str | None = None, ask: bool = False, wake: bool = False, key: str | None = None, expires: float | None = None, notice: bool = False) -> str:
         require(valid_key(key), "message key must be a non-empty string up to 256 chars")
@@ -85,6 +85,7 @@ class MessageStore:
             for q in (p, next((m for m in self.owed(rec["from"]) if m["id"] != mid and m["from"] == tgt), None) if direct else None):
                 if q and q["answered_by"] is None and not q["cancelled"]:
                     q["answered_by"] = addr
+                    self.closes.setdefault(mid, []).append(q["id"])
                     self.open_asks.get(q["target"], set()).discard(q["id"])
             self.search.put(addr, "msg", "msg", seq, ev["agent"], rec["key"], [], "open", head_line(rec["body"]), rec["body"])
         elif kind == "msg.cancel" and (m := self.messages.get(body["id"])) and not m["cancelled"]:
