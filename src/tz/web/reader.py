@@ -23,17 +23,13 @@ DAY = 86400
 KEY = re.compile(r"^[\w./-]{1,145}$", re.ASCII)
 DONE = re.compile(r"^(?:closed|resolved|settled|withdrawn|cancelled|superseded|fixed)\b", re.I)
 KINDS = {"finding": "Finding", "handback": "Report", "change": "Change", "run": "Run", "handoff": "Handoff", "steer": "Direction"}
-# A secret word counts only when a value is assigned to it. Lead-ins are bounded so one long word cannot stall the page.
+# The words after a secret-sounding word go, assigned or not. The lead-in is bounded so one long word cannot stall the page.
 _SECRET = re.compile(
-    r"(?i)[\w.-]{0,40}(?:password|passwd|secret|api[_-]?key|access[_-]?token|cookie|private[_-]?key)[\w.-]{0,40}[\"']?\s*[:=]\s*\S+"
-    r"|authorization[\"']?\s*[:=]\s*(?:\w+\s+)?\S+|\bbearer\s+[\w.~+/=-]{12,}"
+    r"(?i)(?:(?<!\S)\S{0,80}?)?(?:password|passwd|secret|authorization|api[_-]?key|access[_-]?token|cookie|bearer|private[_-]?key)\S*\s*[:=]?\s*\S+(?:\s+\S+)?"
     r"|-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----.{0,6000}?(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|$)"
     r"|(?<![\w-])-u\s+[^\s:]{1,80}:\S+|://[^\s/:@]{1,80}:[^\s/@]{1,200}@")
-# A commit or a digest (40 or 64 hex) is not a key. A link is redacted when it carries a login or a signed-looking query.
-_TOKEN = re.compile(
-    r"(?i)(?:sk-|gh[pousr]_|github_pat_|hf_|npm_|xox[baprs]-)[\w./+=-]+|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
-    r"|(?<![A-Za-z0-9_+=-])(?!(?:[0-9a-f]{40}|[0-9a-f]{64})(?![A-Za-z0-9_+=-]))(?:[A-Za-z0-9_+=]{32,}|[A-Za-z0-9_+=-]{64,})"
-    r"|\bhttps?://[^\s?]{1,300}\?\S{0,400}?(?:sig|signature|token|key|secret|auth|code|password|credential|x-amz-\w+)=\S+")
+_TOKEN = re.compile(r"(?i)(?:sk-|gh[pousr]_|github_pat_|hf_|npm_|xox[baprs]-)[\w./+=-]+|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+                    r"|[A-Za-z0-9_+=]{32,}|[A-Za-z0-9_+=-]{64,}|\bhttps?://\S+[@?]\S+")
 
 
 def safe(value: object, cap: int = 1200) -> str:
@@ -47,7 +43,7 @@ def safe(value: object, cap: int = 1200) -> str:
 
 
 def secret(value: str) -> bool:
-    """True when sending this text would put something that looks like a key, a login or a signed link in the fleet log."""
+    """True when the page would hide part of this text. A request must read the same sent as shown, so such text is not sent."""
     text = " ".join(value[:12000].split())
     return bool(_SECRET.search(text) or _TOKEN.search(text))
 

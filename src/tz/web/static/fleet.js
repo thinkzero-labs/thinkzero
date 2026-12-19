@@ -550,7 +550,7 @@ const REFUSED = {
   limit: 'The fleet’s wake limit is reached for this hour. Nothing was sent. Try later.',
   conflict: 'This does not match the thread in the fleet log. Nothing was sent. Reopen the thread and write it again.',
   invalid: 'The fleet refused this request. Nothing was sent. Check the title and who it goes to.',
-  secret: 'This looks like it holds a key, a login or a signed link. Nothing was sent. Take it out, then review again.',
+  secret: 'The page hides text like this as a possible secret: a long code, a link with ? or @, or the words after password, secret, token, cookie or key. Nothing was sent. Reword it, then review again.',
 };
 async function send() {
   if (ui.sending) return;

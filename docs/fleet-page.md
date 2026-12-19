@@ -92,5 +92,5 @@ These stay in `page.json` beside the fleet log and never reach the fleet: goals,
 - The page cannot open or resume an agent's session. Copy check-in gives you text to paste there.
 - It does not write summaries, switch harnesses or move work. A handoff is a note you paste.
 - Reports are filed under a project by keyword. That is a guess, not ownership.
-- Text that looks like a key, a login or a signed link is redacted on the page and refused in a request. The check is a pattern match, so it can miss one. Keep secrets out of the fleet.
+- Text that looks like a key, a login or a signed link is hidden on the page and refused in a request. The check is a pattern match. It can miss a secret, so keep them out of the fleet. It also hides some plain text: a 40-character commit id, a link with `?`, the words after "password".
 - Any program on your computer that can reach the port can act as the page. Other sites cannot.

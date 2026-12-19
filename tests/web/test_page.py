@@ -346,15 +346,15 @@ class Dispatch(Base):
             dispatch(self.data() | {"extra": "1"}, self.w, self.send)
         self.assertEqual(self.sends, [])
 
-    def test_plain_words_pass_and_anything_key_shaped_does_not(self):
-        for i, body in enumerate(["Fix the password reset flow", "Base is 575d992e0a1b2c3d4e5f60718293a4b5c6d7e8f9", "See https://example.com/docs?page=2",
-                                  str(Path.home() / "work/notes.md")]):
+    def test_what_the_page_would_hide_is_not_sent(self):
+        for i, body in enumerate(["Fix the sign-in reset flow", "Base is 575d992", str(Path.home() / "work/notes.md")]):
             rid = f"{i:016x}"
             self.assertIn("mid", self.submit(body=body, rid=rid, thread=rid))
-        for body in ["API_KEY=dummy-value", "use postgres://admin:hunter2@db/x", "token ghp_abcdefghij1234567890", "curl -u admin:hunter2 http://x",
-                     "https://x.example/f?X-Amz-Signature=abcd"]:
+        for body in ["API_KEY=dummy-value", "the password hunter2 works", "use postgres://admin:hunter2@db/x", "token ghp_abcdefghij1234567890",
+                     "curl -u admin:hunter2 http://x", "https://x.example/f?X-Amz-Signature=abcd", "Base is 575d992e0a1b2c3d4e5f60718293a4b5c6d7e8f9"]:
             self.refused("secret", body=body, rid="c" * 16, thread="c" * 16)
-        self.assertEqual(len(self.sends), 4)
+            self.assertNotIn(body, fleet.safe(body))
+        self.assertEqual(len(self.sends), 3)
 
     def test_duplicate_conflict_stale(self):
         first = self.submit()
