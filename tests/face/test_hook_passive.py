@@ -57,10 +57,10 @@ class PassiveHookTest(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout
 
-    def alert(self, agent: str, later: int = 0, wait: float = 3.0) -> str:
+    def alert(self, agent: str, later: int = 0, wait: float = 3.0, session: str | None = None) -> str:
         """The hook stops listening after 15 ms so it never stalls a harness. On a slow box it says nothing and the alert comes with a later call."""
         end = time.monotonic() + wait
-        while not (out := self.hook(agent, None, tool="Bash", later=later)) and time.monotonic() < end:
+        while not (out := self.hook(agent, None, tool="Bash", later=later, session=session)) and time.monotonic() < end:
             time.sleep(0.01)
         return out
 
@@ -118,13 +118,15 @@ class PassiveHookTest(unittest.TestCase):
             self.assertEqual(self.tz(who, "me", "plan=x").returncode, 0)
         self.assertEqual(self.hook("alice", None, tool="Bash", session="S"), "")
         self.assertEqual(self.tz("lead", "ask", "zed", "are you done?").returncode, 0)
-        self.assertIn("ask", self.context(self.hook("zed", None, tool="Bash", session="S")).lower())
+        self.assertIn("ask", self.context(self.alert("zed", session="S")).lower())
         self.assertEqual(self.hook("alice", None, tool="Bash"), "")
         self.assertEqual(self.tz("lead", "ask", "alice", "status?").returncode, 0)
         self.assertEqual(self.tz("lead", "steer", "Use JSON.").returncode, 0)
         self.assertEqual(self.hook("alice", "a.py", tool="Read", event="PostToolUse"), "")  # the ask came too: leave both for Pre
         both = self.context(self.hook("alice", None, tool="Bash"))
-        self.assertIn("Use JSON.", both)
+        self.assertIn("Use JSON.", both)  # the direction is read from the log file, so it never waits
+        if "ask" not in both.lower():  # the ask needs the daemon inside 15 ms. A slow box shows it a call late
+            both = self.context(self.alert("alice"))
         self.assertIn("ask", both.lower())
 
     def test_an_owed_ask_is_repeated_after_fifteen_minutes(self) -> None:  # 9
