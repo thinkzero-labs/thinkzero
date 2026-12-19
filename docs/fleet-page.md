@@ -29,7 +29,7 @@ tz put page/coordinator/<its seat> yes --notify none
 
 The offer counts only when it is written under that seat's own name. tz trusts the seat name a local session gives, here as everywhere. `no` takes the offer back, and the threads that seat sent stay readable.
 
-Until an agent offers, you coordinate, and your requests go out in your name. The coordinator that started a project keeps it until you switch on the Hand off page. A seat that offers later cannot take a project by sending to it.
+Until an agent offers, you coordinate, and your requests go out in your name. The coordinator that started a project keeps it until you switch on the Hand off page. A seat that offers later cannot take a project by sending to it. A closed seat does not coordinate. Its old threads stay readable.
 
 ## States
 
@@ -92,5 +92,5 @@ These stay in `page.json` beside the fleet log and never reach the fleet: goals,
 - The page cannot open or resume an agent's session. Copy check-in gives you text to paste there.
 - It does not write summaries, switch harnesses or move work. A handoff is a note you paste.
 - Reports are filed under a project by keyword. That is a guess, not ownership.
-- Text that looks like a key, a login or a signed link is hidden on the page and refused in a request. The check is a pattern match. It can miss a secret, so keep them out of the fleet. It also hides some plain text: a 40-character commit id, a link with `?`, the words after "password".
+- Text that looks like a key, a login or a signed link is hidden on the page and refused in a request. The check is a pattern match. It can miss a secret, so keep them out of the fleet. It also hides some plain text: a 40-character commit id, a link with `?`, the words after "password". A title or project name with such a word is refused too, so say "sign-in reset", not "password reset".
 - Any program on your computer that can reach the port can act as the page. Other sites cannot.

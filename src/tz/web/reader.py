@@ -28,7 +28,8 @@ _SECRET = re.compile(
     r"(?i)(?:(?<!\S)\S{0,80}?)?(?:password|passwd|secret|authorization|api[_-]?key|access[_-]?token|cookie|bearer|private[_-]?key)\S*\s*[:=]?\s*\S+(?:\s+\S+)?"
     r"|-----BEGIN [A-Z ]{0,30}PRIVATE KEY-----.{0,6000}?(?:-----END [A-Z ]{0,30}PRIVATE KEY-----|$)"
     r"|(?<![\w-])-u\s+[^\s:]{1,80}:\S+|://[^\s/:@]{1,80}:[^\s/@]{1,200}@")
-_TOKEN = re.compile(r"(?i)(?:sk-|gh[pousr]_|github_pat_|hf_|npm_|xox[baprs]-)[\w./+=-]+|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
+# A key prefix counts only at the start of a word, so "task-runner" and "desk-bound" are left alone.
+_TOKEN = re.compile(r"(?i)(?<![A-Za-z0-9])(?:sk-|gh[pousr]_|github_pat_|hf_|npm_|xox[baprs]-)[\w./+=-]+|\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"
                     r"|[A-Za-z0-9_+=]{32,}|[A-Za-z0-9_+=-]{64,}|\bhttps?://\S+[@?]\S+")
 
 
@@ -46,6 +47,11 @@ def secret(value: str) -> bool:
     """True when the page would hide part of this text. A request must read the same sent as shown, so such text is not sent."""
     text = " ".join(value[:12000].split())
     return bool(_SECRET.search(text) or _TOKEN.search(text))
+
+
+def coded(name: str) -> bool:
+    """True when a record key or a seat name is shaped like a key or a token. A word like password in a name is not a secret."""
+    return bool(_TOKEN.search(name))
 
 
 def compact(text: str, n: int = 115) -> str:
@@ -192,7 +198,7 @@ class World:
         self.read()
         now = int(time.time() if now is None else now)
         s, people, topics = self.state, self.people, self.topics()
-        active = [r for r in s.claims.claims.values() if r["active"] and r["board"] is None and isinstance(r["key"], str) and KEY.fullmatch(r["key"]) and safe(r["key"]) == r["key"]]
+        active = [r for r in s.claims.claims.values() if r["active"] and r["board"] is None and isinstance(r["key"], str) and KEY.fullmatch(r["key"]) and not coded(r["key"])]
         active.sort(key=lambda r: -r["seq"])
         h = handoff_state(self.revisions)
         actions: list[dict[str, Any]] = []
@@ -286,7 +292,7 @@ class World:
         agents = []
         for name in known:
             last = self.writes.get(name, 0)
-            if not KEY.fullmatch(name) or safe(name) != name or not last:
+            if not KEY.fullmatch(name) or coded(name) or not last:
                 continue
             if now - last > DAY and not live.get(name):
                 continue

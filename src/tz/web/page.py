@@ -58,6 +58,11 @@ def suffix(sender: str) -> str:
     return f"\nReply with evidence or a blocker using tz send {sender} --re <this message address>."
 
 
+def named(project: object) -> bool:
+    """A project name the page can show. One it would hide inside a request could never show a thread."""
+    return type(project) is str and bool(re.fullmatch(PROJECT, project)) and not reader.secret(f"[Fleet/{project}/x] x")
+
+
 def clean(value: object, cap: int) -> str:
     """Redact like reader.safe, but keep line breaks when nothing was redacted."""
     flat = safe(value, cap)
@@ -222,7 +227,10 @@ def dispatch(data: object, world: "World", send: Send) -> dict[str, Any]:
             or not HEX.fullmatch(rid) or not HEX.fullmatch(tid) or not 1 <= len(body) <= 950 or not body.strip()
             or any(ord(c) < 32 and c != "\n" for c in body)):
         raise Refused("invalid")
-    if any(reader.secret(v) for v in (title, body)):
+    # The page reads the project, title and body back out of this one text. If any part of it would be hidden, the thread
+    # would be sent and never shown, so the whole text is checked, not the title and body apart.
+    text = f"[Fleet/{project}/{title}] " + body + suffix(sender)
+    if reader.secret(text):
         raise Refused("secret")
     try:
         world.read()
@@ -241,7 +249,6 @@ def dispatch(data: object, world: "World", send: Send) -> dict[str, Any]:
     elif not record or who not in world.askable():
         raise Refused("invalid")
     key = f"brief:{project}:{tid}:{rid}"
-    text = f"[Fleet/{project}/{title}] " + body + suffix(sender)
     prior = s.messages.by_key.get((sender, key))
     if prior:
         original = s.messages.messages[prior]
@@ -358,7 +365,7 @@ class Local:
                 if note is None:
                     raise Refused("invalid")
                 local["verified"][mid] = dict(at=now, note=" ".join(note.split()))
-        elif op == "goal" and set(data) == {"op", "project", "text"} and type(data["project"]) is str and re.fullmatch(PROJECT, data["project"]):
+        elif op == "goal" and set(data) == {"op", "project", "text"} and named(data["project"]):
             goal = text("text", 300)
             if goal is None:
                 raise Refused("invalid")
@@ -366,7 +373,7 @@ class Local:
                 local["goals"][data["project"]] = dict(text=" ".join(goal.split()), at=now)
             else:
                 local["goals"].pop(data["project"], None)
-        elif op == "coordinator" and set(data) == {"op", "project", "seat"} and type(data["project"]) is str and re.fullmatch(PROJECT, data["project"]):
+        elif op == "coordinator" and set(data) == {"op", "project", "seat"} and named(data["project"]):
             if data["seat"] not in world.voices():
                 raise Refused("invalid")
             local["coordinators"][data["project"]] = dict(seat=data["seat"], at=now)
@@ -408,16 +415,18 @@ class World(reader.World):
         return "You" if seat == self.me else super().label(seat)
 
     def voices(self, past: bool = False) -> dict[str, str]:
-        """Seats that offered to coordinate, oldest offer first. An offer counts only under the seat's own name.
+        """Open seats that offered to coordinate, oldest offer first. An offer counts only under the seat's own name.
 
-        `past` also names seats that took the offer back, so the threads they sent stay readable."""
+        `past` also names seats that took the offer back or closed, so the threads they sent stay readable."""
         latest: dict[str, dict[str, Any]] = {}
         for r in self.state.claims.claims.values():
             if r["active"] and r["board"] is None and isinstance(r["key"], str) and isinstance(r["body"], str):
                 m = VOICE.fullmatch(r["key"])
                 if m and m[1] == r["agent"] and m[1] != self.me and (r["key"] not in latest or latest[r["key"]]["seq"] < r["seq"]):
                     latest[r["key"]] = r
-        return {r["agent"]: self.label(r["agent"]) for r in sorted(latest.values(), key=lambda r: r["seq"]) if past or not NO.match(r["body"].strip())}
+        gone = {n for n, rec in self.state.seats.agents.items() if rec.get("closed")}
+        return {r["agent"]: self.label(r["agent"]) for r in sorted(latest.values(), key=lambda r: r["seq"])
+                if past or not (r["agent"] in gone or NO.match(r["body"].strip()))}
 
     def askable(self) -> set[str]:
         """Every agent the fleet knows, open or closed, that the page may address."""
