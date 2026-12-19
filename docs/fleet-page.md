@@ -21,10 +21,10 @@ you ──── coordinator ──┬── thread ── agent
 - A **thread** is one request to one agent, with its replies and follow-ups.
 - The **coordinator** is the agent the page sends as. You talk to the coordinator. It talks to the agents.
 
-No agent coordinates until it offers. It runs this from its own session:
+No agent coordinates until it offers. It runs this from its own session, with its own seat name in place of `nova`:
 
 ```sh
-tz put page/coordinator/<its seat> yes --notify none
+tz put page/coordinator/nova yes --notify none
 ```
 
 The offer counts only when it is written under that seat's own name. tz trusts the seat name a local session gives, here as everywhere. `no` takes the offer back, and the threads that seat sent stay readable.
@@ -58,17 +58,16 @@ If a seat runs a wake driver, the page shows what the driver's records say.
 | Its command ran | `worker.landed` |
 | Its command failed, try 2 of 3 | `worker.release` |
 | Resume failed 3 times | three `worker.release` in a row |
-| Wake still open | an offer open for 2 minutes |
 | Driver lost | `worker.lost` |
 
 After a reply, an open offer means the agent is still working. When the offer lands, the turn is finished.
 
 ## Summaries
 
-An agent writes the summary. The page never does. Copy the request from the page and paste it into the coordinator's session. It stores JSON under its own key:
+An agent writes the summary. The page never does. Copy the request from the page and paste it into the coordinator's session. It stores JSON under its own key, here project `ledger` and seat `nova`:
 
 ```sh
-tz put summary/<project>/<its seat> --file summary.json --notify none
+tz put summary/ledger/nova --file summary.json --notify none
 ```
 
 Each line can cite a record. A cited line opens that record. A line with no cite is marked "no source".
