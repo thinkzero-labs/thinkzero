@@ -1034,13 +1034,17 @@ def run_get(
             if target and not merged and "/" in target and not target.endswith("/") and not about:  # `finding/dogfood` is the start of `finding/dogfood-gc-1`: list those like `finding/`
                 parent = target.rsplit("/", 1)[0]
                 merged = [r for r in _find(name, home, {"key": parent, "limit": 256}) if r.get("key") and str(r["key"]).startswith(target)][:20]
+            exact = [r for r in merged if target and r.get("key") == target]
+            if exact:  # a key read prints that value alone: claims about the same-named path would read as part of it. `--about` shows them
+                merged = exact[:1]
             full = full or (len(merged) == 1 and merged[0].get("key") == target)  # one key asked for and found: show all of it
             items = _read_bodies(name, home, merged, full=full)
     except Exception as err:
         return fail("get", err, _way_out(err, "tz doctor", fleet, home), out)
     from .file_versions import freshness
     items = [freshness(item, cwd or os.getcwd()) for item in items]
-    path = (about if not target else None) or (target if not about and target and not target.startswith("tz://") and (on_disk or "/" in target) else None)  # grants answer a path or a resource URI, not a key
+    keyed = bool(target) and len(items) == 1 and items[0].get("key") == target  # an exact key: no grant rows after its value
+    path = (about if not target else None) or (target if not about and not keyed and target and not target.startswith("tz://") and (on_disk or "/" in target) else None)  # grants answer a path or a resource URI, not a key
     claims = any(str(i.get("key") or "").startswith("claim/") for i in items)
     if claims or path:
         from .file_versions import repo_scope
