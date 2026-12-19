@@ -521,11 +521,17 @@ class LeaseStore:
         try:
             if self.live is not None:
                 return apply(self.live, req)
+            held = None
             if req.get("seat") and req.get("ticket") is None:
                 from ..cli.client import held_ticket
 
-                req = {**req, "ticket": held_ticket(self.fleet, agent=req["seat"]).get("ticket")}
+                held = held_ticket(self.fleet, agent=req["seat"]).get("ticket")
+                req = {**req, "ticket": held}
             reply = _ask(sock_path(self.folder), {"tz": 2, "lease": req}, self.timeout)
+            if held and reply is not None and not reply.get("ok") and "invalid ticket signature" in str(reply.get("error")):
+                # Seat files are named by fleet, session and agent, not by home. A fleet of the same name in another home
+                # (a scratch copy) left its ticket there. It proves nothing here, so send none, as a seat with no file does
+                reply = _ask(sock_path(self.folder), {"tz": 2, "lease": {**req, "ticket": None}}, self.timeout)
             if reply is not None:
                 if reply.get("lease") is not True:
                     raise OldDaemonError("the running daemon is older than this tz and cannot record leases. Stop it, and the next call starts the new one")
