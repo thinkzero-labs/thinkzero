@@ -79,4 +79,10 @@ def run_driver(args):
             if args.once:
                 return 0
     finally:
-        rpc(transport, "tz/driver.unregister", registration)
+        # Cancelling an idle long poll can retire the registration before cleanup.
+        stopping = isinstance(sys.exception(), (SystemExit, KeyboardInterrupt))
+        try:
+            rpc(transport, "tz/driver.unregister", registration)
+        except ValueError as err:
+            if not stopping or str(err) != "unknown driver":
+                raise
