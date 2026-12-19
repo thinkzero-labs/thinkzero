@@ -89,12 +89,13 @@ class WorkerWorld:
         self.wait_context = threading.local()
         self.store = LeaseStore(fleet.name, os.path.dirname(fleet.folder), live=fleet)
         self.seqs, self.items = [], []
-        self.requests, self.marks, self.drivers, self.offers, self.landed, self.failed = {}, {}, {}, {}, {}, {}
-        self.closed = False
+        self.requests, self.marks, self.drivers, self.offers, self.landed, self.failed, self.lost = {}, {}, {}, {}, {}, {}, {}
+        self.closed, self.since = False, time.monotonic()
         with fleet._lock:
             for event in read_log(fleet.path)[0]:
                 self.fold(fleet, event)
             self.detach = fleet.guard(self.fold)
+        threading.Thread(target=self.watch, name="tz-wake-watch", daemon=True).start()
 
     def fold(self, fleet, event):
         kind, b, seq, agent = event["kind"], event["body"], event["seq"], event["agent"]
@@ -111,6 +112,8 @@ class WorkerWorld:
             self.marks[agent] = max(self.marks.get(agent, 0), b["next"])
         elif kind == "worker.offer":
             self.offers[agent] = b
+        elif kind == "worker.lost":  # its driver went silent. The offer stays open
+            self.lost[agent] = b["id"]
         elif kind == "worker.landed":
             self.offers.pop(agent, None)
             self.failed.pop(agent, None)
@@ -130,6 +133,24 @@ class WorkerWorld:
             self.changed.notify_all()
             self.leases_changed.notify_all()
             self.detach()
+
+    def watch(self):
+        """Log once that the driver of an open offer stopped calling. A reader of the log cannot otherwise tell a long task from a dead driver."""
+        with self.changed:
+            while not self.closed:
+                now, due = time.monotonic(), None
+                for agent, offer in list(self.offers.items()):
+                    if self.lost.get(agent) == offer["id"]:
+                        continue
+                    until = self.drivers.get(agent, (None, self.since + BUSY))[1]  # no driver on record: the daemon restarted
+                    if until <= now:
+                        try:
+                            self.event("worker.lost", offer, agent)
+                            continue
+                        except (OSError, Refused, ValueError):  # a full disk, a closing fleet: try again later, keep watching
+                            until = now + BUSY
+                    due = until if due is None else min(due, until)
+                self.changed.wait(None if due is None else due - now)
 
     def event(self, kind, body, agent):
         self.fleet._append(kind, body, agent=agent)

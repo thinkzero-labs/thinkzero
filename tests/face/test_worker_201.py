@@ -11,6 +11,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 import uuid
 
 from tz.core import Fleet
@@ -184,6 +185,10 @@ class WorkerTests(unittest.TestCase):
                                  sys.executable, "-c", code, *map(str, args)], cwd=self.repo, env=self.env,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
+    def records(self, kind):
+        with open(self.fleet.path, encoding="utf-8") as f:
+            return [e["body"] for e in map(json.loads, f) if e["kind"] == kind]
+
     def reach(self, address, want):
         end = time.time() + 6
         while (got := rpc(self.peer, "tz/reach", {"message": address})["delivery"]) != want and time.time() < end:
@@ -242,11 +247,16 @@ class WorkerTests(unittest.TestCase):
                 time.sleep(0.05)
             time.sleep(16)  # longer than a driver is believed alive with no word from it
             self.assertEqual(rpc(self.unix, "tz/driver.status", {})["status"], "offered")  # the driver said it is still there
+            self.assertEqual(self.records("worker.lost"), [])
             held = self.cli("alice", ["wake-driver", "--release"])
             self.assertEqual((held.returncode, "still runs this offer" in held.stderr), (2, True), held.stderr)  # a running resume is not offered twice
             dead.kill()
             os.kill(int(pidfile.read_text()), 9)
         self.assertIn("tz wake-driver --release", self.cli("alice", ["doctor"]).stdout)
+        end = time.time() + 20
+        while not self.records("worker.lost") and time.time() < end:
+            time.sleep(0.2)
+        self.assertEqual(self.records("worker.lost"), self.records("worker.offer"))  # the log says the driver went silent, for readers that cannot ask the daemon
         end = time.time() + 20
         while self.cli("alice", ["wake-driver", "--release"]).returncode and time.time() < end:
             time.sleep(1)
@@ -260,6 +270,41 @@ class WorkerTests(unittest.TestCase):
                 good.kill()
         self.assertEqual(json.loads(marker.read_text())["count"], 1)
 
+
+    def test_a_driver_that_goes_silent_is_logged_once_and_may_still_finish(self):
+        self.call(self.peer, "tz_post", {"to": "ask:alice", "text": "one"})
+        with mock.patch("tz.daemon.worker.BUSY", 0.3):
+            token = rpc(self.unix, "tz/driver.register", {})["driver"]
+            offer = rpc(self.unix, "tz/driver.next", {"driver": token})
+            end = time.time() + 5
+            while not self.records("worker.lost") and time.time() < end:
+                time.sleep(0.05)
+            time.sleep(0.7)
+            self.assertEqual(self.records("worker.lost"), [offer])  # once
+            with open(self.fleet.path, encoding="utf-8") as f:
+                at = next(e["t"] for e in map(json.loads, f) if e["kind"] == "worker.lost")
+            self.assertLess(self.fleet.state.heard["alice"], at)  # the daemon wrote it: a silent seat must not look active
+            self.assertEqual(rpc(self.unix, "tz/driver.status", {}), {"status": "delivery_unknown", "offer": offer})  # and the offer stays open
+            self.assertEqual(rpc(self.unix, "tz/driver.ack", {"driver": token, "offer": offer["id"]})["outcome"], "received")  # a stalled driver that comes back still ends it
+
+    def test_an_offer_left_open_across_a_restart_is_logged_as_lost_once(self):
+        self.call(self.peer, "tz_post", {"to": "ask:alice", "text": "one"})
+        offer = rpc(self.unix, "tz/driver.next", {"driver": rpc(self.unix, "tz/driver.register", {})["driver"]})
+        self.server.close()
+        self.fleet.close()
+        for _ in range(2):  # the second restart finds the record and adds none
+            with mock.patch("tz.daemon.worker.BUSY", 0.3), Fleet("demo", home=self.home) as reopened:
+                server = FaceServer(reopened, home=self.home)
+                server.start()
+                try:
+                    self.assertEqual(rpc(UnixTransport(server.path, self.alice), "tz/driver.status", {})["status"], "delivery_unknown")
+                    end = time.time() + 5
+                    while not self.records("worker.lost") and time.time() < end:
+                        time.sleep(0.05)
+                    time.sleep(0.7)
+                finally:
+                    server.close()
+            self.assertEqual(self.records("worker.lost"), [offer])
 
     def test_real_tls_https_and_websocket(self):
         import base64
