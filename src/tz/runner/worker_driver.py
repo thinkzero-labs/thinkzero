@@ -79,4 +79,8 @@ def run_driver(args):
             if args.once:
                 return 0
     finally:
-        rpc(transport, "tz/driver.unregister", registration)
+        try:
+            rpc(transport, "tz/driver.unregister", registration)
+        except ValueError as err:
+            if str(err) != "unknown driver":  # the daemon drops a driver whose wait was cut: it is already gone
+                raise

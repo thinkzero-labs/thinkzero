@@ -265,6 +265,20 @@ class WorkerTests(unittest.TestCase):
             time.sleep(0.05)
         self.assertEqual(status(), "queued_no_driver")
 
+    def test_an_idle_driver_stopped_by_sigterm_exits_143_and_says_nothing(self):
+        def status():
+            return rpc(self.unix, "tz/driver.status", {})["status"]
+        with self.driver("pass", once=False) as idle:
+            end = time.time() + 6
+            while status() != "queued" and time.time() < end:
+                time.sleep(0.05)
+            self.assertEqual(status(), "queued")
+            time.sleep(0.3)  # inside the long poll
+            idle.terminate()
+            _, err = idle.communicate(timeout=8)
+        self.assertEqual((idle.returncode, err), (143, ""))
+        self.assertEqual(status(), "queued_no_driver")
+
     def test_a_driver_stopped_mid_command_gives_its_offer_back(self):
         first = self.call(self.peer, "tz_post", {"to": "ask:alice", "text": "one"})["address"]
         with self.driver("import time; time.sleep(30)") as stopped:
