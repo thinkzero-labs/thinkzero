@@ -256,7 +256,7 @@ class Roles(Base):
         self.submit(sender="ada", seat="nova", title="Direction")
         self.refused("invalid", sender="ada", seat="reed", title="Direction", rid="b" * 16, thread="b" * 16)
 
-    def test_threads_the_person_sent_alone_stay_in_the_project_when_agents_offer(self):
+    def test_a_project_the_person_started_stays_theirs_when_agents_offer(self):
         for seat in ("nova", "claude"):
             self.d.note(seat, f"page/coordinator/{seat}", "no", 0)
         self.d.act(dict(op="reset"), self.w)
@@ -267,8 +267,16 @@ class Roles(Base):
         self.d.act(dict(op="offers"), self.w)
         v = self.w.view()
         mine = {t["seat"]: t["line"] for t in v["threads"] if t["project"] == "Docs"}
-        p = next(p for p in v["projects"] if p["name"] == "Docs")
-        self.assertEqual((mine, p["coordinator"], p["threads"]), ({"claude": False, "nova": True}, "nova", 1))
+        p = {p["name"]: p["coordinator"] for p in v["projects"]}
+        self.assertEqual((mine, p["Docs"]), ({"claude": False, "nova": False}, "ada"))
+        self.submit(sender="ada", seat="reed", project="Docs", title="Three", rid="c" * 16, thread="c" * 16)  # still asks anyone
+        self.refused("invalid", sender="nova", seat="reed", project="Docs", rid="d" * 16, thread="d" * 16)
+        # A project nobody has written to yet is the person's too, until they hand it off.
+        self.w.local.apply(dict(op="goal", project="Site", text="Demo goal"), self.w)
+        self.assertEqual(next(p for p in self.w.view()["projects"] if p["name"] == "Site")["coordinator"], "ada")
+        self.w.local.apply(dict(op="coordinator", project="Docs", seat="nova"), self.w)
+        self.assertEqual(next(p for p in self.w.view()["projects"] if p["name"] == "Docs")["coordinator"], "nova")
+        self.refused("invalid", sender="ada", seat="reed", project="Docs", title="Three", rid="e" * 16, thread="c" * 16, after=str(self.thread("c" * 16)["seq"]))
 
     def test_only_narrows_who_can_be_asked(self):
         w = World(self.d.path, Local(self.d.folder / "local.json"), Demo.FLEET, Demo.ME, Demo.NAMES, only={"claude"}, mode="demo")
@@ -346,11 +354,12 @@ class Wire(unittest.TestCase):
                 sent = dispatch(data, w, fleet.wire("pagefleet", tmp))
                 again = dispatch(data, w, fleet.wire("pagefleet", tmp))
                 t = w.view()["threads"]
-                # Claude offers to coordinate. The page then sends in its name, to another agent.
+                # Claude offers to coordinate and Ada hands it the project. The page then sends in its name, to another agent.
                 tz = [sys.executable, "-m", "tz"]
                 where = ["--fleet", "pagefleet", "--home", tmp]
                 subprocess.run([*tz, "me", "harness=codex", *where], env=env | {"TZ_AGENT": "reed"}, capture_output=True, timeout=30, check=True)
                 subprocess.run([*tz, "put", "page/coordinator/claude", "yes", "--notify", "none", *where], env=env, capture_output=True, timeout=30, check=True)
+                w.local.apply(dict(op="coordinator", project="Demo", seat="claude"), w)  # Ada started Demo, so she hands it off
                 as_claude = dispatch(data | dict(sender="claude", seat="reed", rid="b" * 16, thread="b" * 16), w, fleet.wire("pagefleet", tmp))
                 t2 = w.view()["threads"]
         self.assertEqual((again["mid"], again["duplicate"]), (sent["mid"], True))
@@ -422,7 +431,7 @@ class Dispatch(Base):
                    dict(title="Bearer", body="tokens expire")]:
             self.refused("secret", rid="c" * 16, thread="c" * 16, **kw)
         self.assertEqual(self.sends, [])
-        self.submit(title="Reset the sign-in", project="Secure", rid="d" * 16, thread="d" * 16)
+        self.submit(sender="ada", title="Reset the sign-in", project="Secure", rid="d" * 16, thread="d" * 16)
         t = self.thread("d" * 16)
         self.assertEqual((t["title"], t["project"], t["items"][0]["body"]), ("Reset the sign-in", "Secure", "Check r2"))
 

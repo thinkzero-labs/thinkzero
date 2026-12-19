@@ -250,9 +250,10 @@ def dispatch(data: object, world: "World", send: Send) -> dict[str, Any]:
         raise Refused("invalid")
     known = world.threads()
     record = s.seats.agents.get(who)
-    if own and voices:
-        # With a coordinator on the fleet, the person's own messages go to the project's coordinator and nowhere else.
-        if who != world.coordinator(project, known, world.local.load())[0]:
+    lead = world.coordinator(project, known, world.local.load())[0]
+    if own and lead != world.me:
+        # When an agent coordinates the project, the person's own messages go to it and nowhere else.
+        if who != lead:
             raise Refused("invalid")
     elif not record or who not in world.askable():
         raise Refused("invalid")
@@ -263,7 +264,7 @@ def dispatch(data: object, world: "World", send: Send) -> dict[str, Any]:
         if original["target"] != who or original["body"] != text:
             raise Refused("conflict")
         return dict(mid=prior, duplicate=True)
-    if not record or not own and sender != world.coordinator(project, known, world.local.load())[0]:
+    if not record or not own and sender != lead:
         raise Refused("invalid")  # a coordinator sends only in the projects it coordinates
     if record.get("closed"):
         raise Refused("closed")
@@ -453,14 +454,14 @@ class World(reader.World):
         return names
 
     def coordinator(self, project: str, threads: list[dict[str, Any]], local: dict[str, Any]) -> tuple[str, int]:
-        """Who coordinates a project, and since when the person chose it. With no coordinator on the fleet, the person does."""
+        """Who coordinates a project, and since when the person chose it. Whoever started it keeps it until the person hands it off."""
         voices = self.voices()
         chosen = local["coordinators"].get(project, {})
         if chosen.get("seat") in voices:
             return chosen["seat"], chosen.get("at", 0)
-        # Otherwise the coordinator who started the project keeps it. A seat that offers later cannot take it by sending.
-        began = [t for t in threads if t["project"] == project and t["sender"] in voices]
-        return (min(began, key=lambda t: t["items"][0]["seq"])["sender"] if began else next(iter(voices), self.me)), 0
+        # A seat that offers later cannot take a project, by sending or by offering. With no starter still open, the person has it.
+        began = [t for t in threads if t["project"] == project and (t["sender"] in voices or t["sender"] == self.me)]
+        return (min(began, key=lambda t: t["items"][0]["seq"])["sender"] if began else self.me), 0
 
     def lines(self, threads: list[dict[str, Any]], local: dict[str, Any]) -> list[dict[str, Any]]:
         """Mark the person's own thread to a project's coordinator. Every other thread is work under the project."""
@@ -501,7 +502,7 @@ class World(reader.World):
         for n in names:
             who, since = self.coordinator(n, threads, local)
             work = sum(1 for t in threads if t["project"] == n and not t["line"])
-            projects.append(dict(name=n, threads=work, goal=local["goals"].get(n), coordinator=who if work or since else "", since=since))
+            projects.append(dict(name=n, threads=work, goal=local["goals"].get(n), coordinator=who, since=since))
         first = next(iter(voices), self.me)
         owners = {p["name"]: p["coordinator"] or first for p in projects}
         owners[""] = next((p["coordinator"] for p in projects if p["threads"]), first)
