@@ -108,12 +108,13 @@ TZ_AGENT=bob tz wake-driver -- claude -p --resume "$BOB_SESSION" "New tz mail ar
 - `--once` stops after one batch.
 - The [fleet page](fleet-page.md#wakes) shows each wake on its thread.
 
-Stop a driver with Ctrl-C or `kill`. It exits with:
+Stop a driver with Ctrl-C or `kill`. It stops the command and everything the command started. It exits with:
 
 | Code | Meaning |
 |---|---|
 | `0` | `--once`, and the command exited 0 |
 | `2` | The command failed or could not start. The mail waits for the next driver |
+| `129` | Its terminal closed |
 | `130` | Stopped with Ctrl-C |
 | `143` | Stopped with `kill` |
 

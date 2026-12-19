@@ -264,7 +264,7 @@ Four log records can follow one offer. `worker.offer` is the batch handed to the
 
 - A command that exits non-zero, or cannot start, ends the driver with exit 2. The seat stays free, so the next driver is offered the same mail.
 - A driver that stops while it waits frees the seat at once. Sends then report `queued_no_driver`.
-- A driver stopped with Ctrl-C or `kill` while its command runs stops the command and gives the offer back.
+- A driver stopped with Ctrl-C, `kill` or a closed terminal while its command runs stops the command and everything it started, then gives the offer back. It exits 130 for Ctrl-C, 143 for `kill` and 129 for a closed terminal. The command runs in its own session, so it has no terminal to read from.
 - A driver stopped in the instant between taking an offer and confirming it gives the offer back too. The mail is offered again, so a command that had just finished can run twice. It counts as one failed try.
 - A driver that dies mid-command (`kill -9`, a crash) leaves its offer open, and new drivers are refused. The log gets `worker.lost` 10 to 15 seconds later, which is 15 seconds after the driver's last word. `tz doctor`, run as that seat, names the open offer. `tz wake-driver --release`, run as that seat, offers its mail again and counts as one failed try. It is refused while a live driver still runs the offer, so wait 15 seconds after you stop one. If the command outlived its driver, it may run twice.
 - Drivers do not survive a daemon restart. Start them again. An offer that was open gets `worker.lost` 15 seconds after the new daemon's first wake, wait or MCP call. Until such a call it gets none.
