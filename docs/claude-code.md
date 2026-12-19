@@ -81,7 +81,7 @@ ok: every door uses repo-4a1debbb2e9c.
 
 ## Limits
 
-- tz cannot wake an idle session. B hears only when it acts again.
+- An idle session wakes only while a [wake driver](operations.md#wake-idle-sessions) runs for its seat. Without one, B hears only when it acts again.
 - A claim lapses after 120 seconds with no tz call. Run `tz renew --ttl 900` before a long step.
 - The hook claims files on `Edit`, `Write` and `MultiEdit`. A file changed by a `Bash` command or outside Claude Code is not claimed.
 
