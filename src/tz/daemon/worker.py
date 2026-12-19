@@ -288,9 +288,18 @@ class WorkerWorld:
         store = self.fleet.state.messages
         bucket = store.by_target.get(agent)
         candidates = (store.messages[mid] for mid in bucket.after(self.landed.get(agent, 0))) if bucket else ()
-        return [m for m in candidates if m["target_kind"] in ("agent", "name") and m["wake"]
+        return [m for m in candidates if m["target_kind"] in ("agent", "name") and (m["wake"] or self.answers(agent, m))
                 and not m["cancelled"] and not m["answered_by"]
                 and (m["expires_at"] is None or m["expires_at"] > time.time())]
+
+    def answers(self, agent, m):
+        # The message that answers an ask this seat sent with --wake wakes it too. The seat asked to be told, so the one
+        # who answers need not add --wake. One ask gives one such wake, and none once the seat has read the answer itself.
+        store = self.fleet.state.messages
+        if not any(a["wake"] and a["from"] == agent for a in map(store.messages.get, store.closes.get(m["id"], ()))):
+            return False
+        seat = self.fleet.state.seats.agents.get(agent) or {}
+        return m["seq"] > seat.get("inbox_mark", 0) and m["address"] not in seat.get("inbox_ahead", {})
 
     def spent(self, agent, pending):
         # TRIES resumes failed on this mail. It waits in the inbox, and new mail is offered with it.

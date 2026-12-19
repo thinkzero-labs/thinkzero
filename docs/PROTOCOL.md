@@ -268,6 +268,7 @@ Four log records can follow one offer. `worker.offer` is the batch handed to the
 - A driver that dies mid-command (`kill -9`, a crash) leaves its offer open, and new drivers are refused. The log gets `worker.lost` 10 to 15 seconds later, which is 15 seconds after the driver's last word. `tz doctor`, run as that seat, names the open offer. `tz wake-driver --release`, run as that seat, offers its mail again and counts as one failed try. It is refused while a live driver still runs the offer, so wait 15 seconds after you stop one. If the command outlived its driver, it may run twice.
 - Drivers do not survive a daemon restart. Start them again. An offer that was open gets `worker.lost` 15 seconds after the new daemon's first wake, wait or MCP call. Until such a call it gets none.
 - A fleet takes 50 wakes an hour by default. Each `--wake` send and each `tz put --notify` spends one.
+- The message that answers an `--ask --wake` wakes the asker too, if a driver runs for the asker. The one who answers adds no flag. One ask gives one such wake, it spends none of the 50, and it is skipped when the asker has read the answer already.
 
 ## Daemon life
 

@@ -216,6 +216,41 @@ class WorkerTests(unittest.TestCase):
                 good.kill()
         self.assertEqual([json.loads(s)["count"] for s in marker.read_text().splitlines()], [1, 1, 2])
 
+    def test_the_first_re_answer_to_a_wake_ask_wakes_the_asker_once_unless_it_was_read(self):
+        keep = "import sys; f=open(sys.argv[1],'ab'); f.write(sys.stdin.buffer.read()); f.close()"
+        marker = self.repo / "offers"
+
+        def ask(text):
+            sent = self.cli("alice", ["send", "bob", text, "--ask", "--wake", "--jsonl"])
+            return json.loads(sent.stdout.splitlines()[0])["ok"]
+
+        def waits(driver):  # a driver that is offered nothing is still running a second later
+            time.sleep(1)
+            return driver.poll() is None
+
+        first = ask("what is the code")
+        with self.driver(keep, marker) as woken:
+            try:
+                self.assertTrue(waits(woken))  # alice's own ask is not mail for alice
+                self.assertEqual(self.cli("carol", ["send", "alice", "not an answer"]).returncode, 0)
+                self.assertTrue(waits(woken))  # plain mail that answers nothing still wakes nobody
+                self.assertEqual(self.cli("bob", ["send", "alice", "the code", "--re", first]).returncode, 0)  # bob adds no --wake
+                self.assertEqual(woken.wait(timeout=8), 0)
+            finally:
+                woken.kill()
+        self.assertEqual([json.loads(s)["count"] for s in marker.read_text().splitlines()], [1])
+        second = ask("and the other code")
+        self.assertEqual(self.cli("bob", ["send", "alice", "the other code", "--re", second]).returncode, 0)
+        self.assertIn("the other code", self.cli("alice", ["recv", "--all"]).stdout)  # alice reads the answer herself
+        with self.driver(keep, marker) as idle:
+            try:
+                self.assertTrue(waits(idle))  # an answer the asker has read wakes nobody
+                self.assertEqual(self.cli("bob", ["send", "alice", "the code again", "--re", first]).returncode, 0)
+                self.assertTrue(waits(idle))  # only the first answer to an ask wakes
+            finally:
+                idle.kill()
+        self.assertEqual(len(marker.read_text().splitlines()), 1)
+
     def test_a_driver_killed_while_it_waits_frees_the_seat_at_once(self):
         def status():
             return rpc(self.unix, "tz/driver.status", {})["status"]
