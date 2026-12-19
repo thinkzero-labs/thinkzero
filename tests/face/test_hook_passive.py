@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from tz.daemon.lifecycle import stand_status, stand_stop
@@ -55,6 +56,13 @@ class PassiveHookTest(unittest.TestCase):
         done = subprocess.run(cmd, input=json.dumps(payload), cwd=self.repo, env=self.env(agent, **extra), capture_output=True, text=True, timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout
+
+    def alert(self, agent: str, later: int = 0, wait: float = 3.0) -> str:
+        """The hook stops listening after 15 ms so it never stalls a harness. On a slow box it says nothing and the alert comes with a later call."""
+        end = time.monotonic() + wait
+        while not (out := self.hook(agent, None, tool="Bash", later=later)) and time.monotonic() < end:
+            time.sleep(0.01)
+        return out
 
     def kinds(self) -> list[str]:
         with open(os.path.join(self.home, "pas", "log.jsonl"), encoding="utf-8") as f:
@@ -123,9 +131,9 @@ class PassiveHookTest(unittest.TestCase):
         self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
         self.assertEqual(self.hook("alice", None, tool="Bash"), "")
         self.assertEqual(self.tz("lead", "ask", "alice", "status?").returncode, 0)
-        self.assertNotEqual(self.hook("alice", None, tool="Bash"), "")
+        self.assertNotEqual(self.alert("alice"), "")
         self.assertEqual(self.hook("alice", None, tool="Bash"), "")
-        self.assertNotEqual(self.hook("alice", None, tool="Bash", later=1000), "")
+        self.assertNotEqual(self.alert("alice", later=1000), "")
 
     def test_a_peer_cannot_forge_the_news_line_or_a_touch(self) -> None:  # 6, 7, 8
         self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
@@ -187,7 +195,7 @@ class PassiveHookTest(unittest.TestCase):
                 f.write("[" * 60000)
         self.assertEqual(json.loads(self.hook("dee", "a.py"))["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertEqual(self.tz("lead", "ask", "dee", "status?").returncode, 0)
-        self.assertNotEqual(self.hook("dee", None, tool="Bash"), "")  # and the alerts still come
+        self.assertNotEqual(self.alert("dee"), "")  # and the alerts still come
 
     def test_an_edit_with_no_daemon_takes_no_lease(self) -> None:  # N2
         self.assertEqual(self.tz("gina", "me", "plan=x").returncode, 0)
@@ -245,14 +253,14 @@ class PassiveHookTest(unittest.TestCase):
         self.assertEqual(self.tz("lead", "steer", "Z" * 40000).returncode, 0)
         self.assertIn("ZZZZ", self.context(self.hook("alice", None, tool="Bash")))
         self.assertEqual(self.tz("lead", "ask", "alice", "status?").returncode, 0)
-        self.assertNotEqual(self.hook("alice", None, tool="Bash"), "")
+        self.assertNotEqual(self.alert("alice"), "")
         for path in self.marker_files():  # a reminder clock in the future must not silence the reminder
             with open(path) as f:
                 mark = json.load(f)
             mark["urgent_t"] = 9e12
             with open(path, "w") as f:
                 json.dump(mark, f)
-        self.assertNotEqual(self.hook("alice", None, tool="Bash", later=1000), "")
+        self.assertNotEqual(self.alert("alice", later=1000), "")
 
     def test_passive_seats_see_each_others_edits_with_the_daemon_stopped(self) -> None:  # D1
         self.assertEqual(self.tz("nia", "me", "plan=x").returncode, 0)
@@ -376,7 +384,6 @@ class PassiveHookTest(unittest.TestCase):
         self.assertEqual(self.kinds(), before)
 
     def test_a_holder_keeps_its_claim_live_by_working_in_an_isolated_fleet(self) -> None:
-        import time
         prog = os.path.join(self.tmp, "prog.py")
         with open(prog, "w") as f:
             f.write('from tz.core import TournamentRules\nNAME = "pas"\nFLEET = {"rules": TournamentRules()}\n')
@@ -401,7 +408,6 @@ class PassiveHookTest(unittest.TestCase):
         self.assertTrue("deny" in out or "lease log is unreadable" in out, out)
 
     def test_a_touch_folder_that_is_a_link_is_never_pruned_through(self) -> None:
-        import time
         self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
         self.assertEqual(self.hook("alice", "b.py"), "")
         fdir = os.path.join(self.home, "pas")
