@@ -1,4 +1,5 @@
 """Run one locally configured child per offered fleet wake batch."""
+import os
 import signal
 import subprocess
 import sys
@@ -11,7 +12,8 @@ from ..mcp.worker_stdio import local_transport, rpc
 def run_child(cmd, offer, beat):
     """Run the resume command with the offer on stdin and return its exit code. `beat` runs every 5 s while it does."""
     try:
-        child = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+        # Its own session and process group, so a stop reaches what the command started too. Ctrl-C still reaches the driver.
+        child = subprocess.Popen(cmd, stdin=subprocess.PIPE, start_new_session=True)
     except OSError as err:
         print(f"tz wake-driver: {err}", file=sys.stderr)
         return 127  # the command cannot start: a failed resume like any other
@@ -26,7 +28,10 @@ def run_child(cmd, offer, beat):
                     data = None
                     beat()
         except BaseException:
-            child.kill()
+            try:
+                os.killpg(child.pid, signal.SIGKILL)  # the command and its tool or MCP children
+            except OSError:
+                child.kill()  # the group is gone already
             raise
 
 
@@ -61,6 +66,7 @@ def run_driver(args):
             pass  # an older daemon, or one that restarted. The resume goes on
 
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # a stopped driver leaves through the same door as Ctrl-C
+    signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))  # so does a closed terminal. The command is in its own session and gets no hangup
     try:
         while True:
             offer = rpc(transport, "tz/driver.next", registration, 35)
