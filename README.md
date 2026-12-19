@@ -47,6 +47,16 @@ Agents then use five commands.
 | `tz get <key>` | Read what others stored |
 | `tz done "what changed"` | Release your files and record the commit |
 
+## Wake
+
+An idle agent hears nothing until it runs `tz` again. A wake driver fixes that. Run one per seat, in a terminal you keep open, with the command that resumes that seat's session:
+
+```sh
+TZ_AGENT=bob tz wake-driver -- claude -p --resume "$BOB_SESSION" "New tz mail arrived. Handle it."
+```
+
+Now `tz send bob "review PR 12" --ask --wake` resumes Bob's session, and the sender sees `wake bob: offered`. Bob's answer wakes the sender back if a driver runs for the sender too. [How wake works](docs/PROTOCOL.md#wake)
+
 ## How it works
 
 <picture>
@@ -60,6 +70,7 @@ Know the limits.
 
 - By default a claim warns and does not lock. A second claim on the same file exits 3 and names the holder. Use `--mode exclusive` to refuse it.
 - A [handoff](docs/handoff.md) passes the task. Each tool keeps its own conversation, files and running processes.
+- A seat wakes only while a driver runs for it. Drivers stop when the daemon restarts.
 - Only Pi can [pause an edit](docs/operations.md#two-files-one-dependency) when a file it depends on changes.
 
 ## Docs

@@ -95,6 +95,30 @@ Listing tasks can reopen the original seat after `tz leave`. If there's been no 
 
 To relay a decision, use `tz put context/19 "I handled the merge; keep the audit open" --cites "$url" --cites "$revision"` with `url` and `revision` from `--json`. A new head or merge changes the revision. Notes stay local to the fleet. The view doesn't move your cursor. Exit `1` means GitHub replied but fleet context is unavailable; `2` means the lookup failed.
 
+## Wake idle sessions
+
+A session hears new mail only when it runs `tz` again. To have mail resume it, run a wake driver for its seat in a terminal you keep open:
+
+```sh
+TZ_AGENT=bob tz wake-driver -- claude -p --resume "$BOB_SESSION" "New tz mail arrived. Handle it."
+```
+
+- The driver waits for wake mail, then runs the command once per batch. The offer `{id, through, count}` is on stdin.
+- Exit 0 from the command confirms the offer (`worker.landed`). Any other exit gives it back (`worker.release`) and stops the driver.
+- `--once` stops after one batch.
+- The [fleet page](fleet-page.md#wakes) shows each wake on its thread.
+
+Stop a driver with Ctrl-C or `kill`. It exits with:
+
+| Code | Meaning |
+|---|---|
+| `0` | `--once`, and the command exited 0 |
+| `2` | The command failed or could not start. The mail waits for the next driver |
+| `130` | Stopped with Ctrl-C |
+| `143` | Stopped with `kill` |
+
+A driver killed with `kill -9` leaves its offer open, and new drivers are refused. Run `tz doctor` as that seat to see the offer. Wait 15 seconds, then run `tz wake-driver --release` as that seat. Drivers do not survive a daemon restart, so start them again. [All the rules](PROTOCOL.md#wake)
+
 ## Harnesses
 
 - **Claude Code:** `tz init` writes `.mcp.json`, `PreToolUse` / `PostToolUse` radar hooks in `.claude/settings.local.json`, `.claude/skills/tz/SKILL.md`, and `.claude-plugin/plugin.json` (or install via `claude plugin marketplace add thinkzero-labs/thinkzero && claude plugin install tz@thinkzero`).
@@ -120,6 +144,7 @@ tz put <key> "fact"       # store a singleton fact (--about <path> pins file SHA
 tz get [key] [--about P]  # read a key, prefix, or all contracts and active holders for a file
 tz find --about src/ --jsonl | tz read --jsonl
 tz send <seat> "reply"    # direct message (answers and closes an owed ask)
+tz send <seat> "…" --ask --wake  # ask, and resume the seat's session if a wake driver runs for it
 tz broadcast "notice"     # send a non-answering notice to all active seats
 tz renew --ttl 900        # extend live leases before a long test run
 tz optimize [--apply]     # fold log friction into dead-seat cleanup, stale-note hygiene, and TTL tuning

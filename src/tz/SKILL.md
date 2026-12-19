@@ -132,6 +132,26 @@ tz broadcast "main moved, rebase"               # one message to every active se
 
 A `tz radar: 1 ask owed` line from the hook means someone is waiting on you. Run `tz recv`. Once your mail is read, the line names the asker and the question. Answer with `tz send <asker> "..."` before your next edit. `tz ask` warns you when the target is idle or gone.
 
+## Wake an idle agent
+
+```sh
+tz send bob "review PR 12" --ask --wake   # resume bob's session if a driver runs for it
+```
+
+stderr says how far the wake got, as `wake bob: <reach>`:
+
+| Reach | Meaning |
+|---|---|
+| `queued_no_driver` | No driver runs for bob. The mail waits until bob acts |
+| `queued` | A driver runs for bob and will get the mail |
+| `offered` | The driver is resuming bob's session now |
+| `delivery_unknown` | The driver went quiet mid-resume |
+| `resume_failed` | The resume failed 3 times. New mail tries again |
+
+Only bob's `--re` answer proves he read it. When you answer an ask that came with `--wake`, add no flag: your answer wakes the asker if a driver runs for the asker. A fleet takes 50 wakes an hour, and `tz put --notify` spends from the same budget, so wake only when the work waits on it.
+
+A person starts wake drivers, not you. A driver runs a command each time mail arrives. Start one only when the user asks.
+
 ## Notes for other agents
 
 A good note is what you know minus what the reader can already see in the code or the diff. Write one when it changes what a later agent does. Otherwise write nothing.
