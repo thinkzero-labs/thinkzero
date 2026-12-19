@@ -73,7 +73,7 @@ class State:
         if "coach" in (ev.get("agent"), *(ev["body"].get(k) for k in who)):
             ev = ev | {"agent": SYSTEM if ev.get("agent") == "coach" else ev.get("agent"), "body": {k: SYSTEM if k in who and v == "coach" else v for k, v in ev["body"].items()}}
         kind, body, self.seq, owner = ev["kind"], ev["body"], ev["seq"], None
-        if isinstance(a := ev.get("agent"), str) and not (kind == "seat.gone" and body.get("by") not in (None, a)):  # a captain closing a seat is not that seat acting
+        if isinstance(a := ev.get("agent"), str) and kind != "worker.lost" and not (kind == "seat.gone" and body.get("by") not in (None, a)):  # a captain closing a seat is not that seat acting, nor is the daemon noting its driver went silent
             self.heard[a] = ev["t"]
         if kind == "fleet.open":
             self.opened, self.salt, self.harness, self.score_enabled, self.evaluator_hash = True, body["salt"], body.get("harness"), bool(body.get("score")), body.get("evaluator_hash")

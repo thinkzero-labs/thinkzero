@@ -20,7 +20,7 @@ from typing import Any, TextIO
 from ..core.types import SYSTEM_NAMES, head_line, overlap_scope
 
 ACTIVE_S = 120.0  # a seat is active if it wrote or held a live lease this recently
-_QUIET = frozenset({"call", "usage", "transcript", "rules", "landed", "msg.read", "msg.cancel", "task.ready"})
+_QUIET = frozenset({"call", "usage", "transcript", "rules", "landed", "msg.read", "msg.cancel", "task.ready", "worker.lost"})
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 BOLD, DIM, RED, RST = "\033[1m", "\033[2m", "\033[31m", "\033[0m"
 
@@ -193,7 +193,7 @@ def build(fleet: str, events: list[dict], leases: dict[str, dict], now: float, *
         agent = ev.get("agent")
         if isinstance(agent, str) and agent and agent not in SYSTEM_NAMES and kind not in _QUIET and not kind.startswith(("seat.", "fleet.")):
             seen[agent] = max(seen.get(agent, 0.0), when)
-        if isinstance(agent, str) and agent and agent not in SYSTEM_NAMES and not (kind == "seat.gone" and body.get("by") not in (None, agent)):  # a captain closing a seat is not that seat acting
+        if isinstance(agent, str) and agent and agent not in SYSTEM_NAMES and kind != "worker.lost" and not (kind == "seat.gone" and body.get("by") not in (None, agent)):  # a captain closing a seat is not that seat acting, nor is the daemon noting its driver went silent
             snap.heard[agent] = max(snap.heard.get(agent, 0.0), when)
         if kind == "claim" and isinstance(body.get("key"), str):
             key, gone = body["key"], body.get("body") is None
