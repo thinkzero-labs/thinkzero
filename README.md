@@ -74,6 +74,6 @@ Know the limits.
 | [Task sets](docs/rl-task-set.md) | Build a task set with a fleet |
 | [Environments](https://thinkzero.ai/envs) | Tasks where the plan changes midway |
 
-[Apache 2.0](LICENSE). [Telemetry](docs/operations.md#telemetry) is off by default.
+[Apache 2.0](LICENSE) & [Telemetry](docs/operations.md#telemetry) is off by default.
 
 <!-- mcp-name: io.github.thinkzero-labs/tz -->
