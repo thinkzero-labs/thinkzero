@@ -1,0 +1,793 @@
+'use strict';
+// ThinkZero fleet UI. One snapshot (W) from /live.json, one route, one draft.
+const $ = id => document.getElementById(id);
+const main = $('main'), drawer = $('drawer');
+
+function h(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') e.className = v;
+    else if (k === 'text') e.textContent = v;
+    else if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k === 'value') e.value = v;
+    else if (k === 'checked' || k === 'disabled' || k === 'hidden') e[k] = !!v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for (const kid of kids.flat(Infinity)) if (kid != null && kid !== false) e.append(kid.nodeType ? kid : String(kid));
+  return e;
+}
+const btn = (text, cls, onclick, props) => h('button', { type: 'button', class: cls, text, onclick, ...props });
+
+let W = null, RX = {}, IX = new Map(), KEYS = new Map(), BYSEQ = new Map();
+let stale = true, busy = false, again = false, lastOk = 0, lastRender = 0, pending = false, toastTimer;
+let route = parse();
+const ui = { open: {}, earlier: false, goal: null, verify: null, handoff: {}, switching: null, sending: false, shown: null };
+let draft = null;
+try { draft = JSON.parse(sessionStorage.getItem('tz.fleet.draft')); } catch { draft = null; }
+
+const STATE = { queued: 'Queued', read: 'Read', replied: 'Replied', verified: 'Verified', undelivered: 'Not delivered', unmatched: 'Unmatched reply', cancelled: 'Cancelled' };
+const TONE = { queued: 'wait', read: 'wait', replied: 'ok', verified: 'done', undelivered: 'bad', unmatched: 'bad', cancelled: '' };
+const SEAT = { running: 'Wrote in the last 5 minutes', quiet: 'Quiet', waiting: 'Waiting on you', assigned: 'Has an assignment', blocked: 'Waiting on another agent', finished: 'Finished', closed: 'Seat closed', 'has mail': 'Quiet, has mail' };
+
+// ---------- time and names
+const fmt = (sec, o) => new Date(sec * 1000).toLocaleString('en-US', o);
+const clock = sec => fmt(sec, { hour: 'numeric', minute: '2-digit' });
+const day = sec => fmt(sec, { month: 'short', day: 'numeric' });
+const when = sec => new Date(sec * 1000).toDateString() === new Date(W.time * 1000).toDateString() ? clock(sec) : day(sec) + ', ' + clock(sec);
+function ago(t) {
+  if (!t) return '';
+  const a = Math.max(0, Math.floor(W.time - t));
+  return a < 60 ? 'now' : a < 3600 ? Math.floor(a / 60) + 'm' : a < 86400 ? Math.floor(a / 3600) + 'h' : day(t);
+}
+const since = t => { const a = ago(t); return a === 'now' ? 'just now' : /\d[mh]$/.test(a) ? a + ' ago' : 'on ' + a; };
+const plural = (n, w) => n + ' ' + w + (n === 1 ? '' : 's');
+const seatOf = id => W.seats.find(s => s.seat === id) || { seat: id, name: id === 'tz' ? 'tz' : id, harness: '', state: 'quiet', closed: '', at: 0 };
+const nameOf = id => seatOf(id).name;
+const harnessOf = id => seatOf(id).harness || 'Harness unknown';
+const projectOf = name => W.projects.find(p => p.name === name) || { name, threads: 0, goal: null, coordinator: '', since: 0 };
+const coordinatorOf = name => projectOf(name).coordinator || Object.keys(W.senders)[0] || W.me;
+// No agent has offered to coordinate, so the person does and asks agents directly.
+const solo = name => coordinatorOf(name) === W.me;
+const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const addr = mid => 'tz://' + W.fleet + '/msg/' + mid;
+function avatar(id, size) {
+  const n = nameOf(id);
+  let x = 0;
+  for (const c of id) x = (x * 31 + c.charCodeAt(0)) % 6;
+  return h('span', { class: 'avatar c' + x + (size ? ' ' + size : ''), 'aria-hidden': 'true', text: n[0].toUpperCase() });
+}
+const chip = (state, extra) => h('span', { class: 'chip ' + TONE[state], text: STATE[state] + (extra ? ' · ' + extra : '') });
+const strip = body => body.replace(RX.regarding, '').replace(RX.forked, '');
+
+// ---------- summaries, written by agents and shown with their sources
+const NS = 'http://www.w3.org/2000/svg';
+function sv(tag, attrs, ...kids) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs || {})) if (v != null && v !== false) { if (k === 'text') e.textContent = v; else e.setAttribute(k, v); }
+  e.append(...kids.flat(Infinity).filter(Boolean));
+  return e;
+}
+const cut = (t, n) => t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t;
+const sumOf = name => W.summaries[name || ''] || null;
+function openKey(key) {
+  const r = KEYS.get(key);
+  if (r) return openRecord(r);
+  const cmd = 'tz get ' + key + ' --full', b = btn('Copy command', 'btn', () => copy(cmd, b));
+  ui.shown = null;
+  sheet(h('div', { class: 'label', text: 'Record' }), h('h2', { text: key }),
+    h('p', { class: 'note', text: 'This record is older than the page keeps. The command prints it.' }), h('code', { text: cmd }), h('div', { class: 'actions' }, b));
+}
+// The coordinator keeps summaries fresh. The fleet summary goes to the first project's coordinator.
+// The person's own line to a project's coordinator. It is a thread like any other, sent in their name.
+const lineOf = name => W.threads.find(t => t.line && t.project === name);
+const lineHref = name => { const t = lineOf(name); return t ? '#/t/' + t.id : '#/p/' + name + '/tell'; };
+const workOf = name => W.threads.filter(t => t.project === name && !t.line);
+const WAKE = { failed: 'resume failed', working: 'still working', stuck: 'wake open', quiet: 'no result yet', lost: 'driver lost' };
+const tagOf = t => WAKE[t.wake] || (t.stale ? ago(t.items.findLast(i => i.kind === 'request').at) : '');
+const keeperOf = name => coordinatorOf(name || (W.projects.find(p => p.threads) || {}).name || '');
+function summaryAsk(name) {
+  const s = sumOf(name), k = keeperOf(name), mine = k === W.me;
+  return (mine ? '' : nameOf(k) + ' (' + k + '), you coordinate ' + (name || 'the fleet') + ', so the summary is yours to keep fresh. Replace it when a handback lands.\n')
+    + 'Write a fresh summary of ' + (name || 'the whole fleet') + ' on fleet ' + W.fleet + (s ? ', covering what changed since log #' + s.seq : '') + '.\n'
+    + 'Store it as JSON under your own key, since only a key’s author can replace it: tz put summary/' + (name ? name.toLowerCase() : 'fleet') + '/' + (mine ? '<your seat>' : k) + ' --file <file> --notify none\n'
+    + 'Shape: {"headline": "one or two short sentences", "done": [{"text": "...", "cite": "<record key>"}], "next": [{"text": "...", "who": "<seat>", "cite": "<record key>"}]}\n'
+    + 'At most 6 done and 3 next, oldest first. Cite a record for every line you can. A line with no cite shows as "no source".';
+}
+function provenance(name) {
+  const s = sumOf(name), k = keeperOf(name), me = k === W.me, mine = s && s.seat === k;
+  const b = btn((s ? 'Copy refresh request' : 'Copy summary request') + (me ? '' : ' for ' + nameOf(k)), 'link', () => copy(summaryAsk(name), b), { 'data-fid': 'sum' + name,
+    title: (me ? 'An agent writes the summary.' : 'The coordinator keeps summaries fresh.') + ' This page cannot write or send one. Paste the request into ' + (me ? 'an agent' : nameOf(k)) + '’s session.' });
+  return h('p', { class: 'prov' + (s && s.newer ? ' old' : '') },
+    s ? [h('span', { class: 'tag', text: 'AI summary' }), h('span', { text: nameOf(s.seat) + (me ? '' : mine ? ', coordinator' : ', not the coordinator') + ' · ' + since(s.at) }), h('span', { class: 'fresh', text: s.newer ? plural(s.newer, 'newer report') : 'up to date' })]
+      : h('span', { class: 'tag', text: 'No AI summary yet' }), b);
+}
+// Done, then what needs the person, then next. A done line opens the record it cites.
+function timeline(name, needs) {
+  const s = sumOf(name);
+  const done = s ? s.done : W.changes.filter(c => !name || c.channel === name).slice(0, 4).reverse().map(c => ({ text: c.title, cite: c.key, at: c.at, by: c.name }));
+  let last = 0;
+  const sorted = done.map((x, i) => ({ x, i, k: last = x.at || last })).sort((a, b) => a.k - b.k || a.i - b.i).map(o => o.x);
+  const li = (cls, body, meta, act) => {
+    const e = typeof act === 'string' ? h('a', { class: 'step', href: act }) : act ? btn('', 'step', act) : h('div', { class: 'step' });
+    e.append(h('b', { text: body }), h('small', {}, meta));
+    return h('li', { class: cls }, e);
+  };
+  if (!done.length && !needs.length && !(s && s.next.length)) return h('p', { class: 'empty', text: 'Nothing recorded yet.' });
+  return h('ol', { class: 'tl' },
+    sorted.map(x => li('done', x.text, x.cite ? [when(x.at), x.by].filter(Boolean).join(' · ') : h('span', { class: 'tag', text: 'no source' }), x.cite ? () => openKey(x.cite) : null)),
+    needs.map(a => li('need', a.title, 'Needs you · ' + a.meta, a.record ? () => openRecord(a.record) : a.href)),
+    (s ? s.next : []).map(x => li('next', x.text, ['Next', x.who].filter(Boolean).join(' · '), x.cite ? () => openKey(x.cite) : null)));
+}
+// The coordinator in the middle, one dot per thread. Ember means it needs the person.
+function fleetMap(project) {
+  const c = coordinatorOf(project.name), mine = workOf(project.name), att = attention().filter(a => !hiddenIds().has(a.id));
+  const tone = t => att.some(q => q.href === '#/t/' + t.id && q.tone !== 'ok') ? 'need' : { verified: 'done', replied: 'ok', undelivered: 'off', unmatched: 'off', cancelled: 'off' }[t.state] || 'wait';
+  const me = c === W.me, line = lineOf(project.name), you = line ? 'You and ' + nameOf(c) + ', ' + STATE[line.state] : 'Message ' + nameOf(c);
+  const shown = mine.slice(0, 6), n = shown.length, cx = 180, cy = 104, lines = [], nodes = [];
+  shown.forEach((t, i) => {
+    const a = (25 + (i + .5) * 130 / n) * Math.PI / 180, x = Math.round(cx + 122 * Math.cos(a)), y = Math.round(cy + 86 * Math.sin(a));
+    const k = tone(t);
+    const say = nameOf(t.seat) + ', ' + t.title + ', ' + (k === 'need' ? 'needs you, ' : '') + STATE[t.state];
+    lines.push(sv('line', { x1: cx, y1: cy, x2: x, y2: y, class: 'ln ' + k }));
+    if (k === 'need') lines.push(sv('circle', { cx: x, cy: y, r: 9, class: 'halo' }));
+    nodes.push(sv('a', { href: '#/t/' + t.id, class: 'nd ' + k, 'aria-label': say }, sv('title', { text: say }), sv('circle', { cx: x, cy: y, r: 8, class: 'pt' }),
+      sv('text', { x, y: y + 26, 'text-anchor': 'middle', class: 'lb', text: cut(nameOf(t.seat), 16) }),
+      n <= 3 ? sv('text', { x, y: y + 41, 'text-anchor': 'middle', class: 'sub', text: cut(t.title, 20) }) : null));
+  });
+  const hub = [sv('circle', { cx, cy, r: 17 }), sv('text', { x: cx, y: cy + 4.5, 'text-anchor': 'middle', class: 'in', text: nameOf(c)[0].toUpperCase() }),
+    sv('text', { x: cx + 27, y: cy - 1, class: 'lb', text: cut(nameOf(c), 16) }), sv('text', { x: cx + 27, y: cy + 14, class: 'sub', text: 'Coordinator' })];
+  return sv('svg', { class: 'map', viewBox: (me ? '0 64 360 ' : '0 0 360 ') + ((n ? 240 : 140) - (me ? 64 : 0)), role: 'group', 'aria-label': project.name + ': ' + (me ? 'you coordinate ' : nameOf(c) + ' coordinates ') + plural(mine.length, 'thread') },
+    me ? null : sv('line', { x1: cx, y1: 30, x2: cx, y2: cy, class: 'ln' + (line ? ' ' + tone(line) : '') }), lines,
+    me ? null : sv('a', { href: lineHref(project.name), class: 'me' + (line ? ' ' + tone(line) : ''), 'aria-label': you }, sv('title', { text: you }), sv('circle', { cx, cy: 24, r: 12, class: 'hit' }), sv('circle', { cx, cy: 24, r: 6, class: 'you' }), sv('text', { x: cx + 14, y: 28, class: 'sub', text: 'You' })),
+    me ? sv('g', { class: 'hub' }, hub) : sv('a', { href: '#/a/' + c, class: 'hub', 'aria-label': nameOf(c) + ', coordinator' }, hub),
+    nodes, mine.length > 6 ? sv('text', { x: cx, y: 236, 'text-anchor': 'middle', class: 'sub', text: '+' + (mine.length - 6) + ' more' }) : null);
+}
+const legend = () => h('p', { class: 'legend' }, [['ask', 'needs you'], ['ok', 'answered'], ['ring', 'waiting on the agent']].map(([c, t]) => h('span', {}, h('span', { class: 'dot ' + c }), t)));
+function fold(key, label, note, body) {
+  const on = !!ui.open[key], b = btn('', 'fold', () => { ui.open[key] = !on; render(); }, { 'aria-expanded': String(on), 'data-fid': key });
+  b.append(h('span', { class: 'label', text: label }), h('small', { text: note }));
+  return h('section', { class: 'folded' }, b, on ? body() : null);
+}
+
+function toast(text) {
+  const t = $('toast');
+  t.textContent = text; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, 4200);
+}
+async function copy(text, button) {
+  try { await navigator.clipboard.writeText(text); if (button) { const old = button.textContent; button.textContent = 'Copied'; setTimeout(() => button.textContent = old, 1600); } else toast('Copied'); }
+  catch {
+    const area = h('textarea', { class: 'doc', readonly: true, 'aria-label': 'Text to copy', value: text });
+    sheet(h('div', { class: 'label', text: 'Copy' }), h('h2', { text: 'Select and copy' }), h('p', { class: 'note', text: 'This browser blocked the clipboard.' }), area);
+    area.focus(); area.select();
+  }
+}
+async function post(path, action, data) {
+  try {
+    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fleet-Action': action }, body: JSON.stringify(data), signal: AbortSignal.timeout(20000) });
+    let body = {};
+    try { body = await r.json(); } catch { }
+    return { ok: r.ok, status: r.status, ...body };
+  } catch { return { ok: false, status: 0, error: 'unconfirmed' }; }
+}
+async function save(data, done) {
+  const r = await post('/local', 'local', data);
+  if (!r.ok) { toast('Could not save. Nothing changed.'); return false; }
+  await refresh(true);
+  if (done) toast(done);
+  return true;
+}
+
+// ---------- routing
+function parse() {
+  let p = [];
+  try { p = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent); } catch { }   // a broken link opens Today
+  if (p[0] === 'p' && p[1]) return { view: p[2] === 'new' || p[2] === 'tell' ? 'compose' : p[2] === 'handoff' ? 'handoff' : 'project', project: p[1], tell: p[2] === 'tell' };
+  if (p[0] === 't' && p[1]) return { view: 'thread', thread: p[1], mid: p[2] || '' };
+  if (p[0] === 'a' && p[1]) return { view: 'agent', seat: p[1] };
+  if (p[0] === 'agents') return { view: 'agents' };
+  if (p[0] === 'new') return { view: 'fresh' };
+  return { view: 'today' };
+}
+const go = hash => { if (location.hash === hash) { route = parse(); render(true); } else location.hash = hash; };
+window.addEventListener('hashchange', () => { route = parse(); menu(false); ui.verify = ui.goal = ui.switching = null; render(true); });
+function menu(open) {
+  document.body.classList.toggle('menu', open);
+  $('scrim').hidden = !open;
+  $('menu').setAttribute('aria-expanded', String(open));
+}
+$('menu').onclick = () => menu(!document.body.classList.contains('menu'));
+$('scrim').onclick = () => menu(false);
+document.addEventListener('keydown', e => { if (e.key === 'Escape') menu(false); });
+
+// ---------- what needs the person
+function attention() {
+  const out = [], forked = new Set(W.threads.map(t => t.source));
+  for (const t of W.threads) {
+    const n = nameOf(t.seat), q = '“' + t.title + '”', last = t.items.findLast(i => i.kind === 'request');
+    const base = { id: 't:' + t.id + ':' + t.latest, href: '#/t/' + t.id, project: t.project, at: t.items.at(-1).at };
+    if (t.state === 'undelivered' && !forked.has(t.latest)) out.push({ ...base, tone: 'bad', title: n + ' never got ' + q, meta: t.closed ? 'Not delivered, seat closed' : 'Not delivered' });
+    else if (t.state === 'unmatched') out.push({ ...base, tone: 'bad', title: 'Check ' + n + '’s answer on ' + q, meta: 'A message came back that names no request' });
+    else if (t.wake === 'failed') out.push({ ...base, tone: 'bad', title: n + ' could not be resumed for ' + q, meta: 'Resume failed 3 times. Follow up to try again' });
+    else if (t.wake === 'lost') out.push({ ...base, tone: 'bad', title: n + '’s wake driver was lost on ' + q, meta: (t.state === 'replied' ? 'Acknowledged, no result yet' : 'No answer yet') + '. On that seat: tz wake-driver --release' });
+    else if (t.wake === 'stuck' || t.wake === 'quiet') out.push({ ...base, tone: 'wait', title: n + '’s wake is still open on ' + q, meta: (t.wake === 'stuck' ? 'No answer yet' : 'Acknowledged, no result yet') + '. It may be a dead driver' });
+    else if (t.state === 'replied' && t.wake === 'released' && t.seq > W.local.caught) out.push({ ...base, tone: 'wait', title: n + '’s wake failed after its reply on ' + q, meta: 'Check the reply. A follow-up tries again' });
+    else if (t.stale) out.push({ ...base, tone: 'wait', title: n + ' has not answered ' + q, meta: t.state === 'read' ? 'Read, no answer' : 'Not read', at: last.at });
+    else if (t.state === 'replied' && t.wake !== 'working' && t.seq > W.local.caught) out.push({ ...base, tone: 'ok', title: n + ' replied on ' + q, meta: 'Not verified yet' });
+  }
+  for (const x of W.needs) out.push({ id: 'n:' + x.seq, tone: 'ask', title: owed(x), meta: asked(x), at: x.at, record: x, project: x.channel });
+  return out;
+}
+// Only an ask, task or handoff is addressed to the person. A status that names them is a guess.
+const direct = x => /^(ask|needs|request|task|handoff)\//.test(x.key);
+const owed = x => direct(x) ? x.title : cut(x.body.split(/(?<=[.!?])\s+/).find(p => RX.owed.test(p)) || x.title, 120);
+const asked = x => direct(x) ? 'Asked by ' + x.name : x.name + ' mentions you · inferred';
+const hiddenIds = () => new Set(W.local.aside);
+function attentionRows(items, withProject) {
+  const off = hiddenIds(), shown = items.filter(a => !off.has(a.id)), n = items.length - shown.length;
+  if (!items.length) return [h('p', { class: 'empty', text: 'Nothing needs you.' })];
+  const list = h('ul', { class: 'rows' }, shown.map(a => {
+    const inner = [h('span', { class: 'dot ' + (a.tone === 'ok' ? 'ok' : 'ask') }), h('span', { class: 'grow' }, h('b', { text: a.title }),
+      h('small', { text: [withProject && a.project, a.meta, ago(a.at)].filter(Boolean).join(' · ') }))];
+    const row = a.record ? btn('', 'row', () => openRecord(a.record), { 'data-fid': a.id }) : h('a', { class: 'row', href: a.href, 'data-fid': a.id });
+    row.textContent = ''; row.append(...inner);
+    return h('li', {}, row, btn('Set aside', 'aside', () => save({ op: 'aside', id: a.id, on: true }, 'Set aside here. The fleet is unchanged.')));
+  }));
+  return [shown.length ? list : h('p', { class: 'empty', text: 'Everything here is set aside.' }),
+    n ? btn('Restore ' + n + ' set aside', 'link more', async () => { for (const a of items) if (off.has(a.id)) await save({ op: 'aside', id: a.id, on: false }); }) : null];
+}
+function reportRows(list, key, size, note) {
+  const open = ui.open[key], shown = open ? list : list.slice(0, size);
+  return [h('ul', { class: 'rows' }, shown.map(x => {
+    const b = btn('', 'row', () => openRecord(x), { 'data-fid': key + x.seq });
+    b.append(h('span', { class: 'grow' }, h('b', { text: x.title }), h('small', { text: [x.name, x.kind, ago(x.at), note].filter(Boolean).join(' · ') })));
+    return h('li', {}, b);
+  })), list.length > size ? btn(open ? 'Show fewer' : (list.length - size) + ' more', 'link more', () => { ui.open[key] = !open; render(); }) : null];
+}
+
+// ---------- evidence drawer
+function sheet(...kids) {
+  drawer.replaceChildren(h('div', { class: 'top' }, kids[0], btn('×', 'x', () => drawer.close(), { 'aria-label': 'Close' })), ...kids.slice(1));
+  if (!drawer.open) drawer.showModal();
+  drawer.scrollTop = 0;
+}
+drawer.addEventListener('click', e => { if (e.target === drawer) drawer.close(); });
+drawer.addEventListener('close', () => { ui.shown = null; });
+function openRecord(x, back) {
+  ui.shown = x.seq;
+  const need = W.needs.some(n => n.seq === x.seq), off = hiddenIds().has('n:' + x.seq);
+  const links = (x.links || []).map(l => [BYSEQ.get(l.seq), l.reason]).filter(([a]) => a);
+  const cmd = 'tz get ' + x.key + ' --full';
+  const copyCmd = btn('Copy command', 'btn', () => copy(cmd, copyCmd));
+  sheet(h('div', { class: 'label', text: need ? (direct(x) ? 'Asks you' : 'Mentions you · inferred') : x.kind }),
+    back ? btn('‹ Back', 'link', back) : null,
+    h('h2', { text: x.title }),
+    h('p', { class: 'quiet', text: [x.name, when(x.at), 'log #' + x.seq].join(' · ') }),
+    h('div', { class: 'body' }, rich(x.body)),
+    (x.references || []).map(r => [h('div', { class: 'body' }, rich(r.body)), h('code', { text: r.key })]),
+    h('div', { class: 'label', text: 'Check it yourself' }),
+    h('code', { text: cmd }),
+    h('p', { class: 'note', text: 'This is the latest revision in the fleet log, with secrets redacted. The command prints the full record.' }),
+    h('div', { class: 'actions' }, copyCmd,
+      x.channel ? btn('Ask an agent', 'btn', () => { drawer.close(); startDraft({ kind: 'new', project: x.channel, title: '', body: 'Start with ' + x.key + ' (log #' + x.seq + ', ' + x.seat + ').\nCheck what still holds and what changed. Reply with evidence.' }); }) : null,
+      need ? btn(off ? 'Restore' : 'Set aside', 'btn', async () => { await save({ op: 'aside', id: 'n:' + x.seq, on: !off }); drawer.close(); }) : null),
+    x.channel ? h('p', { class: 'note' }, 'Filed under ', h('a', { class: 'ref', href: '#/p/' + x.channel, onclick: () => drawer.close(), text: x.channel }), ' by keyword. That is a guess, not ownership.') : null,
+    links.length ? [h('div', { class: 'label', text: 'Linked in the log' }), h('ul', { class: 'rows' }, links.map(([a, reason]) => {
+      const b = btn('', 'row', () => openRecord(a, () => openRecord(x, back)));
+      b.append(h('span', { class: 'grow' }, h('b', { text: a.title }), h('small', { text: [a.name, reason, ago(a.at)].join(' · ') })));
+      return h('li', {}, b);
+    }))] : null);
+}
+// Turn record keys and message ids inside text into links to their evidence.
+function rich(text) {
+  const out = [], re = RX.token;
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    const tok = m[0], mid = /m\d+$/.exec(tok)?.[0];
+    let node = null;
+    if (!tok.startsWith('tz://') && tok.includes('/')) { const r = KEYS.get(tok); if (r) node = btn(tok, 'ref', () => openRecord(r)); }
+    else if (mid && IX.has(mid)) node = h('a', { class: 'ref', href: '#/t/' + IX.get(mid).t.id + '/' + mid, text: tok, onclick: () => drawer.open && drawer.close() });
+    if (!node) continue;
+    out.push(text.slice(last, m.index), node); last = m.index + tok.length;
+  }
+  out.push(text.slice(last));
+  return out;
+}
+
+// ---------- sidebar
+function renderSide() {
+  const att = attention().filter(a => !hiddenIds().has(a.id));
+  const link = (href, label, on, trail, lead) => h('a', { class: 'nav', href, 'aria-current': on ? 'page' : null }, lead, h('span', { class: 'grow', text: label }), trail);
+  const hot = name => att.some(a => a.project === name && a.tone !== 'ok') ? h('span', { class: 'dot ask', title: 'Needs you' }) : null;
+  const here = name => ['project', 'compose', 'handoff'].includes(route.view) && route.project === name || route.view === 'thread' && W.threads.find(t => t.id === route.thread)?.project === name;
+  const real = W.projects.filter(p => p.threads), topics = W.projects.filter(p => !p.threads);
+  const open = W.crew.filter(s => s.state !== 'closed').length;
+  $('nav').replaceChildren(...[
+    link('#/', 'Today', route.view === 'today', att.length ? h('span', { class: 'count', text: att.length, title: plural(att.length, 'thing') + ' need you' }) : null),
+    h('div', { class: 'label', text: 'Projects' }),
+    real.map(p => link('#/p/' + p.name, p.name, here(p.name), hot(p.name))),
+    topics.length ? [h('div', { class: 'label', text: 'Topics', title: 'Reports matched by keyword. No threads yet.' }), topics.map(p => link('#/p/' + p.name, p.name, here(p.name), hot(p.name)))] : null,
+    link('#/new', 'New project', route.view === 'fresh', null, h('span', { class: 'plus', 'aria-hidden': 'true', text: '+' })),
+    h('div', { class: 'label', text: 'Fleet' }),
+    link('#/agents', 'Agents', route.view === 'agents' || route.view === 'agent', h('small', { text: open + ' open' }))].flat(Infinity).filter(Boolean));
+}
+
+// ---------- today
+function viewToday() {
+  const att = attention(), open = att.filter(a => !hiddenIds().has(a.id));
+  const since = W.local.caught && !ui.earlier;
+  const changes = W.changes.filter(c => since ? c.seq > W.local.caught : c.at >= W.time - 12 * 3600);
+  const groups = new Map();
+  for (const c of changes) { const k = c.channel || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); }
+  const order = [...W.projects.map(p => p.name).filter(n => groups.has(n)), ...(groups.has('') ? [''] : [])];
+  const sinceText = since ? 'since ' + when(W.local.caught_at) : 'in the last 12 hours';
+  const s = sumOf(''), real = W.projects.filter(p => p.threads);
+  const tied = new Set([...real.map(p => coordinatorOf(p.name)), ...W.threads.map(t => t.seat)]);
+  const loose = W.crew.filter(x => !tied.has(x.seat) && ['running', 'waiting', 'blocked', 'assigned'].includes(x.state)).slice(0, 8);
+  const seats = W.crew.filter(x => x.state !== 'closed'), working = seats.filter(x => x.state === 'running').length;
+  return [
+    h('div', { class: 'eyebrow', text: fmt(W.time, { weekday: 'long', month: 'long', day: 'numeric' }) }),
+    h('h1', { class: 'say', text: s ? s.headline : open.length ? plural(open.length, 'thing') + (open.length === 1 ? ' needs you.' : ' need you.') : 'Nothing needs you.' }),
+    provenance(''),
+    h('section', { 'aria-label': 'Fleet' },
+      h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Fleet' }), h('small', { text: plural(seats.length, 'agent') + ' open · ' + (working || 'none') + ' working now' })),
+      real.length ? h('div', { class: 'clusters' }, real.map(p => h('figure', { class: 'cluster' }, fleetMap(p),
+        h('figcaption', {}, h('a', { href: '#/p/' + p.name, text: p.name }), ' · ' + plural(p.threads, 'thread')))))
+        : h('p', { class: 'empty' }, 'No project has a thread yet. ', h('a', { class: 'ref', href: '#/new', text: 'Start a project' })),
+      loose.length ? h('p', { class: 'loose' }, h('span', { text: 'Outside a project' }), loose.map(x => h('a', { href: '#/a/' + x.seat, title: SEAT[x.state] || x.state }, h('span', { class: 'dot ' + x.state }), x.name))) : null,
+      real.length ? legend() : null),
+    h('section', { 'aria-label': 'Needs you' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Needs you' })), attentionRows(att, true)),
+    s ? h('section', { 'aria-label': 'Progress' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Progress' }), h('small', { text: 'from the summary' })), timeline('', [])) : null,
+    h('section', { 'aria-label': 'New reports' },
+      h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'New reports' }),
+        h('span', { class: 'actions' }, h('small', { text: sinceText }),
+          W.local.caught ? btn(ui.earlier ? 'Only new' : 'Last 12 hours', 'link', () => { ui.earlier = !ui.earlier; render(); }) : null,
+          btn('Catch up', 'btn', () => { ui.earlier = false; save({ op: 'caught', seq: W.seq }, 'Caught up through log #' + W.seq + '.'); }, { disabled: stale || !changes.length || (W.local.caught && ui.earlier), 'data-fid': 'catch' }))),
+      changes.length ? h('ul', { class: 'rows' }, order.map(k => {
+        const list = groups.get(k), on = !!ui.open['g' + k];
+        const b = btn('', 'row', () => { ui.open['g' + k] = !on; render(); }, { 'aria-expanded': String(on), 'data-fid': 'g' + k });
+        b.append(h('span', { class: 'grow' }, h('b', { text: k || 'Everything else' }), h('small', { text: (k ? 'by keyword · ' : '') + cut(list[0].title, 90) })), h('span', { class: 'num', text: list.length }));
+        return h('li', { class: 'grp' }, b, on ? h('div', { class: 'sub' }, reportRows(list, 'today' + k, 5), k ? h('a', { class: 'link more', href: '#/p/' + k, text: 'Open ' + k }) : null) : null);
+      })) : h('p', { class: 'empty', text: since ? 'You are caught up. New reports show here.' : 'No reports in the last 12 hours.' }))];
+}
+
+// ---------- project
+function viewFresh() {
+  const d = ui.fresh ||= { name: '', goal: '', error: '' };
+  const make = async () => {
+    const name = d.name.trim(), goal = d.goal.trim();
+    d.error = !/^[A-Za-z][A-Za-z0-9_-]{0,23}$/.test(name) ? 'Name it in one word. Letters, numbers, dash or underscore, up to 24.'
+      : W.projects.some(p => p.name.toLowerCase() === name.toLowerCase()) ? name + ' already exists.' : !goal ? 'Say what the project is for.' : '';
+    if (!d.error && await save({ op: 'goal', project: name, text: goal })) { ui.fresh = null; go('#/p/' + name); return; }
+    render();
+  };
+  const field = (label, key, max, hint) => h('label', { class: 'field' }, h('span', { text: label }),
+    h('input', { type: 'text', maxlength: max, value: d[key], placeholder: hint, 'data-fid': 'fresh' + key, oninput: e => { d[key] = e.target.value; if (d.error) { d.error = ''; render(); } }, onkeydown: e => { if (e.key === 'Enter') make(); } }));
+  return [h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Today' })), h('h1', { text: 'New project' }),
+    h('p', { class: 'lede', text: 'A name, a goal and the threads you start under it. The name and goal stay on this computer. Only a thread you review and send reaches the fleet.' }),
+    field('Name', 'name', 24, 'One word'), field('Goal', 'goal', 300, 'What is this project for?'),
+    h('p', { class: 'warn', role: 'alert', text: d.error }),
+    h('div', { class: 'actions' }, btn('Create', 'btn primary', make, { disabled: stale, 'data-fid': 'freshgo' }), btn('Cancel', 'btn', () => { ui.fresh = null; go('#/'); }))];
+}
+function threadTree(project) {
+  const mine = workOf(project.name), line = lineOf(project.name);
+  const parent = t => { const hit = t.source && IX.get(t.source); return hit && hit.t.project === project.name && hit.t.id !== t.id ? hit.t.id : ''; };
+  const kids = id => mine.filter(t => parent(t) === id);
+  const node = t => {
+    const last = t.items.at(-1), replies = t.items.filter(i => i.kind === 'reply').length, src = t.source && IX.get(t.source);
+    return h('li', {},
+      src ? h('div', { class: 'from' }, 'Forked from ', h('a', { class: 'ref', href: '#/t/' + src.t.id + '/' + t.source, text: nameOf(src.i.by) + '’s ' + (src.i.kind === 'reply' ? 'reply ' : 'request ') + t.source })) : null,
+      h('a', { class: 'node', href: '#/t/' + t.id, 'data-fid': 'node' + t.id, title: (last.kind === 'system' ? 'tz' : nameOf(last.by)) + ': ' + strip(last.body).slice(0, 180) },
+        h('b', { text: t.title }), h('span', { class: 'who', text: [nameOf(t.seat), harnessOf(t.seat), replies ? plural(replies, 'reply').replace('replys', 'replies') : '', t.sender === coordinatorOf(project.name) ? '' : t.sender === W.me ? 'sent by you' : 'sent as ' + nameOf(t.sender)].filter(Boolean).join(' · ') }),
+        chip(t.state, tagOf(t))),
+      kids(t.id).length ? h('ul', { class: 'kids' }, kids(t.id).map(node)) : null);
+  };
+  const c = coordinatorOf(project.name), me = c === W.me;
+  return [h('div', { class: 'coord' }, h('span', { class: 'grow' }, h('b', { text: nameOf(c) }), h('small', { text: me ? 'You coordinate · asks go out in your name' : 'Coordinator · ' + harnessOf(c) + (project.since ? ' · since ' + when(project.since) : '') })),
+    me ? null : h('a', { class: 'link', href: lineHref(project.name), 'data-fid': 'line' + project.name }, line ? ['Your thread ', chip(line.state, tagOf(line))] : 'Message ' + nameOf(c)),
+    h('a', { class: 'link', href: '#/p/' + project.name + '/handoff', text: 'Hand off' })),
+  mine.length ? h('ul', { class: 'kids' }, kids('').map(node)) : h('p', { class: 'empty', text: 'No threads yet. Ask an agent to start one.' })];
+}
+function viewProject() {
+  const p = projectOf(route.project), name = p.name;
+  const reports = W.changes.filter(c => c.channel === name);
+  const decisions = W.decisions.filter(d => d.channel === name);
+  const fact = (x, small) => { const b = btn('', 'fact', () => openRecord(x)); b.append(h('b', { text: x.title }), h('small', { text: small })); return b; };
+  let goal;
+  if (ui.goal != null) {
+    const input = h('input', { type: 'text', maxlength: 300, value: ui.goal, 'aria-label': 'Project goal', 'data-fid': 'goal', placeholder: 'What is this project for?', oninput: e => ui.goal = e.target.value,
+      onkeydown: e => { if (e.key === 'Enter') saveGoal(); if (e.key === 'Escape') { ui.goal = null; render(); } } });
+    const saveGoal = async () => { if (await save({ op: 'goal', project: name, text: ui.goal.trim() })) { ui.goal = null; render(); } };
+    goal = h('div', { class: 'inline' }, input, btn('Save', 'btn primary', saveGoal), btn('Cancel', 'btn', () => { ui.goal = null; render(); }));
+  } else goal = p.goal ? h('div', { class: 'fact' }, h('b', { text: p.goal.text }), h('small', {}, 'Written by you, ' + day(p.goal.at) + '. ', btn('Edit', 'link', () => { ui.goal = p.goal.text; render(); }, { 'data-fid': 'goaledit' })))
+    : h('div', { class: 'fact' }, h('span', { class: 'quiet', text: 'Not written. ' }), btn('Add a goal', 'link', () => { ui.goal = ''; render(); }, { 'data-fid': 'goaledit' }));
+  const s = sumOf(name), mine = attention().filter(a => a.project === name && a.tone !== 'ok' && !hiddenIds().has(a.id));
+  const say = s ? s.headline : reports.length ? reports[0].title : '';
+  return [
+    h('div', { class: 'eyebrow' }, p.threads ? 'Project' : 'Topic', p.threads ? null : h('span', { class: 'tag', text: 'no threads yet' })),
+    h('div', { class: 'head' }, h('h1', { text: name }),
+      h('div', { class: 'actions' }, btn('New thread', 'btn primary', () => startDraft({ kind: 'new', project: name }), { disabled: stale, 'data-fid': 'new' }))),
+    say ? h('p', { class: 'say', text: say }) : null,
+    provenance(name),
+    h('dl', { class: 'brief' },
+      h('dt', { text: 'Goal' }), h('dd', {}, goal),
+      h('dt', { text: 'Direction' }), h('dd', {}, decisions.length ? fact(decisions[0], 'Your words, recorded by ' + decisions[0].name + ' · ' + when(decisions[0].at)) : h('span', { class: 'quiet', text: 'No decision recorded.' }))),
+    h('section', { 'aria-label': 'Threads' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Threads' })),
+      p.threads ? [h('div', { class: 'clusters' }, h('figure', { class: 'cluster' }, fleetMap(p))), legend()] : null, threadTree(p)),
+    h('section', { 'aria-label': 'Timeline' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Timeline' }), h('small', { text: s ? 'from the summary' : 'latest reports, by keyword' })), timeline(name, mine)),
+    reports.length ? fold('r' + name, 'Reports', reports.length + ' · by keyword', () => reportRows(reports, 'p' + name, 8)) : null,
+    decisions.length ? fold('d' + name, 'Decisions', decisions.length + ' · your words, as recorded', () => reportRows(decisions, 'd' + name, 5)) : null];
+}
+
+// ---------- thread
+function explain(t, it) {
+  const n = nameOf(t.seat), s = it.state;
+  const k = it.wake ? it.wake.kind : '', at = it.wake ? clock(it.wake.at) : '';
+  const wake = k === 'landed' ? ' A wake driver ran its command at ' + at + '. That shows the command exited. It does not show ' + n + ' resumed.'
+    : k === 'released' ? ' A wake driver tried at ' + at + ' and its command failed. ' + n + ' did not resume.' + (it.wake.tries > 1 ? ' That was try ' + it.wake.tries + ' of 3.' : '')
+    : k === 'lost' ? ' Its wake driver stopped calling at ' + at + '. The driver is lost and the wake is still open. On that seat: tz wake-driver --release'
+    : k === 'stuck' ? ' Wake still open since ' + at + '. It can be a long task or a dead driver. On that seat: tz doctor'
+    : k === 'offered' ? ' A wake driver took it at ' + at + ' and has not finished. That does not show ' + n + ' resumed.'
+    : ' No wake driver has acted on it. ' + n + ' sees it the next time its session runs.';
+  if (k === 'failed') return ['Resume failed ' + it.wake.tries + ' times.', ' Not tried again until you follow up. The request is still in the fleet log' + (s === 'read' ? ' and was read' : '') + '. ' + n + ' did not answer it.'];
+  if (s === 'queued') return ['Queued ' + since(it.at) + '.', ' It is in the fleet log. ' + n + ' has not read it.' + wake];
+  if (s === 'read') return ['Read, not answered.', ' ' + n + '’s session fetched this request, sent ' + since(it.at) + '. A read is not a resume.' + (it.wake ? wake : '') + (t.closed ? ' The seat has since closed.' : '')];
+  if (s === 'replied' && k === 'working') return ['Acknowledged, still working.', ' ' + n + ' answered this request by name and its wake turn has not ended. A second reply may follow with the result.'];
+  if (s === 'replied' && k === 'lost') return ['Acknowledged, driver lost.', ' ' + n + ' answered this request by name. Its wake driver stopped calling at ' + at + ', so the turn’s end is unknown. On that seat: tz wake-driver --release'];
+  if (s === 'replied' && k === 'quiet') return ['Acknowledged, no result yet.', ' ' + n + ' answered this request by name. Its wake turn has been open since ' + at + '. It can be a long task or a dead driver. On that seat: tz doctor'];
+  if (s === 'replied') return ['Replied.', ' ' + n + ' answered this request by name.' + (k === 'finished' ? ' Turn finished at ' + at + '.' : k === 'released' ? ' Its wake command then failed at ' + at + '.' : '') + ' Check the evidence, then mark it verified.'];
+  if (s === 'verified') return ['Verified by you.', ' You checked ' + n + '’s answer.'];
+  if (s === 'undelivered') return ['Not delivered.', ' ' + n + '’s seat is closed' + (t.closed ? ' (' + t.closed + ')' : '') + '. This request gets no answer. Nothing is retried.'];
+  if (s === 'unmatched') return ['Unmatched reply.', ' tz counted a message that names no request as the answer. Nothing shows here until ' + n + ' answers this request by name.'];
+  return ['Cancelled.', ' This request was withdrawn.'];
+}
+const checkin = (t, mid) => 'Please resume your tz seat ' + t.seat + ' on fleet ' + W.fleet + '. Run tz brief and tz recv. Find ' + addr(mid) + ' from ' + t.sender + ' and answer it with tz send ' + t.sender + ' --re ' + addr(mid) + ' followed by your report.';
+function others(t) { return Object.keys(W.targets).filter(s => s !== t.seat && s !== coordinatorOf(t.project) && !seatOf(s).closed); }
+function forkFrom(t, it) {
+  const n = nameOf(it.by), to = others(t)[0] || '';
+  const reply = it.kind === 'reply';
+  const head = 'Forked from ' + addr(it.mid) + ' (' + (reply ? n + '’s reply in ' : 'not delivered to ' + nameOf(t.seat) + ', ') + t.title + ').\n';
+  const ask = reply ? 'Check this independently and reply with evidence:\n' : '';
+  const room = 940 - head.length - ask.length, text = strip(it.body);
+  startDraft({ kind: 'fork', project: t.project, source: it.mid, seat: to, title: reply ? 'Check ' + n + '\'s reply ' + it.mid : 'Take over ' + it.mid,
+    body: head + ask + (text.length > room ? text.slice(0, room - 1) + '…' : text) });
+}
+function viewThread() {
+  const t = W.threads.find(x => x.id === route.thread);
+  if (!t && ui.sought !== route.thread) { ui.sought = route.thread; refresh(true); }   // a link can be newer than the last read
+  if (!t) return [h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Today' })), h('h1', { text: 'Thread not found' }), h('p', { class: 'lede', text: 'It is not in the fleet log this page can read.' })];
+  const last = t.items.findLast(i => i.kind === 'request'), [lead, rest] = explain(t, last);
+  const bad = ['undelivered', 'unmatched', 'cancelled'].includes(t.state), step = { queued: 0, read: 1, replied: 2, verified: 3 }[t.state] ?? 0;
+  const own = t.sender === W.me, src = t.source && IX.get(t.source), current = currentOf(t);
+  const forks = mid => W.threads.filter(x => x.source === mid);
+  const waiting = ['queued', 'read', 'unmatched', 'undelivered'].includes(t.state);
+  const check = btn('Copy check-in', 'btn', () => copy(checkin(t, t.latest), check));
+  const msg = it => {
+    const fid = 'm' + it.mid, long = it.body.length > 1400 && !ui.open[fid] && it !== t.items.findLast(i => i.kind === 'reply');
+    const body = strip(it.body), re = RX.follows.exec(it.body)?.[1];
+    const head = it.kind === 'request' ? [h('b', { text: nameOf(it.by) }), 'to ' + nameOf(t.seat)] : it.kind === 'reply' ? [h('b', { text: nameOf(it.by) }), 'answers ' + it.re] : [h('b', { text: 'tz' }), 'fleet program, not a reply'];
+    let foot = null;
+    if (it.kind === 'reply') {
+      if (ui.verify === it.mid) {
+        const note = h('input', { type: 'text', maxlength: 200, placeholder: 'What did you check? Optional.', 'aria-label': 'What you checked', 'data-fid': 'vnote', onkeydown: e => { if (e.key === 'Enter') ok.click(); } });
+        const ok = btn('Mark verified', 'btn primary', async () => { if (await save({ op: 'verify', mid: it.mid, note: note.value.trim() }, 'Marked verified. Stored on this computer only.')) { ui.verify = null; render(); } });
+        foot = h('div', { class: 'inline actions' }, note, ok, btn('Cancel', 'btn', () => { ui.verify = null; render(); }));
+      } else foot = [it.verified ? h('div', { class: 'verified' }, '✓ Verified by you, ' + when(it.verified.at), it.verified.note ? h('span', { text: '“' + it.verified.note + '”' }) : null, btn('Undo', 'link', () => save({ op: 'unverify', mid: it.mid }))) : null,
+        h('div', { class: 'actions' }, it.verified ? null : btn('Mark verified', 'btn', () => { ui.verify = it.mid; render(); }, { 'data-fid': 'v' + it.mid, disabled: stale }),
+          btn('Ask another agent', 'btn', () => forkFrom(t, it), { 'data-fid': 'f' + it.mid, disabled: stale || !others(t).length, title: others(t).length ? null : 'No other open seat can be asked' }))];
+    }
+    return h('article', { class: 'msg ' + it.kind + (route.mid === it.mid ? ' flash' : ''), id: 'msg-' + it.mid },
+      h('header', {}, head[0], h('span', { text: head[1] + ' · ' + when(it.at) }), h('span', { class: 'mid', text: it.mid }),
+        re && IX.has(re) ? h('a', { class: 'ref', href: '#/t/' + t.id + '/' + re, text: 'follows ' + re }) : null,
+        it.kind === 'request' && it !== last ? chip(it.state) : null),
+      h('div', { class: 'body' }, rich(long ? body.slice(0, 900) + '…' : body)),
+      long ? btn('Show all', 'link more', () => { ui.open[fid] = true; render(); }) : null,
+      foot,
+      forks(it.mid).length ? h('div', { class: 'forks' }, forks(it.mid).map(f => h('a', { href: '#/t/' + f.id }, '↳ Asked ' + nameOf(f.seat) + ':', h('b', { text: f.title }), chip(f.state)))) : null);
+  };
+  return [
+    h('div', { class: 'eyebrow' }, h('a', { href: '#/p/' + t.project, text: '‹ ' + t.project }), src ? ['·', 'forked from', h('a', { class: 'ref', href: '#/t/' + src.t.id + '/' + t.source, text: nameOf(src.i.by) + '’s ' + (src.i.kind === 'reply' ? 'reply ' : 'request ') + t.source + ' in ' + src.t.title })] : null),
+    h('h1', { text: t.title }),
+    h('p', { class: 'lede' }, h('a', { class: 'ref', href: '#/a/' + t.seat, text: nameOf(t.seat) }), ' · ' + harnessOf(t.seat) + (own ? ' · sent in your name' : ' · sent as ' + nameOf(t.sender))),
+    h('ol', { class: 'ladder' + (bad ? ' bad' : ''), 'aria-label': 'Delivery: ' + STATE[t.state] },
+      ['Queued', 'Read', 'Replied', 'Verified'].map((label, i) => h('li', { class: (i === step ? 'on' : '') + (i < step && !bad ? ' on past' : ''), text: bad && i === 0 ? STATE[t.state] : label }))),
+    h('p', { class: 'status' + (bad ? ' bad' : '') }, h('b', { text: lead }), rest),
+    waiting ? h('div', { class: 'actions' }, t.state === 'undelivered' ? btn('Ask another agent', 'btn primary', () => forkFrom(t, last), { disabled: stale || !others(t).length, 'data-fid': 'reassign' }) : null, check,
+      h('span', { class: 'note', text: t.state === 'undelivered' ? 'The check-in is for the seat’s own session, if you reopen it.' : 'Paste it into ' + nameOf(t.seat) + '’s session. This page cannot open it.' })) : null,
+    W.mode === 'demo' ? simulate(t) : null,
+    h('div', { class: 'msgs' }, t.items.map(msg)),
+    composer(t, current)];
+}
+function simulate(t) {
+  const act = (label, op) => btn(label, 'link', async () => { const r = await post('/demo', 'demo', op === 'fail' || op === 'limit' || op === 'reset' ? { op } : { op, thread: t.id }); if (!r.ok) toast('The demo refused that.'); else if (op === 'fail' || op === 'limit') toast('The next send will fail.'); await refresh(true); });
+  return h('div', { class: 'sim', 'aria-label': 'Demo controls' }, 'Simulate:', act('seat reads', 'read'), act('seat replies', 'reply'), act('unrelated message', 'unrelated'), act('wake offered', 'offer'), act('driver exits', 'landed'), act('wake fails', 'release'), act('old open wake', 'stuck'), act('driver lost', 'lost'), act('seat closes', 'close'), act('seat rejoins', 'rejoin'), act('next send fails', 'fail'), act('wake limit', 'limit'), act('reset demo', 'reset'));
+}
+
+// ---------- compose, review, send
+function startDraft(d) {
+  const sender = d.sender || coordinatorOf(d.project);
+  const open = Object.keys(W.targets).filter(s => s !== sender && !seatOf(s).closed);
+  draft = { kind: 'new', thread: '', seat: open[0] || '', title: '', body: '', source: '', after: '', step: 'edit', rid: '', error: '', ...d, sender };
+  keep();
+  if (draft.kind === 'follow') render(); else go('#/p/' + draft.project + (draft.kind === 'tell' ? '/tell' : '/new'));
+}
+function keep() { try { draft ? sessionStorage.setItem('tz.fleet.draft', JSON.stringify(draft)) : sessionStorage.removeItem('tz.fleet.draft'); } catch { } }
+function dropDraft() { draft = null; ui.sending = false; keep(); }
+const newId = () => crypto.randomUUID().replaceAll('-', '').slice(0, 16);
+function payload() {
+  const t = draft.thread && W.threads.find(x => x.id === draft.thread);
+  const body = (t ? 'Regarding ' + addr(t.latest) + '. ' : '') + draft.body.trim();
+  const id = draft.thread || draft.rid;
+  return { sender: draft.sender, seat: draft.seat, title: (t ? t.title : draft.title).trim(), project: draft.project, body, rid: draft.rid, thread: id, after: t ? draft.after : '' };
+}
+// A thread can be followed up by whoever sent it, while that is still who speaks for the project.
+const currentOf = t => t.sender !== W.me ? coordinatorOf(t.project) === t.sender : t.line || solo(t.project);
+function sendable(d) {
+  const t = d.thread && W.threads.find(x => x.id === d.thread);
+  if (d.kind === 'follow') return !!t && currentOf(t);
+  if (d.kind === 'tell') return !solo(d.project) && d.sender === W.me && d.seat === coordinatorOf(d.project);
+  return d.sender === coordinatorOf(d.project);
+}
+function review() {
+  const t = draft.thread && W.threads.find(x => x.id === draft.thread);
+  draft.error = '';
+  if (!sendable(draft)) { draft.error = 'Who coordinates ' + draft.project + ' changed while you wrote. Nothing was sent. Copy your text, discard this and start again.'; keep(); render(); return; }
+  if (!draft.seat || !(draft.kind === 'tell' || t && t.line ? W.senders : W.targets)[draft.seat]) draft.error = 'Pick who to ask.';
+  else if (seatOf(draft.seat).closed) draft.error = nameOf(draft.seat) + '’s seat is closed. It cannot receive this.';
+  else if (!t && !/^[\w .,?!()&+'-]{1,68}$/.test(draft.title.trim())) draft.error = 'Give the thread a short plain title. Letters, numbers and simple punctuation.';
+  else if (!draft.body.trim()) draft.error = 'Write the request.';
+  else {
+    if (!draft.rid) draft.rid = newId();   // one id per reviewed request, so a retry cannot send twice
+    if (payload().body.length > 950) draft.error = 'Too long by ' + (payload().body.length - 950) + ' characters.';
+    else draft.step = 'review';
+  }
+  keep(); render();
+}
+const REFUSED = {
+  stale: 'This thread changed while you wrote. Nothing was sent. Read the new message, then review again.',
+  closed: 'The seat closed. Nothing was sent.',
+  limit: 'The fleet’s wake limit is reached for this hour. Nothing was sent. Try later.',
+  conflict: 'This does not match the thread in the fleet log. Nothing was sent. Reopen the thread and write it again.',
+  invalid: 'The fleet refused this request. Nothing was sent. Check the title and who it goes to.',
+  secret: 'This looks like it holds a key, a login or a signed link. Nothing was sent. Take it out, then review again.',
+};
+async function send() {
+  if (ui.sending) return;
+  const t = draft.thread && W.threads.find(x => x.id === draft.thread);
+  if (stale || W.time < Date.now() / 1000 - 60) { draft.error = 'The fleet view is out of date. Refresh, then send.'; render(); return; }
+  if (t && String(t.seq) !== draft.after) { draft.error = REFUSED.stale; draft.step = 'edit'; draft.after = String(t.seq); draft.rid = ''; keep(); render(); return; }
+  ui.sending = true; draft.error = ''; render();
+  const from = location.hash, data = payload(), r = await post('/threads', 'send', data);
+  ui.sending = false;
+  if (r.ok && r.mid) {
+    const who = nameOf(data.seat);
+    dropDraft();
+    await refresh(true);
+    toast((r.duplicate ? 'Already sent as ' : 'Queued as ') + r.mid + '. ' + who + (r.no_driver ? ' runs no wake driver, so it waits for that session’s next turn.' : ' has not read it.'));
+    if (location.hash === from) go('#/t/' + data.thread + '/' + r.mid);   // do not pull the person back if they moved on
+    return;
+  }
+  if (r.status === 409) {
+    draft.error = REFUSED[r.error] || REFUSED.invalid; draft.step = 'edit'; draft.rid = '';
+    if (r.error === 'stale') { await refresh(true); const now = W.threads.find(x => x.id === draft.thread); if (now) draft.after = String(now.seq); }
+  } else draft.error = 'Could not confirm delivery. Sending again is safe. It reuses the same request ID, so it cannot send twice.';
+  keep(); render();
+}
+function reviewBlock() {
+  const data = payload(), who = nameOf(data.seat), from = nameOf(data.sender);
+  return [
+    h('h2', { class: 'label', text: 'Review' }),
+    h('div', { class: 'preview', 'aria-label': 'Exact message' }, h('i', { text: '[Fleet/' + data.project + '/' + data.title + '] ' }), data.body, '\n', h('i', { text: W.suffix.replace('{sender}', data.sender) })),
+    h('ul', { class: 'facts' },
+      h('li', { text: 'Goes to ' + who + ' (' + data.seat + ', ' + harnessOf(data.seat) + ')' + (data.sender === W.me ? ' in your name (' : ' as ' + from + ' (') + data.sender + ').' }),
+      h('li', { text: W.mode === 'demo' ? 'Demo. It is written to a scratch log and reaches no agent.' : 'It is a real request, recorded in the fleet log.' }),
+      h('li', { text: 'It will show as Queued. If ' + who + ' runs a wake driver, the driver is offered it. That is not a resume. Only a reply that names this request counts as an answer.' })),
+    h('p', { class: 'warn', role: 'alert', text: draft.error }),
+    h('div', { class: 'actions' },
+      btn(ui.sending ? 'Sending…' : draft.error ? 'Send again to ' + who : 'Send to ' + who, 'btn primary', send, { disabled: ui.sending || stale, 'data-fid': 'send' }),
+      btn('Edit', 'btn', () => { draft.step = 'edit'; draft.error = ''; keep(); render(); }, { disabled: ui.sending }))];
+}
+function bodyField(label, placeholder) {
+  const used = () => payload().body.length;
+  const count = h('div', { class: 'counter', text: used() + ' / 950' });
+  return h('label', { class: 'field' }, h('span', { text: label }),
+    h('textarea', { maxlength: 950, placeholder, 'data-fid': 'body', value: draft.body, oninput: e => { draft.body = e.target.value; count.textContent = used() + ' / 950'; keep(); } }), count);
+}
+function composer(t, current) {
+  const n = nameOf(t.seat), mine = draft && draft.kind === 'follow' && draft.thread === t.id;
+  let inner;
+  const c = coordinatorOf(t.project), now = (c === W.me ? 'You coordinate ' : nameOf(c) + ' coordinates ') + t.project + ' now. It stays readable. ';
+  if (!current) inner = t.sender === W.me
+    ? h('p', { class: 'note' }, 'You sent this to ' + n + '. ' + now, h('a', { class: 'ref', href: lineHref(t.project), text: 'Message ' + nameOf(c) }))
+    : h('p', { class: 'note', text: 'This thread was sent as ' + nameOf(t.sender) + '. ' + now + 'To continue the work, use Ask another agent on a reply.' });
+  else if (t.closed) inner = h('p', { class: 'note', text: n + '’s seat is closed, so a follow-up cannot be delivered. Ask another agent, or reopen the seat and paste the check-in.' });
+  else if (!mine) inner = h('div', { class: 'actions' }, btn('Follow up with ' + n, 'btn primary', () => startDraft({ kind: 'follow', project: t.project, thread: t.id, seat: t.seat, sender: t.sender, after: String(t.seq) }), { disabled: stale, 'data-fid': 'follow' }));
+  else if (draft.step === 'review') inner = reviewBlock();
+  else {
+    const moved = String(t.seq) !== draft.after;
+    inner = [bodyField('Follow up with ' + n, 'Say what you want and what to report back.'),
+      moved ? h('p', { class: 'warn', role: 'alert' }, 'New activity arrived in this thread. Read it first. ', btn('I have read it', 'link', () => { draft.after = String(t.seq); draft.error = ''; keep(); render(); })) : h('p', { class: 'warn', role: 'alert', text: draft.error }),
+      h('div', { class: 'actions' }, btn('Review', 'btn primary', review, { disabled: moved || stale, 'data-fid': 'review' }), btn('Discard', 'btn', () => { dropDraft(); render(); }))];
+  }
+  return h('div', { class: 'composer' }, inner);
+}
+function viewCompose() {
+  const name = route.project, c = coordinatorOf(name);
+  if (route.tell && !solo(name)) {
+    const line = lineOf(name);
+    if (line) return [h('div', { class: 'eyebrow' }, h('a', { href: '#/p/' + name, text: '‹ ' + name })), h('h1', { text: 'Message ' + nameOf(c) }),
+      h('p', { class: 'lede' }, 'You already have a thread with ' + nameOf(c) + ' in ' + name + '. ', h('a', { class: 'ref', href: '#/t/' + line.id, text: 'Open it' }), ' and follow up there.')];
+    if (!draft || draft.project !== name || draft.kind !== 'tell') { draft = { kind: 'tell', thread: '', seat: c, title: 'Direction', body: '', source: '', after: '', step: 'edit', rid: '', error: '', project: name, sender: W.me }; keep(); }
+    const top = [h('div', { class: 'eyebrow' }, h('a', { href: '#/p/' + name, text: '‹ ' + name })), h('h1', { text: 'Message ' + nameOf(c) }),
+      h('p', { class: 'lede', text: 'Sent in your name to ' + nameOf(c) + ', who coordinates ' + name + '. Use it to redirect the project or ask what happened.' })];
+    if (draft.step === 'review') return [...top, h('section', {}, reviewBlock())];
+    return [...top, bodyField('Message', 'Say what you want and what to report back. Keep keys and tokens out.'),
+      h('p', { class: 'warn', role: 'alert', text: draft.error }),
+      h('div', { class: 'actions' }, btn('Review', 'btn primary', review, { disabled: stale, 'data-fid': 'review' }), btn('Discard', 'btn', () => { dropDraft(); go('#/p/' + name); }))];
+  }
+  if (!draft || draft.project !== name || draft.kind === 'follow' || draft.kind === 'tell') return [h('div', { class: 'eyebrow' }, h('a', { href: '#/p/' + name, text: '‹ ' + name })), h('h1', { text: 'New thread' }),
+    h('p', { class: 'lede', text: 'Start one from the project page.' }), h('div', { class: 'actions' }, btn('New thread', 'btn primary', () => startDraft({ kind: 'new', project: name }), { disabled: stale }))];
+  const src = draft.source && IX.get(draft.source), sender = draft.sender;
+  const top = [h('div', { class: 'eyebrow' }, h('a', { href: src ? '#/t/' + src.t.id + '/' + draft.source : '#/p/' + name, text: '‹ ' + (src ? src.t.title : name) })),
+    h('h1', { text: src ? 'Ask another agent' : 'New thread' }),
+    h('p', { class: 'lede' }, src ? ['A new thread in ' + name + ', linked to ', h('a', { class: 'ref', href: '#/t/' + src.t.id + '/' + draft.source, text: nameOf(src.i.by) + '’s ' + (src.i.kind === 'reply' ? 'reply ' : 'request ') + draft.source }), '. The link is written into the request, so it survives reloads.']
+      : 'A request in ' + name + (sender === W.me ? ', sent in your name.' : ', sent as ' + nameOf(sender) + ', the coordinator.'))];
+  if (draft.step === 'review') return [...top, h('section', {}, reviewBlock())];
+  const seats = Object.keys(W.targets).filter(s => s !== sender);
+  return [...top,
+    h('div', { class: 'field', role: 'radiogroup', 'aria-label': 'Who to ask' }, h('span', { class: 'fieldlabel', text: 'To' }),
+      h('div', { class: 'choices' }, seats.map(s => {
+        const x = seatOf(s), same = src && src.t.seat === s && src.i.kind === 'reply';
+        return h('label', { class: 'choice' }, h('input', { type: 'radio', name: 'seat', value: s, checked: draft.seat === s, disabled: !!x.closed, 'data-fid': 'seat' + s, onchange: () => { draft.seat = s; keep(); } }),
+          avatar(s), h('span', { class: 'grow' }, h('b', { text: x.name }), h('small', { text: x.closed ? 'Seat closed. It cannot receive requests.' : [x.harness || 'Harness unknown', SEAT[x.state] || x.state, same ? 'wrote the reply you are checking' : ''].filter(Boolean).join(' · ') })));
+      }))),
+    h('label', { class: 'field' }, h('span', { text: 'Title' }), h('input', { type: 'text', maxlength: 68, value: draft.title, placeholder: 'A few words', 'data-fid': 'title', oninput: e => { draft.title = e.target.value; keep(); } })),
+    bodyField('Request', 'Say what you want and what to report back. Keep keys and tokens out.'),
+    h('p', { class: 'warn', role: 'alert', text: draft.error }),
+    h('div', { class: 'actions' }, btn('Review', 'btn primary', review, { disabled: stale, 'data-fid': 'review' }), btn('Discard', 'btn', () => { const back = src ? '#/t/' + src.t.id : '#/p/' + name; dropDraft(); go(back); }))];
+}
+
+// ---------- handoff and coordinator
+function handoffParts(p) {
+  const name = p.name, c = coordinatorOf(name), ref = x => ' [' + x.key + ' #' + x.seq + ']';
+  const threads = W.threads.filter(t => t.project === name);
+  return [
+    { id: 'goal', label: 'Goal', items: [p.goal ? p.goal.text : '(not written)'] },
+    { id: 'coord', label: 'Coordinator so far', items: [c === W.me ? 'The person, ' + c + '. No agent coordinates yet' : nameOf(c) + ' (' + c + ', ' + harnessOf(c) + ')'] },
+    { id: 'dec', label: 'Decisions, as recorded', items: W.decisions.filter(d => d.channel === name).slice(0, 5).map(d => d.title + ref(d)) },
+    { id: 'own', label: 'Owners and threads', items: threads.map(t => t.title + ': ' + nameOf(t.seat) + ' (' + t.seat + ', ' + harnessOf(t.seat) + '). ' + STATE[t.state] + (t.stale ? ', no answer yet' : '') + ' [' + t.latest + ']') },
+    { id: 'open', label: 'Open questions', items: [...W.needs.filter(n => n.channel === name).map(n => n.title + ref(n)), ...attention().filter(a => a.project === name && a.href && a.tone !== 'ok').map(a => a.title + '. ' + a.meta + '.')] },
+    { id: 'ev', label: 'Evidence', items: W.changes.filter(x => x.channel === name).slice(0, 6).map(x => x.title + ref(x)) },
+  ];
+}
+function handoffText(p, off) {
+  const lines = ['Handoff: ' + p.name, 'Fleet ' + W.fleet + ', log #' + W.seq + ', ' + fmt(W.time, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }), ''];
+  for (const part of handoffParts(p)) {
+    const items = part.items.filter((_, i) => !off.has(part.id + i));
+    if (!items.length) continue;
+    lines.push(part.label, ...items.map(x => '- ' + x), '');
+  }
+  lines.push('Before you act: run tz brief and tz recv, then tz get <key> --full on each key above.', 'Check for newer records and existing owners before you change anything.');
+  return lines.join('\n');
+}
+function viewHandoff() {
+  const p = projectOf(route.project), name = p.name, current = coordinatorOf(name);
+  const st = ui.handoff[name] ||= { off: new Set(), text: null };
+  const text = st.text ?? handoffText(p, st.off);
+  const area = h('textarea', { class: 'doc', 'aria-label': 'Handoff note', 'data-fid': 'doc', value: text, oninput: e => { const first = st.text == null; st.text = e.target.value; if (first) render(); } });
+  const copyBtn = btn('Copy note', 'btn primary', () => copy(area.value, copyBtn));
+  const seats = W.crew.filter(s => s.sends || s.asks), none = !Object.keys(W.senders).length;
+  return [
+    h('div', { class: 'eyebrow' }, h('a', { href: '#/p/' + name, text: '‹ ' + name })),
+    h('h1', { text: 'Hand off ' + name }),
+    h('p', { class: 'lede', text: 'One note a new coordinator can start from, on any harness. Check what goes in, edit it, then paste it into their session. Nothing is sent from here.' }),
+    h('section', { 'aria-label': 'What goes in' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'What goes in' }), h('small', { text: 'this project only, no message bodies' })),
+      handoffParts(p).map(part => part.items.length ? h('div', { class: 'group' }, h('div', { class: 'fieldlabel', text: part.label }), part.items.map((x, i) =>
+        h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: !st.off.has(part.id + i), 'data-fid': 'c' + part.id + i, onchange: e => { e.target.checked ? st.off.delete(part.id + i) : st.off.add(part.id + i); if (st.text == null) render(); else toast('You edited the note. Rebuild it to apply this.'); } }), h('span', { text: x })))) : null)),
+    h('section', { 'aria-label': 'The note' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'The note' }), st.text != null ? btn('Rebuild from the list', 'link', () => { st.text = null; render(); }) : h('small', { text: 'editable' })),
+      h('div', { class: 'field' }, area), h('div', { class: 'actions' }, copyBtn, h('span', { class: 'note', text: 'Copying tells no agent. Paste it yourself.' }))),
+    h('section', { 'aria-label': 'Coordinator' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Coordinator' }), h('small', { text: 'who this page sends as' })),
+      h('p', { class: 'note', text: none ? 'No agent has offered to coordinate, so you do. Your asks go out in your name and replies come to your inbox. An agent offers from its own session with the command below. It then shows here.'
+        : 'Switch after the new coordinator has the note. New requests in ' + name + ' then go out as that seat, and replies go to its inbox. Old threads stay readable.' }),
+      none ? h('code', { text: 'tz put page/coordinator/<its seat> yes --notify none' }) : null,
+      W.mode === 'demo' ? h('div', { class: 'sim', 'aria-label': 'Demo controls' }, 'Simulate:', btn(none ? 'agents offer to coordinate' : 'no agent coordinates', 'link', async () => { const r = await post('/demo', 'demo', { op: none ? 'offers' : 'solo' }); if (!r.ok) toast('The demo refused that.'); ui.switching = null; await refresh(true); }, { 'data-fid': 'simsolo' })) : null,
+      h('div', { class: 'choices field', role: 'radiogroup', 'aria-label': 'Coordinator' }, seats.map(s => {
+        const can = s.sends && !s.closed, is = s.seat === current;
+        return h('label', { class: 'choice' }, h('input', { type: 'radio', name: 'coord', value: s.seat, checked: (ui.switching || current) === s.seat, disabled: !can, 'data-fid': 'co' + s.seat, onchange: () => { ui.switching = s.seat === current ? null : s.seat; render(); } }),
+          avatar(s.seat), h('span', { class: 'grow' }, h('b', { text: s.name + (is ? ' · coordinator now' : '') }),
+            h('small', { text: s.closed ? 'Seat closed.' : s.sends ? (s.harness || 'Harness unknown') + ' · ' + (SEAT[s.state] || s.state) : (s.harness || 'Harness unknown') + ' · Has not offered. From its session: tz put page/coordinator/' + s.seat + ' yes --notify none' })));
+      })),
+      ui.switching ? [h('p', { class: 'note', text: 'Switching tells no agent and moves no work. It only changes who this page sends as for ' + name + '.' }),
+        h('div', { class: 'actions' }, btn('Make ' + nameOf(ui.switching) + ' the coordinator', 'btn primary', async () => { const to = ui.switching; if (await save({ op: 'coordinator', project: name, seat: to }, nameOf(to) + ' now coordinates ' + name + ' on this page.')) { ui.switching = null; go('#/p/' + name); } }, { disabled: stale, 'data-fid': 'switch' }),
+          btn('Cancel', 'btn', () => { ui.switching = null; render(); }))] : null)];
+}
+
+// ---------- agents
+function viewAgent() {
+  const s = seatOf(route.seat), threads = W.threads.filter(t => t.seat === s.seat || t.sender === s.seat), reports = W.changes.filter(c => c.seat === s.seat);
+  const first = W.projects.find(p => p.threads) || W.projects[0];
+  return [
+    h('div', { class: 'eyebrow' }, h('a', { href: '#/agents', text: '‹ Agents' })),
+    h('div', { class: 'head' }, h('div', { class: 'coord' }, avatar(s.seat, 'lg'), h('h1', { text: s.name })),
+      s.asks && !s.closed && first ? h('div', { class: 'actions' }, btn('New thread', 'btn primary', () => startDraft({ kind: 'new', project: first.name, seat: s.seat }), { disabled: stale })) : null),
+    h('dl', { class: 'brief' },
+      h('dt', { text: 'Seat' }), h('dd', {}, h('b', { text: s.seat }), h('small', { text: (s.harness || 'Harness unknown') + (s.sends ? ' · this page can send as it' : '') + (s.asks ? ' · can be asked from this page' : '') })),
+      h('dt', { text: 'State' }), h('dd', {}, h('b', { text: s.closed ? 'Seat closed' : SEAT[s.state] || s.state }), h('small', { text: (s.closed ? s.closed + '. ' : '') + (s.at ? 'Last fleet write ' + since(s.at) + '. ' : '') + 'This comes from fleet writes. A quiet seat may still be working.' })),
+      h('dt', { text: 'Says' }), h('dd', {}, s.report ? (() => { const b = btn('', 'fact', () => openRecord(s.report)); b.append(h('b', { text: s.report.title }), h('small', { text: s.report.key + ' · ' + ago(s.report.at) })); return b; })() : h('span', { class: 'quiet', text: 'No status posted this week.' }))),
+    h('section', { 'aria-label': 'Threads' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Threads' })),
+      threads.length ? h('ul', { class: 'rows' }, threads.map(t => h('li', {}, h('a', { class: 'row', href: '#/t/' + t.id }, h('span', { class: 'grow' }, h('b', { text: t.title }), h('small', { text: [t.project, t.sender === s.seat ? 'asked ' + nameOf(t.seat) : 'asked by ' + nameOf(t.sender), ago(t.items.at(-1).at)].join(' · ') })), chip(t.state))))) : h('p', { class: 'empty', text: 'No threads with this seat.' })),
+    h('section', { 'aria-label': 'Reports' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Reports' }), h('small', { text: 'last 7 days' })), reports.length ? reportRows(reports, 'a' + s.seat, 5) : h('p', { class: 'empty', text: 'No reports this week.' }))];
+}
+function viewAgents() {
+  return [h('div', { class: 'eyebrow', text: 'Fleet ' + W.fleet }), h('h1', { text: 'Agents' }),
+    h('p', { class: 'lede', text: 'Every seat that wrote in the last day, or that this page can ask. State comes from fleet writes only.' }),
+    h('section', {}, h('ul', { class: 'rows' }, W.crew.map(s => h('li', {}, h('a', { class: 'row', href: '#/a/' + s.seat }, avatar(s.seat),
+      h('span', { class: 'grow' }, h('b', { text: s.name }), h('small', { text: [s.harness || 'Harness unknown', s.closed ? 'Seat closed' : SEAT[s.state] || s.state, s.at ? 'wrote ' + ago(s.at) : ''].filter(Boolean).join(' · ') })),
+      h('span', { class: 'dot ' + s.state }))))))];
+}
+
+// ---------- render loop
+function render(nav) {
+  if (!W) return;
+  if (!nav && String(getSelection()) && main.contains(getSelection().anchorNode)) { pending = true; return; }
+  pending = false; lastRender = Date.now();
+  const active = document.activeElement, fid = active?.dataset?.fid, sel = fid && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null;
+  const y = scrollY;
+  $('demo').hidden = W.mode !== 'demo';
+  renderSide();
+  const view = { today: viewToday, project: viewProject, thread: viewThread, compose: viewCompose, handoff: viewHandoff, agent: viewAgent, agents: viewAgents, fresh: viewFresh }[route.view];
+  main.replaceChildren(...view().flat(Infinity).filter(Boolean));
+  const title = main.querySelector('h1')?.textContent || 'ThinkZero';
+  document.title = (route.view === 'today' ? '' : title + ' · ') + 'ThinkZero';
+  $('barTitle').textContent = route.view === 'today' ? 'thinkzero' : title;
+  if (nav) {
+    main.classList.remove('enter'); void main.offsetWidth; main.classList.add('enter');
+    const target = route.mid && $('msg-' + route.mid);
+    if (target) target.scrollIntoView({ block: 'center' }); else scrollTo(0, 0);
+    main.focus({ preventScroll: true });
+  } else {
+    scrollTo(0, y);
+    const again = fid && main.querySelector('[data-fid="' + CSS.escape(fid) + '"]');
+    if (again) { again.focus({ preventScroll: true }); if (sel && again.setSelectionRange) try { again.setSelectionRange(...sel); } catch { } }
+  }
+  if (drawer.open && ui.shown && !BYSEQ.has(ui.shown)) drawer.close();
+}
+document.addEventListener('selectionchange', () => { if (pending && !String(getSelection())) render(); });
+function conn() {
+  $('connDot').className = 'dot ' + (stale ? 'bad' : 'ok');
+  $('connText').textContent = stale ? 'Offline' : (W.mode === 'demo' ? 'Demo' : 'Live') + ' · ' + clock(W.time);
+  $('connText').title = W ? 'Fleet ' + W.fleet + ', world log #' + W.seq.toLocaleString() : '';
+  const n = $('notice');
+  n.hidden = !stale;
+  if (stale) n.textContent = W ? 'Cannot reach the local server. Showing the ' + clock(W.time) + ' snapshot. Sending is off until it is back.' : 'Cannot read the fleet. Check that the local server is running.';
+}
+function offline() { const was = stale; stale = true; conn(); if (!was) render(); }
+async function refresh(force) {
+  if (busy) { again ||= !!force; return; }
+  busy = true;
+  try {
+    const r = await fetch('/live.json', { cache: 'no-store', signal: AbortSignal.timeout(10000) });
+    if (!r.ok) throw 0;
+    const next = await r.json();
+    if (!next.seq || !next.projects || Math.abs(Date.now() / 1000 - next.time) > 60) throw 0;
+    const changed = force || !W || stale || next.seq !== W.seq || Date.now() - lastRender > 60000;
+    W = next; stale = false; lastOk = Date.now();
+    W.me = W.human; W.crew = W.seats.filter(s => s.seat !== W.me);
+    const at = 'tz:\\/\\/' + esc(W.fleet) + '\\/msg\\/';
+    RX = { regarding: new RegExp('^Regarding ' + at + 'm\\d+(?: —|\\.) '), forked: new RegExp('^Forked from ' + at + 'm\\d+[^\\n]*\\n?'), follows: new RegExp('^Regarding ' + at + '(m\\d+)'),
+      token: new RegExp('(?:handback|finding|run|change|proposal|status|handoff|ask)\\/[\\w./-]*\\w|' + at + 'm\\d+|\\bm\\d{1,7}\\b', 'g'),
+      owed: new RegExp('\\b' + esc(W.me) + "(?:'s|’s)?\\b|\\bwaits? (?:for|on)\\b|\\byour (?:go|word|call|approval|merge)\\b", 'i') };
+    IX = new Map(); KEYS = new Map(); BYSEQ = new Map();
+    for (const t of W.threads) for (const i of t.items) IX.set(i.mid, { t, i });
+    for (const x of [...W.needs, ...W.changes, ...W.decisions, ...W.seats.map(s => s.report).filter(Boolean)]) { if (!BYSEQ.has(x.seq)) BYSEQ.set(x.seq, x); if (!KEYS.has(x.key)) KEYS.set(x.key, x); }
+    conn();
+    if (changed) render(!lastRender);
+  } catch { offline(); } finally { busy = false; }
+  if (again) { again = false; await refresh(true); }
+}
+$('reload').onclick = () => refresh(true);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (Date.now() - lastOk > 45000) offline(); refresh(); } });
+window.addEventListener('pageshow', () => refresh());
+setInterval(() => { if (!document.hidden) refresh(); }, 12000);
+refresh();

@@ -397,7 +397,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
 
 
 _GROUPS = (
-    ("Look", ("live", "launch", "history", "agents", "world", "find", "read", "doctor", "try")),
+    ("Look", ("live", "fleet", "launch", "history", "agents", "world", "find", "read", "doctor", "try")),
     ("Work", ("brief", "steer", "handoff", "claim", "renew", "put", "get", "ask", "wait", "done", "sub", "send", "broadcast", "recv", "me", "leave", "close")),
 )
 _MORE = (  # `tz help --all`
@@ -418,6 +418,7 @@ _LIST_ONLY = {  # the verb list only: these verbs keep their full parser help on
 }
 _SHORT = {  # the verb list and -h
     "history": "What landed, newest first, a lane per seat. tz history <path>: what happened to it",
+    "fleet": "The fleet as a page in your browser: what changed, what needs you, projects and threads. --demo to look around",
     "live": "The fleet screen, kept current. --focus for task handoffs. Keys: q quit, f filter the log, c clear it, t tree or flat, a all seats, d answer a decision, s steer",
     "status": "Is the fleet daemon up?",
     "claim": "Take a file before you edit it. Others see it",

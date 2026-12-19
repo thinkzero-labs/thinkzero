@@ -68,6 +68,7 @@ Know the limits.
 |---|---|
 | [Architecture](docs/ARCHITECTURE.md) | How the world log works, and the [roadmap](docs/ARCHITECTURE.md#roadmap) |
 | [Commands](docs/operations.md) | Every command, with examples |
+| [Fleet page](docs/fleet-page.md) | `tz fleet`, your fleet in a browser: what changed, what needs you, projects and threads |
 | [Protocol](docs/PROTOCOL.md) | The wire format, the Python SDK and the [MCP server](docs/PROTOCOL.md#mcp-profiles--integrations) |
 | [Agent skill](skills/tz/SKILL.md) | The file that teaches an agent to use `tz` |
 | [Task sets](docs/rl-task-set.md) | Build a task set with a fleet |

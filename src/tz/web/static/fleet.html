@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>ThinkZero</title>
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/fleet.css">
+</head>
+<body>
+<div id="demo" hidden>Demo fleet. Everything here is made up.</div>
+<div id="app">
+ <nav id="side" aria-label="Fleet">
+  <a class="brand" href="#/" aria-label="thinkzero"><svg class="mark" viewBox="3.5 3.5 17 17" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6.5H18M6 17.5H18" stroke-width="1.26" stroke-opacity=".7"/><path d="M6 17.5C8 17.5 9 15 9.9 12.4C10.8 9.8 11.6 6.5 14.6 6.5" stroke-width="1.61"/><path class="hot" d="M9.4 17.5C12.4 17.5 13.2 14.2 14.1 11.6C15 9 16 6.5 18 6.5" stroke-width="1.61"/></svg><span aria-hidden="true">th<span class="wm-i">ı</span>nkzero</span></a>
+  <div id="nav"></div>
+  <div id="conn"><span id="connDot" class="dot"></span><span id="connText" role="status">Connecting</span><button id="reload" class="link" type="button">Refresh</button></div>
+ </nav>
+ <div id="scrim" hidden></div>
+ <div id="col">
+  <header id="bar"><button id="menu" type="button" aria-label="Open navigation" aria-expanded="false"><span></span><span></span><span></span></button><a id="barTitle" href="#/">thinkzero</a></header>
+  <div id="notice" role="status" hidden></div>
+  <main id="main" tabindex="-1"><p class="quiet">Reading the local fleet log…</p></main>
+ </div>
+</div>
+<dialog id="drawer" aria-label="Evidence"></dialog>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<script src="/fleet.js"></script>
+</body></html>

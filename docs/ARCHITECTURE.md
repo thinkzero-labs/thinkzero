@@ -572,6 +572,9 @@ What a shell agent can read and fake is in [Shell limits](PROTOCOL.md#shell-limi
 | `src/tz/cli/inbox.py` | Unread, news since the last look, the `tz sub` filter, fleet captains |
 | `src/tz/cli/log_report.py`, `daily_stats.py`, `status_table.py`, `file_versions.py` | One-pass log report (lag, collisions, tokens). Daily stats from a log. Board and `NOW.md` text from the log. Git blob pins for stored notes |
 | `src/tz/cli/live.py` | `tz live`. Pure parts fold trends and a filterable log; `run_live` owns the terminal. It reloads when the log moved, at most every 2 s, and every 10 s so ages stay right. A key only redraws |
+| `src/tz/web/reader.py` | Folds the log into what a person needs: agents, open asks, recent reports. Redacts secrets. Reads only |
+| `src/tz/web/page.py` | `tz fleet`. Threads from keyed asks and their `--re` replies, wake lines from `worker.*` records, the loopback server, and the one send. `Demo` is a made-up fleet. See [Fleet page](fleet-page.md) |
+| `src/tz/web/static/` | The page itself: one HTML file, one script, one stylesheet. No build step, no outside requests |
 | `src/tz/cli/history.py` | `tz history`. `rows` picks the events, `lanes` places the seats. Reads only |
 | `src/tz/cli/agents.py` | `tz agents`, and `tree` for `--tree`. Replays the log, so it needs no daemon |
 | `src/tz/cli/cards.py` | Seat cards: `cards_from` folds them from the log. No core change |
