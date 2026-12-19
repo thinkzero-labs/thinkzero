@@ -176,6 +176,23 @@ class States(Base):
         self.assertNotIn("\n", fleet.clean("API_KEY=\nabc123 next", 100))
         self.assertNotIn("abc123", fleet.clean("API_KEY=\nabc123 next", 100))
 
+    def test_a_plain_word_is_not_taken_for_a_key(self):
+        for text in ["run the task-runner", "risk-free and desk-bound", "see ask/ada/task-7"]:
+            self.assertEqual(fleet.safe(text), text)
+        for text in ["use sk-ant-abc123", "(sk-abc123)", "x=ghp_abc123", "hf_abc123", "npm_abc123", "a/xoxb-abc123"]:
+            self.assertNotIn("abc123", fleet.safe(text))
+
+    def test_a_record_or_seat_with_a_plain_name_shows_and_one_shaped_like_a_key_does_not(self):
+        self.d.join("task-runner", "claude")
+        self.d.note("task-runner", "finding/desk-check-1", "Open: the desk check failed twice. Demo record.", 0)
+        self.d.note("reed", "finding/password-reset-2", "Open: the reset mail is late. Demo record.", 0)
+        self.d.note("reed", "finding/" + "a1B2" * 9, "Open: this key is shaped like a token. Demo record.", 0)
+        text = json.dumps(self.w.view())
+        self.assertIn("task-runner", [a["seat"] for a in self.w.view()["seats"]])
+        self.assertIn("finding/desk-check-1", text)
+        self.assertIn("finding/password-reset-2", text)
+        self.assertNotIn("a1B2a1B2", text)
+
 
 class Roles(Base):
     """Who speaks comes from the fleet, not from a list in the code."""
@@ -185,6 +202,20 @@ class Roles(Base):
         self.d.note("claude", "page/coordinator/claude", "no, withdrawn", 0)
         self.assertEqual(list(self.w.view()["senders"]), ["nova"])
         self.refused("invalid", sender="claude", seat="iris")
+
+    def test_a_closed_seat_does_not_coordinate_and_its_threads_stay(self):
+        self.d.close("nova")
+        v = self.w.view()
+        self.assertEqual(list(v["senders"]), ["claude"])
+        self.assertEqual(self.thread(Demo.T1)["sender"], "nova")
+        self.refused("invalid", sender="nova", seat="reed")
+        with self.assertRaises(Refused):
+            self.w.local.apply(dict(op="coordinator", project="Ledger", seat="nova"), self.w)
+        self.assertEqual(self.sends, [])
+        self.d.close("claude")
+        self.assertEqual(list(self.w.view()["senders"]), [])
+        self.submit(sender="ada", seat="reed", title="Direct")  # with no open coordinator the person asks agents directly
+        self.assertEqual(self.thread("a" * 16)["seat"], "reed")
 
     def test_with_no_coordinator_the_person_asks_agents_directly(self):
         for seat in ("nova", "claude"):
@@ -356,6 +387,16 @@ class Dispatch(Base):
             self.assertNotIn(body, fleet.safe(body))
         self.assertEqual(len(self.sends), 3)
 
+    def test_a_title_or_project_the_page_would_hide_is_not_sent(self):
+        # The page reads the title back out of the sent text. Hidden there, the thread would be sent and never shown.
+        for kw in [dict(title="Reset password"), dict(title="Rotate the secret"), dict(project="Secrets"), dict(project="Password"),
+                   dict(title="Bearer", body="tokens expire")]:
+            self.refused("secret", rid="c" * 16, thread="c" * 16, **kw)
+        self.assertEqual(self.sends, [])
+        self.submit(title="Reset the sign-in", project="Secure", rid="d" * 16, thread="d" * 16)
+        t = self.thread("d" * 16)
+        self.assertEqual((t["title"], t["project"], t["items"][0]["body"]), ("Reset the sign-in", "Secure", "Check r2"))
+
     def test_duplicate_conflict_stale(self):
         first = self.submit()
         self.assertTrue(first["no_driver"])
@@ -402,6 +443,7 @@ class Store(Base):
         apply = lambda **kw: self.w.local.apply(kw, self.w)
         for bad in [dict(op="verify", mid="m1"), dict(op="verify", mid="m999"), dict(op="verify", mid="m2", note="x" * 201),
                     dict(op="goal", project="../x", text="a"), dict(op="goal", project="Ledger", text="API_KEY=dummy-value"),
+                    dict(op="goal", project="Secrets", text="a"), dict(op="goal", project="Password", text="a"),
                     dict(op="caught", seq=10 ** 9), dict(op="caught", seq="1"), dict(op="aside", id="n:1", on="yes"), dict(op="nope")]:
             with self.assertRaises(Refused):
                 apply(**bad)
