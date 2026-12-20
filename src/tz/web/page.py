@@ -193,6 +193,7 @@ def rows(state: Any, voices: dict[str, str], me: str, verified: dict[str, Any], 
             else:
                 st = "undelivered" if closed else "queued"
             it["state"] = st
+            it["read"] = bool(seen)  # a closed seat's unread mail waits for it; read mail does not come back
             if st in ("queued", "read", "replied", "verified") and (wake := wake_of(events, it["seq"], it["answered"])):
                 it["wake"] = wake
             del it["cancelled"], it["matched"], it["bounce"], it["answered"]

@@ -28,7 +28,7 @@ const ui = { open: bare(), earlier: false, goal: null, verify: null, handoff: ba
 let draft = null;
 try { draft = JSON.parse(sessionStorage.getItem('tz.fleet.draft')); } catch { draft = null; }
 
-const STATE = { queued: 'Queued', read: 'Read', replied: 'Replied', verified: 'Verified', undelivered: 'Not delivered', unmatched: 'Unmatched reply', cancelled: 'Cancelled' };
+const STATE = { queued: 'Queued', read: 'Read', replied: 'Replied', verified: 'Verified', undelivered: 'Seat closed', unmatched: 'Unmatched reply', cancelled: 'Cancelled' };
 const TONE = { queued: 'wait', read: 'wait', replied: 'ok', verified: 'done', undelivered: 'bad', unmatched: 'bad', cancelled: '' };
 const SEAT = { running: 'Wrote in the last 5 minutes', quiet: 'Quiet', waiting: 'Waiting on you', assigned: 'Has an assignment', blocked: 'Waiting on another agent', finished: 'Finished', closed: 'Seat closed', 'has mail': 'Quiet, has mail' };
 
@@ -209,7 +209,7 @@ function attention() {
   for (const t of W.threads) {
     const n = nameOf(t.seat), q = '“' + t.title + '”', last = t.items.findLast(i => i.kind === 'request');
     const base = { id: 't:' + t.id + ':' + t.latest, href: '#/t/' + t.id, project: t.project, at: t.items.at(-1).at };
-    if (t.state === 'undelivered' && !forked.has(t.latest)) out.push({ ...base, tone: 'bad', title: n + ' never got ' + q, meta: t.closed ? 'Not delivered, seat closed' : 'Not delivered' });
+    if (t.state === 'undelivered' && !forked.has(t.latest)) out.push({ ...base, tone: 'bad', title: n + '’s seat closed before answering ' + q, meta: last.read ? 'Read, then closed' : 'Unread. It waits for the seat' });
     else if (t.state === 'unmatched') out.push({ ...base, tone: 'bad', title: 'Check ' + n + '’s answer on ' + q, meta: 'A message came back that names no request' });
     else if (t.wake === 'failed') out.push({ ...base, tone: 'bad', title: n + ' could not be resumed for ' + q, meta: 'Resume failed 3 times. Follow up to try again' });
     else if (t.wake === 'lost') out.push({ ...base, tone: 'bad', title: n + '’s wake driver was lost on ' + q, meta: (t.state === 'replied' ? 'Acknowledged, no result yet' : 'No answer yet') + '. On that seat: tz wake-driver --release' });
@@ -437,7 +437,7 @@ function explain(t, it) {
   if (s === 'replied' && k === 'lost') return ['Acknowledged, driver lost.', ' ' + n + ' answered this request by name. Its wake driver stopped calling at ' + at + ', so the turn’s end is unknown. On that seat: tz wake-driver --release'];
   if (s === 'replied') return ['Replied.', ' ' + n + ' answered this request by name.' + (k === 'finished' ? ' Turn finished at ' + at + '.' : k === 'released' ? ' Its wake command then failed at ' + at + '.' : '') + ' Check the evidence, then mark it verified.'];
   if (s === 'verified') return ['Verified by you.', ' You checked ' + n + '’s answer.'];
-  if (s === 'undelivered') return ['Not delivered.', ' ' + n + '’s seat is closed' + (t.closed ? ' (' + t.closed + ')' : '') + '. This request gets no answer. Nothing is retried.'];
+  if (s === 'undelivered') return ['Seat closed.', ' ' + n + '’s seat is closed' + (t.closed ? ' (' + t.closed + ')' : '') + (it.read ? '. It read this first and did not answer. Nothing is retried.' : '. This waits unread. ' + n + ' reads it if the seat comes back. Nothing wakes a closed seat.')];
   if (s === 'unmatched') return ['Unmatched reply.', ' tz counted a message that names no request as the answer. Nothing shows here until ' + n + ' answers this request by name.'];
   return ['Cancelled.', ' This request was withdrawn.'];
 }
@@ -448,7 +448,7 @@ function others(t) { return askOrder(Object.keys(W.targets).filter(s => s !== t.
 function forkFrom(t, it) {
   const n = nameOf(it.by), to = others(t)[0] || '';
   const reply = it.kind === 'reply';
-  const head = 'Forked from ' + addr(it.mid) + ' (' + (reply ? n + '’s reply in ' : 'not delivered to ' + nameOf(t.seat) + ', ') + t.title + ').\n';
+  const head = 'Forked from ' + addr(it.mid) + ' (' + (reply ? n + '’s reply in ' : 'unanswered by ' + nameOf(t.seat) + ', seat closed, ') + t.title + ').\n';
   const ask = reply ? 'Check this independently and reply with evidence:\n' : '';
   const room = 940 - head.length - ask.length, text = strip(it.body);
   startDraft({ kind: 'fork', project: t.project, source: it.mid, seat: to, title: reply ? 'Check ' + n + '\'s reply ' + it.mid : 'Take over ' + it.mid,
@@ -603,7 +603,7 @@ function composer(t, current) {
   if (!current) inner = t.sender === W.me
     ? h('p', { class: 'note' }, 'You sent this to ' + n + '. ' + now, h('a', { class: 'ref', href: lineHref(t.project), text: 'Message ' + nameOf(c) }))
     : h('p', { class: 'note', text: 'This thread was sent as ' + nameOf(t.sender) + '. ' + now + 'To continue the work, use Ask another agent on a reply.' });
-  else if (t.closed) inner = h('p', { class: 'note', text: n + '’s seat is closed, so a follow-up cannot be delivered. Ask another agent, or reopen the seat and paste the check-in.' });
+  else if (t.closed) inner = h('p', { class: 'note', text: n + '’s seat is closed. This page will not wake it, since it closed on purpose. Ask another agent, or reopen the seat and paste the check-in.' });
   else if (!mine) inner = h('div', { class: 'actions' }, btn('Follow up with ' + n, 'btn primary', () => startDraft({ kind: 'follow', project: t.project, thread: t.id, seat: t.seat, sender: t.sender, after: String(t.seq) }), { disabled: stale, 'data-fid': 'follow' }));
   else if (draft.step === 'review') inner = reviewBlock();
   else {

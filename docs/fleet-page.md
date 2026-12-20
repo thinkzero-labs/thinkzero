@@ -62,7 +62,7 @@ A thread moves through four steps. Each one needs its own proof.
 
 A read is not a resume. A wake driver that ran is not a resume either. Only a reply that names the request counts as an answer.
 
-Three more states cover failure. **Not delivered** means the seat is closed. **Unmatched** means a message came back that names no request. **Cancelled** means the request was withdrawn.
+Three more states cover failure. **Seat closed** means the seat closed before it answered. Unread mail waits for it if it comes back, but nothing wakes it. **Unmatched** means a message came back that names no request. **Cancelled** means the request was withdrawn.
 
 A request with no answer after two hours shows under Needs you.
 
