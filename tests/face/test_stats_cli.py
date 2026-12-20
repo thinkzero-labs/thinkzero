@@ -1,4 +1,5 @@
 import contextlib
+import gc
 import io
 import json
 import os
@@ -44,6 +45,20 @@ class StatsResolutionTests(unittest.TestCase):
 
     def test_report_is_the_same_verb(self) -> None:
         self.assertEqual(self.run_tz("report", "beta", "--home", self.home, "--json"), self.run_tz("stats", "beta", "--home", self.home, "--json"))
+
+    def test_a_read_view_pauses_gc_and_leaves_the_caller_collector_as_it_was(self) -> None:
+        seen: list[bool] = []
+        with mock.patch("tz.__main__._cmd_stats", side_effect=lambda _a: seen.append(gc.isenabled()) or 0):
+            self.assertEqual(self.run_tz("stats", "beta", "--home", self.home)[0], 0)
+            self.assertEqual(seen, [False])
+            self.assertTrue(gc.isenabled())
+            gc.disable()
+            try:
+                self.run_tz("report", "beta", "--home", self.home)
+                self.assertFalse(gc.isenabled())
+            finally:
+                gc.enable()
+        self.assertEqual(seen, [False, False])
 
     def test_a_name_and_fleet_flag_together_are_refused_and_a_bad_name_says_so(self) -> None:
         rc, _out, err = self.run_tz("stats", "beta", "-f", "alpha", "--home", self.home)

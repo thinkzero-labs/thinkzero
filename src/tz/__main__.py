@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import os
 import re
@@ -958,6 +959,9 @@ _RESOLVE_FLEET = {
 }
 
 
+# One-shot views that fold the whole log and exit. Cyclic GC walking that heap was about a fifth of their time, and the
+# process ends before garbage matters. Anything that loops or serves (up, relay, wait, watch, live, narrate) keeps it.
+_NO_GC = {"world", "agents", "brief", "fleet", "history", "me", "get", "find", "read", "tasks", "doctor", "stats", "report", "head", "peek", "status"}
 _STAMPED = {"find", "read", "tasks", "get", "brief"}  # verbs that show shared state end with an `at:` line on stderr
 
 
@@ -1638,7 +1642,14 @@ def _main(argv: list[str] | None = None) -> int:
                wake=args.cmd == "wake-driver" or getattr(args, "wake", False) is True, mcp=args.cmd == "relay")
         if args.cmd in ("claim", "put", "ask", "done"):
             warn_new_fleet(args.cmd, args.fleet, args.home)
-        code = int(args.fn(args))
+        gc_was = gc.isenabled()
+        if args.cmd in _NO_GC:
+            gc.disable()
+        try:
+            code = int(args.fn(args))
+        finally:  # main() also runs inside other programs and tests: leave their collector as it was
+            if gc_was:
+                gc.enable()
         if args.cmd in _STAMPED and not getattr(args, "raw", False) and (at := getattr(sys.modules.get("tz.cli.client"), "LAST_AT", None)):  # --raw prints the value alone
             _stamp(at)
         return code
