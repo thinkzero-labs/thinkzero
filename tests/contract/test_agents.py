@@ -218,6 +218,23 @@ class InitHooks(Seats):
         self.assertEqual(self._event(b, stop).__dict__, {"rc": 0, "out": "", "err": ""})  # read and answered: Stop lets go
         self.assertEqual(self._event(b, {**stop, "stop_hook_active": True}).__dict__, {"rc": 0, "out": "", "err": ""})  # never a loop
 
+    def test_wake_hook_exits_2_with_the_mail_when_it_comes(self) -> None:
+        a, b = self.seat(), self.fresh()
+        self.assertEqual(self._event(b, {"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": "x.py"}}, "--wake").__dict__,
+                         {"rc": 0, "out": "", "err": ""})  # only Stop waits
+        cmd = [BIN] if BIN else [sys.executable, "-m", "tz"]
+        stop = json.dumps({"session_id": f"s-{b}", "cwd": self.repo, "hook_event_name": "Stop", "stop_hook_active": False})
+        waiter = subprocess.Popen([*cmd, "hook", "--fleet", FLEET, "--wake"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, encoding="utf-8", env=env_for(self.home, b), cwd=self.repo)
+        self.addCleanup(lambda: waiter.poll() is None and (waiter.kill(), waiter.communicate()))
+        with self.assertRaises(subprocess.TimeoutExpired):
+            waiter.communicate(stop, timeout=1.5)  # no mail yet: still waiting
+        self.ok(a, "send", b, "rebase on main please")
+        out, err = waiter.communicate(timeout=30)
+        self.assertEqual((waiter.returncode, out), (2, ""))  # exit 2 is what wakes the idle session
+        self.assertEqual(err, f"ok wait mail: 1 for {b}\nfrom {a}: rebase on main please\nnext: act on it. tz waits again when this turn ends\n")
+        self.assertEqual(self.ok(b, "recv").json(), {"ok": None})  # the wake was the read
+
 
 EXPECTED_TOOLS = {
     "brief": {"properties": {"json": {"type": "boolean"}, "keep": {"type": "boolean"}, "recv": {"type": "boolean"}}, "required": []},
@@ -404,7 +421,9 @@ class Init(Scratch):
         wired = {event: [(h.get("matcher"), [c["command"] for c in h["hooks"]]) for h in rows] for event, rows in hooks.items()}
         self.assertEqual(wired, {"SessionStart": [("startup|resume|compact", [f"{tz_cmd} hook --fleet {FLEET}"])],
                                  "PreToolUse": [("Edit|Write", [f"{tz_cmd} hook --fleet {FLEET} --claim"])],
-                                 "Stop": [(None, [f"{tz_cmd} hook --fleet {FLEET}"])]})
+                                 "Stop": [(None, [f"{tz_cmd} hook --fleet {FLEET}"]), (None, [f"{tz_cmd} hook --fleet {FLEET} --wake"])]})
+        wake = hooks["Stop"][1]["hooks"][0]  # waits in the background after the turn; exit 2 with mail starts the next turn
+        self.assertEqual((wake.get("asyncRewake"), wake.get("timeout")), (True, 43200))
         with open(os.path.join(work, ".git", "hooks", "pre-commit"), encoding="utf-8") as fh:
             self.assertEqual(fh.read().splitlines()[-1], f"exec {tz_cmd} hook --fleet {FLEET} --git-pre-commit")
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "user", ".codex")))  # never the user's Codex config
