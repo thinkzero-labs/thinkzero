@@ -722,6 +722,8 @@ def _cmd_put(args: argparse.Namespace) -> int:
     try:
         text = _body_arg(args.fact, args.file, "put")
     except (OSError, ValueError) as err:
+        if str(err).startswith("nothing to put"):  # an empty put is most often a seat clearing its status
+            return fail("put", f"{err}. To close {args.key} instead", f"tz done {args.key}")
         return fail("put", err, "tz put -h")
     return run_put(
         args.fleet,
@@ -1220,7 +1222,7 @@ def build_parser() -> argparse.ArgumentParser:
     pu.add_argument("key")
     pu.add_argument("fact", nargs="*", help="The text, or - for stdin")
     pu.add_argument("--file", help="Store the text of this file")
-    pu.add_argument("--notify", action="append", help="Message the named agent about it (repeatable). handback/ and proposal/ keys tell the fleet captains unasked; --notify none turns that off")
+    pu.add_argument("--notify", action="append", help="Message the named agent about it (repeatable, or a comma list). handback/ and proposal/ keys tell the fleet captains unasked; --notify none turns that off")
     pu.add_argument("--about", action="append")
     pu.add_argument("--if-seq", type=int)
     pu.add_argument("--kind", choices=("evidence", "finding", "row", "decision", "question"))
