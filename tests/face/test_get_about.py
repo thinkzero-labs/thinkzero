@@ -178,3 +178,35 @@ class GetOnADaemon(base.WorldTest):
         self.assertEqual(tz("erin", "claim", path, "short", "--ttl", "1").returncode, 0)
         time.sleep(2)
         return tz("bob", "get", path).stdout
+
+    def test_raw_round_trips_a_file_and_a_prefix_wait_names_the_key(self) -> None:
+        repo, home = os.path.join(self.tmp, 'repo'), os.path.join(self.tmp, 'home')
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+        env = lambda who: {**self._env(home, who), 'TZ_HOME': home}  # noqa: E731
+
+        def tz(who: str, *args: str) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.run([sys.executable, '-m', 'tz', *args], cwd=repo, env=env(who), capture_output=True, timeout=20)
+
+        src = os.path.join(self.tmp, 'rules.py')
+        body = b'  first\n\tsecond caf\xc3\xa9\r\n\nlast   \n'
+        with open(src, 'wb') as fh:
+            fh.write(body)
+        self.assertEqual(tz('ann', 'put', 'rules/pricing.py', '--file', src).returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        got = tz('bob', 'get', 'rules/pricing.py', '--raw')
+        self.assertEqual((got.returncode, got.stdout, got.stderr.count(b'\n')), (0, body, 0), got.stderr)  # no at: stamp
+        self.assertEqual(tz('bob', 'get', 'rules/nope', '--raw').returncode, 1)
+        self.assertEqual(tz('bob', 'get', 'rules/', '--raw').returncode, 2)
+        waiter = subprocess.Popen([sys.executable, '-m', 'tz', 'wait', 'rules/', '--timeout', '15'], cwd=repo, env=env('cy'),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8')
+        time.sleep(1)
+        self.assertEqual(tz('ann', 'put', 'rules/tax', '8').returncode, 0)
+        out, err = waiter.communicate(timeout=20)
+        self.assertEqual(waiter.returncode, 0, err)
+        key, seq = out.split()[2:4]
+        self.assertEqual(key, 'rules/tax')
+        self.assertEqual(tz('ann', 'put', 'rules/fee', '2').returncode, 0)  # made between two waits: --since still sees it
+        late = subprocess.run([sys.executable, '-m', 'tz', 'wait', 'rules/', '--since', seq, '--timeout', '5'], cwd=repo, env=env('cy'),
+                              capture_output=True, text=True, encoding='utf-8', timeout=20)
+        self.assertEqual((late.returncode, late.stdout.split()[2]), (0, 'rules/fee'), late.stderr)

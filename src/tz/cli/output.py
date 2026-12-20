@@ -430,7 +430,7 @@ _SHORT = {  # the verb list and -h
     "put": "Store a fact under a key, like contract/api",
     "get": "Read what is stored under a key or about a file",
     "ask": "Ask an agent or a topic a question",
-    "wait": "Block until a key changes or a file is free",
+    "wait": "Block until a key, or any key under a prefix/, changes, or a file is free",
     "done": "Release your files and record HEAD",
     "doctor": "Show the fleet each door uses, machine checks, and what init would change",
     "try": "See a collision in a throwaway repo, in a few seconds",
