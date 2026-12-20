@@ -24,7 +24,7 @@ from tz.mcp.detect_harness import detect_harness
 
 from .test_face import RelayHarness
 
-_MARKERS = ("TZ_HARNESS", "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CURSOR_AGENT", "CURSOR_CONVERSATION_ID")
+_MARKERS = ("TZ_HARNESS", "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CURSOR_AGENT", "CURSOR_CONVERSATION_ID", "CODEX_SHELL", "PI_CODING_AGENT")
 
 
 def _clean_env(**extra: str) -> dict[str, str]:
@@ -62,6 +62,11 @@ class TestJoinHarness(unittest.TestCase):
                 with mock.patch.dict(os.environ, _clean_env(**env), clear=True):
                     call_cli("demo", [("tasks", {})], home=self.tmp, code=code, seat_file=os.path.join(self.tmp, f"{agent}.seat"))
             self.assertEqual([j.get("harness") for j in self._joins(fleet)], ["codex", "pi", "unknown"])
+
+    def test_env_markers_name_pi_and_codex_desktop(self) -> None:
+        # Pi sets PI_CODING_AGENT=true; Codex in the ChatGPT app sets only CODEX_SHELL. Both joined as unknown before.
+        for env, want in (({"PI_CODING_AGENT": "true"}, "pi"), ({"CODEX_SHELL": "1"}, "codex"), ({"CLAUDECODE": "1", "PI_CODING_AGENT": "true"}, "claude"), ({"PI_CODING_AGENT": "true", "TZ_HARNESS": "cursor"}, "cursor")):
+            self.assertEqual(detect_harness(environ=env), want, env)
 
     def test_day0_tools_after_join_act_as_the_joined_seat_with_its_role(self) -> None:
         env = {k: v for k, v in os.environ.items() if not k.startswith("TZ_") and k not in SESSION_VARS} | {"TMPDIR": self.tmp, "TZ_SESSION": "sess-1"}
