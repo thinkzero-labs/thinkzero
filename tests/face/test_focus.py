@@ -22,7 +22,7 @@ class FocusTests(unittest.TestCase):
         self.addr = self.f.spawn('check client', agent='a')
         self.offer = {'task': self.addr, 'if_seq': self.f.seq}
 
-    def test_brief_shows_only_ready_offers_until_taken(self):
+    def test_brief_shows_only_ready_offers_and_open_offers_until_taken(self):
         import json
         from tz.cli.verbs import run_brief
 
@@ -34,10 +34,11 @@ class FocusTests(unittest.TestCase):
 
         self.f.spawn('wait for review', needs=[self.addr], agent='b')
         self.f.spawn('pooled task')
-        self.assertEqual(brief('b')[0], 1)
+        rc, data = brief('b', True)  # the pooled task has no seat: every seat is offered it. The blocked one is not ready
+        self.assertEqual((rc, [t['id'] for t in data['offers']]), (0, ['t4']))
         rc, data = brief('a', True)
         self.assertEqual(rc, 0)
-        self.assertEqual([t['id'] for t in data['offers']], ['t1', 't2'])
+        self.assertEqual([t['id'] for t in data['offers']], ['t1', 't2', 't4'])
         self.a.call('take', self.offer)
         self.a.call('note', {'text': 'check new input'})
         t = self.f.state.tasks.tasks['t2']
@@ -51,7 +52,7 @@ class FocusTests(unittest.TestCase):
             self.assertIn('tz live --focus', text)
             self.assertNotIn('t3', text)
         self.assertEqual(self.b.call('take')['ok']['address'], self.addr)
-        self.assertEqual(brief('b')[0], 1)
+        self.assertNotIn('offer t2', brief('b')[1])  # taken: only the open pooled offer is left
         self.assertIn('ok', self.b.call('finish', {'task': self.addr, 'result': 'ok'}))
         self.assertIn('offer t3', brief('b')[1])
 

@@ -117,28 +117,30 @@ def seat_states(
         if assignee != giver:
             arrived.setdefault(assignee, []).append((when, giver, "handed task " + tid, text))
     out: dict[str, SeatState] = {}
+    shut = frozenset(short(n) for n, why in closed.items() if why)  # mail to a closed seat waits for it, so an ask to one is not old
     for name in seats:
         s = short(name)
         out[name] = _one(s, now, last_write.get(s), last_work.get(s, 0.0), last_done.get(s, 0.0), live.get(s) or live.get(name) or [], closed.get(s) or closed.get(name),
-                         int(unread.get(s, unread.get(name, 0)) or 0), sorted(sent.get(s, []), reverse=True), sorted(arrived.get(s, []), reverse=True))
+                         int(unread.get(s, unread.get(name, 0)) or 0), sorted(sent.get(s, []), reverse=True), sorted(arrived.get(s, []), reverse=True), shut)
     return out
 
 
 def _one(seat: str, now: float, wrote: float | None, work: float, done: float, live: list[str], closed: str | None, unread: int,
-         sent: list[tuple[float, str, str]], arrived: list[tuple[float, str, str, str]]) -> SeatState:
+         sent: list[tuple[float, str, str]], arrived: list[tuple[float, str, str, str]], shut: frozenset[str] = frozenset()) -> SeatState:
     ago = lambda t: age(now - t)  # noqa: E731
     if closed and not live:
         if closed.startswith(AUTO_CLOSE_PREFIX):
             return SeatState("quiet", f"closed by the daemon ({closed}); it did not hand off")
-        return SeatState("finished", f"closed ({closed})")
+        return SeatState("finished", f"closed ({closed})" + (f", {n} waiting for it" if (n := max(unread, len(arrived))) else ""))
     holds = f"holds {len(live)} live claim{'s' * (len(live) != 1)}: {_clip(live[0], 40)}" if live else ""
     if live and wrote is not None and now - wrote <= RUNNING_S:
         return SeatState("running", f"{holds}, wrote {ago(wrote)} ago")
     if sent:
         ts, on, what = sent[0]
         oldest = min(x[0] for x in sent)
-        more = f" (+{len(sent) - 1} more{f', oldest {ago(oldest)}' * (now - oldest >= OLD_ASK_S)})" if len(sent) > 1 else ""
-        return SeatState("blocked", f"waits on {on} for {ago(ts)}{' (old)' * (now - ts >= OLD_ASK_S)}: {what}{more}", on, ts, what)
+        more = f" (+{len(sent) - 1} more{f', oldest {ago(oldest)}' * (now - oldest >= OLD_ASK_S and on not in shut)})" if len(sent) > 1 else ""
+        old = now - ts >= OLD_ASK_S and on not in shut
+        return SeatState("blocked", f"waits on {on} for {ago(ts)}{' (old)' * old}{' (closed, mail waits)' * (on in shut)}: {what}{more}", on, ts, what)
     fresh = [a for a in arrived if wrote is None or a[0] > wrote]
     if fresh:
         ts, giver, verb, what = fresh[0]

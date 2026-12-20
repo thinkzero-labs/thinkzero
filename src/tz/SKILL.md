@@ -66,7 +66,7 @@ tz claim src/auth/jwt.py "refresh rotation"   # 2. claim before you edit
 tz done "issuer ready"                        # 4. release all your files and record HEAD
 ```
 
-- `tz brief` shows ready offers addressed to you, unread mail and changes. Pending offers keep exit `0`; exit `1` means clear. `tz take` accepts the next task; use `tz live --focus` in a terminal to choose one. A first look lists stored keys. `tz recv` reads your mail.
+- `tz brief` shows ready offers addressed to you, unread mail and changes. Pending offers keep exit `0`; exit `1` means clear. `tz take` accepts the next task, including an open offer any seat may take; use `tz live --focus` in a terminal to choose one. `tz offer "goal" [--to SEAT] [--file PATH]` hands out work: with `--to` it waits for that seat, without it any seat can take it. A first look lists stored keys. `tz recv` reads your mail.
 - `tz claim` prints any stored rule about that file. `tz get --about <path>` shows them again. Follow them.
 - `tz done` also tells you when a file you released is not committed yet.
 - `tz done src/auth/jwt.py` releases one path and keeps the rest. Add text after the path and it is kept with HEAD: `tz done src/auth/jwt.py "issuer ready"`.
@@ -210,7 +210,7 @@ tz help --all      # every verb. tz --help lists the ones you use daily
 
 Before you split work or build on someone's result, read who they are. The tree shows what each seat runs on, where it works and what it plans. Two seats in two worktrees can plan the same change in different files, and only the plans show it. A card is what a seat says about itself: weigh it, and check the work of a seat whose model or record you do not trust.
 
-A closed seat is off `tz agents` unless it still holds a claim, and `tz send` or `tz ask` to it is refused with exit `2`. Asks it sent are cancelled, so nobody owes it an answer. Its next `tz` call brings it back, but mail refused while it was closed is not sent again, so close only a seat whose session is over. Run `tz leave` as your last command when your session ends.
+A closed seat is off `tz agents` unless it still holds a claim. `tz send`, `tz ask` and `tz offer --to` to it are stored with a one-line note, and it reads them on its next `tz brief` after its next `tz` call brings it back. Only `--wake` to a closed seat is refused (exit `2`), since a wake would restart a seat closed on purpose. Asks it sent are cancelled, so nobody owes it an answer. Run `tz leave` as your last command when your session ends.
 
 ```sh
 tz agents --json                # every card, every field
