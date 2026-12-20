@@ -482,7 +482,9 @@ class TestPathAsk(WorldTest):
         no = self._tz(home, "done", key, *at, agent="bob")  # a peer that is no captain cannot close it, and is told who can
         self.assertEqual(no.returncode, 2)
         self.assertIn(f"tz done: {key} was written by ann. Only ann, or a seat that may steer, can close it. Try: tz ask ann 'please close {key}'", no.stderr)
-        self.assertEqual(self._tz(home, "send", "ann", "yes, 8080", *at, agent="bob").returncode, 0)
+        sent = self._tz(home, "send", "ann", "yes, 8080", *at, agent="bob")  # one ok line, not the daemon's raw reply
+        self.assertEqual(sent.returncode, 0, sent.stderr)
+        self.assertRegex(sent.stdout, r"\Aok send tz://\S+/msg/m\d+(\. \d+ unread: tz recv)?\n\Z")
         self.assertIn("yes, 8080", self._tz(home, "recv", "--wait", "5", *at, agent="ann").stdout)
         done = self._tz(home, "done", key, *at, agent="ann")
         self.assertEqual((done.returncode, done.stdout.strip()), (0, f"ok done {key} closed"))

@@ -552,6 +552,20 @@ def _msg_address(fleet: str, ref: str) -> str:
     return ref
 
 
+def _ok_line(verb: str, res: dict) -> str:
+    """One line for a verb that worked: what it acted on and what changed, not the daemon's whole reply. Pure."""
+    ok = res.get("ok")
+    head = str(ok)
+    if isinstance(ok, dict):
+        head = " ".join(str(ok[k]) for k in ("address", "status") if ok.get(k)) or str(ok.get("key") or ok)
+        also = [a for a in ok.get("cancelled") or [] if a != ok.get("address")]
+        head += f", also cancelled {', '.join(also[:4])}{f' (+{len(also) - 4})' if len(also) > 4 else ''}" if also else ""
+        rep = ok.get("replaced_by")
+        head += f", replaced by {rep.get('address') if isinstance(rep, dict) else rep}" if rep else ""
+    unread = int(res.get("inbox_unread") or 0)
+    return f"ok {verb} {head}" + (f". {unread} unread: tz recv" if unread else "")
+
+
 def _cmd_send(args: argparse.Namespace) -> int:
     from .cli.client import emit_output
     from .cli.verbs import asks_from
@@ -574,7 +588,7 @@ def _cmd_send(args: argparse.Namespace) -> int:
     if "refused" in res and not args.jsonl:  # one line and the way out, not the raw reply
         why = str(res["refused"])
         return fail("send", why, "tz agents" if "/" not in args.to and re.search(r"agent|seat|program|role", why) else "tz send -h")
-    emit_output(res, jsonl=args.jsonl)
+    emit_output(res, jsonl=True) if args.jsonl else print(_ok_line("send", res), flush=True)
     if "refused" not in res and not args.to.startswith("#") and "/" not in args.to and not (args.socket or args.ticket_file):  # an explicit socket or ticket may be another fleet
         from .daemon.autostart import resolve_repo_fleet
         from .cli.verbs import _held_agent, warn_reach
@@ -684,8 +698,15 @@ def _cmd_cancel(args: argparse.Namespace) -> int:
         if code is not None and "no open key or claim" not in buf.getvalue():  # a better reason than core's, like "is a task, not a key"
             print(buf.getvalue(), end="", file=sys.stderr)
             return code
-    emit_output(res, jsonl=args.jsonl)
-    return 0 if "refused" not in res else 1
+    if args.jsonl:
+        emit_output(res, jsonl=True)
+        return 0 if "refused" not in res else 1
+    if "refused" in res:
+        from .cli.output import fail
+
+        return fail("cancel", res["refused"], "tz tasks", code=1)  # exit 1 as before: a missing item is the usual case
+    print(_ok_line("cancel", res), flush=True)
+    return 0
 
 
 def _cmd_finish(args: argparse.Namespace) -> int:
