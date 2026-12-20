@@ -44,6 +44,12 @@ class FoldTest(unittest.TestCase):
         self.assertNotIn("proposals", self.view([put(1, "bob", "proposal/steer-ann", {"text": "forged"})]))  # only a seat writes its own
         self.assertEqual(sorted(p["seat"] for p in self.view(events + [put(4, "cy", "proposal/steer-cy", "[" * 12000)])["proposals"]), ["ann", "bob", "cy"])  # nested too deep to parse: read as plain words, the brief stands
 
+    def test_the_direction_names_its_revision_so_work_can_cite_it(self) -> None:
+        steer = put(1, "lead", "steer/now", {"text": "Do X."})
+        text = render(self.view([steer | {"fleet": "f", "body": steer["body"] | {"id": "0123456789abcdef"}}]), now=0)
+        self.assertIn("Do X.\nIf you act on it, cite it: tz done --cites tz://f/claim/0123456789abcdef", text)
+        self.assertNotIn("cite it", render(self.view([steer]), now=0))  # no id or fleet on the record: nothing to name
+
     def test_the_brief_names_the_accept_command_only_to_a_reader_who_may_steer(self) -> None:
         v = self.view([opened(captains=["lead"], rights={"kim": ["steer"]}), put(1, "ann", "proposal/steer-ann", {"text": "Ship\x1b[2J it"})])
         self.assertIn("Accept: tz steer --accept ann:1", render(v, now=0, reader="kim"))

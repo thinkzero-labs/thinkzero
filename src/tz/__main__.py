@@ -932,7 +932,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
 def _cmd_done(args: argparse.Namespace) -> int:
     from .cli.verbs import run_done
 
-    return run_done(args.fleet, args.home, " ".join(args.summary), words=list(args.summary), etag=args.etag, produces=args.produces)
+    return run_done(args.fleet, args.home, " ".join(args.summary), words=list(args.summary), etag=args.etag, produces=args.produces, cites=args.cites)
 
 
 def _cmd_gym(args: argparse.Namespace) -> int:
@@ -1503,6 +1503,7 @@ def build_parser() -> argparse.ArgumentParser:
     dn.add_argument("summary", nargs="*", default=[])
     dn.add_argument("--etag", default=None, help="With one path: name the version you made (default: the file's sha256)")
     dn.add_argument("--produces", action="append", default=[], metavar="SCOPE", help="With one path: another scope this work also sets to that version. Repeatable")
+    dn.add_argument("--cites", action="append", default=[], metavar="ADDRESS", help="A record this work acted on, such as the tz:// revision a notice or the brief named. Kept on done/<you>. Repeatable")
     _world_flags(dn)
     dn.set_defaults(fn=_cmd_done)
 

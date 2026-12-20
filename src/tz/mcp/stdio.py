@@ -39,7 +39,7 @@ DAY0_TOOLS = [
     _tool("claim", "Take a lease on a path or scheme:// scope. Prints overlaps and stored rules/contracts about it.", {"target": _STR, "intent": _STR, "mode": {"type": "string", "enum": ["advisory", "exclusive", "quota"]}, "ttl": {"type": "number"}, "depends_on": _STRS}, ["target"]),
     _tool("put", "Upsert a keyed claim (`contract/*`, `finding/*`, `learn/*`, `status/*`; `ask/<seat>` asks a question, `reply/<seat>` answers an owed ask).", {"key": _STR, "fact": _STR, "about": _STRS, "notify": _STRS}, ["key", "fact"]),
     _tool("get", "One-turn find and read: a tz:// address, a key or path prefix, `--about` file path, or search query.", {"target": _STR, "about": _STR, "full": {"type": "boolean"}}, []),
-    _tool("done", "Record HEAD, finish the held task and release one path or all of this agent's leases.", {"summary": _STR, "etag": _STR, "produces": _STRS}, []),
+    _tool("done", "Record HEAD, finish the held task and release one path or all of this agent's leases. cites keeps the tz:// records this work acted on, such as a revision a notice named.", {"summary": _STR, "etag": _STR, "produces": _STRS, "cites": _STRS}, []),
 ]
 DAY0_NAMES = frozenset(t["name"] for t in DAY0_TOOLS)
 # Admin `invite` is left off the list: the stand still serves it to a seat with steer.
@@ -174,7 +174,7 @@ def _day0_call(name: str, args: dict, fleet_name: str, home: str | None) -> dict
             summary = _arg_str(args, "summary")
             # No argv boundaries on the relay: do not withdraw a shorter key.
             words = [summary] if summary.strip().startswith(('ask/', './ask/')) else summary.split()
-            rc = run_done(fleet_name, home, summary, words=words, out=buf, etag=etag, produces=produces, relay=True)
+            rc = run_done(fleet_name, home, summary, words=words, out=buf, etag=etag, produces=produces, relay=True, cites=_str_list(args, "cites"))
     except ValueError as err:
         return mcp_tool_reply({"refused": f"invalid arguments for {name}: {err}"}, is_error=True)
     return {"content": [{"type": "text", "text": buf.getvalue().strip() or "ok"}], "isError": rc != 0}
