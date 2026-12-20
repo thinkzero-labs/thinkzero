@@ -402,7 +402,7 @@ _GROUPS = (
 )
 _MORE = (  # `tz help --all`
     ("Setup", ("init", "up", "stop", "join", "invite", "board", "stats", "optimize", "narrate", "telemetry")),
-    ("Tasks", ("take", "note", "finish", "tasks", "cancel", "publish")),
+    ("Tasks", ("offer", "take", "note", "finish", "tasks", "cancel", "publish")),
     ("Plumbing", ("hook", "peek", "head", "relay", "git-hook", "link", "check-agent", "wake-driver")),
     ("Bench", ("gym", "bench", "audit-tasks")),
 )
@@ -443,6 +443,7 @@ _SHORT = {  # the verb list and -h
     "invite": "Make a one-time join code for an agent",
     "find": "Search the log. Pipe into tz read",
     "read": "Read whole items by address, or from tz find --jsonl",
+    "offer": "Offer a goal as a task: to one seat, or to any seat that takes it",
     "take": "Take the next ready task",
     "note": "Set your task status and the files you touch",
     "publish": "Store a claim with full options (put is the short form)",

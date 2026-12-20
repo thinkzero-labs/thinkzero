@@ -482,7 +482,7 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
     # or become ready independently of the reader's news cursor.
     tasks = State.from_events(name, (ev for ev in events if ev["kind"].startswith("task."))).tasks
     offers = [{"id": tid, "address": task["address"], "goal": _clean(head_line(task["objective"]), 100)}
-              for tid in tasks.open_ids if (task := tasks.tasks[tid])["status"] == "ready" and task["agent"] == me]
+              for tid in tasks.open_ids if (task := tasks.tasks[tid])["status"] == "ready" and task["agent"] in (me, None)]  # None: an open offer any seat may take
     leases_status = "ok"
     try:
         recs = list(LeaseStore(name, home=home).reap(events).get("leases", {}).values()) if os.path.isdir(fleet_dir(name, home)) else []
@@ -1152,6 +1152,8 @@ def reach_note(target: str, me: str, rows: list, heard: dict[str, float], now: f
     seen = last.get(target)
     if row is None or (target not in gone and seen is not None and now - seen <= active_s):
         return None  # tz itself, a role, a seat id, or an agent that is working now
+    if shut := row.get("closed"):
+        return f"{target} is closed ({shut}). The mail is stored and waits: it reads it on its next tz brief once it returns. {now_line}"
     when = f"last active {ago(now - seen)} ago" if seen is not None else "never active"
     left = ", its connection is gone" if target in gone else ""
     return f"{target} is idle ({when}{left}). Nothing wakes it: it sees this on its next tz call. {now_line}"

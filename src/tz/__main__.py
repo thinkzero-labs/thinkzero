@@ -448,6 +448,26 @@ def _cmd_take(args: argparse.Namespace) -> int:
     return 0 if "refused" not in res else 1
 
 
+def _cmd_offer(args: argparse.Namespace) -> int:
+    from .cli.client import emit_output
+    from .cli.output import fail
+
+    try:
+        text = _body_arg(args.goal, args.file, "offer")
+    except (OSError, ValueError) as err:
+        return fail("offer", err, "tz offer -h")
+    sargs: dict[str, object] = {"objective": text, "agent": args.to, "key": args.key, "named": bool(args.to and not args.key)}
+    res = _cli_call_helper(args, [("spawn", sargs)])[0]
+    if "refused" in res and not args.jsonl:
+        return fail("offer", str(res["refused"]), "tz offer -h")
+    if args.jsonl or "refused" in res:
+        emit_output(res, jsonl=args.jsonl)
+        return 0 if "refused" not in res else 2
+    who = f"{args.to} takes it with tz take, and it waits if the seat is closed" if args.to else "any seat can take it with tz take"
+    print(f"ok offer {res.get('ok')}. {who}. Every seat sees it in tz brief")
+    return 0
+
+
 def _cmd_note(args: argparse.Namespace) -> int:
     from .cli.client import emit_output
 
@@ -765,9 +785,14 @@ def _cmd_get(args: argparse.Namespace) -> int:
 
 
 def _cmd_ask(args: argparse.Namespace) -> int:
+    from .cli.output import fail
     from .cli.verbs import run_ask
 
-    return run_ask(args.fleet, args.home, args.target, " ".join(args.question))
+    try:
+        text = _body_arg(args.question, args.file, "ask")
+    except (OSError, ValueError) as err:
+        return fail("ask", err, "tz ask -h")
+    return run_ask(args.fleet, args.home, args.target, text)
 
 
 def _cmd_wait(args: argparse.Namespace) -> int:
@@ -817,7 +842,7 @@ _FLEET_HELP = "Fleet name (default: $TZ_FLEET, then the fleet tz init wired, the
 # payload's cwd and `init` from --dir; the day-0 verbs resolve in face/world_cli.py.
 _RESOLVE_FLEET = {
     "status", "dogfood", "stop", "invite", "board", "stats", "report", "peek", "git-hook", "relay", "join",
-    "find", "read", "take", "note", "publish", "send", "broadcast", "recv", "cancel", "finish", "tasks", "head",
+    "find", "read", "take", "offer", "note", "publish", "send", "broadcast", "recv", "cancel", "finish", "tasks", "head",
 }
 
 
@@ -1055,6 +1080,14 @@ def build_parser() -> argparse.ArgumentParser:
     _add_client_flags(tk)
     tk.set_defaults(fn=_cmd_take)
 
+    of = sub.add_parser("offer", help="Offer a goal as a ready task. --to SEAT: that seat takes it (it waits while the seat is closed). No --to: any seat can tz take it")
+    of.add_argument("goal", nargs="*", help="The goal, or - for stdin")
+    of.add_argument("--file", help="Offer the text of this file")
+    of.add_argument("--to", help="The one seat it is for")
+    of.add_argument("--key", help="Idempotency key: offering the same key again returns the same task")
+    _add_client_flags(of)
+    of.set_defaults(fn=_cmd_offer)
+
     nt = sub.add_parser("note", help="Update task status and live read/write file footprint")
     nt.add_argument("text", help="Short status line")
     nt.add_argument("--task", help="Explicit task address")
@@ -1284,7 +1317,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     ak = sub.add_parser("ask", help="Ask an agent or ask about a path. The agent reads it with tz recv and answers with tz send <you> \"...\"; you read the answer with tz recv")
     ak.add_argument("target")
-    ak.add_argument("question", nargs="+")
+    ak.add_argument("question", nargs="*", help="The question, or - for stdin")
+    ak.add_argument("--file", help="Ask the text of this file")
     _world_flags(ak)
     ak.set_defaults(fn=_cmd_ask)
 

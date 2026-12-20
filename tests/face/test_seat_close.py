@@ -20,7 +20,7 @@ class SeatClose(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
-    def test_leaving_returns_owed_asks_and_refuses_new_mail_until_the_seat_is_back(self) -> None:
+    def test_leaving_returns_owed_asks_and_new_mail_waits_until_the_seat_is_back(self) -> None:
         with Fleet("close", home=self.tmp.name) as f:
             alice, bob = f.join("alice"), f.join("bob")
             ask = alice.call("send", {"to": "bob", "body": "which port?", "ask": True})["ok"]
@@ -31,8 +31,12 @@ class SeatClose(unittest.TestCase):
             self.assertIn("bob is closed (left: task done)", mail["body"])
             self.assertFalse(f.state.messages.open_asks.get("bob"))
             self.assertFalse(f.state.claims.claims[record.rsplit("/", 1)[1]]["active"])
-            self.assertIn("agent bob is closed", alice.call("send", {"to": "bob", "body": "hello?"})["refused"])
+            self.assertIn("agent bob is closed", alice.call("send", {"to": "bob", "body": "hello?", "wake": True})["refused"])  # a wake would restart a seat closed on purpose
+            self.assertIn("ok", alice.call("send", {"to": "bob", "body": "hello?"}))  # plain mail waits
+            late = alice.call("send", {"to": "bob", "body": "which port, still?", "ask": True})["ok"]
+            self.assertEqual([m["address"] for m in f.state.messages.owed("bob")], [late])
             self.assertIn("ok", bob.call("agents", {}))  # its next call on the same connection opens it again
+            self.assertEqual([m["body"] for m in bob.call("recv", {"all": True})["ok"]][-2:], ["hello?", "which port, still?"])
             self.assertEqual((f.state.seats.agents["bob"]["phase"], f.state.seats.agents["bob"]["closed"]), ("idle", None))
             self.assertIn("ok", alice.call("send", {"to": "bob", "body": "welcome back"}))
             f.gone(bob, "the daemon gave up on it")
