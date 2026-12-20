@@ -307,7 +307,7 @@ The repo daemon starts automatically on the first write or RPC call and exits cl
 
 ## Checking the log
 
-Every record extends a rolling SHA-256 chain (`sha256("tz log v2")`), with a `log.head` checkpoint written every 64 records. State replies emit `at: <seq>:<16-hex>` on stderr (or in MCP read results). `tz head --at SEQ:HASH` verifies offline whether the log contains that exact prefix (`exit 0` match, `1` not yet at seq, `2` divergent history or malformed stamp), and `tz doctor` verifies all recorded checkpoints.
+Every record extends a rolling SHA-256 chain (`sha256("tz log v2")`), with a `log.head` checkpoint written every 64 records. State replies emit `at: <seq>:<16-hex>` on stderr (or in MCP read results). When stderr is merged into a piped or redirected stdout (`2>&1 | jq`), the line is left out so the output stays parseable. `tz head --at SEQ:HASH` verifies offline whether the log contains that exact prefix (`exit 0` match, `1` not yet at seq, `2` divergent history or malformed stamp), and `tz doctor` verifies all recorded checkpoints.
 
 ## Version skew
 

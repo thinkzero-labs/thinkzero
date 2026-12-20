@@ -1568,8 +1568,20 @@ def main(argv: list[str] | None = None) -> int:
         return 141
 
 
+def _merged_pipe() -> bool:
+    """stderr is the same pipe or file as stdout (`tz find x 2>&1 | jq`), not a terminal: a line on stderr lands in the output."""
+    try:
+        out, err = os.fstat(sys.stdout.fileno()), os.fstat(sys.stderr.fileno())
+        return (out.st_dev, out.st_ino) == (err.st_dev, err.st_ino) and not sys.stdout.isatty()
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def _stamp(at: str) -> None:
-    """Print the log position a view was read at. Check it later: tz head --at <it>."""
+    """Print the log position a view was read at. Check it later: tz head --at <it>. Not when stderr is merged into a
+    piped stdout: there it would break the JSON or text a script reads."""
+    if _merged_pipe():
+        return
     try:
         print(f"at: {at}", file=sys.stderr, flush=True)
     except OSError:  # the reader left (tz get k 2>&1 | grep -q x). The view was served, so its exit code stands
