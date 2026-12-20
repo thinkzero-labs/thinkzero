@@ -189,7 +189,7 @@ class Relay:
         repeat = "every" in spec["when"]
         to = str(spec.get("for") or seat)  # decide() checked it is a seat name
         by = f" Set for you by {seat}." if to != seat else ""
-        stop = (f"\nStop it: tz watch --cancel {sid}" if to == seat else f"\nStop it: tz ask {seat} 'cancel watch {sid}'") if repeat else ""
+        stop = f"\nStop it: tz watch --cancel {sid}" if repeat else ""  # decide() refuses every with for
         msg = f"[watch {sid}] {what}." + (f" {link}" if link else "") + by + outside(text) + stop
         count = state.get("count", 0) + 1
         # Record first. A crash after this loses one mail. It never sends one twice.

@@ -742,6 +742,10 @@ class Watch(Seats):
         bad = self.tz(a, "watch", "x", "--pr", "o/r#7", "--is", "merged", "--for", "no one")
         self.assertEqual((bad.rc, bad.out), (2, ""))
         self.assertIn("--for takes a seat name", bad.err)
+        for argv in (("rep", "--every", "1h", "--for", b), ("rep", '{"when": {"every": "1h"}, "for": "%s"}' % b)):
+            r = self.tz(a, "watch", *argv)
+            self.assertEqual((r.rc, r.out), (2, ""), r.err)
+            self.assertIn("--for takes a one-shot watch, not --every", r.err)
 
 
 class Worktrees(Seats):

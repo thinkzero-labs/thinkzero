@@ -169,6 +169,8 @@ def decide(seat: str, author: str, seq: int, body: str, t: float, state: dict[st
         return ("end", "expired", "until passed before it fired")
     if "for" in spec and not ID.fullmatch(str(spec["for"])):
         return ("end", "invalid", "for takes a seat name")
+    if "for" in spec and "every" in spec["when"]:
+        return ("end", "invalid", "for does not go with every")
     try:
         validate(spec["when"])
     except ValueError as err:
@@ -240,6 +242,8 @@ def run_watch(args: Any) -> int:
             del spec["for"]  # a watch for yourself is a plain watch
         if "for" in spec and not ID.fullmatch(str(spec["for"])):
             raise ValueError(f"--for takes a seat name, not {str(spec['for'])[:40]!r}")
+        if "for" in spec and "every" in spec["when"]:
+            raise ValueError("--for takes a one-shot watch, not --every, since that seat could not cancel a repeat")
     except (ValueError, TypeError) as err:
         return fail("watch", err, 'tz watch pr70 --pr o/r#70 --is merged   or   tz watch hb --key handback/ --until 6h')
     key = f"watch/{me}/{args.id}"

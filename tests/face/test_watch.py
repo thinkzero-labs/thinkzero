@@ -125,6 +125,8 @@ class Offer(unittest.TestCase):
         self.assertEqual(decide("iris", "iris", 1, good, NOW, {}, NOW)[0], "check")
         bad = json.dumps({"when": {"pr": "o/r#7", "is": "merged"}, "for": "no one"})
         self.assertEqual(decide("iris", "iris", 1, bad, NOW, {}, NOW), ("end", "invalid", "for takes a seat name"))
+        repeat = json.dumps({"when": {"every": "1h"}, "for": "nova"})  # nova could not cancel a repeat
+        self.assertEqual(decide("iris", "iris", 1, repeat, NOW, {}, NOW), ("end", "invalid", "for does not go with every"))
 
 
 class Outside(unittest.TestCase):
