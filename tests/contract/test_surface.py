@@ -34,9 +34,9 @@ MINIMAL_ARGV = {
 # Flags something outside tz passes today: the Pi extension, Claude hooks, Codex, harbor, skills and prompts.
 DEPENDED_ON = {
     "claim": ["--ttl", "--mode", "--fleet", "-f", "--home", "--depends-on", "--solo"], "brief": ["--json", "--keep", "-f", "--home"],
-    "get": ["--raw", "--full", "--about", "--jsonl"], "wait": ["--mail", "--since", "--timeout", "--scope"],
+    "get": ["--raw", "--full", "--about", "--jsonl"], "wait": ["--mail", "--since", "--timeout", "--scope", "--for"],
     "done": ["--etag", "--produces", "-f", "--home"], "put": ["--about", "--notify", "--file", "--if-seq"], "renew": ["--ttl", "-f", "--home"],
-    "send": ["--re", "--task", "--wake", "--ask"], "recv": ["--all", "--wait", "--jsonl"], "hook": ["--block", "--exit-2", "--repo", "--socket", "--fleet", "--claim", "--git-pre-commit"],
+    "send": ["--re", "--task", "--wake", "--ask"], "recv": ["--all", "--wait", "--jsonl"], "hook": ["--block", "--exit-2", "--repo", "--socket", "--fleet", "--claim", "--git-pre-commit", "--wake"],
     "peek": ["--claude-hook", "--home", "--socket", "--agent", "--seat", "--session"], "relay": ["--fleet", "--home", "--profile"],
     "find": ["--jsonl"], "read": ["--jsonl"], "steer": ["--accept", "--answer"], "handoff": ["--left", "--ask", "--decider", "--made", "--used"],
     "up": ["--fleet"], "stop": ["--fleet"], "head": ["--at"], "agents": ["--json"], "world": ["--agent"], "board": ["--json"],
