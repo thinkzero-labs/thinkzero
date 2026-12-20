@@ -37,6 +37,7 @@ TOUCH_WINDOW_S = 120  # a peer's edit is news for this long
 MAX_TAIL = 4 * 1024 * 1024  # more new log than this since the last hook call: ask the daemon instead
 
 HOOK_MATCHER = "Edit|Write"  # `tz init` gates edits only: a claim before each write, nothing on reads or shell calls
+WAKE_TIMEOUT = 12 * 3600  # seconds Claude Code lets the Stop wake hook wait; it ends itself two minutes sooner
 SESSION_MATCHER = "startup|resume|compact"  # when the brief is printed into the session
 LEGACY_HOOK_MATCHER = "Edit|Write|MultiEdit|Read|Bash|apply_patch"  # the radar hook before 2.4, still served for old installs
 POST_HOOK_MATCHER = "Edit|Write|MultiEdit|Read"
@@ -907,6 +908,7 @@ def run_hook(
     block: bool = False,
     exit_2: bool = False,
     claim: bool = False,
+    wake: bool = False,
 ) -> int:
     """Emit nothing on a clean tool call and gate conflicting writes before execution.
 
@@ -953,6 +955,14 @@ def run_hook(
         except Exception:
             pass  # a repo that moved is not worth losing the write check
         event_low = event_name.replace("_", "").lower()
+        if wake:
+            if event_low != "stop" or not session_id:
+                return 0
+            from ..cli.wake import run_wake_hook
+            from ..daemon.autostart import session_seat
+
+            h = os.fspath(home) if home is not None else None
+            return run_wake_hook(fleet_name, h, who or session_seat(fleet_name, session_id, h), session_id)
         if event_low in ("sessionstart", "stop"):
             return _session_event(event_low, fleet_name, home, payload, session_id, who, stream)
         if claim and not block and event_low == "pretooluse":
@@ -1565,17 +1575,25 @@ def _merge_mcp_json(path: str, fleet: str | None, home: str | None = None, *, wh
     _write_kept(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
-def _merge_hook_list(hooks: dict[str, Any], event: str, matcher: str | None, hook_cmd: str) -> None:
-    """Point tz's entry for `event` at `hook_cmd`, or add one. `matcher` None: an event that takes none (Stop)."""
+def _is_wake(entry: object) -> bool:
+    return isinstance(entry, dict) and isinstance(entry.get("hooks"), list) and any(
+        isinstance(h, dict) and "--wake" in (_tz_hook_parts(h.get("command")) or ()) for h in entry["hooks"])
+
+
+def _merge_hook_list(hooks: dict[str, Any], event: str, matcher: str | None, hook_cmd: str, *, wake: bool = False) -> None:
+    """Point tz's entry for `event` at `hook_cmd`, or add one. `matcher` None: an event that takes none (Stop).
+    `wake`: the background mail wait, an entry of its own beside the Stop check."""
     entries = hooks[event] if isinstance(hooks.get(event), list) else []
     own = shlex.split(hook_cmd)
+    extra_keys = {"asyncRewake": True, "timeout": WAKE_TIMEOUT} if wake else {}
     for entry in entries:
-        if not _is_tz_hook_entry(entry):
+        if not _is_tz_hook_entry(entry) or _is_wake(entry) != wake:
             continue
         for h in entry["hooks"]:
             if isinstance(h, dict) and (flags := _tz_hook_parts(h.get("command"))) is not None:
                 extra = [f for f in _extra_flags(flags) if f not in own]
                 h["command"] = hook_cmd + (" " + shlex.join(extra) if extra else "")  # the tz command only; siblings and its flags stay
+                h.update(extra_keys)
         if len(entry["hooks"]) == 1:  # a group of tz alone follows init; a shared group keeps its owner's matcher
             if matcher is None:
                 entry.pop("matcher", None)
@@ -1583,16 +1601,18 @@ def _merge_hook_list(hooks: dict[str, Any], event: str, matcher: str | None, hoo
                 entry["matcher"] = matcher
         break
     else:
-        entries.append({**({"matcher": matcher} if matcher is not None else {}), "hooks": [{"type": "command", "command": hook_cmd}]})
+        entries.append({**({"matcher": matcher} if matcher is not None else {}), "hooks": [{"type": "command", "command": hook_cmd, **extra_keys}]})
     hooks[event] = entries
 
 
 def claude_hooks(hooks: dict[str, Any], hook_cmd: str) -> dict[str, Any]:
     """The hooks `tz init` wires into Claude Code, merged into `hooks` in place: the brief at SessionStart, a claim
-    before each Edit or Write, a question check at Stop. tz's old PostToolUse radar entry is taken out."""
+    before each Edit or Write, a question check at Stop, and at Stop a background wait that wakes the idle session
+    when mail comes (asyncRewake), so no seat runs `tz wait --mail` by hand. tz's old PostToolUse radar entry is taken out."""
     _merge_hook_list(hooks, "SessionStart", SESSION_MATCHER, hook_cmd)
     _merge_hook_list(hooks, "PreToolUse", HOOK_MATCHER, hook_cmd + " --claim")
     _merge_hook_list(hooks, "Stop", None, hook_cmd)
+    _merge_hook_list(hooks, "Stop", None, hook_cmd + " --wake", wake=True)
     if isinstance(hooks.get("PostToolUse"), list):
         post = {"PostToolUse": hooks.pop("PostToolUse")}
         _strip_tz_hooks(post)

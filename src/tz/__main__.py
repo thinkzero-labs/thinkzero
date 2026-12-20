@@ -148,7 +148,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         args.fleet,
         home=args.home,
         repo=args.repo,
-        socket_path=args.socket, block=args.block, exit_2=args.exit_2, claim=args.claim,
+        socket_path=args.socket, block=args.block, exit_2=args.exit_2, claim=args.claim, wake=args.wake,
     )
 
 
@@ -1081,6 +1081,7 @@ def build_parser() -> argparse.ArgumentParser:
     hk.add_argument("--block", action="store_true", help="Require a conflict-free write; fail closed on unknown writes")
     hk.add_argument("--exit-2", action="store_true", help="Report a blocking hook decision on stderr with exit 2")
     hk.add_argument("--claim", action="store_true", help="Before Edit or Write: claim the file; exit 2 naming the holder when another seat holds it")
+    hk.add_argument("--wake", action="store_true", help="At Stop, as an asyncRewake hook: wait in the background for mail to this seat and exit 2 with it, which wakes the idle session")
     hk.add_argument("--git-pre-commit", action="store_true", help="As a git pre-commit hook: refuse a commit that touches a file another seat holds")
     hk.set_defaults(fn=_cmd_hook)
 

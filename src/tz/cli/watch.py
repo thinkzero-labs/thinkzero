@@ -217,7 +217,7 @@ def run_watch(args: Any) -> int:
     print(f"ok watch {args.id}: {describe(spec['when'])}, until {until}. One tz mail when it happens")
     if not _relay_up(name, args.home):
         print("note: no relay has run on this fleet in 15 minutes. Start it: tz watch --run (as seat watch), or this waits", file=sys.stderr)
-    next_step("tz wait --mail in the background, to be woken when it comes")
+    next_step("the tz Stop hook wakes you when it comes. Without the hook: tz wait --mail in the background")
     return 0
 
 

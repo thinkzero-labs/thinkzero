@@ -1,6 +1,7 @@
 """`tz wait --mail`: block until this seat has mail worth waking for, print it and exit 0.
 
-A Claude Code seat runs this with Bash run_in_background before it ends a turn. The app starts a new turn when
+`tz init` wires the same wait into Claude Code's Stop event as an asyncRewake hook (`tz hook --wake`), so a seat
+need not start it by hand. A seat without that hook runs this with Bash run_in_background before it ends a turn. The app starts a new turn when
 the command exits. It needs no wake driver and no daemon socket: the fleet log is a file, so a sandbox that
 refuses the socket can still read it. With the socket up, the mail is received and marked read. Without it the
 mail is printed from the log and left unread, so `tz recv` still shows it.
@@ -15,7 +16,7 @@ import json
 import os
 import sys
 import time
-from typing import Any, TextIO
+from typing import Any, Callable, TextIO
 
 from .broadcast import MARK
 from .output import EXIT_MISS, fail, next_step
@@ -23,6 +24,7 @@ from .output import EXIT_MISS, fail, next_step
 WATCH_SEAT = "watch"
 POLL_S = 2.0
 HOURS = 12  # a Claude Code background command should not run for days
+WAKE_S = HOURS * 3600.0 - 120  # the wake hook ends before the hook timeout `tz init` sets, so the app never kills it
 CAP = 4000
 
 
@@ -129,9 +131,32 @@ def _receive(fleet: str, home: str | None, seat: str, rows: list[dict[str, Any]]
         return None
 
 
+def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = False, timeout: float = HOURS * 3600.0, poll: float = POLL_S,
+              stop: Callable[[], bool] | None = None) -> tuple[list[dict[str, Any]], bool] | None:
+    """Block until `seat` has mail worth waking for: (rows, marked read). None on timeout or once `stop()` says so."""
+    from ..daemon.paths import fleet_log_path
+
+    mail = Mail(seat, fleet_log_path(name, home))
+    mail.refresh()
+    start, end = mail.seq, time.monotonic() + timeout
+    while True:
+        if stop is not None and stop():  # checked before any mail is received, so a waiter that steps aside reads nothing
+            return None
+        mail.refresh()
+        up = reachable(name, home)
+        # Mail that was already there waits for the daemon: only the daemon can mark it read, or the next arm would print it again.
+        rows = [r for r in mail.pending() if worth(r, everything) and (up or r["seq"] > start)]
+        if rows:
+            got = _receive(name, home, seat, rows) if up else None
+            if got != []:  # [] means another call of this seat read it first
+                return (got, True) if got is not None else ([{**r, "body": mail.bodies.get(r["id"], r["head"])} for r in rows], False)
+        if time.monotonic() >= end:
+            return None
+        time.sleep(poll)
+
+
 def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = False, timeout: float = HOURS * 3600.0, poll: float = POLL_S, cwd: str | None = None, out: TextIO | None = None) -> int:
     from ..daemon.autostart import resolve_repo_fleet
-    from ..daemon.paths import fleet_log_path
     from .verbs import _held_agent
 
     if not 0 < timeout <= HOURS * 3600:
@@ -142,21 +167,45 @@ def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = Fal
         seat = _held_agent(name, home)
     except Exception as err:
         return fail("wait", err, "tz doctor")
-    mail = Mail(seat, fleet_log_path(name, home))
-    mail.refresh()
-    start, end = mail.seq, time.monotonic() + timeout
-    while True:
-        mail.refresh()
-        up = reachable(name, home)
-        # Mail that was already there waits for the daemon: only the daemon can mark it read, or the next arm would print it again.
-        rows = [r for r in mail.pending() if worth(r, everything) and (up or r["seq"] > start)]
-        if rows:
-            got = _receive(name, home, seat, rows) if up else None
-            if got != []:  # [] means another call of this seat read it first
-                marked = got is not None
-                _show(seat, got if marked else [{**r, "body": mail.bodies.get(r["id"], r["head"])} for r in rows], marked, out)
-                next_step("act on it, then run tz wait --mail in the background again before you end your turn")
-                return 0
-        if time.monotonic() >= end:
-            return fail("wait", f"no mail for {seat} in {timeout:g}s", "tz wait --mail", code=EXIT_MISS)
-        time.sleep(poll)
+    got = wait_rows(name, home, seat, everything=everything, timeout=timeout, poll=poll)
+    if got is None:
+        return fail("wait", f"no mail for {seat} in {timeout:g}s", "tz wait --mail", code=EXIT_MISS)
+    _show(seat, got[0], got[1], out)
+    next_step("act on it, then run tz wait --mail in the background again before you end your turn")
+    return 0
+
+
+def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeout: float = WAKE_S, poll: float = POLL_S, out: TextIO | None = None) -> int:
+    """`tz hook --wake`, which `tz init` wires to Claude Code's Stop event with asyncRewake: wait for mail in the background
+    and exit 2 with it, which starts the idle session's next turn. Each turn end starts a new waiter. A waiter that sees a
+    newer one for its session, or whose session has exited, exits 0 quietly and reads nothing."""
+    from ..daemon.paths import fleet_dir
+
+    out = out or sys.stderr  # an asyncRewake hook shows the session its stderr
+    path = os.path.join(fleet_dir(name, home), "wake", "".join(c if c.isalnum() or c in "-_" else "_" for c in session)[:96] or "session")
+    me = f"{os.getpid()} {time.time()}"
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(me)
+    except OSError:
+        return 0
+
+    parent = os.getppid()
+
+    def newer() -> bool:  # or the session that started this wait is gone: nobody is left to wake, so leave the mail unread
+        if os.getppid() != parent:
+            return True
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return fh.read() != me
+        except OSError:
+            return True
+
+    got = wait_rows(name, home, seat, timeout=timeout, poll=poll, stop=newer)
+    if got is None:
+        return 0
+    _show(seat, got[0], got[1], out)
+    print("next: act on it. tz waits again when this turn ends", file=out)
+    out.flush()
+    return 2
