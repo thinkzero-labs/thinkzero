@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -206,8 +207,15 @@ class InitHooks(Seats):
         self.ok(a, "ask", b, "which port?")
         r = self._event(b, stop)
         self.assertEqual((r.rc, r.err), (0, ""))
-        # `tz reply` is not a verb (finding/contract-stop-reply): pinned as printed.
-        self.assertEqual(r.json(), {"decision": "block", "reason": f"tz: seat {b} has 1 unread question from {a}, and they are waiting on the answer. Read with tz recv, answer with tz reply, then stop."})
+        reason = r.json()["reason"]
+        self.assertEqual(sorted(r.json()), ["decision", "reason"])
+        self.assertEqual(r.json()["decision"], "block")
+        self.assertRegex(reason, rf'^tz: seat {b} has 1 unread question from {a}, and they are waiting on the answer\. Read with tz recv, answer each with tz send {a} "<answer>" --re m\d+, then stop\.$')
+        # The command it names must work as printed (finding/contract-stop-reply: it once named tz reply, which is not a verb).
+        msg = re.search(r"--re (m\d+)", reason).group(1)
+        self.assertEqual(self.ok(b, "recv").json()["ok"]["id"], msg)
+        self.assertEqual(self.tz(b, "send", a, "port 8080", "--re", msg).rc, 0)
+        self.assertEqual(self._event(b, stop).__dict__, {"rc": 0, "out": "", "err": ""})  # read and answered: Stop lets go
         self.assertEqual(self._event(b, {**stop, "stop_hook_active": True}).__dict__, {"rc": 0, "out": "", "err": ""})  # never a loop
 
 

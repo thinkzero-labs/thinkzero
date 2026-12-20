@@ -24,7 +24,7 @@ MINIMAL_ARGV = {
     "doctor": [], "try": [], "brief": [], "steer": ["x"], "handoff": ["next steps"], "claim": ["a.py"], "renew": [],
     "put": ["k/x", "v"], "get": [], "ask": ["b", "q"], "wait": ["k"], "watch": [], "done": [], "sub": [], "send": ["b", "m"],
     "broadcast": ["m"], "recv": [], "me": [], "leave": [], "close": ["b"], "wt": [], "init": [], "up": [], "stop": [],
-    "join": ["code"], "invite": ["b"], "board": [], "stats": [], "optimize": [], "narrate": [], "telemetry": [],
+    "join": ["code"], "invite": ["b"], "scratch": [], "board": [], "stats": [], "optimize": [], "narrate": [], "telemetry": [],
     "offer": ["goal"], "take": [], "note": ["t"], "finish": ["result"], "tasks": [], "cancel": ["m1"],
     "publish": ["--key", "k/x", "body"], "hook": [], "peek": [], "head": [], "relay": [], "git-hook": [],
     "link": ["--host", "h", "--remote-dir", "/r"], "check-agent": ["--list", "l", "--ticket-file", "t", "--socket", "s", "--repo", "r"],
@@ -97,9 +97,9 @@ class Surface(unittest.TestCase):
         self.assertEqual(self.now["help"], self.want["help"], "tz help changed: file change/<branch> --notify, then TZ_REGEN_CONTRACT=1")
         self.assertEqual(self.now["help_all"], self.want["help_all"], "tz help --all changed")
 
-    def test_the_first_screen_has_29_verbs_and_help_all_59(self) -> None:
+    def test_the_first_screen_has_29_verbs_and_help_all_60(self) -> None:
         self.assertEqual(sum(len(v) for _g, v in self.want["help"]), 29)
-        self.assertEqual(sum(len(v) for _g, v in self.want["help_all"]), 59)
+        self.assertEqual(sum(len(v) for _g, v in self.want["help_all"]), 60)
 
     def test_every_verbs_flags_and_positionals(self) -> None:
         for verb in sorted(set(self.now["verbs"]) | set(self.want["verbs"])):
