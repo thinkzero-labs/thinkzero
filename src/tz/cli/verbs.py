@@ -1131,6 +1131,31 @@ def run_get(
     return 0
 
 
+def run_get_raw(fleet: str | None, home: str | None, key: str | None, *, cwd: str | None = None) -> int:
+    """`tz get KEY --raw`: one key's stored value, exactly, on stdout and nothing else. A script can save it as a file."""
+    hint = f"tz get {shlex.quote(key or 'KEY')}"
+    if not key:
+        return fail("get", "--raw needs a key", "tz get KEY --raw")
+    if key.endswith("/") or "://" in key:
+        return fail("get", f"--raw reads one key, and {key} is {'a prefix' if key.endswith('/') else 'an address'}", hint)
+    name, _root = resolve_repo_fleet(cwd, fleet=fleet)
+    try:
+        rows = [r for r in _find(name, home, {"key": key, "limit": 20}) if r.get("key") == key]
+        items = _read_bodies(name, home, sorted(rows, key=lambda r: r.get("seq") or 0)[-1:], full=True)
+    except Exception as err:
+        return fail("get", err, _way_out(err, "tz doctor", fleet, home))
+    body = items[0].get(_text_field(items[0])) if items else None
+    if body is None:
+        return fail("get", f"no key named {key}" + ("" if "/" in key else ". --raw reads a key, not a word search"), f"tz get {shlex.quote(key.rsplit('/', 1)[0] + '/')}" if "/" in key else hint, code=EXIT_MISS)
+    if is_ref(body) or (isinstance(body, dict) and "$value" in body):
+        return fail("get", f"{key} did not come back whole", f"{hint} --full")
+    text = body if isinstance(body, str) else json.dumps(body, ensure_ascii=False, separators=(",", ":"))
+    sys.stdout.flush()
+    sys.stdout.buffer.write(text.encode("utf-8"))
+    sys.stdout.buffer.flush()
+    return 0
+
+
 TZ_WIRING = (".mcp.json", ".claude/", ".claude-plugin/", ".cursor/mcp.json", ".cursor/rules/tz.mdc")
 
 
@@ -1246,7 +1271,7 @@ def run_ask(fleet: str | None, home: str | None, target: str, question: str, *, 
 
 
 def run_wait(fleet: str | None, home: str | None, topic: str, timeout: float = 30.0, *,
-             cwd: str | None = None, kind: str | None = None) -> int:
+             cwd: str | None = None, kind: str | None = None, since: int | None = None) -> int:
     from ..mcp.worker_stdio import local_transport, rpc
     flag = {"free": "--scope ", "changed": "--key "}.get(kind, "")
     retry = f"tz wait {flag}{shlex.quote(topic)} --timeout"
@@ -1266,15 +1291,20 @@ def run_wait(fleet: str | None, home: str | None, topic: str, timeout: float = 3
         params = {"until": {kind: value}, "timeout_ms": int(timeout * 1000)}
         if kind == "topic":
             params["topic_key"] = topic
+        if since is not None:
+            params["since"] = since
         result = rpc(local_transport(name, home), "tz/subscribe", params, timeout=max(5, timeout + 5))
     except Exception as err:
         return fail("wait", err)
     if result.get("status") != "ready":
         return fail("wait", f"no change on {topic} in {timeout:g}s", f"{retry} {min(600, max(60, int(timeout) * 4))}", code=EXIT_MISS)
-    print(f"ok wait {topic} is free" if result.get("reason") == "free" else "ok wait seq")
+    if topic.endswith("/") and result.get("key"):  # a prefix: say which key woke it, and at what seq for --since
+        print(f"ok wait {result['key']} {result['seq']}")
+    else:
+        print(f"ok wait {topic} is free" if result.get("reason") == "free" else "ok wait seq")
     if result.get("reason") == "free" and (etag := LeaseStore(name, home=home).etags().get(value)):
         print(f"etag {value} {etag}")  # the version the last holder left: pass it to tz claim --depends-on
-    next_step(f"tz get {topic}" if result.get("reason") == "changed" else f"tz claim {topic}")
+    next_step(f"tz get {result.get('key') or topic}" if result.get("reason") == "changed" else f"tz claim {topic}")
     return 0
 
 

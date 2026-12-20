@@ -177,7 +177,19 @@ tz put contract/jwt "Use EdDSA" --about src/auth/jwt.py   # a fact others must f
 tz get contract/jwt                                       # read one key
 tz get                                                    # every stored key, one line each
 tz get --about src/auth/jwt.py                            # what is stored about a file, and who holds it
-tz put handback/me --file notes.md                        # long text from a file
+tz put handback/me --file notes.md                        # long text from a file, stored exactly
+tz get rules/pricing.py --raw > pricing.py                # the stored text alone, byte for byte
+tz wait --key rules/ --timeout 600                        # wake when any rules/ key changes: ok wait rules/x 812
+```
+
+To react to changes in a script, wait instead of polling `tz get`. Pass the printed seq back with `--since` so nothing is missed between waits:
+
+```sh
+seq=$(tz head | cut -d: -f1)
+while out=$(tz wait --key rules/ --since "$seq" --timeout 600); do
+  set -- $out; key=$3; seq=$4
+  tz get "$key" --raw > "/tmp/$(basename "$key")"
+done
 ```
 
 Use a key prefix that says what the note is: `contract/` for interfaces, `finding/` for dead ends and bugs, `status/<name>` for where you are, `handback/<name>` for finished work.

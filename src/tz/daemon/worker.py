@@ -263,9 +263,13 @@ class WorkerWorld:
                 check(msg.get("ask"), "reply predicate needs an ask")
                 ready = bool(msg.get("answered_by") or msg.get("cancelled"))
             else:
-                ready = any(key and (key == target or (target.endswith("/") and key.startswith(target)))
-                            and self.fleet._sees(caller, make_address(self.fleet.name, "claim", iid))
-                            for typ, iid, key in self.items[bisect.bisect_right(self.seqs, since):] if typ == "claim")
+                start = bisect.bisect_right(self.seqs, since)
+                hit = next(((key, self.seqs[start + n]) for n, (typ, iid, key) in enumerate(self.items[start:])
+                            if typ == "claim" and key and (key == target or (target.endswith("/") and key.startswith(target)))
+                            and self.fleet._sees(caller, make_address(self.fleet.name, "claim", iid))), None)
+                ready = hit is not None
+                if hit:  # the first key that changed after `since`, so a loop that passes its seq back misses none
+                    return {"status": "ready", "reason": kind, "head": self.fleet.seq, "key": hit[0], "seq": hit[1]}
             if ready:
                 return {"status": "ready", "reason": kind, "head": self.fleet.seq}
             if delay <= 0:

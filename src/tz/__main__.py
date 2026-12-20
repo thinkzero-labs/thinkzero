@@ -355,19 +355,22 @@ def _cmd_join(args: argparse.Namespace) -> int:
     return 0
 
 
-def _body_arg(words: list[str] | str | None, path: str | None, verb: str) -> str:
-    """The text of a put or send: `--file PATH`, `-` for stdin, else the words typed."""
+def _body_arg(words: list[str] | str | None, path: str | None, verb: str, *, exact: bool = False) -> str:
+    """The text of a put or send: `--file PATH`, `-` for stdin, else the words typed. With `exact`, a file
+    or stdin is kept byte for byte, so `tz get KEY --raw` gives back the same file."""
     text = words if isinstance(words, str) else " ".join(words or [])
+    exact = exact and bool(path or text == "-")  # typed words are still trimmed
     if path:
         if text and text != "-":
             raise ValueError(f"give the text or --file, not both. Try: tz {verb} ... --file {path}")
-        with open(path, encoding="utf-8") as fh:
+        with open(path, encoding="utf-8", newline="" if exact else None) as fh:
             text = fh.read()
     elif text == "-":
-        text = sys.stdin.read()
+        raw = getattr(sys.stdin, "buffer", None) if exact else None
+        text = raw.read().decode("utf-8") if raw else sys.stdin.read()  # bytes: text mode would turn \r\n into \n
     if not text.strip():
         raise ValueError(f"nothing to {verb}: give the text, --file PATH, or - for stdin")
-    return text.strip()
+    return text if exact else text.strip()
 
 
 def _cmd_find(args: argparse.Namespace) -> int:
@@ -769,7 +772,7 @@ def _cmd_put(args: argparse.Namespace) -> int:
     from .cli.verbs import run_put
 
     try:
-        text = _body_arg(args.fact, args.file, "put")
+        text = _body_arg(args.fact, args.file, "put", exact=True)
     except (OSError, ValueError) as err:
         if str(err).startswith("nothing to put"):  # an empty put is most often a seat clearing its status
             return fail("put", f"{err}. To close {args.key} instead", f"tz done {args.key}")
@@ -837,6 +840,14 @@ def _cmd_renew(args: argparse.Namespace) -> int:
 def _cmd_get(args: argparse.Namespace) -> int:
     from .cli.verbs import run_get
 
+    if args.raw:
+        from .cli.verbs import run_get_raw
+
+        if args.full or args.jsonl or args.about:
+            from .cli.output import fail
+
+            return fail("get", "--raw reads one key alone, so it takes no --full, --jsonl or --about", f"tz get {args.target or 'KEY'} --raw")
+        return run_get_raw(args.fleet, args.home, args.target)
     return run_get(args.fleet, args.home, args.target, about=args.about, full=args.full, jsonl=args.jsonl)
 
 
@@ -854,7 +865,7 @@ def _cmd_ask(args: argparse.Namespace) -> int:
 def _cmd_wait(args: argparse.Namespace) -> int:
     from .cli.verbs import run_wait
 
-    return run_wait(args.fleet, args.home, args.topic, timeout=args.timeout, kind=args.wait_kind)
+    return run_wait(args.fleet, args.home, args.topic, timeout=args.timeout, kind=args.wait_kind, since=args.since)
 
 
 def _cmd_done(args: argparse.Namespace) -> int:
@@ -1376,6 +1387,7 @@ def build_parser() -> argparse.ArgumentParser:
     gt.add_argument("--about", help="Only what is about this file or folder, alone or beside a key. Never a word search")
     gt.add_argument("--full", action="store_true")
     gt.add_argument("--jsonl", action="store_true")
+    gt.add_argument("--raw", action="store_true", help="Print one key's stored value exactly, nothing else. Exit 1 if the key is missing or the target is a prefix")
     _world_flags(gt)
     gt.set_defaults(fn=_cmd_get)
 
@@ -1387,12 +1399,13 @@ def build_parser() -> argparse.ArgumentParser:
     _world_flags(ak)
     ak.set_defaults(fn=_cmd_ask)
 
-    wt = sub.add_parser("wait", help="Block until a matching key changes seq or a path lease is released")
+    wt = sub.add_parser("wait", help="Block until a matching key changes seq, any key under a prefix (rules/) changes, or a path lease is released")
     wt.add_argument("topic")
     kinds = wt.add_mutually_exclusive_group()
     kinds.add_argument("--scope", action="store_const", dest="wait_kind", const="free")
     kinds.add_argument("--key", action="store_const", dest="wait_kind", const="changed")
     wt.add_argument("--timeout", type=float, default=30.0, help="0 to 600 seconds (default: 30)")
+    wt.add_argument("--since", type=int, default=None, metavar="SEQ", help="Wake on a change after this seq, not only after now. A prefix wait (rules/) prints 'ok wait KEY SEQ'; pass that SEQ back so a loop misses nothing")
     _world_flags(wt)
     wt.set_defaults(fn=_cmd_wait)
 
@@ -1540,7 +1553,7 @@ def _main(argv: list[str] | None = None) -> int:
         if args.cmd in ("claim", "put", "ask", "done"):
             warn_new_fleet(args.cmd, args.fleet, args.home)
         code = int(args.fn(args))
-        if args.cmd in _STAMPED and (at := getattr(sys.modules.get("tz.cli.client"), "LAST_AT", None)):
+        if args.cmd in _STAMPED and not getattr(args, "raw", False) and (at := getattr(sys.modules.get("tz.cli.client"), "LAST_AT", None)):  # --raw prints the value alone
             _stamp(at)
         return code
     except KeyboardInterrupt:
