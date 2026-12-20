@@ -1,0 +1,942 @@
+{
+ "full": [
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "code": {
+      "description": "Join code (xxxx-xxxx-xxxx).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "code"
+    ],
+    "type": "object"
+   },
+   "name": "join"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "json": {
+      "type": "boolean"
+     },
+     "keep": {
+      "type": "boolean"
+     },
+     "recv": {
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "brief"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "depends_on": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "intent": {
+      "type": "string"
+     },
+     "mode": {
+      "enum": [
+       "advisory",
+       "exclusive",
+       "quota"
+      ],
+      "type": "string"
+     },
+     "target": {
+      "type": "string"
+     },
+     "ttl": {
+      "type": "number"
+     }
+    },
+    "required": [
+     "target"
+    ],
+    "type": "object"
+   },
+   "name": "claim"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "about": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "fact": {
+      "type": "string"
+     },
+     "key": {
+      "type": "string"
+     },
+     "notify": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "key",
+     "fact"
+    ],
+    "type": "object"
+   },
+   "name": "put"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "about": {
+      "type": "string"
+     },
+     "full": {
+      "type": "boolean"
+     },
+     "target": {
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "get"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "etag": {
+      "type": "string"
+     },
+     "produces": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "summary": {
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "done"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "about": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "agent": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "key": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "named": {
+      "type": "boolean"
+     },
+     "needs": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "needs_any": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "objective": {},
+     "protect": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "objective"
+    ],
+    "type": "object"
+   },
+   "name": "spawn"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "items": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "k": {
+      "type": "integer"
+     },
+     "mode": {
+      "enum": [
+       "all",
+       "any",
+       "first_pass",
+       "top_k"
+      ],
+      "type": "string"
+     },
+     "timeout": {
+      "type": [
+       "number",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "items"
+    ],
+    "type": "object"
+   },
+   "name": "wait"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "item": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "item"
+    ],
+    "type": "object"
+   },
+   "name": "cancel"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "all": {
+      "type": "boolean"
+     },
+     "board": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "limit": {
+      "type": "integer"
+     },
+     "wait": {
+      "type": "number"
+     }
+    },
+    "type": "object"
+   },
+   "name": "recv"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "ask": {
+      "type": "boolean"
+     },
+     "body": {},
+     "expires": {
+      "type": [
+       "number",
+       "null"
+      ]
+     },
+     "key": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "notice": {
+      "type": "boolean"
+     },
+     "re": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "record_ask": {
+      "type": "boolean"
+     },
+     "thread": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "to": {
+      "type": "string"
+     },
+     "wake": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "to",
+     "body"
+    ],
+    "type": "object"
+   },
+   "name": "send"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "about": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "board": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "claim": {
+      "type": "object"
+     },
+     "create_only": {
+      "type": "boolean"
+     },
+     "if_seq": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "key": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "claim"
+    ],
+    "type": "object"
+   },
+   "name": "publish"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "agent": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "all": {
+      "type": "boolean"
+     },
+     "status": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "name": "tasks"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "all": {
+      "type": "boolean"
+     }
+    },
+    "type": "object"
+   },
+   "name": "agents"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "about": {},
+     "active_public": {
+      "type": "boolean"
+     },
+     "agent": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "all": {
+      "type": "boolean"
+     },
+     "key": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "kind": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "limit": {
+      "type": "integer"
+     },
+     "query": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "since": {
+      "type": "integer"
+     },
+     "status": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "name": "find"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "address": {
+      "type": "string"
+     },
+     "limit": {
+      "type": "integer"
+     },
+     "offset": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "address"
+    ],
+    "type": "object"
+   },
+   "name": "read"
+  },
+  {
+   "inputSchema": {
+    "properties": {},
+    "type": "object"
+   },
+   "name": "room"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "agent": {
+      "type": "string"
+     },
+     "attempt": {
+      "type": "integer"
+     },
+     "if_gone_seq": {
+      "type": "integer"
+     },
+     "if_seq": {
+      "type": "integer"
+     },
+     "task": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "task",
+     "agent",
+     "if_seq"
+    ],
+    "type": "object"
+   },
+   "name": "handoff"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "if_seq": {
+      "type": "integer"
+     },
+     "inputs": {
+      "type": "object"
+     },
+     "task": {
+      "type": "string"
+     }
+    },
+    "type": "object"
+   },
+   "name": "take"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "attempt": {
+      "type": "integer"
+     },
+     "if_seq": {
+      "type": "integer"
+     },
+     "note": {},
+     "task": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "note"
+    ],
+    "type": "object"
+   },
+   "name": "fail"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "attempt": {
+      "type": "integer"
+     },
+     "footprint_only": {
+      "type": "boolean"
+     },
+     "if_seq": {
+      "type": "integer"
+     },
+     "inputs": {
+      "type": "object"
+     },
+     "reads": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "sha": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "task": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "text": {},
+     "writes": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "text"
+    ],
+    "type": "object"
+   },
+   "name": "note"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "artifacts": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "attempt": {
+      "type": "integer"
+     },
+     "if_current": {
+      "type": "string"
+     },
+     "if_seq": {
+      "type": "integer"
+     },
+     "inputs": {
+      "type": "object"
+     },
+     "request": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "result": {},
+     "sha": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "task": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "result"
+    ],
+    "type": "object"
+   },
+   "name": "finish"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "board": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "capacity": {
+      "type": "integer"
+     },
+     "default_ttl_ms": {
+      "type": "integer"
+     },
+     "mode": {
+      "type": "string"
+     },
+     "scope": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "scope"
+    ],
+    "type": "object"
+   },
+   "name": "resource_policy"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "board": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "capacity": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "depends_on": {
+      "type": [
+       "object",
+       "null"
+      ]
+     },
+     "mode": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "note": {
+      "type": "string"
+     },
+     "request_id": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "scope": {
+      "type": "string"
+     },
+     "sub": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "ttl_ms": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "scope"
+    ],
+    "type": "object"
+   },
+   "name": "acquire_resource"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "grant_id": {
+      "type": "string"
+     },
+     "ttl_ms": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "grant_id"
+    ],
+    "type": "object"
+   },
+   "name": "renew_resource"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "etag": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "grant_id": {
+      "type": "string"
+     },
+     "note": {
+      "type": "string"
+     },
+     "produces": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "grant_id"
+    ],
+    "type": "object"
+   },
+   "name": "release_resource"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "board": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "scope": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "name": "resources"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "agent": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "why": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "type": "object"
+   },
+   "name": "leave"
+  },
+  {
+   "inputSchema": {
+    "properties": {
+     "board": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "scope": {
+      "type": "string"
+     },
+     "timeout": {
+      "type": [
+       "number",
+       "null"
+      ]
+     }
+    },
+    "required": [
+     "scope"
+    ],
+    "type": "object"
+   },
+   "name": "wait_resource"
+  },
+  {
+   "inputSchema": {
+    "properties": {},
+    "type": "object"
+   },
+   "name": "score"
+  }
+ ],
+ "worker": [
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "capacity": {
+      "type": "integer"
+     },
+     "depends_on": {
+      "type": "object"
+     },
+     "intent": {
+      "type": "string"
+     },
+     "mode": {
+      "type": "string"
+     },
+     "scope": {
+      "type": "string"
+     },
+     "ttl_ms": {
+      "type": "integer"
+     }
+    },
+    "required": [
+     "scope"
+    ],
+    "type": "object"
+   },
+   "name": "tz_claim"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "etag": {
+      "type": "string"
+     },
+     "produces": {
+      "type": "array"
+     },
+     "scope": {
+      "type": "string"
+     },
+     "summary": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "scope"
+    ],
+    "type": "object"
+   },
+   "name": "tz_done"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "reply_to": {
+      "type": "string"
+     },
+     "text": {
+      "type": "string"
+     },
+     "to": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "to",
+     "text"
+    ],
+    "type": "object"
+   },
+   "name": "tz_post"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "ack": {
+      "type": "boolean"
+     },
+     "selector": {
+      "type": "string"
+     },
+     "wait_ms": {
+      "type": "integer"
+     }
+    },
+    "type": "object"
+   },
+   "name": "tz_sync"
+  }
+ ]
+}
