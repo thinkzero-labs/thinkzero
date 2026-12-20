@@ -437,6 +437,8 @@ class Fleet:
                 ok, err_msg = False, (f"invalid arguments for {tool}: {exc}" if isinstance(exc, (TypeError, ValueError, OverflowError)) else str(exc))
             if not ok:
                 self._append("refused", {"seat": seat["id"], "tool": tool, "reason": err_msg}, agent=caller.agent)
+            if tool == "send":  # a reply by `re` marks its message read, so count the inbox after it
+                im, ia = self.state.seats.project(caller.agent, sr, ir)[2:]
             news, told_state, complete_state, scanned_to = build_news(self.state, self._rules, caller, sm, sa, int(self.state.limits.get("news") or 50), self._sees)
             inbox_unread, inbox_preview = self.state.messages.preview(self.state.messages.unread(caller, self.state._boards, im, ia), {a for a, _ in told_inbox})
             excl = result.get("address") if (ok and tool == "take" and isinstance(result, dict)) else None

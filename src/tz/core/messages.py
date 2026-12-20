@@ -83,6 +83,8 @@ class MessageStore:
                 self.open_asks.setdefault(tgt, set()).add(mid)
             p = self.messages.get(pr[1]) if rec["re"] and (pr := parse_address(self.fleet_name, rec["re"])) else None
             rec["thread"] = rec["thread"] or rec["task"] or (p and p["thread"])  # a reply stays in its question's thread
+            if p and p["from"] != ev["agent"] and (ag := self.seats.agents.get(ev["agent"])):  # naming it in `re` proves the sender has it: it is read, recv or not
+                ag["inbox_ahead"][p["address"]] = p["seq"]
             direct = tk in ("agent", "name") and not body.get("notice") and not (p and p["ask"])  # no `re`, or `re` on a plain message: a direct reply also answers the oldest ask owed to that seat. A notice answers none
             for q in (p, next((m for m in self.owed(rec["from"]) if m["id"] != mid and m["from"] == tgt), None) if direct else None):
                 if q and q["answered_by"] is None and not q["cancelled"]:

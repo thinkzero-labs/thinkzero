@@ -110,9 +110,13 @@ class InitHooksTest(unittest.TestCase):
         self.assertIn("1 unread question from alice", out["reason"])
         cmd = re.search(r'tz send alice "<answer>" --re (m\d+)', out["reason"])
         self.assertIsNotNone(cmd, out["reason"])  # a verb that exists, with the id to answer
-        self.assertEqual(self.tz("bob", "send", "alice", "8080", "--re", cmd.group(1)).returncode, 0)
+        sent = self.tz("bob", "send", "alice", "8080", "--re", cmd.group(1))  # no tz recv first: the answer names the message, so it is read
+        self.assertEqual((sent.returncode, sent.stdout.strip()), (0, "ok send tz://ih/msg/m2"), sent.stderr)
         again = self.hook("bob", {"hook_event_name": "Stop", "stop_hook_active": True})
         self.assertEqual((again.returncode, again.stdout), (0, ""))  # never a loop
+        fresh = self.hook("bob", {"hook_event_name": "Stop", "stop_hook_active": False})
+        self.assertEqual((fresh.returncode, fresh.stdout), (0, ""))  # the next turn's Stop is quiet too
+        self.assertEqual(json.loads(self.tz("bob", "brief", "--json").stdout)["unread"], [])
 
     def waiter(self, agent: str, n: int) -> subprocess.Popen[str]:
         payload = os.path.join(self.tmp, f"stop-{agent}-{n}.json")
