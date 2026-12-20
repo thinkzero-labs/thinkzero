@@ -75,6 +75,8 @@ Run `tz launch` for a read-only check before starting another worker. It shows r
 
 **If a session ends mid-task**, `LOST` means its connection ended, not that the worker stopped. Check the old process, pending writes and claims first. Once all sessions for that holder have ended, an operator with steer rights can confirm `recover t1 ada`. Ada must still take the offer. Silence alone never enables recovery.
 
+**Inputs carry over.** A task keeps every input key an attempt pinned with `--input`. After a handoff, a closed seat or a recovery, the next `tz take` pins those keys again at their current revisions and prints them under `pins:`. The new holder checks them itself and names them at finish: `tz finish "result" --attempt N --input KEY=REV`. A finish without them is refused with `input_missing`, and one after a key moved with `input_changed`. Tasks with no inputs work as before.
+
 **Find one decision.** Type `/seat=ben` or `/t1` (exact ID, not `t10`), or search the whole item with `/client`. A match keeps the task, next step, latest evidence and holder context together. `/` clears the filter, Enter refreshes, `q` quits. Clear the filter before acting on a hidden task. `tz live --focus --once --filter seat=ben` and piped output never prompt or act.
 
 - **HOLD** shows current grants by seat, not proof of work on a task. Overlaps stay visible alongside up to two other holds per holder. Add `--all` for the rest and last activity. Recorded task writes are not live grants.

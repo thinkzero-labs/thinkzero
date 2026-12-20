@@ -1209,7 +1209,7 @@ def build_parser() -> argparse.ArgumentParser:
     rd.set_defaults(fn=_cmd_read)
 
     tk = sub.add_parser("take", help="Claim next ready task for this agent or role pool. Prints the attempt: pass it to tz finish --attempt")
-    tk.add_argument("--input", action="append", default=[], help="KEY or KEY=REV: an input this work depends on. A bare KEY pins the current revision. The finish must still match it (repeatable)")
+    tk.add_argument("--input", action="append", default=[], help="KEY or KEY=REV: an input this work depends on. A bare KEY pins the current revision. The finish must still match it. Inputs an earlier attempt pinned come back pinned at their current revision (repeatable)")
     _add_client_flags(tk)
     tk.set_defaults(fn=_cmd_take)
 

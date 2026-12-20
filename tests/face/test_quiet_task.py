@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 import sys
@@ -64,6 +65,25 @@ class QuietTaskVerbs(base.WorldTest):
         self.assertRegex(again.stderr, r"^tz finish: .* is completed\. Try: tz tasks\n$")
         raw = self.tz("bob", "take", "--jsonl")
         self.assertEqual(json.loads(raw.stdout), None)  # --jsonl keeps the reply for scripts
+
+    def test_a_plain_take_after_a_seat_leaves_pins_the_inputs_again(self) -> None:
+        self.assertEqual(self.tz("lead", "put", "request/pricing", "v1").returncode, 0)
+        self._track(resolve_repo_fleet(self.repo)[0], self.home)
+        self.assertEqual(self.tz("lead", "offer", "quote the price").returncode, 0)
+        self.assertIn("pins: request/pricing=", self.tz("bob", "take", "--input", "request/pricing").stdout)
+        self.assertEqual(self.tz("bob", "leave").returncode, 0)
+        took = self.tz("carol", "take").stdout  # no --input: the inputs come with the task
+        rev, attempt = re.search(r"pins: request/pricing=(\d+)", took)[1], re.search(r"attempt (\d+)", took)[1]  # type: ignore[index]
+        miss = self.tz("carol", "finish", "x", "--attempt", attempt)
+        self.assertEqual(miss.returncode, 1)
+        self.assertIn("input_missing", miss.stderr)
+        self.assertEqual(self.tz("lead", "put", "request/pricing", "v2").returncode, 0)
+        stale = self.tz("carol", "finish", "x", "--attempt", attempt, "--input", f"request/pricing={rev}")
+        self.assertIn("input_changed", stale.stderr)
+        self.assertEqual(self.tz("carol", "note", "checked v2", "--attempt", attempt, "--input", "request/pricing").returncode, 0)
+        new = json.loads(self.tz("lead", "get", "request/pricing", "--jsonl").stdout.splitlines()[-1])["seq"]
+        done = self.tz("carol", "finish", "v2 price", "--attempt", attempt, "--input", f"request/pricing={new}")
+        self.assertRegex(done.stdout, r"^ok finish tz://\S+ completed\n$")
 
     def test_a_claim_that_meets_your_own_sibling_editor_names_it(self) -> None:
         self.assertEqual(self.tz("lead", "claim", "a.txt", "one", holder="cliw/1").returncode, 0)

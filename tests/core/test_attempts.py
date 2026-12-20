@@ -81,6 +81,54 @@ class AttemptTests(unittest.TestCase):
         self.assertEqual([d["input"] for d in self.f.state.tasks.drift(self.f, Caller("sam", program=True), self.task(t))], ["contract/profile"])
         self.assertEqual(State.from_log("tt", self.f.log.path), self.f.state)  # replay rebuilds attempts, pins and request ids
 
+    def test_a_successor_checks_the_inputs_again_after_a_handoff(self) -> None:
+        for protect in (False, True):
+            with self.subTest(protect=protect):
+                old = self.put("request/pricing", f"v1 {protect}")
+                t = self.ok(self.sam.call("spawn", {"objective": "Quote the price", "protect": protect}))
+                a = self.ok(self.a.call("take", {"inputs": {"request/pricing": None}}))
+                rev2 = self.put("request/pricing", f"v2 {protect}")
+                self.ok(self.a.call("handoff", {"task": t, "agent": "b", "if_seq": self.task(t)["updated_seq"], "attempt": a["attempt"]}))
+                b = self.ok(self.b.call("take"))  # a plain take, no --input
+                self.assertEqual(b["pins"], {"request/pricing": rev2})  # pinned as it is now, not as a saw it
+                self.no(self.b.call("finish", {"result": "x"}), "Pass the attempt")
+                self.no(self.b.call("finish", {"result": "x", "attempt": b["attempt"]}), "input_missing")
+                self.no(self.b.call("finish", {"result": "x", "attempt": b["attempt"], "inputs": a["pins"]}), "input_changed")  # the old worker's proof
+                self.put("other/key", "unrelated")
+                rev3 = self.put("request/pricing", f"v3 {protect}")  # a late correction
+                self.no(self.b.call("finish", {"result": "stale", "attempt": b["attempt"], "inputs": b["pins"]}), "input_changed")
+                self.no(self.a.call("finish", {"task": t, "result": "late", "attempt": a["attempt"], "inputs": {"request/pricing": rev3}}), "do not hold")
+                self.ok(self.b.call("note", {"text": "checked v3", "attempt": b["attempt"], "inputs": {"request/pricing": None}}))
+                self.ok(self.b.call("finish", {"result": "v3 price", "attempt": b["attempt"], "inputs": {"request/pricing": rev3}}))
+        self.assertEqual(State.from_log("tt", self.f.log.path), self.f.state)
+
+    def test_inputs_outlive_a_closed_seat_and_an_unrelated_change_still_passes(self) -> None:
+        rev = self.put("request/pricing", "v1")
+        t = self.ok(self.sam.call("spawn", {"objective": "Quote the price"}))
+        took = self.ok(self.a.call("take"))
+        self.ok(self.a.call("note", {"text": "read pricing", "attempt": took["attempt"], "inputs": {"request/pricing": None}}))  # pinned by note, not take
+        self.assertEqual(self.ok(self.a.call("leave"))["tasks_returned"], [t])
+        b = self.ok(self.b.call("take"))
+        self.assertEqual(b["pins"], {"request/pricing": rev})
+        self.no(self.b.call("finish", {"result": "x", "attempt": b["attempt"]}), "input_missing")
+        self.put("other/key", "unrelated")
+        self.ok(self.b.call("finish", {"result": "v1 price", "attempt": b["attempt"], "inputs": b["pins"]}))
+
+    def test_a_task_without_inputs_stays_simple_and_a_gone_input_does_not_block_the_take(self) -> None:
+        t = self.ok(self.sam.call("spawn", {"objective": "plain"}))
+        self.ok(self.a.call("take"))
+        self.ok(self.a.call("handoff", {"task": t, "agent": "b", "if_seq": self.task(t)["updated_seq"]}))
+        self.assertNotIn("pins", self.ok(self.b.call("take")))
+        self.assertNotIn("input_keys", self.task(t))
+        self.ok(self.b.call("finish", {"result": "done"}))  # no attempt needed
+        self.put("contract/gone", "x")
+        g = self.ok(self.sam.call("spawn", {"objective": "uses a key that goes away"}))
+        took = self.ok(self.a.call("take", {"inputs": {"contract/gone": None}}))
+        self.ok(self.a.call("handoff", {"task": g, "agent": "b", "if_seq": self.task(g)["updated_seq"], "attempt": took["attempt"]}))
+        self.ok(self.sam.call("cancel", {"item": self.f.state.claims.claims[self.f.state.claims.by_board_key[(None, "contract/gone")]]["address"]}))
+        self.assertNotIn("pins", self.ok(self.b.call("take")))  # nothing to pin now; a later take pins it if it is back
+        self.assertEqual(self.task(g)["input_keys"], ["contract/gone"])
+
     def test_a_withdrawn_input_is_missing(self) -> None:
         self.put("contract/profile", "user_id")
         self.ok(self.sam.call("spawn", {"objective": "x"}))
