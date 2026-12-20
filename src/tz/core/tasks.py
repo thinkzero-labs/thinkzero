@@ -86,7 +86,7 @@ class TaskStore:
 
     def _fence(self, t: dict[str, Any], attempt: int | None, override: bool = False) -> None:
         require(attempt is None or attempt == t.get("attempt"), f"attempt_ended: attempt {attempt} on {t['address']} ended. Offer your findings to the current holder")
-        require(attempt is not None or override or not (t.get("protected") or t.get("pins")), f"{t['address']} is protected. Pass the attempt tz take returned")
+        require(attempt is not None or override or not (t.get("protected") or t.get("pins")), f"{t['address']} is {'protected' if t.get('protected') else 'pinned to inputs'}. Pass the attempt tz take returned")
 
     def _observed(self, fleet: Fleet, caller: Caller, task: str, if_seq: int) -> dict[str, Any]:
         tid = self.resolve_id(task, caller) if isinstance(task, str) else None
@@ -134,6 +134,7 @@ class TaskStore:
         if not tid:
             return None
         pins = self._pins(fleet, caller, inputs, now_ok=True) if inputs else {}
+        pins = {**{k: r for k in self.tasks[tid].get("input_keys", ()) if (r := self.rev(fleet, caller, k)) is not None}, **pins}  # an earlier attempt's inputs, pinned again as they are now: this attempt checks them itself
         fleet._append("task.take", {"agent": caller.agent, "seat": caller.seat, "role": caller.role, **({"inputs": pins} if pins else {})}, agent=caller.agent, task=tid)
         return {k: v for k, v in self.tasks[tid].items() if k in ("id", "address", "objective", "status", "attempt") or (k in ("key", "agent", "about", "needs", "needs_any", "parent", "note", "reads", "writes", "sha", "pins", "protected") and v)}
 
@@ -213,6 +214,11 @@ class TaskStore:
                 if (sid := ag["seat"]) and self.seats.seats.get(sid, {}).get("phase") != "gone":
                     self.seats.seats[sid]["phase"] = "idle"
 
+    def _keep_inputs(self, t: dict[str, Any]) -> None:
+        """A handoff or release ends the attempt and its pins, not the task's inputs. The next take pins them again."""
+        if t["pins"]:
+            t["input_keys"] = sorted({*t.get("input_keys", ()), *t["pins"]})
+
     def _propagate(self, uid: str, seq: int) -> None:
         for dep_id in self.dependents.get(uid, ()):
             if (dep := self.tasks[dep_id])["status"] == "blocked":
@@ -242,6 +248,7 @@ class TaskStore:
         if kind == "task.take":
             holder, sid = body["agent"], body.get("seat")
             t.update(status="running", holder=holder, seat=sid, attempt=seq, pins=dict(body.get("inputs") or {}))
+            self._keep_inputs(t)
             self.open_held.setdefault(holder, set()).add(tid)
             if t["writes"]:
                 self.active_writes[tid] = list(t["writes"])
@@ -254,6 +261,7 @@ class TaskStore:
             if not body.get('footprint_only'):
                 t['note'] = body['text']
             t["pins"].update(body.get("inputs") or {})
+            self._keep_inputs(t)
             t.update(**({"sha": body["sha"]} if body.get("sha") is not None else {}), **{k: sorted(set(t[k]) | set(body[k])) for k in ("reads", "writes") if body.get(k)})
             if t["status"] == "running" and t["writes"]:
                 self.active_writes[tid] = list(t["writes"])
