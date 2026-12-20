@@ -576,6 +576,28 @@ class TestCoreProtocol(unittest.TestCase):
             bob.call("send", {"to": "alice", "body": "8080"})
             self.assertEqual((bob.peek()["owes"], [m["address"] for m in bob.peek()["preview"]]), (0, [note]))
 
+    def test_an_answer_by_re_marks_that_message_read(self) -> None:
+        """Naming a message in `re` proves the seat has it, so it leaves the unread count without a recv first. A plain reply does not."""
+        with Fleet("asks", home=self.tmp.name) as f:
+            alice, bob = f.join("alice"), f.join("bob")
+            q1 = alice.call("send", {"to": "bob", "body": "port?", "ask": True})["ok"]
+            q2 = alice.call("send", {"to": "bob", "body": "host?", "ask": True})["ok"]
+            sent = bob.call("send", {"to": "alice", "body": "8080", "re": q1})
+            self.assertEqual((sent.get("inbox_unread"), [m["address"] for m in sent.get("inbox_preview", [])]), (1, [q2]))  # the send's own reply already counts q1 read
+            self.assertEqual((bob.peek()["inbox_unread"], bob.peek()["owes"]), (1, 1))
+            self.assertEqual(bob.call("recv", {})["ok"]["address"], q2)
+            bob.call("send", {"to": "alice", "body": "localhost"})  # a plain reply answers q2, which bob had read
+            self.assertEqual((bob.peek()["inbox_unread"], bob.peek()["owes"]), (0, 0))
+
+            q3 = alice.call("send", {"to": "bob", "body": "db?", "ask": True})["ok"]
+            bob.call("send", {"to": "alice", "body": "unrelated news"})  # answers q3 by the oldest-owed rule, but proves nothing about reading it
+            self.assertIsNotNone(f.read(q3)["answered_by"])
+            self.assertEqual(bob.peek()["inbox_unread"], 1)
+
+        with Fleet("asks", home=self.tmp.name) as f:  # reopened: the read mark is rebuilt from the log
+            bob = f.join("bob")
+            self.assertEqual([m["address"] for m in bob.peek()["preview"]], [q3])
+
     def test_cursor_cancel_safety_peek_cancel_clear_and_edge_cases(self) -> None:
         with Fleet("edges", home=self.tmp.name) as f:
             alice = f.join("alice")

@@ -67,7 +67,7 @@ with tempfile.TemporaryDirectory() as home, Fleet("packs", home=home) as fleet:
 
 ## Split cursors (`state_mark` vs `inbox_mark`)
 
-Passive state summaries (`news`) never advance an agent's direct-message cursor (`inbox_mark`). Only `recv()` or an explicit `read(msg_address)` marks direct, role, task, or board messages read:
+Passive state summaries (`news`) never advance an agent's direct-message cursor (`inbox_mark`). Only `recv()`, an explicit `read(msg_address)`, or a `send` whose `re` names the message marks direct, role, task, or board messages read. Naming a message in `re` proves the seat has it, so an answer with no `recv()` first clears it from the unread count and the Stop hook. A plain reply that answers an owed ask does not mark it read:
 
 ```python
 import tempfile

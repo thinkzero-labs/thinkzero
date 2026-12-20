@@ -65,6 +65,8 @@ def unread(events: list[dict[str, Any]], agent: str) -> list[dict[str, Any]]:
         kind = ev.get("kind")
         if kind == "call" and ev.get("agent") == agent:
             told.update(str(row[0]).rsplit("/", 1)[-1] for row in body.get("told_inbox") or [] if isinstance(row, list) and row)
+        elif kind == "msg" and ev.get("agent") == agent and isinstance(body.get("re"), str):  # naming it in `re` proves the seat has it
+            told.add(body["re"].rsplit("/", 1)[-1])
         elif kind == "msg" and body.get("target_kind") == "agent" and body.get("target") == agent and ev.get("agent") != agent and body.get("id"):
             mail[str(body["id"])] = {"id": str(body["id"]), "from": str(ev.get("agent") or "?"), "ask": bool(body.get("ask")), "seq": int(ev.get("seq") or 0), "head": _head(body.get("body"), 90)}
         elif kind == "msg.cancel" and body.get("id"):
