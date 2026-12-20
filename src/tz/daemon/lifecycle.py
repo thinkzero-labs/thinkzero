@@ -6,6 +6,7 @@ import fcntl
 import inspect
 import json
 import os
+import re
 import runpy
 import signal
 import subprocess
@@ -24,6 +25,7 @@ PID_FILE = "stand.pid"
 CODE_FILE = "stand.code"  # the tz source files this daemon has loaded, each with the mtime it had when first seen
 PROGRAM_FILE = "program"  # the program file this fleet was last started from, so a later call can start it again
 BACKUPS_DIR = "backups"
+BACKUPS_KEEP = 5  # the log only grows, so an older backup is a prefix of a newer one: a few newest cover recovery
 PINNED_KEYS = ("boards", "rights", "captains")
 DEFAULT_GRACE = 120.0
 DEFAULT_STOP_WAIT = 30.0
@@ -335,6 +337,7 @@ def atomic_backup(log_file: str, folder: str, seq: int) -> str | None:
         dst.flush()
         os.fsync(dst.fileno())
     os.replace(part, target)
+    _prune_backups(bdir, BACKUPS_KEEP, target)
     try:
         dfd = os.open(bdir, os.O_RDONLY)
         try:
@@ -344,6 +347,24 @@ def atomic_backup(log_file: str, folder: str, seq: int) -> str | None:
     except OSError:
         pass
     return target
+
+
+def _prune_backups(bdir: str, keep: int, made: str) -> None:
+    """Remove all but the `keep` newest `log.<seq>[-n].jsonl` backups, never `made`. Every stop copies the whole log,
+    so without this the folder grows by a full log per restart (71 copies, 747 MB on the dogfood fleet by 20 Dec)."""
+    rows = []
+    for name in os.listdir(bdir):
+        path = os.path.join(bdir, name)
+        if path != made and (m := re.fullmatch(r"log\.(\d+)(?:-(\d+))?\.jsonl", name)):
+            try:
+                rows.append((int(m[1]), os.stat(path).st_mtime_ns, int(m[2] or 1), path))
+            except OSError:
+                pass
+    for *_, path in sorted(rows)[: max(0, len(rows) - (keep - 1))]:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
 
 
 def _log_snapshot(log_file: str) -> tuple[set[str], dict[str, str], int]:
