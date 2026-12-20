@@ -81,7 +81,8 @@ class SeatStore:
             seat, sr, ir = self.seats[body["seat"]], body.get("state_receipt", 0), body.get("inbox_receipt", 0)
             ag = self.agents[seat["agent"]]
             sm, sa, _, ia = self.project(seat["agent"], sr, ir)
-            ag.update(state_mark=sm, state_ahead=sa, inbox_ahead=ia, calls=ag["calls"] + 1, last_seq=seq, last_t=t)
+            n = 1 + sum(k for _, k in body.get("quiet", ()))  # a written call also counts the quiet calls left out before it
+            ag.update(state_mark=sm, state_ahead=sa, inbox_ahead=ia, calls=ag["calls"] + n, last_seq=seq, last_t=t)
             if ag["pending_inbox"] and ir >= ag["pending_inbox"][0] > 0:
                 ag["pending_inbox"] = None
             ag["pending_state"] = (seq, body.get("told_state", []), bool(body.get("complete_state", True)), int(body.get("scanned_to", seq)))
@@ -89,6 +90,6 @@ class SeatStore:
                 ag["pending_inbox"], seat["last_inbox_out"] = (seq, told_in), seq
             elif ir > seat["last_inbox_out"]:
                 seat["last_inbox_out"] = ir
-            seat.update(last_state_out=seq, calls=seat["calls"] + 1, last_seq=seq, last_t=t)
+            seat.update(last_state_out=seq, calls=seat["calls"] + n, last_seq=seq, last_t=t)
         elif kind == "rules":
             self.emit(seq, "rules", make_address(self.fleet_name, "rules", str(seq)), "standing", f"rules -> {body.get('name', 'custom')}", "rules", "standing", agent=ev["agent"])

@@ -13,6 +13,8 @@ from .sync import Rules, StandingRules, UsageStore, build_agents, build_brief, b
 from .tasks import TaskStore
 from .types import SYSTEM, SYSTEM_NAMES, DEFAULT_LIMITS, FINAL_STATUSES, NOT_YOURS, PROGRAM_CALLER, RIGHTS, WAIT_MODES, Caller, Refused, check_json, make_address, parse_address, require, valid_name
 from .values import ValueStore, is_ref
+QUIET_BEAT_S = 300.0  # a seat that only reads still writes one call record this often, so its last act and a count of its calls survive a restart
+QUIET_TOOLS = frozenset(("find", "read", "tasks", "agents", "resources", "recv", "room", "wait", "wait_resource"))  # only reads may go unwritten; every act keeps its call record
 
 def _spec(name: str, desc: str, props: dict[str, Any] | None = None, req: tuple[str, ...] = ()) -> dict[str, Any]: return {"name": name, "description": desc, "schema": {"type": "object", "properties": props or {}, **({"required": list(req)} if req else {})}}
 
@@ -113,6 +115,7 @@ class Fleet:
         self._lock = threading.RLock()
         self._cond, self._evaluator, self._rules = threading.Condition(self._lock), evaluator, (rules if rules is not None else StandingRules())
         self.state._active_rules, self._guards, self._gdepth, self._gqueue = self._rules, [], 0, []
+        self._quiet: dict[str, dict[str, Any]] = {}  # seat id -> when its last call record was written and the calls left out since, in order
         try:
             adms, rmap, bmap = sorted({str(c) for c in (*captains, *admins)}), {str(w): sorted({str(r) for r in rs}) for w, rs in (rights or {}).items()}, {}
             require(all(r in RIGHTS for rs in rmap.values() for r in rs), "invalid right name")
@@ -438,7 +441,18 @@ class Fleet:
             inbox_unread, inbox_preview = self.state.messages.preview(self.state.messages.unread(caller, self.state._boards, im, ia), {a for a, _ in told_inbox})
             excl = result.get("address") if (ok and tool == "take" and isinstance(result, dict)) else None
             brief = build_brief(self.state, self._rules, caller, self._sees, int(self.state.limits.get("brief") or 200), exclude_task=excl, include_agents=(tool != "agents")) if (not has_cur and prev == 0) else None
-            call_ev = self._append("call", {"seat": seat["id"], "tool": tool, "ok": ok, "state_receipt": sr, "inbox_receipt": ir, "told_state": told_state, "told_inbox": told_inbox, "complete_state": complete_state, "scanned_to": scanned_to}, agent=caller.agent)
+            body, ag, now = {"seat": seat["id"], "tool": tool, "ok": ok, "state_receipt": sr, "inbox_receipt": ir, "told_state": told_state, "told_inbox": told_inbox, "complete_state": complete_state, "scanned_to": scanned_to}, self.state.seats.agents[caller.agent], time.time()
+            q = self._quiet.setdefault(seat["id"], {"t": 0.0, "n": []})
+            if ok and prev and tool in QUIET_TOOLS and not told_state and not told_inbox and brief is None and not (ag["pending_state"] or (0, ()))[1] and ag["pending_inbox"] is None and now - q["t"] < QUIET_BEAT_S:
+                # Told nothing and acks nothing: no record and no state change, so a replay of the log still equals this state.
+                # The next call scans from the same mark again; the seat's next record lists this call under `quiet` as runs of [tool, n], in order
+                if q["n"] and q["n"][-1][0] == tool:
+                    q["n"][-1][1] += 1
+                else:
+                    q["n"].append([tool, 1])
+                call_ev = {"seq": seat["last_state_out"]}
+            else:
+                call_ev, self._quiet[seat["id"]] = self._append("call", body | ({"quiet": q["n"]} if q["n"] else {}), agent=caller.agent), {"t": now, "n": []}
             return {"cursor": {"state": call_ev["seq"], "inbox": call_ev["seq"] if told_inbox else ir}, "at": f"{self.log.seq}:{self.log.chain.head.hex()[:16]}", ("ok" if ok else "refused"): result if ok else err_msg, **({"news": news} if news else {}), **({"inbox_unread": inbox_unread, "inbox_preview": inbox_preview} if inbox_unread else {}), **({"brief": brief} if brief is not None else {})}
 
     def _log_seat(self, seat: Seat | str | None, kind: str, body: dict[str, Any], *, require_seat: bool = False) -> None:
