@@ -91,7 +91,7 @@ class Scratch(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls) -> None:
-        cls.tz("ctl", "stop")
+        cls.tz("ctl", "stop", timeout=45)  # above the stand's own stop wait (30s), so its "did not stop" line prints
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
     @classmethod
