@@ -46,6 +46,19 @@ class AttemptTests(unittest.TestCase):
         self.no(self.a.call("finish", {"result": "x", "attempt": first}), "attempt_ended")
         self.ok(self.a.call("finish", {"result": "x", "attempt": again}))
 
+    def test_a_seat_that_leaves_puts_its_task_back_and_its_restart_takes_it(self) -> None:
+        pool = self.ok(self.sam.call("spawn", {"objective": "pool work", "protect": True}))
+        old = self.ok(self.a.call("take"))["attempt"]
+        named = self.ok(self.sam.call("spawn", {"objective": "for a", "agent": "a", "protect": True}))
+        self.ok(self.a.call("take"))
+        self.assertEqual(sorted(self.ok(self.a.call("leave"))["tasks_returned"]), sorted([pool, named]))
+        self.assertEqual([(self.task(t)["status"], self.task(t)["agent"], self.task(t)["attempt"]) for t in (pool, named)], [("ready", None, None), ("ready", "a", None)])
+        again = self.f.join("a")  # a restart under the same name, no captain involved
+        self.assertNotEqual(self.ok(again.call("take", {"task": pool, "if_seq": self.task(pool)["updated_seq"]}))["attempt"], old)
+        self.no(again.call("finish", {"task": pool, "result": "late", "attempt": old}), "attempt_ended")
+        self.assertEqual(self.ok(self.b.call("take")), None)  # the named one stays for a
+        self.assertEqual(State.from_log("tt", self.f.log.path), self.f.state)
+
     def test_a_moved_input_refuses_the_finish_and_shows_after_it(self) -> None:
         rev = self.put("contract/profile", "user_id")
         t = self.ok(self.sam.call("spawn", {"objective": "Show customer ID"}))

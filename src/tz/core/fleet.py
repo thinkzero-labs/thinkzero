@@ -488,7 +488,10 @@ class Fleet:
             owed_open = {c["id"]: c for c in self._asks(who) if c["key"].split("/")[2].rsplit("-", 1)[0] not in kept}  # also a record whose mail was answered already: it owes nothing now
             for c in (owed_open | {c["id"]: c for c in self._asks(frm=who) if c["agent"] == who}).values():
                 self.state.claims.publish(self, PROGRAM_CALLER, {"kind": "question", "body": None, "replaces": c["address"]}, board=c["board"], key=c["key"])  # the ask record closes with it
-            return {"agent": who, "closed": label, "asks_returned": told, "asks_cancelled": len(mine)}
+            back = [t for tid in sorted(self.state.tasks.open_held.get(who, ())) if (t := self.state.tasks.tasks[tid])["holder"] == who and t["status"] in ("running", "waiting")]
+            for t in back:  # a closed seat holds no task either. The next take gets a new attempt, so the old worker's finish is refused
+                self._append("task.hand", {"task": t["id"], "from": who, "to": t["agent"], "why": "closed", **({"named": True} if t.get("named") else {})}, agent=_caller.agent, task=t["id"])
+            return {"agent": who, "closed": label, "asks_returned": told, "asks_cancelled": len(mine), **({"tasks_returned": [t["address"] for t in back]} if back else {})}
 
     def spent(self, seat: Seat | str, tokens: int, input: int = 0, cache_read: int = 0, cache_write: int = 0, output: int = 0, ctx_window: int = 0) -> None: self._log_seat(seat, "usage", {"tokens": int(tokens), "input": int(input), "cache_read": int(cache_read), "cache_write": int(cache_write), "output": int(output), "ctx_window": int(ctx_window)})
     def landed(self, item: str, way: str, seat: Seat | str | None = None) -> None: self._log_seat(seat, "landed", {"item": item, "way": way})

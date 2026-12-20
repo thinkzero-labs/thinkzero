@@ -231,7 +231,7 @@ def run_leave(fleet: str | None, home: str | None, target: str | None, why: str,
         print(json.dumps({"fleet": name, **res}, ensure_ascii=False))
         return 0
     n, c = int(res.get("asks_returned") or 0), int(res.get("asks_cancelled") or 0)
-    print(f"ok {verb} {res['agent']}: {res['closed']}" + (f". {n} open ask{'s' if n != 1 else ''} sent back to the asker" if n else "") + (f". {c} ask{'s' if c != 1 else ''} it sent cancelled" if c else ""))
+    print(f"ok {verb} {res['agent']}: {res['closed']}" + (f". {n} open ask{'s' if n != 1 else ''} sent back to the asker" if n else "") + (f". {c} ask{'s' if c != 1 else ''} it sent cancelled" if c else "") + (f". Back to ready: {' '.join(back)}" if (back := res.get("tasks_returned")) else ""))
     next_step("tz agents" if target else "nothing. Your next tz call brings this seat back")
     return 0
 

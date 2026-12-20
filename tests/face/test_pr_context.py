@@ -95,19 +95,15 @@ class WorldContext(unittest.TestCase):
             self.assertEqual(restarted['open_tasks'][0]['updated_seq'], task['updated_seq'])
             self.assertNotIn('gone_seq', task)
 
-    def test_reopening_the_same_seat_is_not_a_new_progress_receipt(self):
+    def test_a_seat_that_leaves_holds_no_task_when_it_reopens(self):
         with Fleet('real', home=self.home) as fleet:
             reader = fleet.join('reader')
             fleet.spawn('Audit ' + HEAD, agent='reader')
             reader.call('take')
             reader.call('leave')
             reader.call('tasks')
-            view = ctx.describe(merged(), fleet.state)
-            task = view['open_tasks'][0]
-            self.assertEqual(task['stage'], 'TAKEN')
-            self.assertGreater(task['reopened_seq'], task['updated_seq'])
-            self.assertIn('reopened', ctx.render(view))
-            reader.call('note', {'text':'rechecked'})
+            task = ctx.describe(merged(), fleet.state)['open_tasks'][0]
+            self.assertEqual(task['stage'], 'OFFER')
             self.assertNotIn('reopened', ctx.render(ctx.describe(merged(), fleet.state)))
 
     def test_a_note_pin_is_not_a_finish_pin(self):

@@ -298,21 +298,13 @@ class FocusTests(unittest.TestCase):
         self.lead.call('note', {'task': self.addr, 'if_seq': self.f.state.tasks.tasks['t2']['updated_seq'], 'text': 'do not repeat'})
         self.assertIn('refused', self.lead.call(*action))
 
-    def test_leave_reopen_and_cancel_recovery(self):
+    def test_leave_puts_the_task_back_so_there_is_nothing_to_recover(self):
         self.a.call('take', self.offer)
-        self.assertIn('ok', self.a.call('leave'))
+        self.assertEqual(self.a.call('leave')['ok']['tasks_returned'], [self.addr])
         _, tasks = focus.snapshot('demo', self.home)
-        command = 'recover t2 b'
-        with patch('builtins.print'), patch('builtins.input', return_value=''), patch('tz.cli.focus._rpc') as call:
-            focus.confirm('demo', self.home, command, tasks)
-            call.assert_not_called()
-        self.assertIn('ok', self.a.call('tasks'))  # the original connection reopens
-        self.assertIn('refused', self.lead.call(*focus.action(command, tasks)))
-        rows, _ = focus.snapshot('demo', self.home)
-        self.assertTrue(any('TAKEN' in r and 't2' in r and 'reopened' in r for r in rows), rows)
-        self.assertIn('ok', self.a.call('note', {'task': self.addr, 'text': 'resumed the review'}))
-        rows, _ = focus.snapshot('demo', self.home)
-        self.assertFalse(any('reopened' in r for r in rows), rows)
+        with self.assertRaises(ValueError):
+            focus.action('recover t2 b', tasks)
+        self.assertEqual(self.a.call('take', {'task': self.addr, 'if_seq': self.f.state.tasks.tasks['t2']['updated_seq']})['ok']['address'], self.addr)  # its next call reopens it, and it takes the task again
 
     def test_concurrent_recoveries_produce_only_one_offer(self):
         verb, params = self.lost()

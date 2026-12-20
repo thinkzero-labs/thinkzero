@@ -277,7 +277,7 @@ class TaskStore:
             self._release(tid, old_h)
             t.update(agent=body["to"], holder=None, seat=None, attempt=None, pins={}, **({"status": "ready"} if t["status"] in ("running", "waiting") else {}))
             self.search.touch(addr, agent=body["to"], status=t["status"])
-            self.seats.emit(seq, "task.hand", addr, "high", f"handed to {body['to']}: {head_line(t['objective'])}", "high", agent=body["to"], from_agent=old_h or body.get("from"), task=tid)
+            self.seats.emit(seq, "task.hand", addr, "high", f"{'back to ' + (body['to'] or 'any seat') + ' after ' + str(body.get('from')) + ' closed' if body.get('why') == 'closed' else 'handed to ' + str(body['to'])}: {head_line(t['objective'])}", "high", agent=body["to"], from_agent=old_h or body.get("from"), task=tid)
         elif kind in ("task.end", "task.cancel"):
             old_h, t["attempt"] = t["holder"], None
             self.open_ids.pop(tid, None)
