@@ -815,6 +815,9 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
             if (row.get("priority") in ("standing", "high") or key.startswith(("rule/", "contract/"))) and (key or row.get("address")) not in seen:
                 seen.add(key or str(row.get("address")))
                 print(f"{key or row.get('kind')}: {row.get('head') or ''}", file=w)
+    if files:  # a seat that released its claim may still have this file changed on a branch that has not merged
+        from .unmerged import print_lines
+        print_lines(agent, work, targets, lambda t: _find(name, home, {"about": t, "limit": 20}), lambda rows: _read_bodies(name, home, rows, full=True), w)
     if not in_quota and any(item.get("kind") != "drift" for item in acquired.get("overlaps") or []):
         return EXIT_OVERLAP
     if stale_in:
@@ -1440,6 +1443,19 @@ def _spaced_file(text: str, fleet: str | None, home: str | None, cwd: str | None
 
 
 def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None, relay: bool = False) -> int:
+    """Release, then name this branch's unmerged files: a claim ends here, but the branch lives until it merges."""
+    code = _run_done(fleet, home, summary, cwd=cwd, out=out, words=words, etag=etag, produces=produces, relay=relay)
+    if code == 0:
+        try:
+            name = auto_join(fleet, home, cwd)
+            from .unmerged import record
+            record(name, home, _held_agent(name, home), os.path.abspath(cwd or os.getcwd()), _rpc)
+        except Exception:
+            pass
+    return code
+
+
+def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None, relay: bool = False) -> int:
     token = summary.strip()
     # Resolve one exact identity before guessing path list vs task summary.
     item = words[0] if words else summary
