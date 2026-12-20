@@ -574,6 +574,15 @@ NAME = "graceful"
         self.assertTrue(os.path.isfile(b1))
         self.assertTrue(os.path.isfile(b2))
 
+        # Only the newest BACKUPS_KEEP survive: each is a whole copy of an append-only log
+        from tz.daemon.lifecycle import BACKUPS_KEEP
+
+        made = [atomic_backup(log_file, folder, seq) for _ in range(BACKUPS_KEEP + 2)]
+        left = sorted(os.listdir(os.path.join(folder, "backups")))
+        self.assertEqual(len([n for n in left if n.startswith("log.")]), BACKUPS_KEEP)
+        self.assertTrue(all(os.path.isfile(p) for p in made[-BACKUPS_KEEP:] if p))
+        self.assertEqual(len(set(made[-BACKUPS_KEEP:])), BACKUPS_KEEP)  # the newest five, by write time
+
     def test_subprocess_sighup_survival_and_clean_sigterm_stop_with_backup(self) -> None:
         prog_path = self._write_program(
             "daemon_prog.py",

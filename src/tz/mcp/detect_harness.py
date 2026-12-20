@@ -8,9 +8,10 @@ from collections.abc import Mapping
 
 _SAFE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,31}")
 # Env markers each harness sets in the shells it runs (checked live: Claude Code sets CLAUDECODE=1;
-# Codex 0.172 sets CODEX_THREAD_ID and CODEX_SESSION_ID). Pi sets no known marker: the runner and
-# users name it with TZ_HARNESS=pi. Cursor's names are read from its CLI bundle (2026.07.23), not seen live.
-_ENV_MARKERS = (("CLAUDECODE", "claude"), ("CODEX_THREAD_ID", "codex"), ("CODEX_SESSION_ID", "codex"), ("CURSOR_AGENT", "cursor"), ("CURSOR_CONVERSATION_ID", "cursor"))
+# Codex 0.172 sets CODEX_THREAD_ID and CODEX_SESSION_ID; Codex in the ChatGPT desktop app sets only
+# CODEX_SHELL; Pi sets PI_CODING_AGENT=true in setupCli). Cursor's names are read from its CLI bundle
+# (2026.07.23), not seen live. The older markers come first, so a seat that matched before still does.
+_ENV_MARKERS = (("CLAUDECODE", "claude"), ("CODEX_THREAD_ID", "codex"), ("CODEX_SESSION_ID", "codex"), ("CURSOR_AGENT", "cursor"), ("CURSOR_CONVERSATION_ID", "cursor"), ("CODEX_SHELL", "codex"), ("PI_CODING_AGENT", "pi"))
 
 
 def harness_from_client(name: object) -> str | None:

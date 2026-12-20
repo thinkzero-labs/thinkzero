@@ -18,6 +18,16 @@ class SearchIndex:
         self.fleet_name, self.total_len, self.max_seq = fleet_name, 0, 0
         self.docs, self.postings, self.doc_tokens, self.doc_len = {}, {}, {}, {}
         self.by_key, self.by_about, self.by_kind, self.by_agent = {}, {}, {}, {}
+        self._pending: dict[str, list[tuple[Any, ...]]] = {}  # text to tokenize at the first text query: most reads never rank by text
+
+    def _later(self, addr: str, parts: tuple[Any, ...]) -> None:
+        self._pending.setdefault(addr, []).append(tuple(tuple(v) if isinstance(v, list) else v for v in parts))  # a list may grow after this
+
+    def _flush(self) -> None:
+        pending, self._pending = self._pending, {}
+        for addr, batches in pending.items():
+            for parts in batches:
+                self._index_tokens(addr, _tokens(*parts))
 
     def _fields(self, d: dict[str, Any]) -> tuple[tuple[dict[Any, set[str]], Any], ...]:
         return ((self.by_kind, (d["kind"], d["subkind"])), (self.by_key, (d["key"],)), (self.by_agent, (d["agent"],)), (self.by_about, d["about"]))
@@ -39,7 +49,7 @@ class SearchIndex:
             for v in vals:
                 if v:
                     idx.setdefault(v, set()).add(addr)
-        self._index_tokens(addr, _tokens(*texts, key, about))
+        self._later(addr, (*texts, key, about))
 
     def touch(self, addr: str, *texts: object, add_about: list[str] | tuple[str, ...] = (), **updates: Any) -> None:
         if not (doc := self.docs.get(addr)):
@@ -54,11 +64,12 @@ class SearchIndex:
             if s not in doc["about"]:
                 doc["about"].append(s)
                 self.by_about.setdefault(s, set()).add(addr)
-        self._index_tokens(addr, _tokens(*texts, add_about))
+        self._later(addr, (*texts, add_about))
 
     def drop(self, addr: str) -> None:
         if not (doc := self.docs.pop(addr, None)):
             return
+        self._pending.pop(addr, None)
         for idx, vals in self._fields(doc):
             for v in vals:
                 if v:
@@ -83,6 +94,8 @@ class SearchIndex:
             return []
         q_set, ab_q = set(TOKEN_RE.findall(query.lower()) if query else ()), ([about] if isinstance(about, str) else list(about or ()))
         skip_leases = not all and key is None and not ab_q
+        if q_set and self._pending:
+            self._flush()
         cands: Any = self._key_cands(key) if key is not None else (set().union(*(self.postings.get(t, ()) for t in q_set)) if q_set else (self.by_kind.get(kind, ()) if kind is not None else (self.by_agent.get(agent, ()) if agent is not None else self.docs.keys())))
         n, max_seq = max(len(self.docs), 1), max(self.max_seq, 1)
         avgdl, idfs = max(self.total_len / n, 1.0), {t: math.log(1.0 + (n - len(self.postings.get(t, ())) + 0.5) / (len(self.postings.get(t, ())) + 0.5)) for t in q_set}
