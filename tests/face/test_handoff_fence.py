@@ -19,7 +19,7 @@ class WorkerFence(unittest.TestCase):
 
     def move(self, recover=False, recipient='ada'):
         if recover:
-            self.ben.call('leave')
+            self.f.gone(self.ben)  # ended without tz leave, which would put the task back
         _, tasks = focus.snapshot('demo', self.home)
         cmd = ('recover' if recover else 'hand') + ' t1 ' + recipient
         result = (self.op if recover else self.ben).call(*focus.action(cmd, tasks))
@@ -27,6 +27,8 @@ class WorkerFence(unittest.TestCase):
 
     def late(self, recover):
         self.move(recover)
+        if recover:
+            self.ben = self.f.join('ben', role='local')  # a restart after recovery
         for accepted in (False, True):
             if accepted:
                 self.assertEqual(self.ada.call('take')['ok']['note'], 'checkpoint')
