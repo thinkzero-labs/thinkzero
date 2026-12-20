@@ -459,13 +459,15 @@ def _typed_here(rec: dict[str, Any], path: str) -> str:
 
 
 BRIEF_NEWS_MAX = 12  # text `tz brief` prints this many news lines, so a new seat is not buried in old news
+BRIEF_FACTS_MAX = 6  # and this many new facts, each with a value head
+BRIEF_HELD_MAX = 5  # and this many claims other seats hold
 
 
 def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_out: bool = False, show_all: bool = False, out: TextIO | None = None) -> int:
     """`tz brief`: pending offers and mail, plus changes since the last look."""
     from ..core.fleet import State
     from ..core.types import head_line
-    from .inbox import HOUSEKEEPING, NEWS_PREFIXES, load_seen, news, news_rows, public_facts, save_seen, unread, unread_rows
+    from .inbox import _short, facts, load_seen, news, news_rows, save_seen, unread, unread_rows
 
     w = out or sys.stdout
     name, _root = resolve_repo_fleet(fleet=fleet, root_needed=False)
@@ -501,8 +503,16 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
                 shown_here[p] = spelled
     overlaps_out: list[str] | None = None if leases_status != "ok" else shared
     lapsed_out: list[str] | None = None if leases_status != "ok" else lapsed
+    # A seat with a `tz sub` filter gets its keys through news. Without one, a key outside the news topics
+    # (`rules/fuel`) a teammate stored since this seat's last brief shows here with its value, on every brief.
+    new_facts = [] if seen.get("sub") else facts(events, me, since)
+    overlapped = {(str(r.get("seat")), p) for r in recs if r.get("status") == "live" for p in r.get("paths") or [] if (str(r.get("root") or ""), p) in held}
+    held_by_others = [{"seat": str(r.get("seat") or "?"), "path": str(r["labels"].get(p) or p) if isinstance(r.get("labels"), dict) else p, "intent": _clean(str(r.get("intent") or ""), 60)}
+                      for r in sorted(recs, key=lambda r: -float(r.get("updated_t") or 0))
+                      if r.get("seat") != me and r.get("status") == "live" for p in r.get("paths") or [] if (str(r.get("seat")), p) not in overlapped]
+    held_by_others = [h for i, h in enumerate(held_by_others) if (h["seat"], h["path"]) not in {(g["seat"], g["path"]) for g in held_by_others[:i]}]  # one line per seat and file, newest first
     if json_out:
-        doc: dict[str, Any] = {"fleet": name, "seat": me, "since": since, "seq": tip, "offers": offers, "unread": mail, "news": fresh, "leases_status": leases_status, "overlaps": overlaps_out, "lapsed": lapsed_out}
+        doc: dict[str, Any] = {"fleet": name, "seat": me, "since": since, "seq": tip, "offers": offers, "unread": mail, "news": fresh, "facts": new_facts, "leases_status": leases_status, "overlaps": overlaps_out, "lapsed": lapsed_out, "held": held_by_others if leases_status == "ok" else None}
         try:  # a new key, present only while a steer proposal is open
             from .handoff import _loader, fold, proposals_of
 
@@ -534,19 +544,22 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
             lines.append("leases unavailable (overlap/lapsed unknown)")
         else:
             lines += [f"overlap {row}" for row in shared] + [f"lapsed {shown_here.get(p, p)} (tz claim {shown_here.get(p, p)} to take it again)" for p in lapsed]
-        if not since and not seen.get('sub'):  # discovery hints only on an unfiltered first look
-            skip = HOUSEKEEPING + NEWS_PREFIXES + (("steer/", "handoff/") if short else ())  # already shown in full above
-            live = {ev['body']['key']: str(ev.get('agent') or '?') for ev in public_facts(events)
-                    if not ev['body']['key'].startswith(skip) and ev.get('agent') != me}
-            if live:
-                fresh = fresh or [{}]  # something to read: exit 0
-                keys = list(live)[:8]
-                lines.append("stored " + ", ".join(f"{k} ({live[k]})" for k in keys) + (f" and {len(live) - 8} more" if len(live) > 8 else "") + ". Read one: tz get <key>. List all: tz get")
+        if short:  # the direction and handoff were shown in full above
+            new_facts = [f for f in new_facts if not f["key"].startswith(("steer/", "handoff/"))]
+        if new_facts:
+            fresh = fresh or [{}]  # a teammate changed a shared value: exit 0
+            shown_facts = new_facts if show_all else new_facts[:BRIEF_FACTS_MAX]
+            lines += [f"fact {row}: {f['head']}" for row, f in zip(news_rows(shown_facts), shown_facts)]
+            if len(shown_facts) < len(new_facts):
+                lines.append(f"and {len(new_facts) - len(shown_facts):,} more facts since seq {since}. Read one: tz get <key>. List them: tz find --since {since} --sort recent")
         if short:
             if short_new:
                 fresh = fresh or [{}]  # a new direction or handoff, or a decision still open: exit 0
             w.write(short + "\n")
-        w.write("\n".join(lines or [f"Nothing else is new for {me} since seq {since}." if short else f"nothing new for {me} since seq {since}. Every stored key: tz get"]) + "\n")
+        held_lines = [] if leases_status != "ok" else [f"held {h['path']} by {_short(h['seat'])}" + (f": {h['intent']}" if h["intent"] else "") for h in (held_by_others if show_all else held_by_others[:BRIEF_HELD_MAX])]
+        if len(held_lines) < len(held_by_others) and leases_status == "ok":
+            held_lines.append(f"and {len(held_by_others) - len(held_lines):,} more claims. See them: tz live --once")
+        w.write("\n".join((lines or [f"Nothing else is new for {me} since seq {since}." if short else f"nothing new for {me} since seq {since}. Every stored key: tz get"]) + held_lines) + "\n")
     w.flush()
     if not keep:
         save_seen(name, home, me, seq=tip)

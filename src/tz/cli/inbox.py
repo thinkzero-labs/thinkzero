@@ -127,6 +127,16 @@ def news(events: list[dict[str, Any]], agent: str, since: int, sub: dict[str, An
     return rows
 
 
+def facts(events: list[dict[str, Any]], agent: str, since: int, skip: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+    """Keys outside the news topics that other seats stored after `since`, newest first, each with its value head.
+
+    A shared key like `rules/fuel` is not news by prefix, but a teammate who never sees its new value works from the old one.
+    """
+    skip = HOUSEKEEPING + NEWS_PREFIXES + skip
+    return [{'key': key, 'agent': str(ev.get('agent') or '?'), 'seq': ev['seq'], 't': ev.get('t'), 'head': _head(ev['body'].get('body'), 90)}
+            for ev in public_facts(events, since) if ev.get('agent') != agent and not (key := ev['body']['key']).startswith(skip)]
+
+
 def captains(events: list[dict[str, Any]]) -> list[str]:
     """The fleet's captains, from the last `fleet.open` line. Logs before 2.1 call them admins."""
     for ev in reversed(events):
