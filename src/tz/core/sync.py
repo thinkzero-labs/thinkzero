@@ -111,11 +111,14 @@ def build_room(state: State, caller: Caller) -> dict[str, Any]:
     agents_out = {name: {**{k: state.usage.by_agent.get(name, {}).get(k, 0) for k in ("tokens", "input", "cache_read", "cache_write", "output", "ctx_window")}, "calls": state.seats.agents[name]["calls"] if name in state.seats.agents else 0, "ways": dict(state.usage.by_agent.get(name, {}).get("ways", {}))} for name in sorted(set(state.seats.agents) | set(state.usage.by_agent)) if caller.may("view") or name == caller.agent}
     return {"fleet": state.fleet_name, "seq": state.seq, "totals": {**state.usage.totals, "calls": sum(a["calls"] for a in state.seats.agents.values())}, "agents": agents_out}
 
+NEW_AGENT_NEWS = 12  # what text `tz brief` shows a new seat. The rest of the backlog stays in find
+
 def build_news(state: State, rules: Rules, caller: Caller, s_mark: int, s_ahead: dict[str, int], limit: int, sees: Callable[[Caller, str], bool]) -> tuple[list[dict[str, Any]], list[list[Any]], bool, int]:
     wb = rules.want_buckets
     if wb == ():
         return [], [], True, state.seq
     seen: set[tuple[int, str, str]] = set()
+    fresh = s_mark == 0 and not s_ahead
     cands = state.seats.buckets["all" if wb is None else wb[0]].after(s_mark) if (wb is None or len(wb) == 1) else sorted([it for b in wb for it in state.seats.buckets[b].after(s_mark) if not ((k := (it["seq"], it["kind"], it["address"])) in seen or seen.add(k))], key=lambda x: x["seq"])
     news, told = [], []
     for it in cands:
@@ -125,8 +128,11 @@ def build_news(state: State, rules: Rules, caller: Caller, s_mark: int, s_ahead:
         if (it["kind"] != "claim" or ((p := parse_address(state.fleet_name, addr)) and state.claims.claims.get(p[1], {}).get("active", False))) and rules.include(caller, it, state):
             news.append(it)
             told.append([addr, seq])
-            if len(news) >= limit:
+            if len(news) >= limit and not fresh:
                 return news, told, False, seq
+    if fresh:  # an agent never told anything gets the newest few and is then caught up, not paged through every active record since seq 0
+        keep = min(limit, NEW_AGENT_NEWS)
+        news, told = news[-keep:], told[-keep:]
     return news, told, True, state.seq
 
 def build_brief(state: State, rules: Rules, caller: Caller, sees: Callable[[Caller, str], bool], limit: int, exclude_task: str | None = None, *, include_agents: bool = True) -> dict[str, Any]:

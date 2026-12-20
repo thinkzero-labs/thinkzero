@@ -257,6 +257,25 @@ class TestCoreProtocol(unittest.TestCase):
             b.call("finish", {"result": "merged"})
             self.assertEqual(a.peek()["collisions"], [])
 
+    def test_a_new_agent_gets_the_newest_news_not_the_whole_backlog(self) -> None:
+        with Fleet("backlog", home=self.tmp.name) as f:
+            bob = f.join("bob")
+
+            def fact(key: str, body: str) -> None:
+                bob.call("publish", {"key": key, "claim": {"kind": "evidence", "priority": "high", "body": body}})
+
+            for i in range(30):
+                fact(f"contract/c{i}", f"fact {i}")
+            alice = f.join("alice")
+            first = alice.call("tasks")
+            self.assertIn("brief", first)
+            self.assertEqual([n["head"] for n in first["news"]], [f"fact {i}" for i in range(18, 30)])  # as text tz brief shows a new seat
+            caught_up = alice.call("tasks", cursor=first["cursor"])
+            self.assertNotIn("news", caught_up)  # the backlog stays in find
+            fact("contract/late", "late")
+            later = alice.call("tasks", cursor=caught_up["cursor"])
+            self.assertEqual([n["head"] for n in later["news"]], ["late"])
+
     def test_split_cursors_never_consume_messages_in_passive_news(self) -> None:
         with Fleet("split", home=self.tmp.name, boards={"design": ["alice", "bob"]}) as f:
             # Pre-join message queued cleanly before alice joins!
