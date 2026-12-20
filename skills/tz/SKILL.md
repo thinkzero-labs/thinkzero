@@ -197,6 +197,7 @@ tz get --about src/auth/jwt.py                            # what is stored about
 tz put handback/me --file notes.md                        # long text from a file, stored exactly
 tz get rules/pricing.py --raw > pricing.py                # the stored text alone, byte for byte
 tz wait --key rules/ --timeout 600                        # wake when any rules/ key changes: ok wait rules/x 812
+tz wait rep/17/ --for a,b,c --value clean                 # a barrier: until rep/17/a, b and c all say clean
 ```
 
 To react to changes in a script, wait instead of polling `tz get`. Pass the printed seq back with `--since` so nothing is missed between waits:
@@ -208,6 +209,8 @@ while out=$(tz wait --key rules/ --since "$seq" --timeout 600); do
   tz get "$key" --raw > "/tmp/$(basename "$key")"
 done
 ```
+
+To agree as a team, do not ack each other by hand. Each seat writes its own status (`tz put rep/17/$TZ_AGENT clean`), then runs `tz wait rep/17/ --for a,b,c --value clean`. It exits 0 once all three say clean, or 1 naming who is missing.
 
 Use a key prefix that says what the note is: `contract/` for interfaces, `finding/` for dead ends and bugs, `status/<name>` for where you are, `handback/<name>` for finished work.
 

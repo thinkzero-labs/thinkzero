@@ -1288,14 +1288,51 @@ def run_ask(fleet: str | None, home: str | None, target: str, question: str, *, 
     return code
 
 
+def _barrier(name: str, home: str | None, prefix: str, names: list[str], value: str | None, timeout: float, since: int | None, retry: str) -> int:
+    """`tz wait PREFIX/ --for a,b,c`: block until PREFIX/a, PREFIX/b and PREFIX/c all exist (each equal to `value` when given)."""
+    from ..mcp.worker_stdio import local_transport, rpc
+    deadline, cursor = time.monotonic() + timeout, since or 0
+    while True:
+        rows = [r for r in _find(name, home, {"key": prefix, "limit": 500}) if isinstance(r.get("seq"), int)]
+        cursor = max([cursor, *(r["seq"] for r in rows)])  # a key written after this read has a higher seq, so the wait below misses none
+        live = {r["key"]: r for r in rows if r.get("status") == "active" and r["seq"] > (since or 0)}
+        have = {n: live[prefix + n] for n in names if prefix + n in live}
+        text: dict[str, str] = {}
+        if value is not None and have:
+            got = _rpc(name, home, [("read", {"address": r["address"], "limit": 4096}) for r in have.values()])
+            text = {n: str(g["ok"].get("body", "")).strip() if isinstance(g.get("ok"), dict) else "" for n, g in zip(have, got)}
+        missing = [n if n not in have else f"{n}={_clean(text[n])[:40]}" for n in names if n not in have or (value is not None and text[n] != value.strip())]
+        if not missing:
+            print(f"ok wait {prefix} {max(r['seq'] for r in have.values())}")  # the seq the last of them landed at: pass it to --since
+            next_step(f"tz get {prefix}")
+            return 0
+        left = deadline - time.monotonic()
+        if left <= 0:
+            return fail("wait", f"{prefix} still waiting on {', '.join(missing)} after {timeout:g}s", f"{retry} {min(600, max(60, int(timeout) * 4))}", code=EXIT_MISS)
+        result = rpc(local_transport(name, home), "tz/subscribe", {"until": {"changed": prefix}, "since": cursor, "timeout_ms": int(left * 1000)}, timeout=max(5, left + 5))
+        if result.get("status") == "ready" and isinstance(result.get("seq"), int):
+            cursor = max(cursor, result["seq"])
+
+
 def run_wait(fleet: str | None, home: str | None, topic: str, timeout: float = 30.0, *,
-             cwd: str | None = None, kind: str | None = None, since: int | None = None) -> int:
+             cwd: str | None = None, kind: str | None = None, since: int | None = None,
+             names: list[str] | None = None, value: str | None = None) -> int:
     from ..mcp.worker_stdio import local_transport, rpc
     flag = {"free": "--scope ", "changed": "--key "}.get(kind, "")
-    retry = f"tz wait {flag}{shlex.quote(topic)} --timeout"
+    barrier = (f" --for {shlex.quote(','.join(names))}" + (f" --value {shlex.quote(value)}" if value is not None else "")) if names else ""
+    retry = f"tz wait {flag}{shlex.quote(topic)}{barrier} --timeout"
     if not 0 <= timeout <= 600:
         return fail("wait", "--timeout takes 0 to 600 seconds", f"{retry} 60")
+    if value is not None and not names:
+        return fail("wait", "--value needs --for: the names whose keys must equal it", f"tz wait {shlex.quote(topic)} --for a,b,c --value {shlex.quote(value)}")
+    if names is not None and (not topic.endswith("/") or kind == "free" or not all(names) or any("/" in n for n in names)):
+        return fail("wait", "--for takes a key prefix ending in / and comma-separated names, one key each under it", "tz wait rep/17/ --for a,b,c --value clean")
     name, _root = resolve_repo_fleet(cwd, fleet=fleet)
+    if names:
+        try:
+            return _barrier(name, home, topic, list(dict.fromkeys(names)), value, timeout, since, retry)
+        except Exception as err:
+            return fail("wait", err)
     try:
         work = os.path.realpath(cwd or os.getcwd())
         spot = os.path.realpath(os.path.join(work, topic))

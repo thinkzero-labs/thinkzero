@@ -210,3 +210,34 @@ class GetOnADaemon(base.WorldTest):
         late = subprocess.run([sys.executable, '-m', 'tz', 'wait', 'rules/', '--since', seq, '--timeout', '5'], cwd=repo, env=env('cy'),
                               capture_output=True, text=True, encoding='utf-8', timeout=20)
         self.assertEqual((late.returncode, late.stdout.split()[2]), (0, 'rules/fee'), late.stderr)
+
+    def test_wait_for_releases_only_when_every_name_has_its_key(self) -> None:
+        repo, home = os.path.join(self.tmp, 'repo'), os.path.join(self.tmp, 'home')
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+        env = lambda who: {**self._env(home, who), 'TZ_HOME': home}  # noqa: E731
+
+        def tz(who: str, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, '-m', 'tz', *args], cwd=repo, env=env(who), capture_output=True, text=True, encoding='utf-8', timeout=30)
+
+        self.assertEqual(tz('a', 'put', 'rep/17/a', 'clean').returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        waiter = subprocess.Popen([sys.executable, '-m', 'tz', 'wait', 'rep/17/', '--for', 'a,b,c', '--value', 'clean', '--timeout', '20'], cwd=repo, env=env('a'),
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8')
+        self.assertEqual(tz('b', 'put', 'rep/17/b', 'clean').returncode, 0)
+        self.assertEqual(tz('c', 'put', 'rep/17/c', 'dirty').returncode, 0)
+        time.sleep(1.5)
+        self.assertIsNone(waiter.poll())  # c is not clean yet
+        self.assertEqual(tz('c', 'put', 'rep/17/c', 'clean').returncode, 0)
+        out, err = waiter.communicate(timeout=25)
+        self.assertEqual(waiter.returncode, 0, err)
+        word, prefix, seq = out.split()[1:4]
+        self.assertEqual((word, prefix), ('wait', 'rep/17/'))
+        again = tz('a', 'wait', 'rep/17/', '--for', 'a,b,c', '--since', seq, '--timeout', '1')  # reused keys: only writes after seq count
+        self.assertEqual((again.returncode, again.stdout), (1, ''))
+        self.assertIn('still waiting on a, b, c', again.stderr)
+        short = tz('a', 'wait', 'rep/18/', '--for', 'a,b', '--timeout', '1')
+        self.assertEqual(short.returncode, 1)
+        self.assertIn('rep/18/ still waiting on a, b after 1s', short.stderr)
+        self.assertEqual(tz('a', 'wait', 'rep/18', '--for', 'a', '--timeout', '1').returncode, 2)  # --for needs a prefix/
+        self.assertEqual(tz('a', 'wait', 'rep/18/', '--value', 'clean', '--timeout', '1').returncode, 2)
