@@ -544,6 +544,12 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
             lines.append("leases unavailable (overlap/lapsed unknown)")
         else:
             lines += [f"overlap {row}" for row in shared] + [f"lapsed {shown_here.get(p, p)} (tz claim {shown_here.get(p, p)} to take it again)" for p in lapsed]
+            try:  # a file this seat holds that another seat changed on a branch that has not merged here
+                from .unmerged import held_lines
+
+                lines += held_lines(me, sorted(held), events)
+            except Exception:
+                pass
         if short:  # the direction and handoff were shown in full above
             new_facts = [f for f in new_facts if not f["key"].startswith(("steer/", "handoff/"))]
         if new_facts:
@@ -934,7 +940,7 @@ def _notify(name: str, home: str | None, key: str, fact: str, notify: list[str] 
     missed: list[tuple[str, str]] = []
     try:
         me = _held_agent(name, home)
-        seats = [s for s in (notify or []) if s != "none"]
+        seats = [s for n in (notify or []) for s in (x.strip() for x in n.split(",")) if s and s != "none"]  # --notify a,b names two seats
         if notify is None and key.startswith(("handback/", "proposal/")):
             from .inbox import captains
 

@@ -1022,6 +1022,19 @@ def run_hook(
         if gate is not None and gate.news:
             gate.commit_news()  # printed below at most once, even when the marker could not move
 
+        if is_write and rel_path and reply and reply.get("ok") and isinstance(reply.get("branches"), list):
+            try:  # another seat changed this file on a branch that has not merged: say so once per branch and session
+                from ..cli.unmerged import hook_lines
+
+                seen_path = _dedupe_path(session_id or seat or "default")
+                seen_now = _load_seen(seen_path)
+                found, judged = hook_lines(cwd_root or ".", rel_path, reply["branches"], {x for x in (guess_self, who, self_agent) if x}, set(seen_now), fleet_name)
+                if judged:
+                    _save_seen(seen_path, seen_now + judged)
+                if found:
+                    lease_warn = " | ".join(filter(None, [*found, lease_warn]))  # first, so the radar cap never cuts it
+            except Exception:
+                pass
         peek_urgent = _is_peek_urgent(peek_info)
         news = gate.news if gate is not None else None
         if not writers and not claims and not peek_urgent and not lease_warn and not news:

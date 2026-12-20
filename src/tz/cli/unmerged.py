@@ -2,6 +2,8 @@
 
     tz done on a branch ─► branch/<seat>/<branch>  {sha, base, ref, repo, paths}  about=paths
     tz claim <file>     ─► other seats' branch/ records about <file> ─► drop the merged ones ─► "unmerged: ..."
+    first edit of <file> ─► the radar reply's branches ─► the same line, once per record per session
+    tz brief            ─► branch/ records in the log about files this seat holds ─► "unmerged: ..."
 
 The paths are every file the branch changed since it left the default branch, claimed or not.
 Whether a sha is merged is asked of git in the claimer's checkout, so a fetch there is what makes it current.
@@ -10,6 +12,7 @@ from __future__ import annotations
 
 import json
 import time
+from datetime import datetime
 from typing import Any, TextIO
 
 from ..daemon.leases import repo_id
@@ -66,12 +69,44 @@ def merged(work: str, sha: str, ref: str) -> bool | None:
     return git_text(work, ["merge-base", sha, ref]).strip() == sha
 
 
+def _here(work: str) -> str:
+    return repo_id(git_text(work, ["rev-parse", "--show-toplevel"]).strip() or work)
+
+
+def judge(work: str, seat: str, raw: object, paths: list[str], when: object = None, *,
+          ref: str | None = None, here: str | None = None, now: float | None = None) -> tuple[str | None, bool]:
+    """The unmerged: line for one branch/ record, and whether the answer is settled (merged, or another repo).
+    An unknown sha is not settled: a fetch here may bring it."""
+    try:
+        foot = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return None, True
+    if not isinstance(foot, dict) or not isinstance(foot.get("sha"), str):
+        return None, True
+    ref = ref or default_ref(work)
+    if not ref:
+        return None, False
+    here = here if here is not None else _here(work)
+    if foot.get("repo") and here and foot["repo"] != here:
+        return None, True
+    state = merged(work, foot["sha"], ref)
+    if state is not False:
+        return None, state is True
+    age = f", {_age((time.time() if now is None else now) - at)} ago" if (at := _epoch(when)) is not None else ""
+    shown = ", ".join(dict.fromkeys(paths))
+    return (f"unmerged: {seat} changed {shown} on branch {foot.get('branch')} ({foot['sha'][:7]}{age}), not in {ref} here. "
+            f"Expect a merge conflict. Ask: tz ask {seat} \"when does {foot.get('branch')} merge?\""), True
+
+
+def _seat(key: str, agent: object) -> str:
+    return str(agent or (key.split("/")[1] if key.count("/") >= 2 else "another seat"))
+
+
 def lines(agent: str, work: str, targets: list[str], rows_about: Any, bodies: Any, now: float | None = None) -> list[str]:
     """One line per other seat's unmerged branch that changed a claimed file. `rows_about(path)` finds records, `bodies(rows)` reads them."""
     ref = default_ref(work)
     if not ref:
         return []
-    here = repo_id(git_text(work, ["rev-parse", "--show-toplevel"]).strip() or work)
     hits: dict[str, dict[str, Any]] = {}
     for target in targets:
         try:
@@ -86,31 +121,82 @@ def lines(agent: str, work: str, targets: list[str], rows_about: Any, bodies: An
         read = bodies([h["row"] for h in hits.values()])
     except Exception:
         return []
+    here = _here(work)
     out: list[str] = []
-    clock = time.time() if now is None else now
     for item in read:
-        hit = hits.get(str(item.get("address")))
-        raw = item.get("body")
-        try:
-            foot = json.loads(raw) if isinstance(raw, str) else raw
-        except ValueError:
-            continue
-        if not hit or not isinstance(foot, dict) or not isinstance(foot.get("sha"), str):
-            continue
-        if foot.get("repo") and here and foot["repo"] != here:
-            continue
-        if merged(work, foot["sha"], ref) is not False:  # merged, or a sha this checkout has never seen
+        if not (hit := hits.get(str(item.get("address")))):
             continue
         key = str(item.get("key") or hit["row"].get("key") or "")
-        seat = str(hit["row"].get("agent") or (key.split("/")[1] if key.count("/") >= 2 else "another seat"))
-        when = item.get("t") or hit["row"].get("t")
-        age = ""
-        if isinstance(when, (int, float)):
-            age = f", {_age(clock - (when / 1000 if when > 1e11 else when))} ago"
-        paths = ", ".join(dict.fromkeys(hit["paths"]))
-        out.append(f"unmerged: {seat} changed {paths} on branch {foot.get('branch')} ({foot['sha'][:7]}{age}), not in {ref} here. "
-                   f"Expect a merge conflict. Ask: tz ask {seat} \"when does {foot.get('branch')} merge?\"")
+        line, _ = judge(work, _seat(key, hit["row"].get("agent")), item.get("body"), hit["paths"], item.get("t") or hit["row"].get("t"), ref=ref, here=here, now=now)
+        if line:
+            out.append(line)
     return out
+
+
+def hook_lines(work: str, path: str, branches: list[dict[str, Any]], me: set[str], seen: set[str], fleet: str) -> tuple[list[str], list[str]]:
+    """The edit hook's lines for the branch/ records the radar returned for `path`, and the seen keys to save.
+    A record is judged once per session: shown while unmerged, then quiet. One that is merged or from another repo is never judged again."""
+    out: list[str] = []
+    done: list[str] = []
+    ref: str | None = None
+    for b in branches:
+        key, seat = str(b.get("key") or ""), _seat(str(b.get("key") or ""), b.get("agent"))
+        mark = f"{fleet}:b:{b.get('seq')}"
+        if mark in seen or seat in me or not key.startswith("branch/"):
+            continue
+        ref = ref or default_ref(work)
+        if not ref:
+            break
+        line, settled = judge(work, seat, b.get("body"), [path], b.get("t"), ref=ref)
+        if line or settled:
+            done.append(mark)
+        if line:
+            out.append(line)
+    return out, done
+
+
+def held_lines(me: str, held: list[tuple[str, str]], events: list[dict[str, Any]], now: float | None = None) -> list[str]:
+    """`tz brief`: one line per other seat's unmerged branch that changed a file this seat holds.
+    `held` is (worktree root, path) per live claim. Read from the log, no daemon; git asks each claim's own worktree."""
+    if not held:
+        return []
+    from ..core.types import overlap_scope
+
+    latest: dict[str, dict[str, Any]] = {}
+    for ev in events:
+        body = ev.get("body") if ev.get("kind") == "claim" else None
+        if isinstance(body, dict) and isinstance(k := body.get("key"), str) and k.startswith("branch/") and body.get("board") is None:
+            latest[k] = ev
+    out: list[str] = []
+    for key, ev in latest.items():
+        seat = _seat(key, ev.get("agent"))
+        if seat == me or ev["body"].get("body") is None:
+            continue
+        about = [a for a in ev["body"].get("about") or () if isinstance(a, str)]
+        by_root: dict[str, list[str]] = {}
+        for root, p in held:
+            if root and any(overlap_scope(p, a) for a in about):
+                by_root.setdefault(root, []).append(p)
+        for root, paths in by_root.items():
+            line, _ = judge(root, seat, ev["body"].get("body"), paths, ev.get("t"), now=now)
+            if line:
+                out.append(line)
+                break
+    return out
+
+
+def _epoch(when: object) -> float | None:
+    """Seconds since 1970 from a log time: an ISO string like 2026-12-19T19:49:28.264Z, or a number in s or ms."""
+    if isinstance(when, bool):
+        return None
+    if isinstance(when, (int, float)):
+        return when / 1000 if when > 1e11 else float(when)
+    if isinstance(when, str):
+        try:
+            return datetime.fromisoformat(when.replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return None
+    return None
 
 
 def _age(seconds: float) -> str:
