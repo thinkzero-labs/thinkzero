@@ -98,8 +98,9 @@ class ResourceStore:
         fleet._append("resource.policy", body, agent=caller.agent)
         return dict(self.policies[(bname, sc)])
 
-    def acquire(self, fleet: Any, caller: Caller, scope: str, *, mode: str | None = None, capacity: int | None = None, ttl_ms: int | None = None, request_id: str | None = None, board: str | None = None, depends_on: dict[str, str] | None = None, note: str = "", meta: dict[str, Any] | None = None, space: str | None = None, now_ms: int | None = None) -> dict[str, Any]:
-        """`space` names the tree a scope lives in (one repo). Grants in two different spaces never meet; a grant with none meets all."""
+    def acquire(self, fleet: Any, caller: Caller, scope: str, *, mode: str | None = None, capacity: int | None = None, ttl_ms: int | None = None, request_id: str | None = None, board: str | None = None, depends_on: dict[str, str] | None = None, note: str = "", meta: dict[str, Any] | None = None, space: str | None = None, now_ms: int | None = None, sub: str | None = None) -> dict[str, Any]:
+        """`sub` names one editor under the seat (a child agent): two subs of one holder still conflict.
+        `space` names the tree a scope lives in (one repo). Grants in two different spaces never meet; a grant with none meets all."""
         sc = _clean_scope(scope)
         bname = clean_board(board)
         check_board_access(caller, bname, fleet.state._boards)
@@ -108,6 +109,7 @@ class ResourceStore:
         require(all(isinstance(k, str) and isinstance(v, str) and k and v for k, v in deps.items()), "depends_on must map non-empty strings to non-empty etag strings")
         require(meta is None or (isinstance(meta, dict) and len(check_json(meta)) <= 2048), "meta must be a JSON object up to 2048 bytes")
         require(space is None or (isinstance(space, str) and 0 < len(space) <= 128), "space must be a string up to 128 chars")
+        require(sub is None or valid_key(sub), "sub must be a string up to 256 chars")
         pol = self._effective_policy(sc, bname)
         require(mode is None or mode in RESOURCE_MODES, f"invalid resource mode {mode!r}")
         eff_mode = max(mode or pol["floor"], pol["floor"], key=_STRICT.index)  # the policy is a floor: a caller may ask for stricter, never looser
@@ -120,7 +122,7 @@ class ResourceStore:
                 require(_plain(prev["scope"]) == _plain(sc) and prev["board"] == bname and prev["space"] == space, f"request_id {request_id!r} holds {prev['scope']!r}. Use a new request_id for another scope")
                 return {"status": "granted", "idempotent": True, "grant": dict(prev), "overlaps": [], "stale_inputs": self.stale_inputs(deps, board=bname)}
         live = self.active(sc, now_ms=t, space=space)  # every board: a file is one file whichever board claims it
-        others = [g for g in live if g["holder"] != caller.agent]
+        others = [g for g in live if (g["holder"], g.get("sub")) != (caller.agent, sub)]
         if eff_mode == "advisory" and any(g["mode"] == "quota" for g in others):
             eff_mode = "quota"  # a plain claim on a quota scope takes a place in it
         if eff_mode == "exclusive" or any(g["mode"] == "exclusive" for g in others):
@@ -135,7 +137,7 @@ class ResourceStore:
             if caller.agent not in distinct_holders and len(distinct_holders) >= cap:
                 return self._busy(fleet, caller, sc, bname, f"quota ({cap}) full", others, deps, capacity=cap)
         gid = hashlib.sha256(f"{fleet.state.salt}:{fleet.log.seq + 1}:{caller.agent}:{bname}:{sc}:{request_id}".encode()).hexdigest()[:16]
-        body = {"id": gid, "op": "acquire", "scope": sc, "board": bname, "mode": eff_mode, "capacity": cap, "holder": caller.agent, "seat": caller.seat, "expires_ms": t + eff_ttl, "ttl_ms": eff_ttl, "request_id": request_id, "depends_on": deps, "note": str(note)[:256], "meta": dict(meta or {}), "space": space}
+        body = {"id": gid, "op": "acquire", "scope": sc, "board": bname, "mode": eff_mode, "capacity": cap, "holder": caller.agent, "seat": caller.seat, "expires_ms": t + eff_ttl, "ttl_ms": eff_ttl, "request_id": request_id, "depends_on": deps, "note": str(note)[:256], "meta": dict(meta or {}), "space": space, **({"sub": sub} if sub else {})}
         ev = fleet._append("resource.tx", body, agent=caller.agent)
         return {"status": "granted", "idempotent": False, "grant": dict(self.grants[gid]), "overlaps": _seen(others, caller, fleet.state._boards), "stale_inputs": self.stale_inputs(deps, board=bname), "seq": ev["seq"]}
 
@@ -183,7 +185,7 @@ class ResourceStore:
         elif op == "acquire":
             # The grant starts on the clock that set its expiry. The log can arrive later.
             start = int(body["expires_ms"]) - int(body["ttl_ms"]) if body.get("ttl_ms") else _iso_to_ms(ev["t"])
-            g = self.grants[gid] = {"id": gid, "scope": body["scope"], "board": body.get("board"), "mode": body["mode"], "capacity": body.get("capacity"), "holder": body["holder"], "seat": body.get("seat"), "fence": seq, "expires_ms": int(body["expires_ms"]), "request_id": body.get("request_id"), "depends_on": dict(body.get("depends_on", {})), "note": body.get("note", ""), "meta": dict(body.get("meta") or {}), "space": body.get("space"), "ttl_ms": int(body.get("ttl_ms") or DEFAULT_TTL_MS), "released_seq": None, "etag": None, "produces": [], "acquired_t": ev["t"], "acquired_ms": start}
+            g = self.grants[gid] = {"id": gid, "scope": body["scope"], "board": body.get("board"), "mode": body["mode"], "capacity": body.get("capacity"), "holder": body["holder"], "seat": body.get("seat"), "fence": seq, "expires_ms": int(body["expires_ms"]), "request_id": body.get("request_id"), "depends_on": dict(body.get("depends_on", {})), "note": body.get("note", ""), "meta": dict(body.get("meta") or {}), "space": body.get("space"), "sub": body.get("sub"), "ttl_ms": int(body.get("ttl_ms") or DEFAULT_TTL_MS), "released_seq": None, "etag": None, "produces": [], "acquired_t": ev["t"], "acquired_ms": start}
             if g["request_id"]:
                 self.by_request[(g["holder"], g["request_id"])] = gid
         elif op == "renew":

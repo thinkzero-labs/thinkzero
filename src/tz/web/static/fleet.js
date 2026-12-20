@@ -187,6 +187,7 @@ function parse() {
   try { p = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent); } catch { }   // a broken link opens Today
   if (p[0] === 'p' && p[1]) return { view: p[2] === 'new' || p[2] === 'tell' ? 'compose' : p[2] === 'handoff' ? 'handoff' : 'project', project: p[1], tell: p[2] === 'tell' };
   if (p[0] === 't' && p[1]) return { view: 'thread', thread: p[1], mid: p[2] || '' };
+  if (p[0] === 'r' && p[1]) return { view: 'request', thread: p[1] };
   if (p[0] === 'a' && p[1]) return { view: 'agent', seat: p[1] };
   if (p[0] === 'agents') return { view: 'agents' };
   if (p[0] === 'new') return { view: 'fresh' };
@@ -331,6 +332,7 @@ function viewToday() {
     h('div', { class: 'eyebrow', text: fmt(W.time, { weekday: 'long', month: 'long', day: 'numeric' }) }),
     h('h1', { class: 'say', text: s ? s.headline : open.length ? plural(open.length, 'thing') + (open.length === 1 ? ' needs you.' : ' need you.') : 'Nothing needs you.' }),
     provenance(''),
+    h('section', { 'aria-label': 'Requests' }, requestRows()),
     h('section', { 'aria-label': 'Fleet' },
       h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Fleet' }), h('small', { text: plural(seats.length, 'agent') + ' open · ' + (working || 'none') + ' working now' })),
       real.length ? h('div', { class: 'clusters' }, real.map(p => h('figure', { class: 'cluster' }, fleetMap(p),
@@ -500,6 +502,101 @@ function viewThread() {
     h('div', { class: 'msgs' }, t.items.map(msg)),
     composer(t, current)];
 }
+// ---------- requests: one row per task, its linked messages and its result
+const SECTION = { needs: 'Needs you', review: 'Ready to review', progress: 'In progress', available: 'Available' };
+const TASKSTATE = { ready: 'Available', running: 'In progress', waiting: 'Waiting', blocked: 'Blocked', completed: 'Done', failed: 'Failed', cancelled: 'Cancelled' };
+const reqOf = id => (W.requests || []).find(r => r.id === id);
+function requestRows() {
+  const live = (W.requests || []).filter(r => r.section !== 'history');
+  const head = h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Requests' }),
+    h('span', { class: 'actions' }, h('small', { text: live.length ? plural(live.length, 'open request') : 'none open' }), h('a', { class: 'btn', href: '#/r/new', text: 'New request', 'data-fid': 'newreq' })));
+  if (!live.length) return [head, h('p', { class: 'empty', text: 'No open requests. A new request offers work to any seat, or to one you name.' })];
+  return [head, Object.keys(SECTION).filter(k => live.some(r => r.section === k)).map(k => [
+    h('div', { class: 'label sub', text: SECTION[k] }),
+    h('ul', { class: 'rows' }, live.filter(r => r.section === k).map(r => h('li', {},
+      h('a', { class: 'row', href: '#/r/' + r.id, 'data-fid': 'r' + r.id },
+        h('span', { class: 'dot ' + (k === 'needs' ? 'ask' : k === 'review' ? 'ok' : 'ring') }),
+        h('span', { class: 'grow' }, h('b', { text: r.goal }), h('small', { text: [r.line, r.holder ? nameOf(r.holder) : '', '#' + r.id].filter(Boolean).join(' · ') })),
+        h('span', { class: 'chip ' + (k === 'needs' ? 'wait' : k === 'review' ? 'ok' : ''), text: r.action })))))])];
+}
+function answerBox(r, it) {
+  const st = (ui.answer ||= bare())[it.mid] ||= { body: '', sending: false, error: '' };
+  const send = async () => {
+    st.sending = true; st.error = ''; render();
+    const res = await post('/tasks', 'task', { op: 'answer', task: r.id, mid: it.mid, body: st.body.trim() });
+    st.sending = false;
+    if (!res.ok) { st.error = { stale: 'Someone already answered this. Refresh to read it.', secret: 'That looks like a secret. Nothing was sent.' }[res.error] || 'Not confirmed. Check the thread before sending again.'; render(); return; }
+    delete ui.answer[it.mid]; toast('Answer sent to ' + nameOf(it.by) + ', linked to this request.'); await refresh(true);
+  };
+  return h('div', { class: 'composer' }, h('label', { class: 'field' }, h('span', { text: 'Answer ' + nameOf(it.by) }),
+    h('textarea', { maxlength: 950, placeholder: 'Your answer. It goes to ' + nameOf(it.by) + ' only and stays in this thread.', 'data-fid': 'ans' + it.mid, value: st.body, oninput: e => { st.body = e.target.value; } })),
+    st.error ? h('p', { class: 'warn', role: 'alert', text: st.error }) : null,
+    h('div', { class: 'actions' }, btn(st.sending ? 'Sending…' : 'Send answer', 'btn primary', send, { disabled: st.sending || stale, 'data-fid': 'send' + it.mid })));
+}
+function viewRequest() {
+  if (route.thread === 'new') return viewNewRequest();
+  const r = reqOf(route.thread);
+  const back = h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Today' }));
+  if (!r) return [back, h('h1', { text: 'Request not found' }), h('p', { class: 'lede', text: 'It is not in the fleet log this page can read, or it finished more than a week ago.' })];
+  const DID = { add: 'offered it', take: 'took it', note: 'checkpoint', hand: 'handed it off', cancel: 'cancelled it' };
+  const item = (it, top) => {
+    if (it.kind === 'ask' || it.kind === 'msg') return h('article', { class: 'msg' + (it.by === W.me ? '' : ' reply'), id: 'msg-' + it.mid },
+      h('header', {}, h('b', { text: nameOf(it.by) }), h('span', { text: (it.kind === 'ask' ? 'asks ' : 'to ') + nameOf(it.to) + ' · ' + when(it.at) }), h('span', { class: 'mid', text: it.mid }),
+        it.open ? h('span', { class: 'chip wait', text: 'Needs your answer' }) : null),
+      h('div', { class: 'body' }, rich(it.body)), it.open && top ? answerBox(r, it) : null);
+    const what = it.kind === 'end' ? (it.status === 'completed' ? 'finished, result #' + it.seq : 'failed') : (DID[it.kind] || it.kind) + (it.kind === 'take' ? ', attempt ' + it.seq : '');
+    return h('article', { class: 'msg system' }, h('header', {}, h('b', { text: nameOf(it.by) }), h('span', { text: what + ' · ' + when(it.at) })),
+      it.body && it.kind !== 'add' ? h('div', { class: 'body' }, rich(it.body)) : null);
+  };
+  const keys = Object.keys(r.inputs), moved = new Map(r.drift.map(d => [d.input, d]));
+  const inputs = keys.length ? h('ul', { class: 'rows inputs' }, keys.map(k => {
+    const d = moved.get(k), b = btn('', 'row', () => openKey(k), { 'data-fid': 'in' + k });
+    b.textContent = '';
+    b.append(h('span', { class: 'dot ' + (d ? 'ask' : 'ok') }), h('span', { class: 'grow' }, h('b', { text: k }), h('small', { text: d ? 'Checked at #' + d.checked + ', now ' + (d.now ? '#' + d.now : 'withdrawn or hidden') : 'Checked at #' + r.inputs[k] + ', unchanged' })));
+    return h('li', {}, b);
+  })) : h('p', { class: 'note', text: r.status === 'completed' ? 'No inputs recorded.' : 'No inputs pinned yet.' });
+  const result = r.status === 'completed' ? h('section', { 'aria-label': 'Result' },
+    h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Result #' + r.rev }), h('small', { text: r.reviewed ? '✓ Reviewed by you' : 'Not reviewed' })),
+    h('div', { class: 'msg reply' }, h('div', { class: 'body' }, rich(r.result))),
+    r.drift.length ? h('p', { class: 'warn', role: 'alert', text: 'Inputs changed since this was checked. The result may still be right. Compare the inputs below, then ask for another check if needed.' }) : null,
+    h('div', { class: 'actions' }, r.reviewed ? null : btn('Mark #' + r.rev + ' reviewed', 'btn primary', () => save({ op: 'review', task: r.id, rev: r.rev }, 'Reviewed #' + r.rev + '. Stored on this computer only.'), { disabled: stale, 'data-fid': 'review' }),
+      btn('Copy link', 'btn', e => copy(r.address + '@' + r.rev, e.currentTarget)))) : null;
+  return [
+    h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Today' }), '·', 'Request ' + r.id),
+    h('h1', { text: r.goal }),
+    h('p', { class: 'lede', text: [TASKSTATE[r.status] || r.status, r.holder ? (r.status === 'running' ? 'held by ' : 'by ') + nameOf(r.holder) + (r.attempt ? ', attempt ' + r.attempt : '') : r.to ? 'for ' + nameOf(r.to) : 'for anyone', r.protected ? 'protected' : ''].filter(Boolean).join(' · ') }),
+    r.objective !== r.goal ? h('div', { class: 'msg' }, h('div', { class: 'body' }, rich(r.objective))) : null,
+    r.items.filter(i => i.open).map(i => item(i, true)),
+    r.status !== 'completed' && r.drift.length ? h('p', { class: 'warn', role: 'alert', text: 'A pinned input moved. The finish will be refused until the worker checks it again.' }) : null,
+    result,
+    h('section', { 'aria-label': 'Inputs' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Inputs' })), inputs),
+    r.status !== 'completed' ? h('div', { class: 'actions' }, btn('Copy link', 'btn', e => copy(r.address, e.currentTarget))) : null,
+    h('section', { 'aria-label': 'History' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'History' })),
+      h('div', { class: 'msgs hist' }, r.items.map(i => item(i, false))))];
+}
+function viewNewRequest() {
+  const d = ui.newreq ||= { body: '', to: '', sending: false, error: '' };
+  const send = async () => {
+    d.sending = true; d.error = ''; render();
+    const res = await post('/tasks', 'task', { op: 'offer', body: d.body.trim(), to: d.to });
+    d.sending = false;
+    if (!res.ok) { d.error = res.error === 'secret' ? 'That looks like a secret. Nothing was sent.' : 'Not confirmed. Check Today before sending again.'; render(); return; }
+    ui.newreq = null; toast('Offered as ' + res.address.split('/').pop() + '.'); await refresh(true); go('#/r/' + res.address.split('/').pop());
+  };
+  const pick = h('select', { 'aria-label': 'Who takes it', 'data-fid': 'to', onchange: e => { d.to = e.target.value; render(); } },
+    h('option', { value: '', text: 'Anyone', selected: !d.to }), Object.keys(W.targets).map(s => h('option', { value: s, text: W.targets[s] + (seatOf(s).closed ? ' (closed, it waits)' : ''), selected: d.to === s })));
+  return [
+    h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Today' })),
+    h('h1', { text: 'New request' }),
+    h('p', { class: 'lede', text: 'One address from the first question to the result. Any seat on any harness can take it and hand it on.' }),
+    h('label', { class: 'field' }, h('span', { text: 'What should be done' }),
+      h('textarea', { maxlength: 950, placeholder: 'Show the customer ID on the profile page', 'data-fid': 'goal', value: d.body, oninput: e => { d.body = e.target.value; } })),
+    h('label', { class: 'field' }, h('span', { text: 'Who takes it' }), pick),
+    d.error ? h('p', { class: 'warn', role: 'alert', text: d.error }) : null,
+    h('div', { class: 'actions' }, btn(d.sending ? 'Offering…' : d.to ? 'Offer to ' + W.targets[d.to] : 'Offer to anyone', 'btn primary', send, { disabled: d.sending || stale, 'data-fid': 'offer' }),
+      h('span', { class: 'note', text: 'Same as tz offer' + (d.to ? ' --to ' + d.to : '') + '. It shows in tz brief.' }))];
+}
+
 function simulate(t) {
   const act = (label, op) => btn(label, 'link', async () => { const r = await post('/demo', 'demo', op === 'fail' || op === 'limit' || op === 'reset' ? { op } : { op, thread: t.id }); if (!r.ok) toast('The demo refused that.'); else if (op === 'fail' || op === 'limit') toast('The next send will fail.'); await refresh(true); });
   return h('div', { class: 'sim', 'aria-label': 'Demo controls' }, 'Simulate:', act('seat reads', 'read'), act('seat replies', 'reply'), act('unrelated message', 'unrelated'), act('wake offered', 'offer'), act('driver exits', 'landed'), act('wake fails', 'release'), act('driver lost', 'lost'), act('seat closes', 'close'), act('seat rejoins', 'rejoin'), act('next send fails', 'fail'), act('wake limit', 'limit'), act('reset demo', 'reset'));
@@ -743,7 +840,7 @@ function render(nav) {
   const y = scrollY;
   $('demo').hidden = W.mode !== 'demo';
   renderSide();
-  const view = { today: viewToday, project: viewProject, thread: viewThread, compose: viewCompose, handoff: viewHandoff, agent: viewAgent, agents: viewAgents, fresh: viewFresh }[route.view];
+  const view = { today: viewToday, project: viewProject, thread: viewThread, request: viewRequest, compose: viewCompose, handoff: viewHandoff, agent: viewAgent, agents: viewAgents, fresh: viewFresh }[route.view];
   main.replaceChildren(...view().flat(Infinity).filter(Boolean));
   const title = main.querySelector('h1')?.textContent || 'ThinkZero';
   document.title = (route.view === 'today' ? '' : title + ' · ') + 'ThinkZero';

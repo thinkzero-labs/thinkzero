@@ -21,8 +21,9 @@ class MessageStore:
         self.fleet_name, self.seats, self.tasks, self.search, self.seq_id, self.wake_count, self.wake_times = fleet_name, seats, tasks, search, 0, 0, []
         self.messages, self.by_key, self.by_target, self.by_board, self.by_task, self.open_asks, self.sent, self.closes = {}, {}, {}, {}, {}, {}, {}, {}  # closes: a message id to the asks it answered
 
-    def send(self, fleet: Fleet, caller: Caller, to: str, body: object, re: str | None = None, ask: bool = False, wake: bool = False, key: str | None = None, expires: float | None = None, notice: bool = False) -> str:
+    def send(self, fleet: Fleet, caller: Caller, to: str, body: object, re: str | None = None, ask: bool = False, wake: bool = False, key: str | None = None, expires: float | None = None, notice: bool = False, thread: str | None = None) -> str:
         require(valid_key(key), "message key must be a non-empty string up to 256 chars")
+        require(thread is None or (isinstance(thread, str) and bool(tid := self.tasks.resolve_id(thread, caller)) and fleet._sees(caller, self.tasks.tasks[tid]["address"])), NOT_YOURS)  # a link to a task thread; the audience stays `to`
         if key and (ex := self.by_key.get((caller.agent, key))) and not self.messages[ex]["cancelled"]:
             return self.messages[ex]["address"]
         lim, win = fleet.state.limits, float(fleet.state.limits.get("wake_window_s") or 3600.0)
@@ -47,7 +48,7 @@ class MessageStore:
             tk, tgt = ("agent" if (to == SYSTEM or to in self.seats.agents) else ("role" if to in self.seats.roles else "name")), to
         require(re is None or (bool(pr := parse_address(self.fleet_name, re)) and pr[0] == "msg" and fleet._sees(caller, re)), NOT_YOURS)
         exp_at, mid = (None if expires is None else (float(expires) if float(expires) > 1e9 else time.time() + float(expires))), f"m{self.seq_id + 1}"
-        fleet._append("msg", {"id": mid, "to": to, "target_kind": tk, "target": tgt, "body": fleet._stash(body, caller), "re": re, "ask": bool(ask), "wake": bool(wake), "key": key, "expires_at": exp_at, **({"notice": True} if notice else {})}, agent=caller.agent, task=tgt if tk == "task" else None)
+        fleet._append("msg", {"id": mid, "to": to, "target_kind": tk, "target": tgt, "body": fleet._stash(body, caller), "re": re, "ask": bool(ask), "wake": bool(wake), "key": key, "expires_at": exp_at, **({"notice": True} if notice else {}), **({"thread": tid} if thread else {})}, agent=caller.agent, task=tgt if tk == "task" else None)
         return self.messages[mid]["address"]
 
     def recv(self, fleet: Fleet, caller: Caller, board: str | None = None, wait: float = 0, inbox_cursor: tuple[int, dict[str, int]] | None = None, *, all: bool = False, limit: int = 1) -> Any:
@@ -72,7 +73,7 @@ class MessageStore:
         if kind == "msg":
             mid, tk, tgt, addr = body["id"], body["target_kind"], body["target"], make_address(self.fleet_name, "msg", body["id"])
             self.seq_id = max(self.seq_id, int(mid[1:]) if mid[1:].isdigit() else self.seq_id + 1)
-            rec = self.messages[mid] = {"id": mid, "address": addr, "seq": seq, "t": ev["t"], "from": ev["agent"], "to": body["to"], "target_kind": tk, "target": tgt, "board": tgt if tk == "board" else None, "task": tgt if tk == "task" else None, "body": body["body"], "re": body.get("re"), "ask": bool(body.get("ask")), "wake": bool(body.get("wake")), "key": body.get("key") if isinstance(body.get("key"), str) else None, "expires_at": body.get("expires_at"), "answered_by": None, "cancelled": False}
+            rec = self.messages[mid] = {"id": mid, "address": addr, "seq": seq, "t": ev["t"], "from": ev["agent"], "to": body["to"], "target_kind": tk, "target": tgt, "board": tgt if tk == "board" else None, "task": tgt if tk == "task" else None, "body": body["body"], "re": body.get("re"), "ask": bool(body.get("ask")), "wake": bool(body.get("wake")), "key": body.get("key") if isinstance(body.get("key"), str) else None, "expires_at": body.get("expires_at"), "answered_by": None, "cancelled": False, "thread": body.get("thread")}
             ts = datetime.fromisoformat(str(ev["t"])).timestamp() if isinstance(ev.get("t"), str) else time.time()
             self.wake_count, _, _ = self.wake_count + int(rec["wake"]), self.sent.setdefault(rec["from"], deque()).append(ts), (self.wake_times.append(ts) if rec["wake"] else None)
             if rec["key"]:
@@ -81,6 +82,7 @@ class MessageStore:
             if rec["ask"] and tk in ("agent", "name"):
                 self.open_asks.setdefault(tgt, set()).add(mid)
             p = self.messages.get(pr[1]) if rec["re"] and (pr := parse_address(self.fleet_name, rec["re"])) else None
+            rec["thread"] = rec["thread"] or rec["task"] or (p and p["thread"])  # a reply stays in its question's thread
             direct = tk in ("agent", "name") and not body.get("notice") and not (p and p["ask"])  # no `re`, or `re` on a plain message: a direct reply also answers the oldest ask owed to that seat. A notice answers none
             for q in (p, next((m for m in self.owed(rec["from"]) if m["id"] != mid and m["from"] == tgt), None) if direct else None):
                 if q and q["answered_by"] is None and not q["cancelled"]:

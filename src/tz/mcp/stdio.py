@@ -186,11 +186,42 @@ def local_call(name: str, args: dict, fleet_name: str, home: str | None, socket_
     from ..cli.client import call_cli
 
     try:
+        args = bind_attempt(name, args)
         fleet = fleet_name if socket_path else auto_join(fleet_name, home)
         reply = call_cli(fleet, [(name, args)], home=home, socket_path=socket_path)[0]
+        note_attempt(name, args, reply)
     except (TicketError, RuntimeError, OSError, ValueError) as err:
         reply = {"refused": str(err)}
     return mcp_tool_reply(reply, tool=name)
+
+
+# This connection's own attempts, by task address. A take here binds it; a finish, fail or handoff here ends it.
+# Never looked up by seat: a replaced worker under the same seat name must not inherit its successor's attempt.
+_ATTEMPTS: dict[str, int] = {}
+
+
+def bind_attempt(name: str, args: dict) -> dict:
+    if name not in ("note", "finish", "fail", "handoff") or args.get("attempt") is not None or not _ATTEMPTS:
+        return args
+    task = args.get("task")
+    if task is None:
+        if len(_ATTEMPTS) > 1:
+            raise ValueError(f"this connection holds {len(_ATTEMPTS)} tasks; pass task ({', '.join(sorted(_ATTEMPTS))})")
+        task = next(iter(_ATTEMPTS))
+    task = next((a for a in _ATTEMPTS if a == task or a.endswith(f"/task/{task}")), task)
+    return {**args, "attempt": _ATTEMPTS[task]} if task in _ATTEMPTS else args
+
+
+def note_attempt(name: str, args: dict, reply: dict) -> None:
+    ok = reply.get("ok")
+    if name == "take" and isinstance(ok, dict) and ok.get("attempt"):
+        _ATTEMPTS[ok["address"]] = ok["attempt"]
+    elif name in ("finish", "fail", "handoff") and ok is not None:
+        _ATTEMPTS.pop(ok.get("address") if isinstance(ok, dict) else str(ok), None)
+    elif "refused" in reply and "attempt_ended" in str(reply["refused"]):
+        for task, att in list(_ATTEMPTS.items()):
+            if att == args.get("attempt"):
+                _ATTEMPTS.pop(task)
 
 
 BACKOFF_START = 0.05

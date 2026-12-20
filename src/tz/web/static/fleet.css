@@ -311,3 +311,7 @@ dialog::backdrop{background:#0006}
 }
 @media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
 .nav .plus{width:14px;text-align:center;color:var(--dim)}
+.label.sub{margin:16px 0 0}
+.inputs .row{padding:9px 8px}
+select{min-height:36px;padding:6px 10px;border-radius:10px;border:1px solid var(--edge2);background:var(--bg);color:var(--fg);font:inherit}
+.msgs.hist{margin-top:0}
