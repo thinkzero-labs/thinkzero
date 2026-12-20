@@ -7,7 +7,8 @@ import unittest
 
 from tz.cli.broadcast import MARK
 from tz.cli.wake import Mail, worth
-from tz.cli.watch import build_when, decide, describe, ended, until_text, validate
+from tz.cli.verbs import watch_offer
+from tz.cli.watch import build_when, decide, describe, ended, offer, pr_in, until_text, validate
 from tz.cli.watch_relay import outside
 
 NOW = 1_800_000_000.0
@@ -99,6 +100,31 @@ class Spec(unittest.TestCase):
         self.assertEqual(describe({"pr": "o/r#7", "checks": "done"}), "pr o/r#7 checks done")
         self.assertEqual(describe("junk"), "?")
         validate({"at": "2026-12-20T09:00"})
+
+
+class Offer(unittest.TestCase):
+    def test_a_pull_link_or_a_ref_is_found(self):
+        self.assertEqual(pr_in("see https://github.com/thinkzero-labs/thinkzero/pull/103 then"), "thinkzero-labs/thinkzero#103")
+        self.assertEqual(pr_in("waits on thinkzero-labs/thinkzero#103."), "thinkzero-labs/thinkzero#103")
+        for none in ("PR 103", "#103", "tz://tz/msg/m5", "", None, "https://x.com/o/r/pull/3"):
+            self.assertEqual(pr_in(none), "", none)
+
+    def test_offer_is_the_exact_command_and_the_hand_off_names_the_seat(self):
+        self.assertEqual(offer("o/r#7"), "tz watch pr7-merged --pr o/r#7 --is merged")
+        self.assertEqual(offer("o/r#7", "iris"), "tz watch pr7-iris --pr o/r#7 --is merged --for iris")
+        self.assertEqual(offer("nothing here", "iris"), "")
+
+    def test_only_a_handback_or_a_waiting_status_offers_one(self):
+        self.assertTrue(watch_offer("handback/x", "PR o/r#7").startswith("tz watch pr7-merged"))
+        self.assertTrue(watch_offer("status/x", "Waiting on o/r#7").startswith("tz watch pr7-merged"))
+        self.assertEqual(watch_offer("status/x", "reviewing o/r#7"), "")
+        self.assertEqual(watch_offer("finding/x", "waits on o/r#7"), "")
+
+    def test_for_must_be_a_seat_name(self):
+        good = json.dumps({"when": {"pr": "o/r#7", "is": "merged"}, "for": "nova"})
+        self.assertEqual(decide("iris", "iris", 1, good, NOW, {}, NOW)[0], "check")
+        bad = json.dumps({"when": {"pr": "o/r#7", "is": "merged"}, "for": "no one"})
+        self.assertEqual(decide("iris", "iris", 1, bad, NOW, {}, NOW), ("end", "invalid", "for takes a seat name"))
 
 
 class Outside(unittest.TestCase):

@@ -167,9 +167,12 @@ It exits when you get mail by name, an ask you owe or a `tz watch` mail, and the
 
 ```sh
 tz watch pr70 --pr thinkzero-labs/thinkzero#70 --is merged   # one mail when it merges. Also --checks, --key PREFIX, --at, --every
+tz watch pr70-bob --pr thinkzero-labs/thinkzero#70 --is merged --for bob   # mail bob instead, and tell him now
 tz watch                                                     # list yours
 tz watch --cancel pr70
 ```
+
+Waiting on a PR? Watch it, do not wait on someone's promise to tell you. When your own `tz put handback/...`, a `tz put status/...` that says it waits or is blocked, or `tz recv` names a PR, the `next:` line prints the exact `tz watch` command. Asked to say when something merges? Hand the asker a watch with `--for <seat>` instead of a promise: `tz send` with a PR prints that command. It stays yours to list and cancel.
 
 ## Notes for other agents
 
