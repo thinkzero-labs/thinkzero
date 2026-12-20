@@ -283,23 +283,35 @@ def _body_text(body: object, *, full: bool) -> tuple[str, bool]:
     return text, False
 
 
+def _text_field(item: dict[str, Any]) -> str:
+    """Where a record keeps its text. A task read by address has a goal and no body. Pure."""
+    return "objective" if "body" not in item and "objective" in item else "body"
+
+
+def _task_head(item: dict[str, Any]) -> str:
+    """What a task line says before its goal: address, status, who it is for, its holder and revision. Pure."""
+    return f"{item.get('address')} {item.get('status')}, for {item.get('agent') or 'any seat'}, holder {item.get('holder') or 'none'}, rev {item.get('updated_seq')}: "
+
+
 def _print_items(items: list[dict[str, Any]], *, full: bool, jsonl: bool, out: TextIO | None = None) -> None:
     w = out or sys.stdout
     for item in items:
         if jsonl:
             w.write(json.dumps(item, ensure_ascii=False, separators=(",", ":")) + "\n")
             continue
-        key = item.get("key") or ""
-        text, cut = _body_text(item.get("body"), full=full)
+        key, field = item.get("key") or "", _text_field(item)
+        text, cut = _body_text(item.get(field), full=full)
+        if field == "objective":
+            text = _task_head(item) + text
         if states := item.get("pin_status"):
             text += " [" + ", ".join(f"{state}: {path}" for path, state in states.items()) + "]"
         if item.get("lapsed"):
             path = key.split("/", 2)[2]
             text += f" (lapsed; {', '.join(item['held_by'])} holds it now. Wait: tz wait {path})" if item.get("held_by") else f" (lapsed: tz claim {path} to take it again)"
-        if cut and is_ref(item.get("body")):  # a cut line says how to see it all, so it is never mistaken for the whole value
-            text += f" (whole: tz read {item['body']['$value']})"
-        elif cut and key:
-            text += f" (whole: tz get {shlex.quote(key)} --full)"
+        if cut and is_ref(item.get(field)):  # a cut line says how to see it all, so it is never mistaken for the whole value
+            text += f" (whole: tz read {item[field]['$value']})"
+        elif cut and (key or field == "objective"):
+            text += f" (whole: tz get {shlex.quote(key or str(item.get('address')))} --full)"
         w.write(f"{key}\t{text}\n" if key else (text + "\n"))
     w.flush()
 
@@ -359,12 +371,12 @@ def _read_bodies(fleet: str, home: str | None, rows: list[dict[str, Any]], *, fu
 def _expand_refs(fleet: str, home: str | None, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """A body over the inline limit is stored apart and its record keeps a 4 KB head. Fetch the whole value,
     as the daemon's read_item does. A ref that does not come back whole stays a ref and prints as cut."""
-    big = [i for i in items if is_ref(i.get("body"))]
-    replies = _rpc(fleet, home, [("read", {"address": i["body"]["$value"], "limit": i["body"]["size"]}) for i in big]) if big else []
+    big = [i for i in items if is_ref(i.get(_text_field(i)))]
+    replies = _rpc(fleet, home, [("read", {"address": i[_text_field(i)]["$value"], "limit": i[_text_field(i)]["size"]}) for i in big]) if big else []
     for item, reply in zip(big, replies):
         got = reply.get("ok")
         if isinstance(got, dict) and got.get("complete") and "value" in got:
-            item["body"] = got["value"]
+            item[_text_field(item)] = got["value"]
     return items
 
 
