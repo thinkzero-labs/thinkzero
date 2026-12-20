@@ -89,7 +89,9 @@ class SideBySideTests(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("TZ_")}
         self.env.update({"PYTHONPATH": SRC, "PYTHONDONTWRITEBYTECODE": "1", "HOME": str(self.live / "home"), "TMPDIR": str(self.live / "tmp"),
                          "TZ_HOME": str(self.live / "state"), "TZ_FLEET_HOME": str(self.live / "fleets"), "TZ_FLEET": "tz",
-                         "TZ_SEAT_FILE": str(self.live / "seat.json"), "TZ_AGENT": "amy"})
+                         "TZ_SEAT_FILE": str(self.live / "seat.json"), "TZ_AGENT": "amy",
+                         # The launcher's own usage count is the user's and lands in the live home; this test is about fleets
+                         "TZ_TELEMETRY": "0"})
 
     def scratch(self, name, *cmd):
         return subprocess.run([sys.executable, "-m", "tz", "scratch", str(self.root / name), "--", sys.executable, "-m", "tz", *cmd],
