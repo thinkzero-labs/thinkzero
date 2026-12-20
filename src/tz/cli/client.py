@@ -101,11 +101,14 @@ def agent_seat_path(fleet_name: str, session: str, agent: str) -> str:
 
 
 def hook_seat_file(fleet_name: str, session: str, who: str | None = None) -> str:
-    """The seat file a hook reads: the named seat's, else the session's own, else the only named seat it has."""
+    """The seat file a hook reads: the named seat's, else the only named seat the session has, else the session's own.
+
+    The only named seat beats a local seat in the session's own file: one bare `tz` call saves an auto seat there, while
+    every `TZ_AGENT=<name> tz` call writes only the named file. A seat joined with a code in the session's own file wins."""
     if who:
         return agent_seat_path(fleet_name, session, who)
     plain = session_seat_path(fleet_name, session)
-    if not os.path.exists(plain) and len(named := glob.glob(agent_seat_path(fleet_name, session, "*"))) == 1:
+    if len(named := glob.glob(agent_seat_path(fleet_name, session, "*"))) == 1 and not is_joined(_load_cli_seat(plain)):
         return named[0]
     return plain
 

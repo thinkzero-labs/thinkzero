@@ -114,10 +114,16 @@ def _show(seat: str, rows: list[dict[str, Any]], marked: bool, out: TextIO) -> N
 
 
 def _receive(fleet: str, home: str | None, seat: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-    """Receive and mark read through the daemon. None when the daemon cannot be reached."""
+    """Receive and mark read through the daemon, as `seat`. None when the daemon cannot be reached or would answer as
+    another seat. A hook has no TZ_AGENT, and the seat file it falls back on holds whoever called last."""
+    from .client import held_ticket, is_joined
     from .verbs import _rpc
 
+    before = os.environ.get("TZ_AGENT")
+    os.environ["TZ_AGENT"] = seat
     try:
+        if is_joined(held := held_ticket(fleet)) and held.get("agent") != seat:
+            return None  # a joined seat file speaks for its own seat, whatever TZ_AGENT says: read the log, mark nothing
         got = _rpc(fleet, home, [("recv", {"all": True})])[0].get("ok")
         if not isinstance(got, list):
             return None
@@ -129,6 +135,11 @@ def _receive(fleet: str, home: str | None, seat: str, rows: list[dict[str, Any]]
         return [{"from": m.get("from"), "ask": m.get("ask") and not m.get("answered_by"), "body": _text(m.get("body"))} for m in got if isinstance(m, dict)]
     except Exception:
         return None
+    finally:
+        if before is None:
+            os.environ.pop("TZ_AGENT", None)
+        else:
+            os.environ["TZ_AGENT"] = before
 
 
 def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = False, timeout: float = HOURS * 3600.0, poll: float = POLL_S,
@@ -148,7 +159,9 @@ def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = Fals
         rows = [r for r in mail.pending() if worth(r, everything) and (up or r["seq"] > start)]
         if rows:
             got = _receive(name, home, seat, rows) if up else None
-            if got != []:  # [] means another call of this seat read it first
+            if got is None:  # not received: show only mail newer than this wait, or each arm prints the old mail again
+                rows = [r for r in rows if r["seq"] > start]
+            if got != [] and (got is not None or rows):  # [] means another call of this seat read it first
                 return (got, True) if got is not None else ([{**r, "body": mail.bodies.get(r["id"], r["head"])} for r in rows], False)
         if time.monotonic() >= end:
             return None
