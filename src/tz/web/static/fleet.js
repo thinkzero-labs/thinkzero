@@ -511,13 +511,16 @@ function requestRows() {
   const head = h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Requests' }),
     h('span', { class: 'actions' }, h('small', { text: live.length ? plural(live.length, 'open request') : 'none open' }), h('a', { class: 'btn', href: '#/r/new', text: 'New request', 'data-fid': 'newreq' })));
   if (!live.length) return [head, h('p', { class: 'empty', text: 'No open requests. A new request offers work to any seat, or to one you name.' })];
-  return [head, Object.keys(SECTION).filter(k => live.some(r => r.section === k)).map(k => [
-    h('div', { class: 'label sub', text: SECTION[k] }),
-    h('ul', { class: 'rows' }, live.filter(r => r.section === k).map(r => h('li', {},
+  return [head, Object.keys(SECTION).filter(k => live.some(r => r.section === k)).map(k => {
+    const all = live.filter(r => r.section === k), key = 'req' + k, open = ui.open[key];
+    return [h('div', { class: 'label sub', text: SECTION[k] + (all.length > 5 ? ' · ' + all.length : '') }),
+    h('ul', { class: 'rows' }, (open ? all : all.slice(0, 5)).map(r => h('li', {},
       h('a', { class: 'row', href: '#/r/' + r.id, 'data-fid': 'r' + r.id },
         h('span', { class: 'dot ' + (k === 'needs' ? 'ask' : k === 'review' ? 'ok' : 'ring') }),
         h('span', { class: 'grow' }, h('b', { text: r.goal }), h('small', { text: [r.line, r.holder ? nameOf(r.holder) : '', '#' + r.id].filter(Boolean).join(' · ') })),
-        h('span', { class: 'chip ' + (k === 'needs' ? 'wait' : k === 'review' ? 'ok' : ''), text: r.action })))))])];
+        h('span', { class: 'chip ' + (k === 'needs' ? 'wait' : k === 'review' ? 'ok' : ''), text: r.action }))))),
+    all.length > 5 ? btn(open ? 'Show fewer' : (all.length - 5) + ' more', 'link more', () => { ui.open[key] = !open; render(); }, { 'data-fid': key + 'more' }) : null];
+  })];
 }
 function answerBox(r, it) {
   const st = (ui.answer ||= bare())[it.mid] ||= { body: '', sending: false, error: '' };

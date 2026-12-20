@@ -210,8 +210,8 @@ def current_rev(state: Any, ref: str) -> int | None:
     if ref.startswith("tz://"):
         t = state.tasks.tasks.get(ref.rsplit("/", 1)[-1]) if f"tz://{state.fleet_name}/task/" in ref else None
         return (t.get("end_seq") or t["updated_seq"]) if t else None
-    hit = state.claims.key_last_seq.get((None, ref))
-    return hit[0] if hit else None
+    c = state.claims.claims.get(state.claims.by_board_key.get((None, ref)) or "")
+    return c["seq"] if c else None
 
 
 def requests(state: Any, me: str, label: Callable[[str], str], history: dict[str, list[dict[str, Any]]], reviewed: dict[str, int], now: int) -> list[dict[str, Any]]:

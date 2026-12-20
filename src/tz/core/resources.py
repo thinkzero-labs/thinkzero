@@ -46,7 +46,7 @@ class ResourceStore:
         self.fleet_name = fleet_name
         self.policies: dict[tuple[str | None, str], dict[str, Any]] = {}
         self.grants: dict[str, dict[str, Any]] = {}
-        self.by_request: dict[tuple[str, str], str] = {}
+        self.by_request: dict[tuple[str, str | None, str], str] = {}
         self.etags: dict[tuple[str | None, str], dict[str, Any]] = {}
         self.refused: set[tuple[str, str]] = set()  # (asker, the grant in its way): one log line each, however often it retries
 
@@ -116,7 +116,7 @@ class ResourceStore:
         eff_ttl = pol["default_ttl_ms"] if ttl_ms is None else int(ttl_ms)
         require(100 <= eff_ttl <= MAX_TTL_MS, f"ttl_ms must be between 100 and {MAX_TTL_MS} (24 h)")
         t = _now_ms(now_ms)
-        if request_id is not None and (prev_id := self.by_request.get((caller.agent, request_id))):
+        if request_id is not None and (prev_id := self.by_request.get((caller.agent, sub, request_id))):
             prev = self.grants[prev_id]
             if prev["released_seq"] is None and prev["expires_ms"] > t:  # once that grant is gone the id is free again
                 require(_plain(prev["scope"]) == _plain(sc) and prev["board"] == bname and prev["space"] == space, f"request_id {request_id!r} holds {prev['scope']!r}. Use a new request_id for another scope")
@@ -187,7 +187,7 @@ class ResourceStore:
             start = int(body["expires_ms"]) - int(body["ttl_ms"]) if body.get("ttl_ms") else _iso_to_ms(ev["t"])
             g = self.grants[gid] = {"id": gid, "scope": body["scope"], "board": body.get("board"), "mode": body["mode"], "capacity": body.get("capacity"), "holder": body["holder"], "seat": body.get("seat"), "fence": seq, "expires_ms": int(body["expires_ms"]), "request_id": body.get("request_id"), "depends_on": dict(body.get("depends_on", {})), "note": body.get("note", ""), "meta": dict(body.get("meta") or {}), "space": body.get("space"), "sub": body.get("sub"), "ttl_ms": int(body.get("ttl_ms") or DEFAULT_TTL_MS), "released_seq": None, "etag": None, "produces": [], "acquired_t": ev["t"], "acquired_ms": start}
             if g["request_id"]:
-                self.by_request[(g["holder"], g["request_id"])] = gid
+                self.by_request[(g["holder"], g["sub"], g["request_id"])] = gid
         elif op == "renew":
             for g in filter(None, map(self.grants.get, [gid, *body.get("also", ())])):
                 g["expires_ms"], g["ttl_ms"] = max(g["expires_ms"], int(body["expires_ms"])), int(body.get("ttl_ms") or g["ttl_ms"])

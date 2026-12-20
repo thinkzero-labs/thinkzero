@@ -186,42 +186,46 @@ def local_call(name: str, args: dict, fleet_name: str, home: str | None, socket_
     from ..cli.client import call_cli
 
     try:
-        args = bind_attempt(name, args)
         fleet = fleet_name if socket_path else auto_join(fleet_name, home)
-        reply = call_cli(fleet, [(name, args)], home=home, socket_path=socket_path)[0]
-        note_attempt(name, args, reply)
+        call = lambda tool, a: call_cli(fleet, [(tool, a)], home=home, socket_path=socket_path)[0]  # noqa: E731
+        args = bind_attempt(name, args, lambda addr: (call("read", {"address": addr}).get("ok") or {}))
+        reply = call(name, args)
+        note_attempt(name, reply)
     except (TicketError, RuntimeError, OSError, ValueError) as err:
         reply = {"refused": str(err)}
     return mcp_tool_reply(reply, tool=name)
 
 
-# This connection's own attempts, by task address. A take here binds it; a finish, fail or handoff here ends it.
+# This connection's own attempts, by task address. A take here binds it.
 # Never looked up by seat: a replaced worker under the same seat name must not inherit its successor's attempt.
 _ATTEMPTS: dict[str, int] = {}
 
 
-def bind_attempt(name: str, args: dict) -> dict:
+def bind_attempt(name: str, args: dict, read: Callable[[str], dict]) -> dict:
+    """Fill in the attempt this connection got from its own take, while the task still shows it current.
+    An entry another seat ended (cancel, steer, a finish from the CLI) is dropped, so it never blocks a later call."""
     if name not in ("note", "finish", "fail", "handoff") or args.get("attempt") is not None or not _ATTEMPTS:
         return args
+    for addr in list(_ATTEMPTS):
+        t = read(addr)
+        if t.get("status") != "running" or t.get("attempt") != _ATTEMPTS[addr]:
+            _ATTEMPTS.pop(addr)
     task = args.get("task")
     if task is None:
-        if len(_ATTEMPTS) > 1:
-            raise ValueError(f"this connection holds {len(_ATTEMPTS)} tasks; pass task ({', '.join(sorted(_ATTEMPTS))})")
+        if len(_ATTEMPTS) != 1:
+            return args  # none or several current here: core picks the task, as before this binding
         task = next(iter(_ATTEMPTS))
+        return {**args, "task": task, "attempt": _ATTEMPTS[task]}
     task = next((a for a in _ATTEMPTS if a == task or a.endswith(f"/task/{task}")), task)
     return {**args, "attempt": _ATTEMPTS[task]} if task in _ATTEMPTS else args
 
 
-def note_attempt(name: str, args: dict, reply: dict) -> None:
+def note_attempt(name: str, reply: dict) -> None:
     ok = reply.get("ok")
     if name == "take" and isinstance(ok, dict) and ok.get("attempt"):
         _ATTEMPTS[ok["address"]] = ok["attempt"]
     elif name in ("finish", "fail", "handoff") and ok is not None:
         _ATTEMPTS.pop(ok.get("address") if isinstance(ok, dict) else str(ok), None)
-    elif "refused" in reply and "attempt_ended" in str(reply["refused"]):
-        for task, att in list(_ATTEMPTS.items()):
-            if att == args.get("attempt"):
-                _ATTEMPTS.pop(task)
 
 
 BACKOFF_START = 0.05

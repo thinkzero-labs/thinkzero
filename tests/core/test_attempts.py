@@ -56,12 +56,24 @@ class AttemptTests(unittest.TestCase):
         self.no(self.a.call("finish", {"result": "x", "attempt": took["attempt"], "inputs": {"contract/profile": rev}}), "input_changed")
         self.assertEqual(self.task(t)["status"], "running")  # the worker keeps it
         args = {"result": "Tested id", "attempt": took["attempt"], "inputs": {"contract/profile": new}, "request": "q1"}
+        self.no(self.a.call("finish", args), "pin it with note")  # naming the new rev alone is not a check
+        self.ok(self.a.call("note", {"text": "checked id", "attempt": took["attempt"], "inputs": {"contract/profile": None}}))
         done = self.ok(self.a.call("finish", args))
         self.assertEqual(self.ok(self.a.call("finish", args))["rev"], done["rev"])  # a lost reply gets the saved answer
         self.no(self.a.call("finish", {"result": "other", "request": "q1"}), "other content")
+        self.ok(self.sam.call("spawn", {"objective": "another"}))
+        other = self.ok(self.a.call("take"))
+        self.no(self.a.call("finish", {**args, "attempt": other["attempt"]}), "Use a new request id")  # never a false retry on another task
         self.put("contract/profile", "id only")
         self.assertEqual([d["input"] for d in self.f.state.tasks.drift(self.f, Caller("sam", program=True), self.task(t))], ["contract/profile"])
         self.assertEqual(State.from_log("tt", self.f.log.path), self.f.state)  # replay rebuilds attempts, pins and request ids
+
+    def test_a_withdrawn_input_is_missing(self) -> None:
+        self.put("contract/profile", "user_id")
+        self.ok(self.sam.call("spawn", {"objective": "x"}))
+        took = self.ok(self.a.call("take", {"inputs": {"contract/profile": None}}))
+        self.ok(self.sam.call("cancel", {"item": self.f.state.claims.claims[self.f.state.claims.by_board_key[(None, "contract/profile")]]["address"]}))
+        self.no(self.a.call("finish", {"result": "x", "inputs": took["pins"], "attempt": took["attempt"]}), "input_missing")
 
     def test_a_parent_pinned_to_a_child_result_checks_the_child_inputs(self) -> None:
         self.put("contract/profile", "user_id")

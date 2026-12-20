@@ -1228,6 +1228,8 @@ def run_ask(fleet: str | None, home: str | None, target: str, question: str, *, 
         print(f"ok put {key} {result['claim']}")
         next_step('tz recv --wait 60 (the answer comes as mail)')
         return 0
+    if thread:
+        return fail('ask', ValueError(f'--task links mail to a task, but {target} is a path. Ask its holder by name'), f'tz ask <agent> --task {thread} "..."')
     try:
         taken = [str(row.get("key") or "") for row in _find(name, home, {"key": f"ask/{target.strip('/').replace('/', '-')}/{asker}-*", "limit": 100})]
     except Exception:

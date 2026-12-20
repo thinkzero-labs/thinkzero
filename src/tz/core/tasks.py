@@ -5,7 +5,7 @@ import hashlib
 from typing import TYPE_CHECKING, Any, Iterable
 from .search import SearchIndex
 from .seats import SeatStore
-from .types import SYSTEM, FINAL_STATUSES, NOT_YOURS, OPEN_STATUSES, Caller, about_list, check_json, head_line, make_address, parse_address, require, scopes_intersect, valid_key, valid_name
+from .types import SYSTEM, FINAL_STATUSES, NOT_YOURS, OPEN_STATUSES, PROGRAM_CALLER, Caller, about_list, check_json, head_line, make_address, parse_address, require, scopes_intersect, valid_key, valid_name
 
 if TYPE_CHECKING:
     from .fleet import Fleet
@@ -57,7 +57,8 @@ class TaskStore:
         """An input's current revision: a key's last write, or a task's result. None when missing or hidden."""
         if (p := parse_address(self.fleet_name, ref)) is not None:
             return (t.get("end_seq") or t["updated_seq"]) if p[0] == "task" and (t := self.tasks.get(p[1])) and fleet._sees(caller, t["address"]) else None
-        return hit[0] if (hit := fleet.state.claims.key_last_seq.get((None, ref))) and fleet._sees(caller, hit[1]) else None
+        c = fleet.state.claims.claims.get(fleet.state.claims.by_board_key.get((None, ref)) or "")  # a withdrawn key is gone, not a revision
+        return c["seq"] if c and fleet._sees(caller, c["address"]) else None
 
     def _pins(self, fleet: Fleet, caller: Caller, inputs: object, now_ok: bool = False) -> dict[str, int]:
         """Every pin must name the current revision. A finished task's own pins are checked too.
@@ -70,8 +71,11 @@ class TaskStore:
             if (k, v) in seen:
                 continue
             seen.add((k, v))
-            require((cur := self.rev(fleet, caller, k)) is not None, f"input_missing: {k} is not a record you can read")
-            require(cur == v, f"input_changed: {k} pinned at {v}, now {cur}" + (f" (an input of {via})" if via else "") + ". Check the new revision, then pin it")
+            if via:  # a result's own inputs, checked as the writer sees them. Name only the result: the input may be hidden from this caller
+                require(self.rev(fleet, PROGRAM_CALLER, k) == v, f"input_changed: an input of {via} changed or is gone. Ask for that result to be checked again")
+            else:
+                require((cur := self.rev(fleet, caller, k)) is not None, f"input_missing: {k} is not a record you can read")
+                require(cur == v, f"input_changed: {k} pinned at {v}, now {cur}. Check the new revision, then pin it with note")
             if (p := parse_address(self.fleet_name, k)) and p[0] == "task" and (c := self.tasks.get(p[1])):
                 todo.extend((ck, cv, c["address"]) for ck, cv in c.get("inputs", {}).items())
         return dict(inputs)  # type: ignore[arg-type]
@@ -130,7 +134,7 @@ class TaskStore:
             return None
         pins = self._pins(fleet, caller, inputs, now_ok=True) if inputs else {}
         fleet._append("task.take", {"agent": caller.agent, "seat": caller.seat, "role": caller.role, **({"inputs": pins} if pins else {})}, agent=caller.agent, task=tid)
-        return {k: v for k, v in self.tasks[tid].items() if k in ("id", "address", "objective", "status", "holder", "attempt") or (k in ("key", "agent", "about", "needs", "needs_any", "parent", "note", "reads", "writes", "sha", "pins", "protected") and v)}
+        return {k: v for k, v in self.tasks[tid].items() if k in ("id", "address", "objective", "status", "attempt") or (k in ("key", "agent", "about", "needs", "needs_any", "parent", "note", "reads", "writes", "sha", "pins", "protected") and v)}
 
     def _target(self, fleet: Fleet, caller: Caller, task: str | None, if_seq: int | None, attempt: int | None = None) -> dict[str, Any]:
         if if_seq is not None:
@@ -169,11 +173,14 @@ class TaskStore:
         require(not isinstance(artifacts, str) and valid_key(request), "artifacts must be a list of strings and request a key up to 256 chars")
         digest = hashlib.sha256(check_json([result, list(artifacts), sha, inputs or {}])).hexdigest()[:16] if request else None
         if request and (done := self.requests.get((caller.agent, request))):  # a lost reply: the retry gets the saved answer, never new authority
+            cur = self.resolve_id(task, caller) if task is not None else (self.seats.seats[caller.seat]["last_task"] if caller.seat else None)
+            require(cur in (None, done[0]), f"request {request!r} already finished {self.tasks[done[0]]['address']}. Use a new request id")
             require(done[1] == digest, f"request {request!r} already finished {self.tasks[done[0]]['address']} with other content. Use a new request id")
             return {"address": self.tasks[done[0]]["address"], "status": "completed", "rev": done[2], "retry": True}
         t = self._target(fleet, caller, task, if_seq, attempt)
         require(if_current is None or (task is None and t['address'] == if_current and len(self.open_held.get(caller.agent, ())) == 1), 'current task changed; check tz tasks')
         require(not (miss := sorted(set(t.get("pins", {})) - set(inputs or {}))), f"input_missing: finish must name the pinned inputs {', '.join(miss)}")
+        require(not (moved := sorted(k for k, v in t.get("pins", {}).items() if (inputs or {})[k] != v)), f"input_changed: {', '.join(moved)} pinned at {', '.join(str(t['pins'][k]) for k in moved)}. Check the new revision and pin it with note --input before finishing")
         pins = self._pins(fleet, caller, inputs) if inputs else {}
         ev = fleet._append("task.end", {"status": "completed", "result": fleet._stash(result, caller), "artifacts": list(artifacts), "sha": sha, **({"inputs": pins} if pins else {}), **({"request": request, "digest": digest} if request else {}), **({"attempt": t["attempt"]} if t.get("attempt") else {})}, agent=caller.agent, task=t["id"])
         return {"address": t["address"], "status": "completed", "rev": ev["seq"]}

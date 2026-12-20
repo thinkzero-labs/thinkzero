@@ -265,7 +265,7 @@ def _release(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
     shared: set[tuple[str | None, str]] = set()  # moved by a claim on no board: only these are named to a holder that did not name them
     for g in list(fl.state.resources.grants.values()):
         root = g["meta"].get("root")
-        if g["released_seq"] is not None or g["holder"] != who.agent:
+        if g["released_seq"] is not None or g["holder"] != who.agent or g.get("sub") != (req.get("sub") or None):  # one editor's done leaves a sibling's claims
             continue
         if want_root is not None and isinstance(root, str) and os.path.realpath(root) != want_root:
             continue
@@ -619,7 +619,7 @@ class LeaseStore:
     def release(self, seat: str, paths: list[str] | None = None, *, root: str | None = None, etag: str | None = None, produces: list[str] | None = None) -> dict[str, Any]:
         """Close this seat's leases, stale ones too. With `paths`, only those. A file's hash becomes its etag unless one is given."""
         old = legacy_drop(self.folder, seat, paths, root)
-        res = self._do({"op": "release", "seat": seat, "paths": paths, "root": root, "etag": etag, "produces": list(produces or ())})
+        res = self._do({"op": "release", "seat": seat, "paths": paths, "root": root, "etag": etag, "produces": list(produces or ()), **({"sub": os.environ["TZ_HOLDER"]} if os.environ.get("TZ_HOLDER") else {})})
         res["released"] = [*old, *res["released"]]
         return res
 
