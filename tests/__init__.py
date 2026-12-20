@@ -8,3 +8,4 @@ import tempfile
 _base_tmp = os.environ.get("TMPDIR") if (os.environ.get("TMPDIR") and os.path.isdir(os.environ["TMPDIR"])) else ("/tmp" if os.path.isdir("/tmp") else None)
 os.environ["TMPDIR"] = tempfile.tempdir = tempfile.mkdtemp(prefix="tzt-", dir=_base_tmp)
 atexit.register(shutil.rmtree, tempfile.tempdir, ignore_errors=True)
+os.environ["TZ_TELEMETRY"] = "0"  # usage counts are on by default; tests never count or send them

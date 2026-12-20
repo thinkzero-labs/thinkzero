@@ -14,8 +14,6 @@ tz telemetry off          # saved for this install. tz telemetry on turns it bac
 
 `tz telemetry off` also deletes the install ID and the counts not yet sent. The env vars win over `tz telemetry on`.
 
-A build with no project key records and sends nothing. `tz telemetry status` says so.
-
 ## How it works
 
 1. Each tz command adds one to its verb in a small file in tz's state folder. This takes well under a millisecond and never touches the network.
@@ -28,52 +26,44 @@ The state folder is `$TZ_HOME/.telemetry` when `TZ_HOME` or `TZ_FLEET_HOME` is s
 
 ## What is sent
 
-One event a day to PostHog at `https://us.i.posthog.com`:
+One event a day to our own collector at `https://t.thinkzero.ai/v1/daily`. It is a small Cloudflare Worker, and its code is in [`telemetry-worker/`](../telemetry-worker/):
 
 ```json
 {
-  "event": "tz_daily",
-  "distinct_id": "2404e2165e8e42e5aa8de22fe20e1b42",
-  "timestamp": "2026-12-19T12:00:00Z",
-  "properties": {
-    "day": "2026-12-19",
-    "tz_version": "2.4.0",
-    "python": "3.12",
-    "os": "darwin",
-    "arch": "arm64",
-    "ci": false,
-    "harness": "claude-code",
-    "harnesses": ["claude-code"],
-    "calls": 4,
-    "verbs": {"claim": 3, "send": 1},
-    "agents": "2-3",
-    "fleets": "1",
-    "wake": true,
-    "mcp": false,
-    "$process_person_profile": false,
-    "$geoip_disable": true
-  }
+  "id": "2404e2165e8e42e5aa8de22fe20e1b42",
+  "day": "2026-12-19",
+  "tz_version": "2.5.0",
+  "python": "3.12",
+  "os": "darwin",
+  "arch": "arm64",
+  "ci": false,
+  "harness": "claude-code",
+  "harnesses": ["claude-code"],
+  "calls": 4,
+  "verbs": {"claim": 3, "send": 1},
+  "agents": "2-3",
+  "fleets": "1",
+  "wake": true,
+  "mcp": false
 }
 ```
 
 | Field | What it is |
 |---|---|
-| `distinct_id` | A random ID made once per install. It is not made from you, your machine or your repo |
+| `id` | A random ID made once per install. It is not made from you, your machine or your repo |
 | `day` | The UTC day the counts are for |
-| `tz_version`, `python`, `os`, `arch` | Versions and platform |
+| `tz_version`, `python`, `os`, `arch` | Versions and platform. `tz_version` ends in `+src`, `+local`, `+g<sha>` or `+direct` when tz was not installed from PyPI |
 | `ci` | True if any call that day ran with `CI` or `GITHUB_ACTIONS` set |
 | `harness`, `harnesses` | Which agent tool ran tz most that day, and all it saw: `claude-code`, `codex`, `pi`, `cursor` or `none`. Read from whether known env vars are set, never their values |
 | `calls`, `verbs` | How many times each tz verb ran. Never its arguments |
 | `agents`, `fleets` | How many different `TZ_AGENT` names and fleets ran that day, as a range: `0`, `1`, `2-3`, `4-9` or `10+`. The names stay on your machine as one-way hashes and are never sent |
 | `wake`, `mcp` | Whether wake or the MCP server ran that day |
 
-The last two fields tell PostHog not to build a person profile or look up a location.
-
 ## Never sent
 
 Agent, fleet or repo names. File paths, keys, facts or message text. Hostnames or usernames. Error text. Env var values.
 
-PostHog sees the IP address the request comes from, like any web request. The event tells it not to look up a location from it.
+Cloudflare sees the IP address the request comes from, like any web request. The worker never reads it or stores it, and its request logs are off. It keeps only the country Cloudflare finds for the request, as two letters like `US`. It keeps an event only when every field has exactly the shape above, and drops anything else.
 
 ## See it
 
