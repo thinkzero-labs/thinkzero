@@ -5,6 +5,7 @@ import os
 # Clear inherited TZ_* env vars so test discovery runs isolated from any outer shell fleet.
 for _name in [n for n in os.environ if n.startswith("TZ_") and n != "TZ_SMOKE_PYTHON"]:
     del os.environ[_name]
+os.environ["TZ_TELEMETRY"] = "0"  # tests never count or send usage; tests/face/test_telemetry.py turns it back on for itself
 
 
 def need_local_bind(test) -> None:

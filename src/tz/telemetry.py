@@ -1,12 +1,13 @@
 """Anonymous usage counts, on by default. Docs: docs/TELEMETRY.md.
 
 Each command adds one to its verb in a small file in tz's state folder. The first command after the UTC day
-turns moves the finished day aside and hands it to a detached child, which sends it to PostHog once and exits.
+turns moves the finished day aside and hands it to a detached child, which posts it to our own collector at
+t.thinkzero.ai (the Cloudflare Worker in telemetry-worker/) once and exits.
 So an install sends at most one event a day, and no command waits on the network.
 
 The event is the fields `payload` builds and nothing else: a random install ID, versions, OS, arch, a CI flag,
 a harness label, verb counts, two size buckets and two yes/no flags. Never a name, path, key, host or text.
-Off with `TZ_TELEMETRY=0`, `DO_NOT_TRACK=1` or `tz telemetry off`. Off while `API_KEY` is empty.
+Off with `TZ_TELEMETRY=0`, `DO_NOT_TRACK=1` or `tz telemetry off`.
 """
 
 from __future__ import annotations
@@ -20,9 +21,8 @@ from collections.abc import Mapping
 
 from ._home import user_home
 
-API_KEY = ""  # PostHog project API key. Empty: nothing is recorded or sent
-HOST = "https://us.i.posthog.com"
-EVENT = "tz_daily"
+HOST = "https://t.thinkzero.ai"  # telemetry-worker/: keeps the allowlisted fields, never the IP
+PATH = "/v1/daily"
 POST_TIMEOUT_S = 5.0  # the detached child's limit; a command never waits on it
 LOCK_WAIT_S = 0.05  # a call that cannot get the counts file this fast skips its count
 NAMES_MAX = 10  # distinct agent or fleet tags kept a day; the top bucket is 10+
@@ -33,9 +33,9 @@ HARNESS_MARKERS = (  # env var -> fixed label. Only presence is read, never the 
     ("CURSOR_AGENT", "cursor"), ("CURSOR_CONVERSATION_ID", "cursor"),
 )
 HARNESSES = ("claude-code", "codex", "pi", "cursor", "none")
-PROPS = (  # the allowlist: every property an event may carry
-    "day", "tz_version", "python", "os", "arch", "ci", "harness", "harnesses", "calls", "verbs",
-    "agents", "fleets", "wake", "mcp", "$process_person_profile", "$geoip_disable",
+PROPS = (  # the allowlist: every field an event may carry. telemetry-worker/index.js checks the same list
+    "id", "day", "tz_version", "python", "os", "arch", "ci", "harness", "harnesses", "calls", "verbs",
+    "agents", "fleets", "wake", "mcp",
 )
 _CMD = re.compile(r"[a-z][a-z-]{0,23}")
 _ID = re.compile(r"[0-9a-f]{32}")
@@ -93,7 +93,7 @@ def load(tdir: str) -> dict:
 
 
 def enabled(tdir: str, env: Mapping[str, str] | None = None) -> bool:
-    return bool(API_KEY) and env_off(env) is None and load(tdir).get("on") is not False
+    return env_off(env) is None and load(tdir).get("on") is not False
 
 
 def install_id(tdir: str, cfg: dict | None = None) -> str:
@@ -161,6 +161,8 @@ def tally(day: dict, cmd: str, *, install: str, agent: str | None, fleet: str | 
     day["wake"] = bool(day.get("wake")) or wake
     day["mcp"] = bool(day.get("mcp")) or mcp
     day["v"] = __version__
+    if "build" not in day:  # once a day: it reads package metadata
+        day["build"] = build_tag()
     return day
 
 
@@ -168,14 +170,32 @@ def _count(d: object) -> int:
     return d if isinstance(d, int) and not isinstance(d, bool) and d > 0 else 0
 
 
-def payload(day: dict, install: str, key: str | None = None) -> dict:
-    """The PostHog event for one finished day. Only `PROPS`; a value that does not fit its shape is dropped or replaced."""
+def build_tag() -> str:
+    """Where this copy came from, so our own builds can be told apart from releases: nothing for a release from an
+    index, `+g<sha>` from git, `+local` from a folder, `+direct` from any other URL, `+src` for a source checkout."""
+    from .cli.buildid import local_tag
+
+    here = os.path.dirname(os.path.abspath(__file__))
+    if not {"site-packages", "dist-packages"} & set(here.split(os.sep)):
+        return "+src"
+    try:
+        from importlib.metadata import distribution
+
+        rec = distribution("thinkzero").read_text("direct_url.json")
+    except Exception:
+        return ""
+    return "" if rec is None else local_tag(rec) or "+direct"  # PEP 610: an index install writes no direct_url.json
+
+
+def payload(day: dict, install: str) -> dict:
+    """The event for one finished day. Only `PROPS`; a value that does not fit its shape is dropped or replaced."""
     verbs = {k: _count(v) for k, v in (day.get("verbs") or {}).items() if isinstance(k, str) and _CMD.fullmatch(k) and _count(v)}
     seen = {k: _count(v) for k, v in (day.get("harness") or {}).items() if k in HARNESSES and _count(v)}
     stamp = day.get("day") if isinstance(day.get("day"), str) and _DAY.fullmatch(day["day"]) else today(time.time())
-    props = {
+    return {
+        "id": install,
         "day": stamp,
-        "tz_version": v if re.fullmatch(r"[0-9A-Za-z.+-]{1,32}", v := str(day.get("v") or "")) else "other",
+        "tz_version": v if re.fullmatch(r"[0-9A-Za-z.+-]{1,32}", v := str(day.get("v") or "") + str(day.get("build") or "")) else "other",
         "python": f"{sys.version_info[0]}.{sys.version_info[1]}",
         "os": sys.platform if sys.platform in ("darwin", "linux") else "other",
         "arch": a if (a := os.uname().machine.lower()) in ("arm64", "aarch64", "x86_64", "amd64", "i686", "armv7l") else "other",
@@ -188,10 +208,7 @@ def payload(day: dict, install: str, key: str | None = None) -> dict:
         "fleets": bucket(len(day.get("fleets") or [])),
         "wake": day.get("wake") is True,
         "mcp": day.get("mcp") is True,
-        "$process_person_profile": False,
-        "$geoip_disable": True,
     }
-    return {"api_key": API_KEY if key is None else key, "event": EVENT, "distinct_id": install, "timestamp": f"{stamp}T12:00:00Z", "properties": props}
 
 
 def _lock(tdir: str) -> int | None:
@@ -215,8 +232,6 @@ def record(cmd: str, *, agent: str | None = None, fleet: str | None = None, wake
            env: Mapping[str, str] | None = None, now: float | None = None) -> str:
     """Count one call, and start the send of a finished day if none ran today. Never raises, prints or waits on the network."""
     try:
-        if not API_KEY:
-            return "off"
         env = os.environ if env is None else env
         tdir = folder(env)
         if env_off(env) or (cfg := load(tdir)).get("on") is False:
@@ -236,7 +251,7 @@ def record(cmd: str, *, agent: str | None = None, fleet: str | None = None, wake
             job = None
             if day.get("tried") != date and (done := _read(pending)).get("verbs"):
                 day["tried"] = date  # one try a day, whatever it brings
-                job = {"url": HOST.rstrip("/") + "/i/v0/e/", "body": payload(done, install), "pending": pending, "day": done.get("day")}
+                job = {"url": HOST.rstrip("/") + PATH, "body": payload(done, install), "pending": pending, "day": done.get("day")}
             _write(path, day)
         finally:
             os.close(fd)
@@ -296,17 +311,16 @@ def status(tdir: str | None = None, *, env: Mapping[str, str] | None = None) -> 
     tdir = folder(env) if tdir is None else tdir
     cfg, forced = load(tdir), env_off(env)
     on = enabled(tdir, env)
-    why = (f"{forced} is set" if forced else "you turned it off" if cfg.get("on") is False
-           else "this build has no project key, so nothing is recorded or sent" if not API_KEY else "the default")
+    why = f"{forced} is set" if forced else "you turned it off" if cfg.get("on") is False else "the default"
     out = [f"telemetry: {'on' if on else 'off'} ({why})"]
     day, pending = _read(os.path.join(tdir, "usage.json")), _read(os.path.join(tdir, "pending.json"))
     calls = sum(_count(v) for v in (day.get("verbs") or {}).values())
     out.append(f"counted today: {calls} call{'s' * (calls != 1)}" + (f", waiting to send: {pending['day']}" if pending.get("day") else ""))
     sample = pending if pending.get("verbs") else day if day.get("verbs") else {"day": today(time.time()), "verbs": {"claim": 1}, "harness": {harness(env): 1}, "v": __version__}
-    shown = payload(sample, cfg["id"] if isinstance(cfg.get("id"), str) else "<random id>", key="<project key>")
+    shown = payload(sample, cfg["id"] if isinstance(cfg.get("id"), str) else "<random id>")
     out.append("event as sent: " + json.dumps(shown, separators=(",", ":")))
-    out.append(f"sent to: {HOST}, at most once a day, by the first tz call after the UTC day turns")
-    out.append(f"unset {forced.split('=')[0]} to turn it back on" if forced else "turn off: tz telemetry off, or TZ_TELEMETRY=0" if on or not API_KEY else "turn on: tz telemetry on")
+    out.append(f"sent to: {HOST}{PATH}, at most once a day, by the first tz call after the UTC day turns")
+    out.append(f"unset {forced.split('=')[0]} to turn it back on" if forced else "turn off: tz telemetry off, or TZ_TELEMETRY=0" if on else "turn on: tz telemetry on")
     return out
 
 

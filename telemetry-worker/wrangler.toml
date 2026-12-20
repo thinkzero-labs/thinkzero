@@ -4,9 +4,15 @@ compatibility_date = "2026-11-01"
 workers_dev = false
 routes = [{ pattern = "t.thinkzero.ai", custom_domain = true }]
 
+# tz 2.4 and before: opt-in per-hour counts, POST /v1/events
 [[analytics_engine_datasets]]
 binding = "EVENTS"
 dataset = "tz_cli_events"
+
+# tz 2.5 on: one rollup per install per day, POST /v1/daily
+[[analytics_engine_datasets]]
+binding = "DAILY"
+dataset = "tz_daily"
 
 # No request logs: Cloudflare would keep the IP and headers there.
 [observability]
