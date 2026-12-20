@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import tempfile
 import unittest
@@ -238,8 +239,9 @@ class SeatClose(unittest.TestCase):
             short, full = 'ask/lib-two', 'ask/lib-two words.py/alice-1'
             for key in (short, full):
                 a.call('publish', {'key': key, 'claim': {'kind': 'question', 'body': 'check?'}})['ok']
+            # from the temp folder: done in the checkout running the suite would record its branch, an extra active key
             with (patch.object(verbs, 'auto_join', return_value=f.name), patch.object(verbs, '_held_agent', return_value='alice'),
-                  patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls])):
+                  patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls]), contextlib.chdir(self.tmp.name)):
                 for expected_error in (False, True):
                     reply = day0_call('done', {'summary': full}, f.name, self.tmp.name)
                     self.assertEqual(reply['isError'], expected_error)
