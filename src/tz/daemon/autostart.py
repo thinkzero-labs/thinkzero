@@ -816,6 +816,14 @@ def hook_check(fleet: str, paths: list[str], *, home: str | None = None, session
 CLAIM_TTL = 900.0  # an edit hook's claim: long enough to read and think between edits, renewed by each edit and turn end
 
 
+def _same_session(fleet: str, session: str | None, seat: str) -> bool:
+    """Whether `seat` has acted from this harness session: `TZ_AGENT=<seat> tz ...` in its shell left a seat file
+    for the pair. Claude Code runs every hook as the parent session, so a subagent's own claim must not block it."""
+    from ..cli.client import agent_seat_path
+
+    return bool(session and seat) and os.path.isfile(agent_seat_path(fleet, session, seat))
+
+
 def hook_claim(fleet: str, path: str, *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None) -> tuple[str, list[dict[str, Any]]]:
     """The edit hook's claim. ("held", []) once this seat holds `path`; ("busy", holders) when another seat holds it,
     and nothing is taken; ("unknown", []) when the log cannot be read or written; ("off", []) with no fleet log."""
@@ -826,6 +834,8 @@ def hook_claim(fleet: str, path: str, *, home: str | None = None, session: str |
     held = hook_holders(fleet, [path], home=home, session=session, cwd=cwd, agent=agent)
     if held is None:
         return "unknown", []
+    if held and all(_same_session(fleet, session, h["seat"]) for h in held):
+        return "held", []  # a subagent of this session claimed it under its own TZ_AGENT name: the edit is its own
     if held:
         return "busy", held
     seat = (_agent_name(agent) if agent else None) or session_seat(fleet, session, home)
