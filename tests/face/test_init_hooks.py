@@ -172,6 +172,35 @@ class InitHooksTest(unittest.TestCase):
         self.assertNotIn("carol only", err)
         self.assertIn("carol only", self.tz("carol", "recv").stdout)  # carol's mail stays hers, unread
 
+    def test_hooks_take_the_sessions_named_seat_over_a_stale_auto_seat(self) -> None:
+        # One bare tz call in a session saves an auto seat in the plain seat file. The shell's TZ_AGENT calls write only
+        # the named file. The session's hooks must still act as the named seat, or the wake waiter sits on the wrong mail.
+        def shell(agent: str | None, *args: str) -> subprocess.CompletedProcess[str]:
+            env = {k: v for k, v in self.env("x", TZ_SESSION="s-ui").items() if k not in ("TZ_SEAT_FILE", "TZ_AGENT")}
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=self.repo, env=env | ({"TZ_AGENT": agent} if agent else {}),
+                                  capture_output=True, text=True, timeout=60)
+
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        self.assertEqual(shell(None, "recv").returncode, 0)  # the bare call: an auto seat in the plain file
+        self.assertEqual(shell("ui", "recv").returncode, 0)
+        self.assertEqual(self.tz("alice", "send", "ui", "for ui").returncode, 0)
+        env = {k: v for k, v in self.env("x").items() if k not in ("TZ_SEAT_FILE", "TZ_AGENT")}
+        payload = os.path.join(self.tmp, "stop-ui.json")
+        with open(payload, "w") as f:
+            json.dump({"session_id": "s-ui", "cwd": self.repo, "hook_event_name": "Stop", "stop_hook_active": False}, f)
+        with open(payload) as stdin:
+            waiter = subprocess.Popen([sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih", "--wake"], stdin=stdin, cwd=self.repo,
+                                      env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            err = waiter.communicate(timeout=20)[1]
+        finally:
+            if waiter.returncode is None:
+                waiter.kill()
+                waiter.communicate()
+        self.assertEqual(waiter.returncode, 2, err)
+        self.assertIn("ok wait mail: 1 for ui", err)
+        self.assertIn("from alice: for ui", err)
+
     def test_wake_hook_ignores_other_events(self) -> None:
         got = self.hook("bob", {"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": os.path.join(self.repo, "a.py")}}, "--wake")
         self.assertEqual((got.returncode, got.stdout, got.stderr), (0, "", ""))
