@@ -165,10 +165,6 @@ def _cmd_init(args: argparse.Namespace) -> int:
     except Exception as err:
         print(f"tz init: {err}", file=sys.stderr)
         return 2
-    from .telemetry import ask_once
-
-    if (yes := ask_once()) is not None:  # once per install, a person at a terminal only
-        print("telemetry on. See what is sent: tz telemetry status" if yes else "telemetry off. Turn it on any time: tz telemetry on")
     return 0
 
 
@@ -903,8 +899,6 @@ _RESOLVE_FLEET = {
 
 
 _STAMPED = {"find", "read", "tasks", "get", "brief"}  # verbs that show shared state end with an `at:` line on stderr
-_UNCOUNTED = {"hook", "peek", "relay", "stand-serve", "wake-driver"}  # harnesses run these on every tool call or for hours. Other verbs count, whether a person or their agent ran them
-_RAN: dict[str, str] = {}  # the verb this run parsed and the class of the error it ended on, for telemetry. Never arguments
 
 
 def _resolve_fleet(args: argparse.Namespace) -> None:
@@ -1038,7 +1032,7 @@ def build_parser() -> argparse.ArgumentParser:
     ini.add_argument("--verbose", "-v", action="store_true", help="Print everything init found and did: harness checks, join code, each file")
     ini.set_defaults(fn=_cmd_init)
 
-    tl = sub.add_parser("telemetry", help="Opt-in usage counts: on, off, or status (what would be sent). Off by default. TZ_TELEMETRY=0 always wins")
+    tl = sub.add_parser("telemetry", help="Anonymous daily usage counts: status (what is sent), on, or off. TZ_TELEMETRY=0 always wins")
     tl.add_argument("action", nargs="?", choices=("on", "off", "status"), default="status", help="Default: status")
     tl.set_defaults(fn=_cmd_telemetry)
 
@@ -1466,7 +1460,6 @@ def main(argv: list[str] | None = None) -> int:
         if not {"hook", "-h", "--help", "--version"} & set(given):  # a hook runs as before: quiet and 0, but --block still denies
             print("tz: the folder you are in was deleted, so tz cannot tell which repo or file you mean. Try: cd ~, or any folder that exists", file=sys.stderr)
             return 2
-    code: object = 1
     try:
         try:
             code = _main(argv)
@@ -1478,16 +1471,7 @@ def main(argv: list[str] | None = None) -> int:
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())  # so the exit flush cannot raise again
         except (OSError, ValueError):
             pass
-        code = 141
         return 141
-    except SystemExit as stop:  # argparse: 0 on --help, 2 on a bad flag
-        code = 0 if stop.code is None else stop.code
-        raise
-    finally:
-        if (cmd := _RAN.get("cmd")) and cmd not in _UNCOUNTED:
-            from .telemetry import record
-
-            record(cmd, code if isinstance(code, int) else 1, _RAN.get("err"))  # a no-op unless the user opted in
 
 
 def _stamp(at: str) -> None:
@@ -1502,7 +1486,6 @@ def _stamp(at: str) -> None:
 
 
 def _main(argv: list[str] | None = None) -> int:
-    _RAN.clear()
     effective = list(sys.argv[1:] if argv is None else argv)
     if (odd := next((a for a in effective if any(0xDC80 <= ord(c) <= 0xDCFF for c in a)), None)) is not None:
         from .cli.output import fail
@@ -1519,10 +1502,7 @@ def _main(argv: list[str] | None = None) -> int:
     elif effective[0].startswith("-") and effective[0] not in ("-h", "--help", "--version"):
         effective = ["world", *effective]
     parser = build_parser()
-    from .cli.output import did_you_mean, flag_misuse, verbs
-
-    if effective[0] in verbs(parser).choices:
-        _RAN["cmd"] = effective[0]  # a typo is never counted: it may be a file name
+    from .cli.output import did_you_mean, flag_misuse
 
     if (miss := did_you_mean(parser, effective)) is not None or (miss := flag_misuse(effective)) is not None:
         return miss
@@ -1533,10 +1513,14 @@ def _main(argv: list[str] | None = None) -> int:
             return misuse
     args = parser.parse_args(effective)
     from .cli.output import fail, warn_new_fleet
+    from .telemetry import record
 
     try:
         if args.cmd in _RESOLVE_FLEET:
             _resolve_fleet(args)
+        # Anonymous daily counts (docs/TELEMETRY.md): the verb, never its arguments. Names only add to local distinct counts
+        record(args.cmd, agent=os.environ.get("TZ_AGENT"), fleet=getattr(args, "fleet", None) or os.environ.get("TZ_FLEET"),
+               wake=args.cmd == "wake-driver" or getattr(args, "wake", False) is True, mcp=args.cmd == "relay")
         if args.cmd in ("claim", "put", "ask", "done"):
             warn_new_fleet(args.cmd, args.fleet, args.home)
         code = int(args.fn(args))
@@ -1544,17 +1528,14 @@ def _main(argv: list[str] | None = None) -> int:
             _stamp(at)
         return code
     except KeyboardInterrupt:
-        _RAN["err"] = "KeyboardInterrupt"
         return 130
     except BrokenPipeError:
         raise
     except OSError as err:  # a full disk, a read-only mount, a wrong owner: name what failed and where
-        _RAN["err"] = type(err).__name__
         if not (err.filename and err.strerror):
             return fail(args.cmd, err, f"tz {args.cmd} -h")
         return fail(args.cmd, f"{err.strerror}: {err.filename}", "tz doctor")
     except Exception as err:  # one line, never a traceback
-        _RAN["err"] = type(err).__name__
         return fail(args.cmd, err, "tz doctor" if isinstance(err, ValueError) else f"tz {args.cmd} -h")
 
 

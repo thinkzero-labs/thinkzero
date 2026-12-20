@@ -436,7 +436,7 @@ _SHORT = {  # the verb list and -h
     "try": "See a collision in a throwaway repo, in a few seconds",
     "world": "Same as a bare tz: one calm screen on a terminal (--all: the long view), JSON when piped. --screen: plain fleet screen, --agent: JSON snapshot",
     "init": "Wire this repo's hook, MCP and plugin to its fleet. --remove undoes it",
-    "telemetry": "Opt-in usage counts: on, off, or status to see what is sent",
+    "telemetry": "Anonymous daily usage counts: status to see what is sent, on, or off",
     "up": "Start a fleet daemon by hand (claim starts one for you)",
     "stop": "Stop the fleet daemon",
     "join": "Join a fleet with a one-time code",

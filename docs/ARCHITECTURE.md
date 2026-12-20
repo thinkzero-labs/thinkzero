@@ -486,7 +486,7 @@ When each exit happens is in [Daemon life](PROTOCOL.md#daemon-life).
 - **Stop.** A clean stop writes a backup. A stand that exits because its folder or socket was replaced writes none.
 - **Restart.** The next CLI call, MCP call or hook starts a fresh stand, which replays `log.jsonl`. Only in-memory state (rebuilt by replay) and open socket connections are lost. A relay in `join(code)` mode reconnects with backoff from `0.05` s to `1` s.
 
-Fleet folders live under `--home`, else `TZ_FLEET_HOME`, else `TZ_HOME`, else `$XDG_STATE_HOME/thinkzero/fleets`, else `~/.local/state/thinkzero/fleets`. In `<home>/<fleet>/`:
+Fleet folders live under `--home`, else `TZ_FLEET_HOME`, else `TZ_HOME`, else `$XDG_STATE_HOME/thinkzero/fleets`, else `~/.local/state/thinkzero/fleets`. Usage counts live in `<TZ_FLEET_HOME or TZ_HOME>/.telemetry`, else `$XDG_STATE_HOME/thinkzero/telemetry` ([TELEMETRY.md](TELEMETRY.md)). In `<home>/<fleet>/`:
 
 ```text
  <home>/<fleet>/
