@@ -508,7 +508,7 @@ class PutGet(Seats):
         self.ok(a, "me")
         r = self.tz(a, "get")
         self.assertEqual(r.rc, 0)
-        self.assertRegex(r.out, rf"(?m)^seat/{a}\tharness: ")
+        self.assertRegex(r.out, rf"(?m)^seat/{a}\tworktree: repo branch: main$")  # with no harness markers in the env, the card leads with the worktree
 
     def test_find_text_is_a_json_array_and_jsonl_pipes_into_read(self) -> None:
         a, pre = self.seat(), f"f{self.seat('n')}/"

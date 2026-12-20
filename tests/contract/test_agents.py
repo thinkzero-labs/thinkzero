@@ -382,7 +382,8 @@ class Init(Scratch):
         subprocess.run(["git", "-c", "init.defaultBranch=main", "init", "-q", "."], cwd=work, check=True, env=env_for(self.home, "ctl"))
         r = self.tz("ctl", "init", "--dir", work, "--no-daemon")
         self.assertEqual(r.rc, 0, self.show(r, "init"))
-        self.assertRegex(r.out, r"^ready +fx, skipped \(--no-daemon; start: tz up\)\nwrote +\.mcp\.json, \.claude/, git pre-commit hook, \.claude-plugin/, \.cursor/ .*\nundo +tz init --remove\n")
+        # .cursor/ is written only where Cursor is installed, and a long row is cut to the terminal width.
+        self.assertRegex(r.out, r"^ready +fx, skipped \(--no-daemon; start: tz up\)\nwrote +\.mcp\.json, \.claude/, git pre-commit hook, \.claude-plugin/(, \.cursor/)? .*\nundo +tz init --remove\n")
         with open(os.path.join(work, ".mcp.json"), encoding="utf-8") as fh:
             server = json.load(fh)["mcpServers"]["tz"]
         # The tz script when PATH finds this same install, else this Python with -I. Never a bare `tz`: GUI hosts start MCP with a bare PATH.

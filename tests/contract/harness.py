@@ -47,7 +47,7 @@ def norm(text: str) -> str:
 
 # Harness markers and config homes. A fixture must print the same under Claude Code, Codex, Pi or a plain shell,
 # and must never read or write the real ~/.claude, ~/.codex, ~/.pi or ~/.local/state.
-_DROP = ("TZ_", "CLAUDE", "CODEX", "PI_CODING_AGENT", "CURSOR_", "XDG_", "DO_NOT_TRACK")
+_DROP = ("TZ_", "CLAUDE", "CODEX", "PI_CODING_AGENT", "CURSOR_", "AI_AGENT", "XDG_", "DO_NOT_TRACK")
 
 
 def env_for(home: str, seat: str, fleet: str = FLEET) -> dict[str, str]:
