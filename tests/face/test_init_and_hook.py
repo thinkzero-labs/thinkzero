@@ -28,7 +28,7 @@ from tz.face import (
     serve,
 )
 from tz.cli.client import call_cli
-from tz.hooks.install import HOOK_MATCHER, POST_HOOK_MATCHER, _dedupe_path, run_init_remove
+from tz.hooks.install import HOOK_MATCHER, _dedupe_path, run_init_remove
 from tz.daemon.auth import read_join_code, valid_code
 from tz.daemon.lifecycle import load_program, stand_status, stand_stop
 from tests.face.test_face import RelayHarness
@@ -214,7 +214,7 @@ class TestInitKeepsUserFiles(InitHookTestBase):
 
         pre = self._read(work, ".claude/settings.local.json")["hooks"]["PreToolUse"]
         self.assertEqual(len(pre), 2)
-        self.assertTrue(pre[0]["hooks"][0]["command"].endswith("hook --fleet keep --home " + os.path.join(self.tmp, "h") + " --block"))
+        self.assertTrue(pre[0]["hooks"][0]["command"].endswith("hook --fleet keep --home " + os.path.join(self.tmp, "h") + " --claim --block"))
         self.assertEqual(pre[0]["hooks"][1]["command"], "echo mine")
         self.assertEqual(pre[1]["hooks"][0]["command"], "/opt/bin/lintz hook --fleet ci")  # not tz
 
@@ -294,15 +294,19 @@ class TestTzInit(InitHookTestBase):
             self.assertEqual(settings["permissions"], {"allow": ["Read", "Grep"]})
             self.assertTrue(settings["customFlag"])
             post = settings["hooks"]["PostToolUse"]
-            self.assertEqual(post[0]["hooks"][0]["command"], "echo post")
-            self.assertEqual(len(post), 2)
-            self.assertEqual(post[1]["matcher"], POST_HOOK_MATCHER)
-            self.assertIn(f"hook --fleet {fleet_name}", post[1]["hooks"][0]["command"])
+            self.assertEqual(post, [{"matcher": "Write", "hooks": [{"type": "command", "command": "echo post"}]}])  # tz has no PostToolUse hook since 2.4
             pre = settings["hooks"]["PreToolUse"]
             self.assertEqual(len(pre), 2)
             self.assertEqual(pre[0]["hooks"][0]["command"], "echo other")
             self.assertEqual(pre[1]["matcher"], HOOK_MATCHER)
-            self.assertIn(f"hook --fleet {fleet_name}", pre[1]["hooks"][0]["command"])
+            self.assertEqual(HOOK_MATCHER, "Edit|Write")
+            self.assertTrue(pre[1]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {home} --claim"))
+            start = settings["hooks"]["SessionStart"]
+            self.assertEqual(start[0]["matcher"], "startup|resume|compact")
+            self.assertTrue(start[0]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {home}"))
+            stop = settings["hooks"]["Stop"]
+            self.assertNotIn("matcher", stop[0])
+            self.assertTrue(stop[0]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {home}"))
 
             # 4. Verify .claude-plugin/plugin.json manifest
             plugin_path = os.path.join(work, ".claude-plugin", "plugin.json")
@@ -312,6 +316,7 @@ class TestTzInit(InitHookTestBase):
             self.assertEqual(plugin["name"], "thinkzero")
             self.assertIn("tz", plugin["mcpServers"])
             self.assertEqual(plugin["hooks"]["PreToolUse"][0]["matcher"], HOOK_MATCHER)
+            self.assertEqual(sorted(plugin["hooks"]), ["PreToolUse", "SessionStart", "Stop"])
 
             # 5. Verify daemon started, socket healthy <50ms, and lead invite code minted
             self.assertTrue(res["daemon"]["started"])
@@ -350,7 +355,9 @@ class TestTzInit(InitHookTestBase):
             with open(claude_cfg, "r", encoding="utf-8") as f:
                 again = json.load(f)
             self.assertEqual(len(again["hooks"]["PreToolUse"]), 2)
-            self.assertEqual(len(again["hooks"]["PostToolUse"]), 2)
+            self.assertEqual(len(again["hooks"]["PostToolUse"]), 1)
+            self.assertEqual(again["hooks"]["PreToolUse"][1]["hooks"][0]["command"].count("--claim"), 1)  # a re-run does not repeat the flag
+            self.assertEqual(len(again["hooks"]["SessionStart"]), 1)
 
             # 8. Clean teardown via CLI `tz stop`
             env = {**os.environ, "PYTHONPATH": SRC_DIR}

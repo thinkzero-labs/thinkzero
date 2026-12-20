@@ -1,0 +1,154 @@
+"""The hooks `tz init` writes, the log fallback for sandboxed reads, the pre-commit check, and `tz claim --solo`."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+from tz.daemon.lifecycle import stand_stop
+
+SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
+
+
+class InitHooksTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = os.path.realpath(tempfile.mkdtemp(prefix="tzi", dir=tempfile.gettempdir()))
+        self.home = os.path.join(self.tmp, "home")
+        self.repo = os.path.join(self.tmp, "repo")
+        os.makedirs(self.repo)
+        subprocess.check_call(["git", "-C", self.repo, "init", "-q"])
+        for name in ("a.py", "b.py"):
+            with open(os.path.join(self.repo, name), "w") as f:
+                f.write("x = 1\n")
+
+    def tearDown(self) -> None:
+        try:
+            stand_stop("ih", home=self.home, wait=10)
+        except Exception:
+            pass
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def env(self, agent: str, **extra: str) -> dict[str, str]:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TZ_") and k != "TMPDIR"}
+        return env | {"PYTHONPATH": SRC, "TZ_HOME": self.home, "TZ_FLEET": "ih", "TZ_AGENT": agent, "TZ_TELEMETRY": "0",
+                      "TZ_SEAT_FILE": os.path.join(self.tmp, f"seat-{agent}.json"), "TMPDIR": self.tmp} | extra
+
+    def tz(self, agent: str, *args: str, **extra: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, "-m", "tz", *args], cwd=self.repo, env=self.env(agent, **extra), capture_output=True, text=True, timeout=60)
+
+    def hook(self, agent: str, payload: dict, *flags: str) -> subprocess.CompletedProcess[str]:
+        payload = {"session_id": f"s-{agent}", "cwd": self.repo, **payload}
+        return subprocess.run([sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih", *flags], input=json.dumps(payload), cwd=self.repo,
+                              env=self.env(agent), capture_output=True, text=True, timeout=60)
+
+    def edit(self, agent: str, rel: str) -> subprocess.CompletedProcess[str]:
+        return self.hook(agent, {"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": os.path.join(self.repo, rel)}}, "--claim")
+
+    def test_second_seat_edit_is_refused_naming_the_holder(self) -> None:
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        first = self.edit("alice", "a.py")
+        self.assertEqual((first.returncode, first.stdout, first.stderr), (0, "", ""))  # silent when clear
+        second = self.edit("bob", "a.py")
+        self.assertEqual(second.returncode, 2)
+        self.assertIn("a.py is held by alice", second.stderr)
+        self.assertIn("tz ask alice", second.stderr)
+        self.assertEqual(second.stdout, "")
+        again = self.edit("alice", "a.py")  # the holder edits on
+        self.assertEqual((again.returncode, again.stderr), (0, ""))
+        other = self.edit("bob", "b.py")
+        self.assertEqual((other.returncode, other.stderr), (0, ""))
+        write = self.hook("alice", {"hook_event_name": "PreToolUse", "tool_name": "Write", "tool_input": {"file_path": os.path.join(self.repo, "b.py")}}, "--claim")
+        self.assertEqual(write.returncode, 2)
+        self.assertIn("b.py is held by bob", write.stderr)
+        read = self.hook("bob", {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {"file_path": os.path.join(self.repo, "a.py")}}, "--claim")
+        self.assertEqual((read.returncode, read.stdout, read.stderr), (0, "", ""))  # a read is never gated
+        self.assertEqual(self.tz("alice", "done", "a.py").returncode, 0)
+        freed = self.edit("bob", "a.py")
+        self.assertEqual((freed.returncode, freed.stderr), (0, ""))
+
+    def test_claim_solo_takes_nothing_while_another_seat_holds(self) -> None:
+        self.assertEqual(self.tz("alice", "claim", "a.py", "rename the field").returncode, 0)
+        solo = self.tz("bob", "claim", "--solo", "a.py", "pi: fix")
+        self.assertEqual(solo.returncode, 3)
+        self.assertTrue(solo.stderr.startswith("tz claim: a.py held by alice (rename the field)"), solo.stderr)
+        shared = self.tz("bob", "claim", "b.py", "other")
+        self.assertEqual(shared.returncode, 0)
+        edit = self.edit("alice", "b.py")
+        self.assertEqual(edit.returncode, 2)  # bob holds b.py; the failed solo left a.py with alice alone
+        self.assertEqual(self.edit("alice", "a.py").returncode, 0)
+
+    def test_session_start_prints_the_brief_and_stop_asks_once(self) -> None:
+        self.assertEqual(self.tz("alice", "put", "plan", "the plan text").returncode, 0)
+        start = self.hook("bob", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertEqual(start.returncode, 0, start.stderr)
+        self.assertIn("tz brief for seat bob", start.stdout)
+        quiet = self.hook("bob", {"hook_event_name": "Stop", "stop_hook_active": False})
+        self.assertEqual((quiet.returncode, quiet.stdout), (0, ""))
+        self.assertEqual(self.tz("alice", "ask", "bob", "which port?").returncode, 0)
+        stop = self.hook("bob", {"hook_event_name": "Stop", "stop_hook_active": False})
+        self.assertEqual(stop.returncode, 0, stop.stderr)
+        out = json.loads(stop.stdout)
+        self.assertEqual(out["decision"], "block")
+        self.assertIn("1 unread question from alice", out["reason"])
+        again = self.hook("bob", {"hook_event_name": "Stop", "stop_hook_active": True})
+        self.assertEqual((again.returncode, again.stdout), (0, ""))  # never a loop
+
+    def test_reads_fall_back_to_the_log_when_the_socket_is_blocked(self) -> None:
+        self.assertEqual(self.tz("alice", "put", "finding/x-1", "the log has it").returncode, 0)
+        from tz.cli import verbs
+        from tz.daemon.checks import EnvError
+
+        def no_socket(*_a, **_k):
+            raise EnvError("sandbox or permissions blocked access to the live stand socket /x/sock (Operation not permitted)")
+
+        err, out = io.StringIO(), io.StringIO()
+        with mock.patch.dict(os.environ, {"TZ_AGENT": "bob", "TZ_HOME": self.home, "TZ_SEAT_FILE": os.path.join(self.tmp, "seat-bob.json")}), \
+                mock.patch.object(verbs, "auto_join", no_socket), mock.patch("sys.stderr", err):
+            rc = verbs.run_get("ih", self.home, "finding/x-1", cwd=self.repo, out=out)
+            with self.assertRaises(EnvError):  # a write is never served from the log
+                verbs._rpc("ih", self.home, [("publish", {"claim": {"kind": "evidence", "body": "x"}})])
+        self.assertEqual(rc, 0, err.getvalue())
+        self.assertIn("the log has it", out.getvalue())
+        self.assertIn("this read came from", err.getvalue())
+
+    def test_pre_commit_refuses_a_file_another_seat_holds(self) -> None:
+        from tz.hooks import pre_commit
+
+        self.assertEqual(self.tz("alice", "claim", "a.py", "mine").returncode, 0)
+        self.assertEqual(pre_commit.install(self.repo, f"{sys.executable} -P -m tz hook --fleet ih --home {self.home}"), "wrote")
+        hook = pre_commit.hook_path(self.repo)
+        self.assertTrue(os.access(hook, os.X_OK))
+        with open(os.path.join(self.repo, "a.py"), "a") as f:
+            f.write("y = 2\n")
+        subprocess.check_call(["git", "-C", self.repo, "add", "a.py"])
+        git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x"]
+        refused = subprocess.run(git, env=self.env("codex-seat"), capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("a.py is held by alice", refused.stderr)
+        mine = subprocess.run(git, env=self.env("alice"), capture_output=True, text=True, timeout=60)
+        self.assertEqual(mine.returncode, 0, mine.stderr)  # the holder commits
+        with open(hook, "w") as f:
+            f.write("#!/bin/sh\necho theirs\n")
+        self.assertEqual(pre_commit.install(self.repo, "tz hook --fleet ih"), "kept")  # never overwrites a repo's own hook
+        self.assertIsNone(pre_commit.remove(self.repo))
+
+    def test_doctor_names_what_each_sandbox_must_allow(self) -> None:
+        from tz.cli.sandbox import sandbox_rows
+
+        rows = dict(sandbox_rows("ih", self.home))
+        self.assertEqual(list(rows), ["claude", "codex", "pi"])
+        self.assertIn("allowUnixSockets", rows["claude"])
+        self.assertIn(os.path.join(self.home, "ih", "face", "sock"), rows["claude"])
+        self.assertIn("writable_roots", rows["codex"])
+        self.assertIn("network_access = true", rows["codex"])
+
+
+if __name__ == "__main__":
+    unittest.main()

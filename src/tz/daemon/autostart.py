@@ -451,7 +451,9 @@ def _check_socket_access(path: str, folder: str) -> None:
     except PermissionError as err:
         raise EnvError(
             f"sandbox or permissions blocked access to the live stand socket {path} ({err.strerror}). "
-            f"Allow {folder} in your sandbox, or run tz outside the sandbox (a different TZ_HOME opens separate state)"
+            f"Reads still work from the log; a write needs the socket. Claude Code: add {path} to sandbox.network.allowUnixSockets. "
+            f"Codex: network_access = true under [sandbox_workspace_write]. tz doctor prints the exact lines. "
+            f"Do not point TZ_HOME elsewhere to dodge this: that opens a separate fleet"
         ) from None
     except OSError:
         return
@@ -769,24 +771,23 @@ def _paths_hit(left: list[str], right: list[str]) -> list[str]:
     return list(dict.fromkeys(hits))
 
 
-def hook_check(fleet: str, paths: list[str], *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None) -> str | None:
-    """Read the lease log for another seat's hold on `paths`. Takes nothing and writes nothing. Returns the deny text
-    for an exclusive hold, a `lease:` warning for a shared one or a log that cannot be read, None when clear."""
+def hook_holders(fleet: str, paths: list[str], *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None) -> list[dict[str, Any]] | None:
+    """Other seats' live leases on `paths`, read from the lease log: `{seat, path, intent, exclusive}` rows. Takes
+    nothing and writes nothing. [] when clear or there is no fleet, None when the log cannot be read."""
     from .leases import LeaseStore, repo_id
 
     if not os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")):
-        return None
+        return []
     me = (_agent_name(agent) if agent else None) or session_seat(fleet, session, home)
     try:
-        base = os.path.abspath(cwd or os.getcwd())
-        mine = repo_id(worktree_root(base))
+        mine = repo_id(worktree_root(os.path.abspath(cwd or os.getcwd())))
     except Exception:
-        return None
+        return []
     try:
         rows = list(LeaseStore(fleet, home=home, timeout=0.25).reap()["leases"].values())
     except Exception:  # a bad record of any shape: an overflow, a wrong type, a line nested too deep
-        return "lease: the lease log is unreadable, overlap unknown"  # never fail open silently
-    shared: list[str] = []
+        return None
+    out: list[dict[str, Any]] = []
     for rec in rows:
         if rec.get("seat") == me or rec.get("status") != "live" or not isinstance(rec.get("paths"), list):
             continue
@@ -795,10 +796,46 @@ def hook_check(fleet: str, paths: list[str], *, home: str | None = None, session
             continue
         if not (hit := _paths_hit(paths, [p for p in rec["paths"] if isinstance(p, str)])):
             continue
-        if rec.get("exclusive") and _paths_hit(paths, [p for p in rec["exclusive"] if isinstance(p, str)]):
-            return f"exclusive: {rec.get('seat')} holds {hit[0]}. Run tz wait {hit[0]}."
-        shared.append(f"{rec.get('seat')} holds {hit[0]}")
+        out.append({"seat": str(rec.get("seat")), "path": hit[0], "intent": str(rec.get("intent") or ""),
+                    "exclusive": bool(rec.get("exclusive") and _paths_hit(paths, [p for p in rec["exclusive"] if isinstance(p, str)]))})
+    return out
+
+
+def hook_check(fleet: str, paths: list[str], *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None) -> str | None:
+    """Read the lease log for another seat's hold on `paths`. Takes nothing and writes nothing. Returns the deny text
+    for an exclusive hold, a `lease:` warning for a shared one or a log that cannot be read, None when clear."""
+    held = hook_holders(fleet, paths, home=home, session=session, cwd=cwd, agent=agent)
+    if held is None:
+        return "lease: the lease log is unreadable, overlap unknown"  # never fail open silently
+    if ex := next((h for h in held if h["exclusive"]), None):
+        return f"exclusive: {ex['seat']} holds {ex['path']}. Run tz wait {ex['path']}."
+    shared = [f"{h['seat']} holds {h['path']}" for h in held]
     return ("lease: " + "; ".join(list(dict.fromkeys(shared))[:3])) if shared else None
+
+
+CLAIM_TTL = 900.0  # an edit hook's claim: long enough to read and think between edits, renewed by each edit and turn end
+
+
+def hook_claim(fleet: str, path: str, *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None) -> tuple[str, list[dict[str, Any]]]:
+    """The edit hook's claim. ("held", []) once this seat holds `path`; ("busy", holders) when another seat holds it,
+    and nothing is taken; ("unknown", []) when the log cannot be read or written; ("off", []) with no fleet log."""
+    from .leases import LeaseStore
+
+    if not os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")):
+        return "off", []
+    held = hook_holders(fleet, [path], home=home, session=session, cwd=cwd, agent=agent)
+    if held is None:
+        return "unknown", []
+    if held:
+        return "busy", held
+    seat = (_agent_name(agent) if agent else None) or session_seat(fleet, session, home)
+    try:
+        res = LeaseStore(fleet, home=home, timeout=0.5).acquire(seat, harness_pid(), [path], "edit", cwd or os.getcwd(), soft=True, ttl=CLAIM_TTL)
+    except Exception:
+        return "unknown", []
+    if not res.get("ok"):  # another seat took it in the gap
+        return "busy", [{"seat": str(res.get("holder") or "another seat"), "path": path, "intent": str(res.get("intent") or ""), "exclusive": True}]
+    return "held", []
 
 
 def hook_touch(

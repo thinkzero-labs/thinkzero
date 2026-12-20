@@ -102,6 +102,27 @@ process.exit(0);
 """, cwd=repo, env={**env, "TZ_AGENT": "dora"})
         self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "OK"), proc.stderr)
 
+    def test_an_edit_of_a_file_another_seat_holds_is_refused_like_the_claude_hook(self) -> None:
+        _, repo, env, tz = self._repo()
+        with open(os.path.join(repo, "c.txt"), "w", encoding="utf-8") as fh:
+            fh.write("x\n")
+        self.assertEqual(tz("carol", "claim", "c.txt", "own c").returncode, 0)  # a shared claim, not exclusive
+        proc = self._node(f"""
+import assert from "node:assert/strict";
+import ext from {json.dumps("file://" + os.path.join(PI_DIR, "index.js"))};
+const hooks = new Map();
+ext({{ registerMcpServer() {{}}, on(e, fn) {{ hooks.set(e, fn); }} }}, {{ agent: "dora", command: {json.dumps(sys.executable)}, args: ["-m", "tz"], timeoutMs: 10000 }});
+const ctx = {{ cwd: process.cwd() }};
+await hooks.get("before_agent_start")({{ prompt: "go" }}, ctx);
+const res = await hooks.get("tool_call")({{ toolName: "edit", toolCallId: "e1", input: {{ path: "c.txt" }} }}, ctx);
+assert.equal(res?.block, true, "the edit of a held file went on");
+assert.match(res.reason, /c\\.txt held by carol \\(own c\\), so --solo took nothing/);
+console.log("OK");
+process.exit(0);
+""", cwd=repo, env={**env, "TZ_AGENT": "dora"})
+        self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "OK"), proc.stderr)
+        self.assertNotEqual(tz("carol", "claim", "--solo", "c.txt", "again").returncode, 3)  # dora took nothing, so carol is alone
+
     def test_the_python_fallback_does_not_run_a_tz_py_from_the_repo(self) -> None:
         with tempfile.TemporaryDirectory(prefix="tzpi-") as tmp:
             py = os.path.join(tmp, "python3.12")

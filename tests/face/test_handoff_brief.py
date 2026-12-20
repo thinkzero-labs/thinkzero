@@ -180,7 +180,7 @@ class MirrorTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         try:
-            stand_stop("pair", home=self.home, wait=3)
+            stand_stop("pair", home=self.home, wait=10)
         except Exception:
             pass
         shutil.rmtree(self.tmp, ignore_errors=True)

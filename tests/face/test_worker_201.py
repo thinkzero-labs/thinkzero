@@ -20,6 +20,8 @@ from tz.daemon.server import FaceServer
 from tz.mcp.transport import HostedTransport, UnixTransport, http_handler
 from tz.mcp.worker_stdio import rpc
 
+from . import need_local_bind
+
 SRC = str(Path(__file__).resolve().parents[2] / "src")
 
 
@@ -56,6 +58,7 @@ class WorkerTests(unittest.TestCase):
     def http(self):
         def dispatch(ticket, request):
             return UnixTransport(self.server.path, ticket).exchange(request)
+        need_local_bind(self)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), http_handler(dispatch))
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
@@ -447,6 +450,7 @@ class WorkerTests(unittest.TestCase):
                 self.wfile.flush()
                 self.rfile.read(8)  # masked normal-close frame
 
+        need_local_bind(self)
         httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         httpd.socket = server_tls.wrap_socket(httpd.socket, server_side=True)
         thread = threading.Thread(target=httpd.serve_forever)

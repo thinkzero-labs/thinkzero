@@ -142,7 +142,7 @@ class HistoryOnADaemon(base.WorldTest):
             fh.write("left uncommitted\n")
         base._git(repo, "commit", "-qam", "change a")
         emit_post_commit(fleet, repo, home=home)  # what the post-commit hook runs: it spools the commit
-        stand_stop(fleet, home=home, wait=3)  # the next start ingests the spool
+        stand_stop(fleet, home=home, wait=10)  # the next start ingests the spool
         self.assertEqual(tz("done", "a changed").returncode, 0)
         shown = tz("history", "a.txt")
         self.assertEqual(shown.returncode, 0, shown.stderr)
