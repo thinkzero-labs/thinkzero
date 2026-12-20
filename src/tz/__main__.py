@@ -463,8 +463,13 @@ def _cmd_offer(args: argparse.Namespace) -> int:
     if args.jsonl or "refused" in res:
         emit_output(res, jsonl=args.jsonl)
         return 0 if "refused" not in res else 2
-    who = f"{args.to} takes it with tz take, and it waits if the seat is closed" if args.to else "any seat can take it with tz take"
-    print(f"ok offer {res.get('ok')}. {who}. Every seat sees it in tz brief")
+    print(f"ok offer {res.get('ok')}. " + (f"{args.to} sees it in tz brief and takes it with tz take" if args.to else "Every seat sees it in tz brief. The first tz take gets it"), flush=True)
+    if args.to and not (args.socket or args.ticket_file):  # a closed seat reads it when it is back; a typo is never taken
+        from .cli.verbs import _held_agent, warn_reach
+        from .daemon.autostart import resolve_repo_fleet
+
+        name = resolve_repo_fleet(None, fleet=args.fleet)[0]
+        warn_reach(name, args.home, args.to, _held_agent(name, args.home), "offer", f" Take it back: tz cancel {res.get('ok')}")
     return 0
 
 

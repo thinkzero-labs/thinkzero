@@ -947,8 +947,11 @@ def _notify(name: str, home: str | None, key: str, fact: str, notify: list[str] 
         send = {"to": seat, "body": f"{key} from {me}: {head[:200]}{'…' if len(head) > 200 else ''} Read it: tz get {key} --full", "wake": True}
         try:
             reply, quiet = _rpc(name, home, [("send", send)])[0], ""
-            if "wake limit" in str(reply.get("refused", "")):  # the fleet's wakes for this hour are spent. The mail still goes, it just does not wake them
+            why = str(reply.get("refused", ""))
+            if "wake limit" in why:  # the fleet's wakes for this hour are spent. The mail still goes, it just does not wake them
                 reply, quiet = _rpc(name, home, [("send", send | {"wake": False})])[0], ", in their mail with no wake (the fleet's wake limit is reached)"
+            elif "is closed" in why:  # only the wake is refused: the mail waits until the seat is back
+                reply, quiet = _rpc(name, home, [("send", send | {"wake": False})])[0], ", in their mail with no wake (closed: it reads it when it is back)"
             if "refused" in reply:
                 missed.append((seat, " ".join(str(reply["refused"]).split())))
             else:
@@ -1169,7 +1172,7 @@ def reach_note(target: str, me: str, rows: list, heard: dict[str, float], now: f
     if row is None or (target not in gone and seen is not None and now - seen <= active_s):
         return None  # tz itself, a role, a seat id, or an agent that is working now
     if shut := row.get("closed"):
-        return f"{target} is closed ({shut}). The mail is stored and waits: it reads it on its next tz brief once it returns. {now_line}"
+        return f"{target} is closed ({shut}). It is stored and waits: it sees it in its next tz brief once it is back. {now_line}"
     when = f"last active {ago(now - seen)} ago" if seen is not None else "never active"
     left = ", its connection is gone" if target in gone else ""
     return f"{target} is idle ({when}{left}). Nothing wakes it: it sees this on its next tz call. {now_line}"

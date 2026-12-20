@@ -129,16 +129,17 @@ def _one(seat: str, now: float, wrote: float | None, work: float, done: float, l
          sent: list[tuple[float, str, str]], arrived: list[tuple[float, str, str, str]], shut: frozenset[str] = frozenset()) -> SeatState:
     ago = lambda t: age(now - t)  # noqa: E731
     if closed and not live:
+        waits = f", {n} waiting for it" if (n := unread + sum(a[2].startswith("handed task") for a in arrived)) else ""  # mail it has not read, and work handed to it
         if closed.startswith(AUTO_CLOSE_PREFIX):
-            return SeatState("quiet", f"closed by the daemon ({closed}); it did not hand off")
-        return SeatState("finished", f"closed ({closed})" + (f", {n} waiting for it" if (n := max(unread, len(arrived))) else ""))
+            return SeatState("quiet", f"closed by the daemon ({closed}); it did not hand off{waits}")
+        return SeatState("finished", f"closed ({closed}){waits}")
     holds = f"holds {len(live)} live claim{'s' * (len(live) != 1)}: {_clip(live[0], 40)}" if live else ""
     if live and wrote is not None and now - wrote <= RUNNING_S:
         return SeatState("running", f"{holds}, wrote {ago(wrote)} ago")
     if sent:
         ts, on, what = sent[0]
-        oldest = min(x[0] for x in sent)
-        more = f" (+{len(sent) - 1} more{f', oldest {ago(oldest)}' * (now - oldest >= OLD_ASK_S and on not in shut)})" if len(sent) > 1 else ""
+        oldest = min((x[0] for x in sent if x[1] not in shut), default=now)  # mail to a closed seat waits for it: never old
+        more = f" (+{len(sent) - 1} more{f', oldest {ago(oldest)}' * (now - oldest >= OLD_ASK_S)})" if len(sent) > 1 else ""
         old = now - ts >= OLD_ASK_S and on not in shut
         return SeatState("blocked", f"waits on {on} for {ago(ts)}{' (old)' * old}{' (closed, mail waits)' * (on in shut)}: {what}{more}", on, ts, what)
     fresh = [a for a in arrived if wrote is None or a[0] > wrote]

@@ -82,7 +82,7 @@ def render(rows: list[dict[str, Any]], fleet: str, seq: int, hidden: list[dict[s
     lines = [f"tz agents  {fleet}  seq {seq}", f"{cols[0]:<{w}}  " + "  ".join(f"{c:>6}" for c in cols[1:]) + f"  {'STATE':<8}  WHY"]
     for r in rows:
         cells = (t(r["acted_s"]), "-" if r["behind"] is None else str(r["behind"]), str(r["unread"]), str(r["owes"]), str(r["holds"]))
-        lines.append(f"{short(r['seat']):<{w}}  " + "  ".join(f"{c:>6}" for c in cells) + f"  {r.get('state', '-'):<8}  {r.get('state_reason', '')}" + ("  stale" if r["stale"] else "") + (f"  closed ({r['closed']})" if r.get("closed") else "") + ("" if r.get("joined", True) else "  no seat"))
+        lines.append(f"{short(r['seat']):<{w}}  " + "  ".join(f"{c:>6}" for c in cells) + f"  {r.get('state', '-'):<8}  {r.get('state_reason', '')}" + ("  stale" if r["stale"] else "") + (f"  closed ({r['closed']})" if r.get("closed") and str(r["closed"]) not in r.get("state_reason", "") else "") + ("" if r.get("joined", True) else "  no seat"))
     if not rows:
         lines.append("no seat acted in the last hour")
     if hidden:
