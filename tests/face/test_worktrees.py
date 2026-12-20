@@ -1,0 +1,103 @@
+"""tz wt against real git repos: list, sync to the latest main, retire merged and moved worktrees."""
+import io
+import os
+import subprocess
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from tz.cli import unmerged, worktrees
+
+ENV = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+class Worktrees(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, ENV))
+        self.root = os.path.realpath(self.enterContext(tempfile.TemporaryDirectory()))
+        self.origin, self.repo, self.other = (os.path.join(self.root, n) for n in ("origin.git", "repo", "other"))
+        self.git(self.root, "init", "-q", "--bare", "-b", "main", self.origin)
+        self.git(self.root, "clone", "-q", self.origin, self.repo)
+        self.git(self.root, "clone", "-q", self.origin, self.other)
+        self.commit(self.repo, "a.txt", "a\n")
+        self.git(self.repo, "push", "-q", "origin", "main")
+        self.wt = {n: os.path.join(self.root, "wt", n) for n in ("done", "stale", "fresh", "old")}
+        for n, path in self.wt.items():
+            self.git(self.repo, "worktree", "add", "-q", "-b", n, path, "origin/main")
+        self.commit(self.wt["done"], "d.txt", "d\n")
+        self.commit(self.wt["stale"], "s.txt", "s\n")
+        # main moves on: the done branch lands as a squash, and one more commit
+        self.git(self.other, "pull", "-q", "origin", "main")
+        self.commit(self.other, "d.txt", "d\n")
+        self.commit(self.other, "z.txt", "z\n")
+        self.git(self.other, "push", "-q", "origin", "main")
+        self.git(self.repo, "fetch", "-q", "origin")
+        os.makedirs(os.path.join(self.root, ".trash"))
+        self.git(self.repo, "worktree", "move", self.wt["old"], os.path.join(self.root, ".trash", "old"))
+
+    def git(self, cwd, *args):
+        subprocess.run(["git", "-C", cwd, *args], check=True, capture_output=True)
+
+    def commit(self, cwd, name, text):
+        with open(os.path.join(cwd, name), "w") as f:
+            f.write(text)
+        self.git(cwd, "add", name)
+        self.git(cwd, "commit", "-q", "-m", name)
+
+    def actions(self):
+        _, rows = worktrees.scan(self.repo)
+        return {r["branch"] or os.path.basename(r["path"]): (r["action"], r["why"]) for r in rows}
+
+    def test_list_names_what_each_worktree_needs(self):
+        got = self.actions()
+        self.assertEqual({k: v[0] for k, v in got.items()}, {"main": "sync", "done": "retire", "stale": "sync", "fresh": "sync", "old": "unregister"})
+        self.assertIn("2 behind", got["main"][1])
+        self.assertTrue(unmerged.merged(self.wt["done"], "HEAD", "origin/main"))  # squash merged counts, so no stale unmerged: line
+        self.assertFalse(unmerged.merged(self.wt["stale"], "HEAD", "origin/main"))
+
+    def test_sync_brings_everything_to_latest_main(self):
+        self.assertEqual(worktrees.run_sync(self.repo, every=True, w=io.StringIO()), 0)
+        got = self.actions()
+        self.assertEqual(got["main"][0], "ok")
+        self.assertEqual(got["stale"][0], "ok")  # rebased, still its own commit on top
+        self.assertEqual(worktrees.out(self.wt["stale"], "rev-list", "--count", "origin/main..HEAD"), "1")
+
+    def test_sync_leaves_a_pushed_or_conflicting_branch_alone(self):
+        self.git(self.wt["stale"], "push", "-q", "-u", "origin", "stale")
+        with open(os.path.join(self.wt["fresh"], "z.txt"), "w") as f:
+            f.write("mine\n")
+        self.git(self.wt["fresh"], "add", "z.txt")
+        self.git(self.wt["fresh"], "commit", "-q", "-m", "conflict")
+        w = io.StringIO()
+        self.assertEqual(worktrees.run_sync(self.repo, every=True, w=w), 1)
+        self.assertIn("conflicts. Left as it was", w.getvalue())
+        self.assertIn("pushed: rebase it and push again", w.getvalue())
+        self.assertEqual(worktrees.out(self.wt["fresh"], "status", "--porcelain"), "")  # the rebase was stopped cleanly
+
+    def test_retire_removes_merged_keeps_branch_and_unregisters_moved(self):
+        with open(os.path.join(self.wt["stale"], "wip.txt"), "w") as f:
+            f.write("wip\n")
+        w = io.StringIO()
+        self.assertEqual(worktrees.run_retire(self.repo, [self.wt["stale"]], w=w), 1)  # not merged: kept
+        self.assertTrue(os.path.isdir(self.wt["stale"]))
+        self.assertEqual(worktrees.run_retire(self.repo, [self.wt["fresh"]], unmerged=True, w=w), 0)  # clean, so the folder can go: the branch keeps it
+        self.assertTrue(worktrees.out(self.repo, "rev-parse", "--verify", "fresh"))
+        self.assertEqual(worktrees.run_retire(self.repo, [], merged_only=True, moved=True, w=w), 0)
+        self.assertFalse(os.path.exists(self.wt["done"]))
+        self.assertTrue(worktrees.out(self.repo, "rev-parse", "--verify", "done"))  # the branch stays
+        self.assertTrue(os.path.isfile(os.path.join(self.root, ".trash", "old", "a.txt")))  # its files stay
+        self.assertEqual(set(self.actions()), {"main", "stale"})
+
+    def test_sync_without_all_touches_only_main_and_this_worktree(self):
+        worktrees.run_sync(self.wt["stale"], w=io.StringIO())
+        got = self.actions()
+        self.assertEqual((got["main"][0], got["stale"][0], got["fresh"][0]), ("ok", "ok", "sync"))
+
+    def test_brief_line_is_quiet_when_nothing_to_do(self):
+        worktrees.run_sync(self.repo, every=True, w=io.StringIO())
+        worktrees.run_retire(self.repo, [], merged_only=True, moved=True, w=io.StringIO())
+        self.assertIsNone(worktrees.brief_line(self.repo))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -577,7 +577,10 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
         held_lines = [] if leases_status != "ok" else [f"held {h['path']} by {_short(h['seat'])}" + (f": {h['intent']}" if h["intent"] else "") for h in (held_by_others if show_all else held_by_others[:BRIEF_HELD_MAX])]
         if len(held_lines) < len(held_by_others) and leases_status == "ok":
             held_lines.append(f"and {len(held_by_others) - len(held_lines):,} more claims. See them: tz live --once")
-        w.write("\n".join((lines or [f"Nothing else is new for {me} since seq {since}." if short else f"nothing new for {me} since seq {since}. Every stored key: tz get"]) + held_lines) + "\n")
+        from .worktrees import brief_line  # inbox 0 = worktrees 0: merged ones to retire, stale ones to sync
+
+        wt_line = brief_line(os.getcwd())
+        w.write("\n".join(([wt_line] if wt_line else []) + (lines or [f"Nothing else is new for {me} since seq {since}." if short else f"nothing new for {me} since seq {since}. Every stored key: tz get"]) + held_lines) + "\n")
     w.flush()
     if not keep:
         save_seen(name, home, me, seq=tip)

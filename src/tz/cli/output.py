@@ -402,7 +402,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
 
 _GROUPS = (
     ("Look", ("live", "fleet", "launch", "history", "agents", "world", "find", "read", "doctor", "try")),
-    ("Work", ("brief", "steer", "handoff", "claim", "renew", "put", "get", "ask", "wait", "watch", "done", "sub", "send", "broadcast", "recv", "me", "leave", "close")),
+    ("Work", ("brief", "steer", "handoff", "claim", "renew", "put", "get", "ask", "wait", "watch", "done", "sub", "send", "broadcast", "recv", "me", "wt", "leave", "close")),
 )
 _MORE = (  # `tz help --all`
     ("Setup", ("init", "up", "stop", "join", "invite", "board", "stats", "optimize", "narrate", "telemetry")),
@@ -415,6 +415,7 @@ _HIDDEN = ("status", "dogfood")  # off the help, kept for scripts until Sam says
 _LIST_ONLY = {  # the verb list only: these verbs keep their full parser help on -h
     "agents": "Every seat: last act, mail, asks owed, claims held. --tree: who started whom",
     "me": "Show or set this seat's card: harness, model, plan",
+    "wt": "Worktrees: sync to the latest main, retire merged ones",
     "leave": "Close your seat when you are done",
     "close": "Close another seat whose session is over",
     "narrate": "Post a plain summary of what the fleet did (status/digest)",
