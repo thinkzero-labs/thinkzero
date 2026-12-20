@@ -398,7 +398,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
 
 _GROUPS = (
     ("Look", ("live", "fleet", "launch", "history", "agents", "world", "find", "read", "doctor", "try")),
-    ("Work", ("brief", "steer", "handoff", "claim", "renew", "put", "get", "ask", "wait", "done", "sub", "send", "broadcast", "recv", "me", "leave", "close")),
+    ("Work", ("brief", "steer", "handoff", "claim", "renew", "put", "get", "ask", "wait", "watch", "done", "sub", "send", "broadcast", "recv", "me", "leave", "close")),
 )
 _MORE = (  # `tz help --all`
     ("Setup", ("init", "up", "stop", "join", "invite", "board", "stats", "optimize", "narrate", "telemetry")),
@@ -430,7 +430,8 @@ _SHORT = {  # the verb list and -h
     "put": "Store a fact under a key, like contract/api",
     "get": "Read what is stored under a key or about a file",
     "ask": "Ask an agent or a topic a question",
-    "wait": "Block until a key, or any key under a prefix/, changes, or a file is free",
+    "wait": "Block until a key, or any key under a prefix/, changes, or a file is free. --mail: until you get mail, to wake an idle seat",
+    "watch": "Get one tz mail when a PR merges, checks finish, a key is written or a time comes. No id: list yours",
     "done": "Release your files and record HEAD",
     "doctor": "Show the fleet each door uses, machine checks, and what init would change",
     "try": "See a collision in a throwaway repo, in a few seconds",

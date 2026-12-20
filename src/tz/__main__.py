@@ -859,9 +859,22 @@ def _cmd_ask(args: argparse.Namespace) -> int:
 
 
 def _cmd_wait(args: argparse.Namespace) -> int:
+    if args.mail:
+        from .cli.wake import run_wait_mail
+
+        return run_wait_mail(args.fleet, args.home, everything=args.all, **({"timeout": args.timeout} if args.timeout is not None else {}))
+    from .cli.output import fail
     from .cli.verbs import run_wait
 
-    return run_wait(args.fleet, args.home, args.topic, timeout=args.timeout, kind=args.wait_kind, since=args.since)
+    if not args.topic:
+        return fail("wait", "name a key or a file to wait on", "tz wait <path> --timeout 60   or   tz wait --mail")
+    return run_wait(args.fleet, args.home, args.topic, timeout=30.0 if args.timeout is None else args.timeout, kind=args.wait_kind, since=args.since)
+
+
+def _cmd_watch(args: argparse.Namespace) -> int:
+    from .cli.watch import run_watch
+
+    return run_watch(args)
 
 
 def _cmd_done(args: argparse.Namespace) -> int:
@@ -1394,14 +1407,35 @@ def build_parser() -> argparse.ArgumentParser:
     ak.set_defaults(fn=_cmd_ask)
 
     wt = sub.add_parser("wait", help="Block until a matching key changes seq, any key under a prefix (rules/) changes, or a path lease is released")
-    wt.add_argument("topic")
+    wt.add_argument("topic", nargs="?")
+    wt.add_argument("--mail", action="store_true", help="Block until this seat gets watch mail, an ask it owes, or mail sent to it by name. Run it in the background before you end a turn. Works when the daemon socket is blocked")
+    wt.add_argument("--all", action="store_true", help="With --mail: wake on broadcasts too")
     kinds = wt.add_mutually_exclusive_group()
     kinds.add_argument("--scope", action="store_const", dest="wait_kind", const="free")
     kinds.add_argument("--key", action="store_const", dest="wait_kind", const="changed")
-    wt.add_argument("--timeout", type=float, default=30.0, help="0 to 600 seconds (default: 30)")
+    wt.add_argument("--timeout", type=float, default=None, help="0 to 600 seconds (default: 30). With --mail: up to 43200 (default: 43200)")
     wt.add_argument("--since", type=int, default=None, metavar="SEQ", help="Wake on a change after this seq, not only after now. A prefix wait (rules/) prints 'ok wait KEY SEQ'; pass that SEQ back so a loop misses nothing")
     _world_flags(wt)
     wt.set_defaults(fn=_cmd_wait)
+
+    wc = sub.add_parser("watch", help="Get one tz mail when a PR merges, checks finish, a key is written or a time comes")
+    wc.add_argument("id", nargs="?", help="A name for this watch. With no id: list yours")
+    wc.add_argument("spec", nargs="?", help='Or give the whole thing as JSON: \'{"when": {"pr": "o/r#70", "is": "merged"}, "until": "2026-12-22T09:00"}\'')
+    wc.add_argument("--pr", metavar="O/R#N", help="A GitHub PR, with --is or --checks")
+    wc.add_argument("--is", dest="is_", choices=("merged", "closed", "open"), help="With --pr: fire when it is this")
+    wc.add_argument("--checks", action="store_true", help="With --pr: fire when every check has finished")
+    wc.add_argument("--key", metavar="PREFIX", help="Fire when another seat writes a key under this prefix, like handback/")
+    wc.add_argument("--at", metavar="ISO", help="Fire at this time, like 2026-12-20T09:00 (no zone is local time)")
+    wc.add_argument("--every", metavar="SPAN", help="Fire each time this passes: 30m, 1h, 1d. Cancel it to stop")
+    wc.add_argument("--until", metavar="ISO|SPAN", help="Give up then, like 6h or an ISO time (default: 24h)")
+    wc.add_argument("--wake", action="store_true", help="Ask for a wake with the mail. Needs a wake driver on your seat")
+    wc.add_argument("--cancel", metavar="ID", help="Cancel one of yours")
+    wc.add_argument("--run", action="store_true", help="Run the relay as seat watch. One per fleet")
+    wc.add_argument("--poll", type=float, default=60.0, help="With --run: seconds between passes (default: 60)")
+    wc.add_argument("--once", action="store_true", help="With --run: one pass, then exit")
+    wc.add_argument("--gh", default="gh", help=argparse.SUPPRESS)
+    _world_flags(wc)
+    wc.set_defaults(fn=_cmd_watch)
 
     dn = sub.add_parser("done", help="Record HEAD, release your claims, finish a held task. tz done <key> withdraws one key, tz done <path> releases one claim")
     dn.add_argument("summary", nargs="*", default=[])
