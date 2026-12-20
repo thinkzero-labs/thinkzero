@@ -30,7 +30,7 @@ class InitHooksTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         try:
-            stand_stop("ih", home=self.home, wait=3)
+            stand_stop("ih", home=self.home, wait=10)
         except Exception:
             pass
         shutil.rmtree(self.tmp, ignore_errors=True)

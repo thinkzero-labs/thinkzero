@@ -41,7 +41,7 @@ class WorldTest(unittest.TestCase):
     def tearDown(self) -> None:
         for fleet, home in self.fleets:
             try:
-                stand_stop(fleet, home=home, wait=3)
+                stand_stop(fleet, home=home, wait=10)
             except Exception:
                 pass
         for key, val in self._saved_env.items():

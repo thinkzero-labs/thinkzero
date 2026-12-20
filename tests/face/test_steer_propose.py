@@ -77,7 +77,7 @@ class FleetTest(unittest.TestCase):
     def tearDown(self) -> None:
         for name in ("cap", "open"):
             try:
-                stand_stop(name, home=self.home, wait=3)
+                stand_stop(name, home=self.home, wait=10)
             except Exception:
                 pass
         shutil.rmtree(self.tmp, ignore_errors=True)

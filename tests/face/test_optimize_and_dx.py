@@ -183,7 +183,7 @@ class TestDxImprovements(unittest.TestCase):
         subprocess.check_call(["git", "-C", repo, "add", "."])
         subprocess.check_call(["git", "-C", repo, "commit", "-qm", "init"])
         fleet = resolve_repo_fleet(repo)[0]
-        self.addCleanup(lambda: stand_stop(fleet, home=home, wait=3))
+        self.addCleanup(lambda: stand_stop(fleet, home=home, wait=10))
 
         old_cwd = os.getcwd()
         os.chdir(repo)
@@ -239,7 +239,7 @@ class TestDxImprovements(unittest.TestCase):
             return subprocess.run([sys.executable, "-m", "tz", *cmd], cwd=repo, env={**env, "TZ_AGENT": agent}, capture_output=True, text=True, encoding="utf-8", timeout=30)
 
         fleet = resolve_repo_fleet(repo)[0]
-        self.addCleanup(lambda: stand_stop(fleet, home=home, wait=3))
+        self.addCleanup(lambda: stand_stop(fleet, home=home, wait=10))
 
         self.assertEqual(tz("sh99999999", "put", "status/tmp", "ephemeral").returncode, 0)
         self.assertEqual(tz("lead", "put", "contract/mcp-restart-1", "old").returncode, 0)

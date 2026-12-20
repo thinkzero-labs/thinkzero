@@ -223,7 +223,7 @@ class TestPiExtensionRuntime(unittest.TestCase):
         def tz(agent: str, *args: str) -> subprocess.CompletedProcess[str]:
             return subprocess.run([sys.executable, "-m", "tz", *args], cwd=repo, env={**env, "TZ_AGENT": agent}, capture_output=True, text=True, encoding="utf-8", timeout=20)
 
-        self.addCleanup(lambda: stand_stop(resolve_repo_fleet(repo)[0], home=home, wait=3))
+        self.addCleanup(lambda: stand_stop(resolve_repo_fleet(repo)[0], home=home, wait=10))
         return tmp, repo, env, tz
 
     def test_registers_the_relay_and_reads_tool_paths(self) -> None:
@@ -349,8 +349,9 @@ out.xena = await xena.get("tool_call")({{ toolName: "write", toolCallId: "x1", i
 out.failed = await bob.get("tool_call")({{ toolName: "edit", toolCallId: "c4", input: {{ path: "a.txt" }} }}, ctx);
 out.failedResult = bob.get("tool_result")({{ toolCallId: "c4", content: [], isError: true }});
 
-// lou: when a claim is trusted and when it is made again. His tz lists its calls and his claims live 1 second.
-const lou = load(bobExt, "lou", {{ args: [{json.dumps(shim)}], claimTtl: 1 }});
+// lou: when a claim is trusted and when it is made again. His tz lists its calls and his claims live 4 seconds.
+// He trusts a claim for half its ttl, counted from when the claim call started, so a slow runner needs the room.
+const lou = load(bobExt, "lou", {{ args: [{json.dumps(shim)}], claimTtl: 4 }});
 const write = () => lou.get("tool_call")({{ toolName: "write", toolCallId: "w", input: {{ path: "l.txt" }} }}, ctx);
 await write();
 await write();  // held a moment ago: no second claim
@@ -360,7 +361,7 @@ for (let i = 0; i < 50 && !top().includes("pi edit: edit l.txt"); i++) await sle
 execFileSync({json.dumps(sys.executable)}, ["-m", "tz", "done", "step one"], {{ env: {{ ...process.env, TZ_AGENT: "lou" }}, stdio: "ignore" }});
 await lou.get("tool_call")({{ toolName: "bash", toolCallId: "b", input: {{ command: "tz done 'step one'" }} }}, ctx);
 await write();  // he freed his files from bash: claim again
-await sleep(1200);
+await sleep(4200);
 await lou.get("before_agent_start")({{ prompt: "next" }}, ctx);
 await write();  // the claim lapsed while he was idle: claim again
 console.log(JSON.stringify(out, (k, v) => v === undefined ? null : v));
@@ -438,7 +439,7 @@ const read = async (who, id, file) => {{
   const res = await who.get("tool_result")({{ toolCallId: id, content: [{{ type: "text", text: "x" }}] }});
   return call || (res ? res.content.map((c) => c.text) : null);
 }};
-const [amy, ben, cy, dan] = [load("amy"), load("ben"), load("cy"), load("dan", {{ readTtl: 1 }})];
+const [amy, ben, cy, dan] = [load("amy"), load("ben"), load("cy"), load("dan", {{ readTtl: 3 }})];
 await amy.get("before_agent_start")({{ prompt: "fix the header\\nthen the footer" }}, ctx);
 await ben.get("before_agent_start")({{ prompt: "fix the header" }}, ctx);
 const out = {{}};
@@ -457,10 +458,10 @@ out.afterEdit = await read(cy, "r1", "a.txt");
 mkdirSync("d");
 writeFileSync("c.txt", "x");
 out.folder = await read(cy, "r2", "d");
-// dan's read interest lasts a second. His next tool call after that gives it back.
+// dan's read interest lasts 3 seconds, long enough to see it on a slow runner. His next tool call after that gives it back.
 out.dan = await read(dan, "r1", "c.txt");
 out.danHeld = hot().includes("dan:read:c.txt");
-await sleep(1200);
+await sleep(3200);
 await dan.get("tool_call")({{ toolName: "bash", toolCallId: "b1", input: {{ command: "ls" }} }}, ctx);
 await until(() => !hot().includes("dan:read:c.txt"));
 await ben.get("session_shutdown")({{ reason: "quit" }}, ctx);  // ben only read

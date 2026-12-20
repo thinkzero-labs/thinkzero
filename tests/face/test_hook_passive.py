@@ -32,7 +32,7 @@ class PassiveHookTest(unittest.TestCase):
 
     def tearDown(self) -> None:
         try:
-            stand_stop("pas", home=self.home, wait=3)
+            stand_stop("pas", home=self.home, wait=10)
         except Exception:
             pass
         shutil.rmtree(self.tmp, ignore_errors=True)
@@ -93,7 +93,7 @@ class PassiveHookTest(unittest.TestCase):
         brief = self.tz("alice", "brief").stdout
         self.assertIn("Use JSON, not CSV.", brief)
         self.assertNotIn("nothing new", brief)  # a direction above and "nothing new" below said two things
-        stand_stop("pas", home=self.home, wait=3)
+        stand_stop("pas", home=self.home, wait=10)
         self.assertEqual(self.hook("alice", "a.py"), "")
         self.assertFalse(stand_status("pas", home=self.home)["running"])  # nothing changed, so the hook never asked it anything
 
@@ -110,7 +110,7 @@ class PassiveHookTest(unittest.TestCase):
         self.assertEqual(self.tz("bob", "claim", "c.py", "rotate", "--mode", "exclusive").returncode, 0)
         self.hook("frank", None, tool="Bash")
         self.assertEqual(json.loads(self.hook("frank", "c.py"))["hookSpecificOutput"]["permissionDecision"], "deny")
-        stand_stop("pas", home=self.home, wait=3)  # no answer from a daemon: the lease log decides, as before 2.3
+        stand_stop("pas", home=self.home, wait=10)  # no answer from a daemon: the lease log decides, as before 2.3
         self.assertEqual(json.loads(self.hook("gina", "a.py"))["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_a_subagent_and_its_session_do_not_share_a_marker_and_a_post_call_leaves_asks_for_the_next_pre(self) -> None:  # 4, 5
@@ -202,7 +202,7 @@ class PassiveHookTest(unittest.TestCase):
     def test_an_edit_with_no_daemon_takes_no_lease(self) -> None:  # N2
         self.assertEqual(self.tz("gina", "me", "plan=x").returncode, 0)
         before = self.kinds().count("resource.tx")
-        stand_stop("pas", home=self.home, wait=3)
+        stand_stop("pas", home=self.home, wait=10)
         self.hook("gina", "b.py")
         self.assertEqual(self.kinds().count("resource.tx"), before)
 
@@ -218,7 +218,7 @@ class PassiveHookTest(unittest.TestCase):
         self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
         self.assertEqual(self.hook("alice", None, tool="Bash"), "")
         self.assertEqual(self.tz("lead", "steer", "Use JSON.").returncode, 0)
-        stand_stop("pas", home=self.home, wait=3)
+        stand_stop("pas", home=self.home, wait=10)
         self.assertIn("Use JSON.", self.context(self.hook("alice", None, tool="Bash")))
         self.assertEqual(self.hook("alice", None, tool="Bash"), "")
 
@@ -267,21 +267,21 @@ class PassiveHookTest(unittest.TestCase):
     def test_passive_seats_see_each_others_edits_with_the_daemon_stopped(self) -> None:  # D1
         self.assertEqual(self.tz("nia", "me", "plan=x").returncode, 0)
         self.assertEqual(self.tz("oz", "me", "plan=x").returncode, 0)
-        stand_stop("pas", home=self.home, wait=3)
+        stand_stop("pas", home=self.home, wait=10)
         self.hook("nia", "a.py")
         self.assertIn("nia edited a.py", self.context(self.hook("oz", "a.py")))
 
     def test_a_seat_is_not_denied_its_own_exclusive_file_when_the_daemon_is_down(self) -> None:  # D2
         self.assertEqual(self.tz("own", "claim", "b.py", "mine", "--mode", "exclusive").returncode, 0)
         self.assertEqual(self.tz("own", "me", "plan=x").returncode, 0)
-        stand_stop("pas", home=self.home, wait=3)
+        stand_stop("pas", home=self.home, wait=10)
         self.assertEqual(self.hook("own", "b.py", TZ_AGENT=""), "")
         self.assertIn("deny", self.hook("other", "b.py"))
 
     def test_a_task_writer_who_appears_after_a_read_shows_on_the_next_read(self) -> None:  # D3
         self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
         self.assertEqual(self.hook("alice", "a.py", tool="Read"), "")
-        stand_stop("pas", home=self.home, wait=3)  # the log scan answers now, so the line below is what the Read can learn from
+        stand_stop("pas", home=self.home, wait=10)  # the log scan answers now, so the line below is what the Read can learn from
         log = os.path.join(self.home, "pas", "log.jsonl")
         with open(log, encoding="utf-8") as f:
             seq = max(json.loads(line).get("seq", 0) for line in f if line.strip())
@@ -314,7 +314,7 @@ class PassiveHookTest(unittest.TestCase):
     def test_a_bad_lease_record_with_no_daemon_is_said_not_skipped(self) -> None:
         self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
         self.assertEqual(self.tz("bob", "claim", "a.py", "rotate", "--mode", "exclusive").returncode, 0)
-        stand_stop("pas", home=self.home, wait=3)
+        stand_stop("pas", home=self.home, wait=10)
         log = os.path.join(self.home, "pas", "log.jsonl")
         with open(log, encoding="utf-8") as f:
             seq = max(json.loads(line).get("seq", 0) for line in f if line.strip())
@@ -330,7 +330,7 @@ class PassiveHookTest(unittest.TestCase):
     def test_a_lease_record_that_overflows_with_no_daemon_is_said_not_skipped(self) -> None:
         self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
         self.assertEqual(self.tz("bob", "claim", "a.py", "rotate", "--mode", "exclusive").returncode, 0)
-        stand_stop("pas", home=self.home, wait=3)
+        stand_stop("pas", home=self.home, wait=10)
         log = os.path.join(self.home, "pas", "log.jsonl")
         with open(log, encoding="utf-8") as f:
             seq = max(json.loads(line).get("seq", 0) for line in f if line.strip())
@@ -347,7 +347,7 @@ class PassiveHookTest(unittest.TestCase):
     def test_a_holder_keeps_its_claim_live_by_working_with_no_daemon(self) -> None:
         self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
         self.assertEqual(self.tz("bob", "claim", "a.py", "rotate", "--mode", "exclusive", "--ttl", "120").returncode, 0)
-        stand_stop("pas", home=self.home, wait=3)
+        stand_stop("pas", home=self.home, wait=10)
         self.assertNotIn("renew", self.ops())
         self.hook("bob", None, tool="Bash", later=40)  # a third of the claim's life later
         self.assertIn("renew", self.ops())
@@ -371,7 +371,7 @@ class PassiveHookTest(unittest.TestCase):
         self.assertEqual(claim.returncode, 0, claim.stderr)
         hook("PostToolUse", cmd=text)
         hook()
-        stand_stop("pas", home=self.home, wait=3)
+        stand_stop("pas", home=self.home, wait=10)
         self.assertNotIn("renew", self.ops())
         hook(later=40, edit="b.py")  # a write always asks, so it finds the daemon gone
         self.assertIn("renew", self.ops())
@@ -380,7 +380,7 @@ class PassiveHookTest(unittest.TestCase):
         self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
         self.assertEqual(self.tz("bob", "claim", "a.py", "rotate", "--mode", "exclusive", "--ttl", "120").returncode, 0)
         self.hook("alice", "b.py", tool="Read")
-        stand_stop("pas", home=self.home, wait=3)
+        stand_stop("pas", home=self.home, wait=10)
         before = self.kinds()
         self.hook("alice", None, tool="Bash", later=40)
         self.assertEqual(self.kinds(), before)
@@ -399,7 +399,7 @@ class PassiveHookTest(unittest.TestCase):
     def test_a_log_line_nested_too_deep_with_no_daemon_does_not_hide_a_hold(self) -> None:
         self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
         self.assertEqual(self.tz("bob", "claim", "a.py", "rotate", "--mode", "exclusive").returncode, 0)
-        stand_stop("pas", home=self.home, wait=3)
+        stand_stop("pas", home=self.home, wait=10)
         log = os.path.join(self.home, "pas", "log.jsonl")
         with open(log, encoding="utf-8") as f:
             seq = max(json.loads(line).get("seq", 0) for line in f if line.strip())
