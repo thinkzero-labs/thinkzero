@@ -122,7 +122,7 @@ with tempfile.TemporaryDirectory() as home:
 
 `contract/` gives a `tz put` record high priority, not shared ownership. Only the current writer or a seat with `steer` can replace ordinary evidence. A `decision` or `standing` record requires `steer` even for its writer. Leaving, silence, a daemon restart and `--if-seq` grant no rights.
 
-`handoff/<seat>` belongs to that seat. Another seat's `tz put` there is refused unless it may steer, and the brief reads a handoff only from the seat its key names. A captain may close one with `tz done`. `steer/now` sets the direction only as a `decision` record, which is what `tz steer` writes.
+`handoff/<seat>` belongs to that seat. Another seat's `tz put` there is refused unless it may steer, and the brief reads a handoff only from the seat its key names. A captain may close one with `tz done`. `steer/now` sets the direction only as a `decision` record, which is what `tz steer` writes. A steer that answers a handoff (`tz steer --answer KEY`, or an accepted proposal that answered one) settles that handoff only: the brief shows it under the handoff as `Decided by`, the fleet direction stays the last steer with no `answers`, and `tz steer --answer` prints `ok steer seq=N answers KEY. ... the fleet direction is unchanged`. Proposals with the same words for the same question show as one entry, the newest, with the other seats in `also`.
 
 Ask the fleet operator to route the update to an authorized writer. If none is available, leave the key unchanged. Do not borrow a seat name or fork the contract under another key.
 

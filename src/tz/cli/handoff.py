@@ -103,6 +103,7 @@ def fold(events: Iterable[dict[str, Any]], load: Callable[[Any], Any] = lambda b
     """Latest direction, live handoffs by key, which handoff decisions a later steer answered, the open steer
     proposals (one per seat, none older than the direction) and who may steer."""
     direction, handoffs, answered, proposals, stewards = None, {}, {}, {}, []
+    last = None  # the steer record standing in steer/now: the direction, or an answer scoped to one handoff
     for ev in events:
         body = ev.get("body")
         if ev.get("kind") == "fleet.open" and isinstance(body, dict):
@@ -123,8 +124,10 @@ def fold(events: Iterable[dict[str, Any]], load: Callable[[Any], Any] = lambda b
         mine = key == HANDOFF_PREFIX + str(ev.get("agent"))  # handoff/<seat> is that seat's alone
         if body.get("body") is None:  # withdrawn
             if key == STEER_KEY:  # a withdrawn answer no longer settles anything
-                answered = {k: r for k, r in answered.items() if r is not direction}
-                direction = None
+                answered = {k: r for k, r in answered.items() if r is not last}
+                if last is direction:
+                    direction = None
+                last = None
             elif mine or ev.get("agent") in stewards:  # its seat, or a captain clearing it
                 handoffs.pop(key, None)
                 answered.pop(key, None)
@@ -135,11 +138,15 @@ def fold(events: Iterable[dict[str, Any]], load: Callable[[Any], Any] = lambda b
         if rec is None:
             continue  # not a steer or handoff we can read: the last good one stands
         if key == STEER_KEY:
+            last = rec
+            if rec["answers"]:  # an answer to one handoff's question: that handoff shows it, the fleet direction stands
+                target = handoffs.get(rec["answers"])
+                if target and may_answer(target, rec["by"]):
+                    answered[target["key"]] = rec
+                proposals = {k: p for k, p in proposals.items() if p["seq"] > rec["seq"] or p["answers"] != rec["answers"]}
+                continue
             direction = rec
             proposals = {k: p for k, p in proposals.items() if p["seq"] > rec["seq"]}  # a new direction settles the older ideas
-            target = handoffs.get(rec["answers"] or "")
-            if target and may_answer(target, rec["by"]):
-                answered[target["key"]] = rec
         else:
             handoffs[key] = rec
             answered.pop(key, None)  # a new handoff asks again
@@ -192,8 +199,16 @@ def shape(state: dict[str, Any], tip: int, *, fleet: str, here: str, roots: dict
 
 
 def proposals_of(state: dict[str, Any]) -> list[dict[str, Any]]:
-    """The open steer proposals, newest first."""
-    return sorted((state.get("proposals") or {}).values(), key=lambda p: -p["seq"])
+    """The open steer proposals, newest first. Seats that proposed the same words, for the same question, are one
+    entry: the newest, with the others in `also`, so one idea does not look like two pending decisions."""
+    out: dict[tuple[str, str | None], dict[str, Any]] = {}
+    for p in sorted((state.get("proposals") or {}).values(), key=lambda p: -p["seq"]):
+        same = (" ".join(p["text"].split()).casefold(), p["answers"])
+        if same in out:
+            out[same]["also"].append(p["seat"])
+        else:
+            out[same] = {**p, "also": []}
+    return list(out.values())
 
 
 def _now(direction: dict | None, handoffs: list[dict], needs: list[dict]) -> str:
@@ -239,10 +254,11 @@ def render(view: dict[str, Any], now: float | None = None, reader: str | None = 
         out += ["", "## Direction", f"{d['by']}, {_ago(d['t'], now)} (seq {d['seq']}): {d['text']}"]
     deciders = view.get("proposal_deciders") or []
     for p in view.get("proposals", [])[:3]:
+        seats = p["seat"] + (f" (also {', '.join(p['also'])})" if p.get("also") else "")
         if reader and reader in deciders:
-            out += ["", "## Proposed", f"Proposed by {p['seat']} ({_ago(p['t'], now).removesuffix(' ago')}): {p['text']}", f"Accept: tz steer --accept {p['seat']}:{p['seq']}"]
+            out += ["", "## Proposed", f"Proposed by {seats} ({_ago(p['t'], now).removesuffix(' ago')}): {p['text']}", f"Accept: tz steer --accept {p['seat']}:{p['seq']}"]
         else:
-            out += ["", "## Proposed", f"{p['seat']} proposed: {p['text']} (waiting on {', '.join(deciders) or 'a captain'})"]
+            out += ["", "## Proposed", f"{seats} proposed: {p['text']} (waiting on {', '.join(deciders) or 'a captain'})"]
     if len(view.get("proposals", [])) > 3:
         out.append(f"\n{len(view['proposals']) - 3} more proposals: tz get proposal/steer-")
     for h in view["handoffs"][:3]:
@@ -519,14 +535,18 @@ def run_steer(fleet: str | None, home: str | None, text: str, *, answer: str | N
     if code:
         sys.stderr.write(why)
         return code
-    return _landed(name, home, root, w)
+    return _landed(name, home, root, w, answer)
 
 
-def _landed(name: str, home: str | None, root: str, w) -> int:
+def _landed(name: str, home: str | None, root: str, w, answer: str | None = None) -> int:
     skipped: list[str] = []
     view = write_mirrors(name, home, root, skipped=skipped)
     _warn_skipped(skipped)
-    w.write(f"ok steer seq={view['direction']['seq']}. Every seat reads it in tz brief and in {MIRROR_DIR}/brief.md\n")
+    row = next((h for h in view["handoffs"] if answer and h["key"] == answer and h["decision"]), None)
+    if row:  # an answer settles one handoff and leaves the fleet direction as it was
+        w.write(f"ok steer seq={row['decision']['seq']} answers {answer}. It shows under that handoff in tz brief and in {MIRROR_DIR}/brief.md; the fleet direction is unchanged\n")
+    else:
+        w.write(f"ok steer seq={view['direction']['seq']}. Every seat reads it in tz brief and in {MIRROR_DIR}/brief.md\n")
     if view["needs_you"]:
         w.write(f"still open: {view['needs_you'][0]['ask']} Answer: tz steer --answer {view['needs_you'][0]['key']} \"...\"\n")
     return 0
@@ -572,7 +592,7 @@ def run_accept(fleet: str | None, home: str | None, seat: str, *, out=None) -> i
         _withdraw(name, home, PROPOSAL_PREFIX + seat)
     except Exception:  # the new direction is newer than the proposal, so the views ignore it either way
         pass
-    return _landed(name, home, root, w)
+    return _landed(name, home, root, w, answer)
 
 
 def run_handoff(fleet: str | None, home: str | None, nxt: str, *, left: list[str] | None = None, ask: str | None = None,

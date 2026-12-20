@@ -420,7 +420,7 @@ class LiveKeys(TtyCase):
         said = live.send("f", self.tmp, entry)
         self.assertTrue(said.startswith("ok steer"), said)
         state = handoff.fold_now("f", self.tmp)
-        self.assertEqual(state["direction"]["text"], "release after PR3")
+        self.assertIsNone(state["direction"])  # an answer settles its handoff, not the fleet direction
         self.assertEqual(state["answered"]["handoff/plan-cli"]["text"], "release after PR3")
         self.assertIn("refused" if False else "no handoff", live.send("f", self.tmp, calm.Entry("decide", "x", 1, "handoff/nope", sent=True)))
 

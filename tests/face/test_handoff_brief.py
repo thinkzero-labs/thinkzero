@@ -48,7 +48,9 @@ class ViewTest(unittest.TestCase):
         self.assertIn('tz steer --answer handoff/codex "your decision"', render(v, now=0))
         events.append(put(4, "sam", "steer/now", {"text": "Keep it.", "answers": "handoff/codex"}))
         v = view(events)
-        self.assertEqual((v["needs_you"], v["handoffs"][0]["decision"]["text"], v["now"]), ([], "Keep it.", "Continue the handoff from codex: ship sam decided: Keep it."))
+        # the answer settles the handoff; the README direction at seq 2 stays the fleet's, and is newer than the handoff
+        self.assertEqual((v["needs_you"], v["handoffs"][0]["decision"]["text"], v["now"]), ([], "Keep it.", "Follow the direction from sam: Also fix the README. It is newer than the handoff."))
+        self.assertEqual(view([events[0], events[3]])["now"], "Continue the handoff from codex: ship sam decided: Keep it.")
         self.assertEqual(view(events + [put(5, "sam", "steer/now", None)])["needs_you"][0]["ask"], "Keep order_id?")  # answer withdrawn
         events.append(put(5, "codex", "handoff/codex", {"next": "ship", "ask": "And the v1 URL?"}))  # a new question is open again
         self.assertEqual(view(events)["needs_you"][0]["ask"], "And the v1 URL?")
@@ -56,6 +58,36 @@ class ViewTest(unittest.TestCase):
         self.assertEqual(len(view(events)["needs_you"]), 1)
         events.append(put(7, "claude", "steer/now", {"text": "Yes.", "answers": "handoff/codex"}))
         self.assertEqual(view(events)["needs_you"], [])
+
+    def test_an_answer_to_one_handoff_never_replaces_the_fleet_direction(self) -> None:
+        env = put(1, "plan-envs", "handoff/plan-envs", {"next": "build the env", "ask": "Keep old envs?", "decider": "lead"})
+        p0 = put(2, "lead", "steer/now", {"text": "Human alignment is P0."})
+        idea = put(3, "claude", "proposal/steer-claude", {"text": "Ship the picker."})
+        answer = put(4, "lead", "steer/now", {"text": "Keep them as legacy examples.", "answers": "handoff/plan-envs"})
+        v = view([env, p0, idea, answer])
+        self.assertEqual(v["direction"]["text"], "Human alignment is P0.")  # a fresh, unrelated seat keeps P0
+        self.assertTrue(v["now"].startswith("Follow the direction from lead: Human alignment is P0."))
+        self.assertEqual((v["needs_you"], v["handoffs"][0]["decision"]["text"]), ([], "Keep them as legacy examples."))  # the env seat sees its answer
+        self.assertIn("Decided by lead (seq 4): Keep them as legacy examples.", render(v, now=0))
+        self.assertEqual([p["seat"] for p in v["proposals"]], ["claude"])  # an answer to one question settles no other idea
+        back = view([env, p0, idea, answer, put(5, "lead", "steer/now", None)])
+        self.assertEqual((back["direction"]["text"], back["needs_you"][0]["ask"]), ("Human alignment is P0.", "Keep old envs?"))
+        alone = view([env, answer])  # no fleet direction at all: the answer still does not become one
+        self.assertIsNone(alone["direction"])
+        self.assertEqual(alone["now"], "Continue the handoff from plan-envs: build the env lead decided: Keep them as legacy examples.")
+
+    def test_the_same_proposal_from_two_seats_is_one_entry(self) -> None:
+        a = put(1, "claude", "proposal/steer-claude", {"text": "Human alignment is P0."})
+        b = put(2, "astra", "proposal/steer-astra", {"text": "human  alignment is P0."})
+        c = put(3, "codex", "proposal/steer-codex", {"text": "Ship the picker."})
+        v = view([a, b, c])
+        self.assertEqual([(p["seat"], p["also"]) for p in v["proposals"]], [("codex", []), ("astra", ["claude"])])
+        text = render(v, now=0, reader="lead")
+        self.assertEqual(text.casefold().count("alignment"), 1)
+        self.assertIn("astra (also claude) proposed: human alignment is P0. (waiting on a captain)", text)
+        lead = render(view([put(0, "_tz", "x", None) | {"kind": "fleet.open", "body": {"captains": ["lead"]}}, a, b]), now=0, reader="lead")
+        self.assertIn("Proposed by astra (also claude)", lead)
+        self.assertIn("Accept: tz steer --accept astra:2", lead)
 
     def test_pinned_files_are_checked_here_and_in_the_other_repository(self) -> None:
         handoff = {"next": "wire it", "workspace": "api",
@@ -88,7 +120,8 @@ class ViewTest(unittest.TestCase):
         self.assertEqual([n["key"] for n in v["needs_you"]], ["handoff/bob"])  # still open
         self.assertNotIn("HIJACKED", render(v))
         real = put(3, "sam", "steer/now", {"text": "Keep it.", "answers": "handoff/bob"})
-        self.assertEqual(view([asked, real, put(4, "ann", "steer/now", "HIJACKED", kind="evidence")])["direction"]["text"], "Keep it.")  # the last real one stands
+        after = view([asked, real, put(4, "ann", "steer/now", "HIJACKED", kind="evidence")])
+        self.assertEqual((after["direction"], after["handoffs"][0]["decision"]["text"]), (None, "Keep it."))  # the last real answer stands, on its handoff
 
     def test_a_handoff_key_belongs_to_its_seat(self) -> None:
         real = put(1, "kim", "handoff/kim", {"next": "ship the writer"})
@@ -219,7 +252,8 @@ class MirrorTest(unittest.TestCase):
         self.assertIn("Made: export.py (changed)", shown.stdout)
         self.assertNotIn("steer/now", shown.stdout.split("## Handoff")[-1].split("\n\n", 1)[-1])  # no bare key list for what is shown in full
         with open(os.path.join(self.tmp, "web", ".tz", "brief.json"), encoding="utf-8") as f:
-            self.assertEqual(json.load(f)["direction"]["text"], "Keep it. Export JSON, not CSV.")
+            mirror = json.load(f)
+        self.assertEqual((mirror["direction"], mirror["handoffs"][0]["decision"]["text"]), (None, "Keep it. Export JSON, not CSV."))  # an answer is not a direction
         status = subprocess.run(["git", "-C", os.path.join(self.tmp, "web"), "status", "--porcelain"], capture_output=True, text=True)
         self.assertEqual(status.stdout, "")  # the mirror never dirties the repository
         again = self.tz("web", "codex", "brief")
