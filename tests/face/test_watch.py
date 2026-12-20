@@ -7,7 +7,7 @@ import unittest
 
 from tz.cli.broadcast import MARK
 from tz.cli.wake import Mail, worth
-from tz.cli.watch import build_when, decide, describe, until_text, validate
+from tz.cli.watch import build_when, decide, describe, ended, until_text, validate
 from tz.cli.watch_relay import outside
 
 NOW = 1_800_000_000.0
@@ -28,6 +28,7 @@ class Decide(unittest.TestCase):
 
     def test_cancel_ends_it(self):
         self.assertEqual(self.go(body=" cancel\n")[:2], ("end", "cancelled"))
+        self.assertEqual(self.go(body="cancel: pr o/r#1 is merged")[:2], ("end", "cancelled"))
 
     def test_an_ended_one_is_skipped_so_a_restart_fires_nothing(self):
         self.assertEqual(self.go(state={"sub": 10, "end": "fired"}), ("skip",))
@@ -59,6 +60,21 @@ class Decide(unittest.TestCase):
         written = 1_797_724_800.0  # 2026-12-20T00:00Z
         self.assertEqual(self.go(body=body, t=written, now=written + 4 * 86400)[0], "check")
         self.assertEqual(self.go(body=body, t=written, now=written + 5.5 * 86400)[:2], ("end", "expired"))
+
+
+class Ended(unittest.TestCase):
+    def test_a_fired_one_says_so_so_a_late_cancel_is_not_read_as_a_stop(self):
+        self.assertEqual(ended('{"when": {}}', 7, {"sub": 7, "end": "fired"}), "fired")
+
+    def test_a_note_for_an_older_version_does_not_count(self):
+        self.assertEqual(ended('{"when": {}}', 9, {"sub": 7, "end": "fired"}), "")
+
+    def test_a_repeating_one_stays_live(self):
+        self.assertEqual(ended('{"when": {}}', 7, {"sub": 7, "end": ""}), "")
+
+    def test_a_cancel_key_is_cancelled(self):
+        self.assertEqual(ended("cancel\n", 9, {}), "cancelled")
+        self.assertEqual(ended("cancel: at 2026-12-20T09:00", 9, {}), "cancelled")
 
 
 class Spec(unittest.TestCase):

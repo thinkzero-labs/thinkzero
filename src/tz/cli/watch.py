@@ -79,6 +79,19 @@ def describe(when: object) -> str:
     return "?"
 
 
+def is_cancel(body: str) -> bool:
+    """`cancel`, or `cancel: <what it watched>` as tz watch --cancel writes it, so a list can still say what it was."""
+    body = body.strip()
+    return body == "cancel" or body.startswith("cancel:")
+
+
+def ended(body: str, seq: object, note: dict[str, Any]) -> str:
+    """How a subscription already ended, or "" if it is live. The relay's note counts only for this version of the key."""
+    if is_cancel(body):
+        return "cancelled"
+    return str(note.get("end") or "") if note.get("sub") == seq else ""
+
+
 def build_when(pr: str | None, is_: str | None, checks: bool, key: str | None, at: str | None, every: str | None) -> dict[str, Any]:
     """The when from flags. Exactly one source."""
     picked = {k: v for k, v in (("pr", pr), ("key", key), ("at", at), ("every", every)) if v}
@@ -117,7 +130,7 @@ def decide(seat: str, author: str, seq: int, body: str, t: float, state: dict[st
     if author != seat:
         return ("end", "refused", f"written by {author}, not {seat}")
     body = body.strip()
-    if body == "cancel":
+    if is_cancel(body):
         return ("end", "cancelled", "the seat cancelled it")
     try:
         spec = json.loads(body)
@@ -151,10 +164,18 @@ def run_watch(args: Any) -> int:
         return fail("watch", err, "tz doctor")
     if args.cancel:
         key = f"watch/{me}/{args.cancel}"
-        if not [r for r in _safe_find(name, args.home, key) if r.get("key") == key]:
+        rows = [r for r in _safe_find(name, args.home, key) if r.get("key") == key]
+        if not rows:
             return fail("watch", f"you have no watch {args.cancel}", "tz watch")
+        body, spec, note = _state(name, args.home, me, rows[0])
+        end = ended(body, rows[0].get("seq"), note)
+        if end:  # say what happened, so a late cancel is not read as stopping a mail that already went out
+            what = f": {str(note.get('note'))[:120]}" if end != "cancelled" and note.get("note") else ""
+            print(f"ok watch {args.cancel} already ended, {end}{what}. Nothing to cancel")
+            return 0
         buf = io.StringIO()
-        if run_put(name, args.home, key, "cancel", about=[], notify=["none"], hint=False, out=buf):
+        what = describe(spec.get("when")) if spec else ""
+        if run_put(name, args.home, key, f"cancel: {what}" if what != "?" and what else "cancel", about=[], notify=["none"], hint=False, out=buf):
             return fail("watch", buf.getvalue().strip().removeprefix("tz put: "), "tz watch")
         print(f"ok watch {args.cancel} cancelled")
         return 0
@@ -221,35 +242,44 @@ def _relay_up(name: str, home: str | None) -> bool:
         return True  # cannot tell: say nothing
 
 
-def _list(name: str, home: str | None, me: str) -> int:
+def _json(text: object) -> dict[str, Any]:
+    try:
+        got = json.loads(str(text))
+    except ValueError:
+        return {}
+    return got if isinstance(got, dict) else {}
+
+
+def _state(name: str, home: str | None, me: str, row: dict[str, Any], fired: dict[str, Any] | None = None, look: bool = True) -> tuple[str, dict[str, Any], dict[str, Any]]:
+    """The key's body, its spec and the relay's note."""
     from .verbs import _read_bodies
 
+    rec = _read_bodies(name, home, [row], full=True)
+    body = str(rec[0].get("body") if rec else row.get("head") or "")
+    spec = _json(body)
+    if fired is None and look:
+        sid = str(row["key"]).rsplit("/", 1)[-1]
+        fired = next((r for r in _safe_find(name, home, f"watch-fired/{me}/{sid}") if r.get("key") == f"watch-fired/{me}/{sid}"), None)
+    got = _read_bodies(name, home, [fired], full=True) if fired else []
+    return body, spec, _json(got[0].get("body")) if got else {}
+
+
+def _list(name: str, home: str | None, me: str) -> int:
     subs = [r for r in _safe_find(name, home, f"watch/{me}/") if str(r.get("key", "")).count("/") == 2]
-    ended = {str(r["key"]).rsplit("/", 1)[-1]: r for r in _safe_find(name, home, f"watch-fired/{me}/")}
+    ended_rows = {str(r["key"]).rsplit("/", 1)[-1]: r for r in _safe_find(name, home, f"watch-fired/{me}/")}
     if not subs:
         print("ok watch: none of yours. Add one: tz watch pr70 --pr o/r#70 --is merged")
         return 0
     lines = []
     for row in sorted(subs, key=lambda r: str(r["key"])):
         sid = str(row["key"]).rsplit("/", 1)[-1]
-        rec = _read_bodies(name, home, [row], full=True)
-        body = str(rec[0].get("body") if rec else row.get("head") or "")
-        try:
-            spec = json.loads(body)
-        except ValueError:
-            spec = {}
-        spec = spec if isinstance(spec, dict) else {}
-        note: dict[str, Any] = {}
-        if sid in ended:
-            got = _read_bodies(name, home, [ended[sid]], full=True)
-            try:
-                note = json.loads(str(got[0].get("body"))) if got else {}
-            except ValueError:
-                note = {}
-        gone = body.strip() == "cancel" or (note.get("sub") == row.get("seq") and note.get("end"))
-        status = ("cancelled" if body.strip() == "cancel" else str(note.get("end"))) if gone else ("repeating" if "every" in (spec.get("when") or {}) else "waiting")
+        body, spec, note = _state(name, home, me, row, ended_rows.get(sid), look=False)
+        status = ended(body, row.get("seq"), note)
+        gone = bool(status)
+        status = status or ("repeating" if "every" in (spec.get("when") or {}) else "waiting")
         until = f", until {spec['until']}" if spec.get("until") and not gone else ""
-        lines.append(f"{sid:<14} {status:<10} {describe(spec.get('when'))}{until}")
+        what = body.strip().partition(":")[2].strip() if is_cancel(body) else describe(spec.get("when"))
+        lines.append(f"{sid:<14} {status:<10} {what or '?'}{until}")
     live = sum(1 for ln in lines if ln.split()[1] in ("waiting", "repeating"))
     print(f"ok watch: {len(lines)} of yours, {live} live")
     print("\n".join(lines))
