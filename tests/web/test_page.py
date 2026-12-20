@@ -53,6 +53,7 @@ class States(Base):
         # A program bounce is not a reply. The earlier answer stays as evidence.
         self.assertEqual((review["state"], review["items"][0]["state"], review["items"][1]["re"]), ("undelivered", "replied", "m3"))
         self.assertTrue(review["closed"])
+        self.assertFalse(review["items"][2]["read"])  # unread when the seat closed: it waits for the seat
 
     def test_failed_wake_is_not_a_reply_and_a_new_offer_replaces_it(self):
         act = lambda op: self.d.act(dict(op=op, thread=Demo.T1), self.w)
@@ -146,6 +147,7 @@ class States(Base):
         self.d.act(dict(op="close", thread=Demo.T1), self.w)
         t = self.thread(Demo.T1)
         self.assertEqual((t["state"], t["items"][-1]["kind"]), ("undelivered", "system"))
+        self.assertTrue(t["items"][0]["read"])  # read, then closed: the page must not say it waits
         self.refused("closed", thread=Demo.T1, title="native", rid="b" * 16, after=str(t["seq"]))
         self.d.act(dict(op="rejoin", thread=Demo.T1), self.w)
         self.assertFalse(self.thread(Demo.T1)["closed"])
