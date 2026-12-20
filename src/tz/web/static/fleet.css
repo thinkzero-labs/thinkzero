@@ -247,6 +247,9 @@ textarea{min-height:120px;resize:vertical;display:block}
 .choice input{position:absolute;opacity:0;pointer-events:none}
 .choice b{font-weight:500;display:block}
 .choice small{color:var(--mid);font-size:13px;display:block}
+.to{display:flex;align-items:center;gap:11px;padding:10px 12px;border:1px solid var(--edge);border-radius:14px}
+.to b{font-weight:500;display:block}
+.to small,.choices .hint{color:var(--mid);font-size:13px;display:block}
 .check{display:flex;gap:10px;align-items:flex-start;padding:5px 0;font-size:14.5px;cursor:pointer}
 .check input{margin:4px 0 0;accent-color:var(--fg);width:15px;height:15px;flex:none}
 .check span{overflow-wrap:anywhere;min-width:0}

@@ -442,7 +442,9 @@ function explain(t, it) {
   return ['Cancelled.', ' This request was withdrawn.'];
 }
 const checkin = (t, mid) => 'Please resume your tz seat ' + t.seat + ' on fleet ' + W.fleet + '. Run tz brief and tz recv. Find ' + addr(mid) + ' from ' + t.sender + ' and answer it with tz send ' + t.sender + ' --re ' + addr(mid) + ' followed by your report.';
-function others(t) { return Object.keys(W.targets).filter(s => s !== t.seat && s !== coordinatorOf(t.project) && !seatOf(s).closed); }
+// Who can be asked, latest fleet write first. A closed seat cannot receive anything, so it is not offered.
+const askOrder = list => list.filter(s => !seatOf(s).closed).sort((a, b) => (seatOf(b).at || 0) - (seatOf(a).at || 0) || a.localeCompare(b));
+function others(t) { return askOrder(Object.keys(W.targets).filter(s => s !== t.seat && s !== coordinatorOf(t.project))); }
 function forkFrom(t, it) {
   const n = nameOf(it.by), to = others(t)[0] || '';
   const reply = it.kind === 'reply';
@@ -506,8 +508,9 @@ function simulate(t) {
 // ---------- compose, review, send
 function startDraft(d) {
   const sender = d.sender || coordinatorOf(d.project);
-  const open = Object.keys(W.targets).filter(s => s !== sender && !seatOf(s).closed);
-  draft = { kind: 'new', thread: '', seat: open[0] || '', title: '', body: '', source: '', after: '', step: 'edit', rid: '', error: '', ...d, sender };
+  const open = askOrder(Object.keys(W.targets).filter(s => s !== sender));
+  ui.pick = false;
+  draft ={ kind: 'new', thread: '', seat: open[0] || '', title: '', body: '', source: '', after: '', step: 'edit', rid: '', error: '', ...d, sender };
   keep();
   if (draft.kind === 'follow') render(); else go('#/p/' + draft.project + (draft.kind === 'tell' ? '/tell' : '/new'));
 }
@@ -633,14 +636,19 @@ function viewCompose() {
     h('p', { class: 'lede' }, src ? ['A new thread in ' + name + ', linked to ', h('a', { class: 'ref', href: '#/t/' + src.t.id + '/' + draft.source, text: nameOf(src.i.by) + '’s ' + (src.i.kind === 'reply' ? 'reply ' : 'request ') + draft.source }), '. The link is written into the request, so it survives reloads.']
       : 'A request in ' + name + (sender === W.me ? ', sent in your name.' : ', sent as ' + nameOf(sender) + ', the coordinator.'))];
   if (draft.step === 'review') return [...top, h('section', {}, reviewBlock())];
-  const seats = Object.keys(W.targets).filter(s => s !== sender);
+  // One suggested agent, shown as a line. The full list opens only when you ask for it.
+  const pool = Object.keys(W.targets).filter(s => s !== sender && !(src && s === src.t.seat));
+  const seats = askOrder(pool), shut = pool.length - seats.length;
+  if (!seats.includes(draft.seat)) { draft.seat = seats[0] || ''; keep(); }
+  const about = s => { const x = seatOf(s); return [x.harness || 'Harness unknown', SEAT[x.state] || x.state, x.at && x.state !== 'running' ? 'wrote ' + since(x.at) : ''].filter(Boolean).join(' · '); };
+  const who = s => [avatar(s), h('span', { class: 'grow' }, h('b', { text: nameOf(s) }), h('small', { text: about(s) }))];
+  const to = !seats.length ? h('p', { class: 'note', text: 'No open agent can be asked. Reopen a seat first.' })
+    : ui.pick ? h('div', { class: 'choices', role: 'radiogroup', 'aria-label': 'Who to ask' },
+      seats.map(s => h('label', { class: 'choice' }, h('input', { type: 'radio', name: 'seat', value: s, checked: draft.seat === s, 'data-fid': 'seat' + s, onchange: () => { draft.seat = s; keep(); } }), ...who(s))),
+      shut ? h('small', { class: 'hint', text: plural(shut, 'closed seat') + ' not shown.' }) : null)
+    : h('div', { class: 'to', 'data-fid': 'to' }, ...who(draft.seat), seats.length > 1 ? btn('Change', 'link', () => { ui.pick = true; render(); }, { 'data-fid': 'pick' }) : null);
   return [...top,
-    h('div', { class: 'field', role: 'radiogroup', 'aria-label': 'Who to ask' }, h('span', { class: 'fieldlabel', text: 'To' }),
-      h('div', { class: 'choices' }, seats.map(s => {
-        const x = seatOf(s), same = src && src.t.seat === s && src.i.kind === 'reply';
-        return h('label', { class: 'choice' }, h('input', { type: 'radio', name: 'seat', value: s, checked: draft.seat === s, disabled: !!x.closed, 'data-fid': 'seat' + s, onchange: () => { draft.seat = s; keep(); } }),
-          avatar(s), h('span', { class: 'grow' }, h('b', { text: x.name }), h('small', { text: x.closed ? 'Seat closed. It cannot receive requests.' : [x.harness || 'Harness unknown', SEAT[x.state] || x.state, same ? 'wrote the reply you are checking' : ''].filter(Boolean).join(' · ') })));
-      }))),
+    h('div', { class: 'field' }, h('span', { class: 'fieldlabel', text: 'To' }), to),
     h('label', { class: 'field' }, h('span', { text: 'Title' }), h('input', { type: 'text', maxlength: 68, value: draft.title, placeholder: 'A few words', 'data-fid': 'title', oninput: e => { draft.title = e.target.value; keep(); } })),
     bodyField('Request', 'Say what you want and what to report back. Keep keys and tokens out.'),
     h('p', { class: 'warn', role: 'alert', text: draft.error }),
