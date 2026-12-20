@@ -440,10 +440,36 @@ def _cmd_read(args: argparse.Namespace) -> int:
     return 0 if all("refused" not in r for r in replies) else 2
 
 
+def _pins(items: list[str]) -> dict[str, int | None]:
+    """--input KEY=REV, repeatable. REV is the record's seq (tz get KEY --jsonl), or the pins tz take printed.
+    A bare KEY pins the revision current now. Only take and note accept that."""
+    out: dict[str, int | None] = {}
+    for it in items:
+        key, sep, rev = it.rpartition("=")
+        if sep and key and rev.isdigit():
+            out[key] = int(rev)
+        elif "=" not in it and it:
+            out[it] = None
+        else:
+            raise SystemExit(f"tz: --input wants KEY or KEY=REV, got {it!r}")
+    return out
+
+
+def _task_extras(args: argparse.Namespace, out: dict[str, object]) -> dict[str, object]:
+    """The attempt fence, pinned inputs and request id, where this verb has them."""
+    if getattr(args, "attempt", None) is not None:
+        out["attempt"] = args.attempt
+    if getattr(args, "input", None):
+        out["inputs"] = _pins(args.input)
+    if getattr(args, "request", None):
+        out["request"] = args.request
+    return out
+
+
 def _cmd_take(args: argparse.Namespace) -> int:
     from .cli.client import emit_output
 
-    res = _cli_call_helper(args, [("take", {})])[0]
+    res = _cli_call_helper(args, [("take", _task_extras(args, {}))])[0]
     emit_output(res.get("ok") if args.jsonl and "ok" in res else res, jsonl=args.jsonl)
     return 0 if "refused" not in res else 1
 
@@ -456,7 +482,7 @@ def _cmd_offer(args: argparse.Namespace) -> int:
         text = _body_arg(args.goal, args.file, "offer")
     except (OSError, ValueError) as err:
         return fail("offer", err, "tz offer -h")
-    sargs: dict[str, object] = {"objective": text, "agent": args.to, "key": args.key, "named": bool(args.to and not args.key)}
+    sargs: dict[str, object] = {"objective": text, "agent": args.to, "key": args.key, "named": bool(args.to and not args.key), **({"protect": True} if args.protect else {})}
     res = _cli_call_helper(args, [("spawn", sargs)])[0]
     if "refused" in res and not args.jsonl:
         return fail("offer", str(res["refused"]), "tz offer -h")
@@ -485,7 +511,7 @@ def _cmd_note(args: argparse.Namespace) -> int:
         nargs["reads"] = list(args.reads)
     if args.sha:
         nargs["sha"] = args.sha
-    res = _cli_call_helper(args, [("note", nargs)])[0]
+    res = _cli_call_helper(args, [("note", _task_extras(args, nargs))])[0]
     emit_output(res, jsonl=args.jsonl)
     return 0 if "refused" not in res else 1
 
@@ -541,6 +567,8 @@ def _cmd_send(args: argparse.Namespace) -> int:
         sargs["re"] = _msg_address(args.fleet, args.re)
     if args.key:
         sargs["key"] = args.key
+    if args.task:
+        sargs["thread"] = args.task
     answers = [] if args.ask or "/" in args.to else (asks_from(args.fleet, args.home, args.to) or [])  # the daemon closes the one this reply answers
     res = _cli_call_helper(args, [("send", sargs)])[0]
     if "refused" in res and not args.jsonl:  # one line and the way out, not the raw reply
@@ -668,7 +696,7 @@ def _cmd_finish(args: argparse.Namespace) -> int:
         fargs["task"] = args.task
     if args.sha:
         fargs["sha"] = args.sha
-    res = _cli_call_helper(args, [("finish", fargs)])[0]
+    res = _cli_call_helper(args, [("finish", _task_extras(args, fargs))])[0]
     emit_output(res, jsonl=args.jsonl)
     return 0 if "refused" not in res else 1
 
@@ -799,7 +827,7 @@ def _cmd_ask(args: argparse.Namespace) -> int:
         text = _body_arg(args.question, args.file, "ask")
     except (OSError, ValueError) as err:
         return fail("ask", err, "tz ask -h")
-    return run_ask(args.fleet, args.home, args.target, text)
+    return run_ask(args.fleet, args.home, args.target, text, thread=args.task)
 
 
 def _cmd_wait(args: argparse.Namespace) -> int:
@@ -1083,7 +1111,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_client_flags(rd)
     rd.set_defaults(fn=_cmd_read)
 
-    tk = sub.add_parser("take", help="Claim next ready task for this agent or role pool")
+    tk = sub.add_parser("take", help="Claim next ready task for this agent or role pool. Prints the attempt: pass it to tz finish --attempt")
+    tk.add_argument("--input", action="append", default=[], help="KEY or KEY=REV: an input this work depends on. A bare KEY pins the current revision. The finish must still match it (repeatable)")
     _add_client_flags(tk)
     tk.set_defaults(fn=_cmd_take)
 
@@ -1092,6 +1121,7 @@ def build_parser() -> argparse.ArgumentParser:
     of.add_argument("--file", help="Offer the text of this file")
     of.add_argument("--to", help="The one seat it is for")
     of.add_argument("--key", help="Idempotency key: offering the same key again returns the same task")
+    of.add_argument("--protect", action="store_true", help="Finishing needs the attempt from tz take, so a replaced worker cannot finish it")
     _add_client_flags(of)
     of.set_defaults(fn=_cmd_offer)
 
@@ -1101,6 +1131,8 @@ def build_parser() -> argparse.ArgumentParser:
     nt.add_argument("--writes", action="append", default=[], help="File/symbol write scope (repeatable)")
     nt.add_argument("--reads", action="append", default=[], help="File/symbol read scope (repeatable)")
     nt.add_argument("--sha", help="Current git commit SHA")
+    nt.add_argument("--input", action="append", default=[], help="KEY or KEY=REV: pin an input the finish must still match (repeatable)")
+    nt.add_argument("--attempt", type=int, help="The attempt tz take printed")
     _add_client_flags(nt)
     nt.set_defaults(fn=_cmd_note)
 
@@ -1129,6 +1161,7 @@ def build_parser() -> argparse.ArgumentParser:
     sd.add_argument("--wake", action="store_true", help="Request immediate host wake")
     sd.add_argument("--re", help="Reply to message address")
     sd.add_argument("--key", help="Idempotency key")
+    sd.add_argument("--task", help="Link to this task's thread. The recipient stays the same")
     _add_client_flags(sd)
     sd.set_defaults(fn=_cmd_send)
 
@@ -1150,6 +1183,9 @@ def build_parser() -> argparse.ArgumentParser:
     fin.add_argument("result", help="Task result summary")
     fin.add_argument("--task", help="Explicit task address")
     fin.add_argument("--sha", help="Result git commit SHA")
+    fin.add_argument("--attempt", type=int, help="The attempt tz take printed. Refused once another take replaced it")
+    fin.add_argument("--input", action="append", default=[], help="KEY=REV: an input this result was checked against, as tz take printed in pins. Refused if it changed (repeatable)")
+    fin.add_argument("--request", help="Request id. A retry with the same id returns the saved result")
     _add_client_flags(fin)
     fin.set_defaults(fn=_cmd_finish)
 
@@ -1326,6 +1362,7 @@ def build_parser() -> argparse.ArgumentParser:
     ak.add_argument("target")
     ak.add_argument("question", nargs="*", help="The question, or - for stdin")
     ak.add_argument("--file", help="Ask the text of this file")
+    ak.add_argument("--task", help="Link the ask to this task's thread")
     _world_flags(ak)
     ak.set_defaults(fn=_cmd_ask)
 

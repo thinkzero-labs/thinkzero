@@ -18,20 +18,20 @@ def _spec(name: str, desc: str, props: dict[str, Any] | None = None, req: tuple[
 
 _S, _SN, _I, _N, _B, _SL = {"type": "string"}, {"type": ["string", "null"]}, {"type": "integer"}, {"type": "number"}, {"type": "boolean"}, {"type": "array", "items": {"type": "string"}}
 _TOOL_SPECS: tuple[dict[str, Any], ...] = tuple(_spec(*row) for row in (
-    ("spawn", "Add a task or hand over an open keyed task.", {"objective": {}, "needs": _SL, "needs_any": _SL, "agent": _SN, "key": _SN, "about": _SL, "named": _B}, ("objective",)),
+    ("spawn", "Add a task or hand over an open keyed task.", {"objective": {}, "needs": _SL, "needs_any": _SL, "agent": _SN, "key": _SN, "about": _SL, "named": _B, "protect": _B}, ("objective",)),
     ("wait", "Wait for tasks or ask messages.", {"items": _SL, "mode": {"type": "string", "enum": list(WAIT_MODES)}, "k": _I, "timeout": {"type": ["number", "null"]}}, ("items",)),
     ("cancel", "Cancel an open task, message, or withdraw a claim.", {"item": _S}, ("item",)), ("recv", "Receive unread message(s).", {"board": _SN, "wait": _N, "all": _B, "limit": _I}),
-    ("send", "Send a message. For direct asks record_ask also creates a numbered question and returns {key,claim,message}.", {"to": _S, "body": {}, "record_ask": _B, "re": _SN, "ask": _B, "wake": _B, "key": _SN, "expires": {"type": ["number", "null"]}, "notice": _B}, ("to", "body")),
+    ("send", "Send a message. For direct asks record_ask also creates a numbered question and returns {key,claim,message}.", {"to": _S, "body": {}, "record_ask": _B, "re": _SN, "ask": _B, "wake": _B, "key": _SN, "expires": {"type": ["number", "null"]}, "notice": _B, "thread": _SN}, ("to", "body")),
     ("publish", "Publish or replace a keyed/CAS claim. create_only refuses an active key.", {"claim": {"type": "object"}, "create_only": _B, "board": _SN, "key": _SN, "about": _SL, "if_seq": {"type": ["integer", "null"]}}, ("claim",)),
     ("tasks", "List compact task rows.", {"all": _B, "agent": _SN, "status": _SN}), ("agents", "List per-agent sync and health rows (active/idle by default; all=true includes gone).", {"all": _B}),
     ("find", "Search records. active_public=true selects the active unboarded claim for an exact key before limiting results.", {"active_public": _B, "query": _SN, "kind": _SN, "key": _SN, "about": {}, "agent": _SN, "status": _SN, "since": _I, "limit": _I, "all": _B}),
     ("read", "Read an item or slice a stashed value blob.", {"address": _S, "offset": _I, "limit": _I}, ("address",)), ("room", "Inspect fleet token spend and delivery stats."),
-    ("handoff", "Pass your running task or steer a ready offer. Recover exited holders with steer and if_gone_seq.", {"task": _S, "agent": _S, "if_seq": _I, "if_gone_seq": _I}, ("task", "agent", "if_seq")),
-    ("take", "Claim the next ready task or specify task and if_seq together for an exact offer.", {"task": _S, "if_seq": _I}), ("fail", "Mark the current or specified task failed.", {"note": {}, "task": _SN, "if_seq": _I}, ("note",)),
-    ("note", "Update task status and live read/write footprints.", {"text": {}, "task": _SN, "reads": _SL, "writes": _SL, "sha": _SN, "if_seq": _I, "footprint_only": _B}, ("text",)),
-    ("finish", "Complete the current or specified task.", {"result": {}, "task": _SN, "artifacts": _SL, "sha": _SN, "if_seq": _I, "if_current": _S}, ("result",)),
+    ("handoff", "Pass your running task or steer a ready offer. Recover exited holders with steer and if_gone_seq.", {"task": _S, "agent": _S, "if_seq": _I, "if_gone_seq": _I, "attempt": _I}, ("task", "agent", "if_seq")),
+    ("take", "Claim the next ready task or specify task and if_seq together for an exact offer. Returns the attempt; inputs pins record revisions the finish must still match.", {"task": _S, "if_seq": _I, "inputs": {"type": "object"}}), ("fail", "Mark the current or specified task failed.", {"note": {}, "task": _SN, "if_seq": _I, "attempt": _I}, ("note",)),
+    ("note", "Update task status and live read/write footprints.", {"text": {}, "task": _SN, "reads": _SL, "writes": _SL, "sha": _SN, "if_seq": _I, "footprint_only": _B, "inputs": {"type": "object"}, "attempt": _I}, ("text",)),
+    ("finish", "Complete the current or specified task. attempt fences a stale worker; inputs must match current revisions; a repeated request returns the saved result.", {"result": {}, "task": _SN, "artifacts": _SL, "sha": _SN, "if_seq": _I, "if_current": _S, "inputs": {"type": "object"}, "request": _SN, "attempt": _I}, ("result",)),
     ("resource_policy", "Set the mode, capacity and default TTL for a scope prefix (steer right).", {"scope": _S, "mode": _S, "capacity": _I, "default_ttl_ms": _I, "board": _SN}, ("scope",)),
-    ("acquire_resource", "Take a TTL grant on a scope: advisory, exclusive or quota.", {"scope": _S, "mode": _SN, "capacity": {"type": ["integer", "null"]}, "ttl_ms": {"type": ["integer", "null"]}, "request_id": _SN, "board": _SN, "depends_on": {"type": ["object", "null"]}, "note": _S}, ("scope",)),
+    ("acquire_resource", "Take a TTL grant on a scope: advisory, exclusive or quota.", {"scope": _S, "mode": _SN, "capacity": {"type": ["integer", "null"]}, "ttl_ms": {"type": ["integer", "null"]}, "request_id": _SN, "board": _SN, "depends_on": {"type": ["object", "null"]}, "note": _S, "sub": _SN}, ("scope",)),
     ("renew_resource", "Push out the expiry of a live grant.", {"grant_id": _S, "ttl_ms": {"type": ["integer", "null"]}}, ("grant_id",)),
     ("release_resource", "Release a grant. An etag names the version left behind; produces lists other scopes it sets.", {"grant_id": _S, "etag": _SN, "produces": _SL, "note": _S}, ("grant_id",)),
     ("resources", "List live grants.", {"scope": _SN, "board": _SN}),
@@ -98,7 +98,7 @@ class State:
             self.value_refs.setdefault(v["sha"], set()).add(owner) if is_ref(v) and isinstance(v.get("sha"), str) else None  # type: ignore[arg-type]
 
     def _key(self) -> tuple[Any, ...]:
-        return (self.fleet_name, self.seq, self.opened, self.closed, self.salt, self.harness, self.score_enabled, self.evaluator_hash, self.captains, self._rights, self._boards, self.limits, self.rules_hash, self.value_refs, self.seats.seq_id, self.seats.seats, self.seats.agents, self.seats.roles, self.tasks.seq_id, self.tasks.tasks, list(self.tasks.open_ids), self.tasks.active_writes, self.tasks.collisions, self.claims.claims, self.claims.by_board_key, sorted(self.claims.active_contracts), self.messages.seq_id, self.messages.wake_count, self.messages.messages, self.messages.open_asks, self.usage.totals, self.usage.by_agent, self.usage.transcripts, self.usage.commits, self.usage.checks, self.resources.policies, self.resources.grants, self.resources.etags)
+        return (self.fleet_name, self.seq, self.opened, self.closed, self.salt, self.harness, self.score_enabled, self.evaluator_hash, self.captains, self._rights, self._boards, self.limits, self.rules_hash, self.value_refs, self.seats.seq_id, self.seats.seats, self.seats.agents, self.seats.roles, self.tasks.seq_id, self.tasks.tasks, self.tasks.requests, list(self.tasks.open_ids), self.tasks.active_writes, self.tasks.collisions, self.claims.claims, self.claims.by_board_key, sorted(self.claims.active_contracts), self.messages.seq_id, self.messages.wake_count, self.messages.messages, self.messages.open_asks, self.usage.totals, self.usage.by_agent, self.usage.transcripts, self.usage.commits, self.usage.checks, self.resources.policies, self.resources.grants, self.resources.etags)
 
     def __eq__(self, other: object) -> bool: return isinstance(other, State) and self._key() == other._key()
 
@@ -265,9 +265,9 @@ class Fleet:
             c = self.state.claims.claims[iid]
             return {"address": item, "status": "withdrawn", "replaced_by": self.publish({"kind": c["kind"], "priority": c["priority"], "replaces": item, "body": None}, board=c["board"], key=c["key"], _caller=_caller)}
 
-    def spawn(self, objective: object, needs: Iterable[str] = (), needs_any: Iterable[str] = (), agent: str | None = None, key: str | None = None, about: Iterable[str] = (), *, named: bool = False, _caller: Caller = PROGRAM_CALLER) -> str:
-        with self._lock: return self.state.tasks.spawn(self, _caller, objective, needs, needs_any, agent, key, about, named)
-    def send(self, to: str, body: object, re: str | None = None, ask: bool = False, wake: bool = False, key: str | None = None, expires: float | None = None, notice: bool = False, *, record_ask: bool = False, _caller: Caller = PROGRAM_CALLER) -> str | dict[str, str]:
+    def spawn(self, objective: object, needs: Iterable[str] = (), needs_any: Iterable[str] = (), agent: str | None = None, key: str | None = None, about: Iterable[str] = (), *, named: bool = False, protect: bool = False, _caller: Caller = PROGRAM_CALLER) -> str:
+        with self._lock: return self.state.tasks.spawn(self, _caller, objective, needs, needs_any, agent, key, about, named, protect)
+    def send(self, to: str, body: object, re: str | None = None, ask: bool = False, wake: bool = False, key: str | None = None, expires: float | None = None, notice: bool = False, *, record_ask: bool = False, thread: str | None = None, _caller: Caller = PROGRAM_CALLER) -> str | dict[str, str]:
         with self._lock:
             msgs = self.state.messages
             require(type(record_ask) is bool, 'record_ask must be boolean')
@@ -283,11 +283,11 @@ class Fleet:
                     number += 1
                 question = f'{prefix}{number}'
                 # A question is not an implicit answer to a reciprocal question.
-                addr = msgs.send(self, _caller, to, body, ask=True, wake=wake, notice=True)
+                addr = msgs.send(self, _caller, to, body, ask=True, wake=wake, notice=True, thread=thread)
                 claim = self.publish({'kind': 'question', 'priority': 'high', 'body': body, 'cites': [addr]}, key=question, _caller=_caller)
                 return {'key': question, 'message': addr, 'claim': claim}
             asked = [] if ask else [*msgs.owed(_caller.agent), *((msgs.messages[p[1]],) if re and (p := parse_address(self.state.fleet_name, re)) and p[1] in msgs.messages else ())]
-            addr = msgs.send(self, _caller, to, body, re, ask, wake, key, expires, bool(notice))
+            addr = msgs.send(self, _caller, to, body, re, ask, wake, key, expires, bool(notice), thread)
             for q in {q["id"]: q for q in asked if q["answered_by"] == addr}.values():  # the asks this message answered, as the message layer picked them
                 left = any(m["from"] == q["from"] for m in msgs.owed(_caller.agent))
                 for c in self._asks(_caller.agent, q["from"]):  # its record cites the ask; a record citing nothing closes once that asker is owed nothing
@@ -309,8 +309,8 @@ class Fleet:
         with self._lock: return self.state.claims.publish(self, _caller, claim, board, key, about, if_seq)
     def resource_policy(self, scope: str, *, mode: str = "advisory", capacity: int = 1, default_ttl_ms: int = DEFAULT_TTL_MS, board: str | None = None, _caller: Caller = PROGRAM_CALLER) -> dict[str, Any]:
         with self._lock: return self.state.resources.set_policy(self, _caller, scope, mode=mode, capacity=capacity, default_ttl_ms=default_ttl_ms, board=board)
-    def acquire_resource(self, scope: str, *, mode: str | None = None, capacity: int | None = None, ttl_ms: int | None = None, request_id: str | None = None, board: str | None = None, depends_on: dict[str, str] | None = None, note: str = "", meta: dict[str, Any] | None = None, space: str | None = None, now_ms: int | None = None, _caller: Caller = PROGRAM_CALLER) -> dict[str, Any]:
-        with self._lock: return self.state.resources.acquire(self, _caller, scope, mode=mode, capacity=capacity, ttl_ms=ttl_ms, request_id=request_id, board=board, depends_on=depends_on, note=note, meta=meta, space=space, now_ms=now_ms)
+    def acquire_resource(self, scope: str, *, mode: str | None = None, capacity: int | None = None, ttl_ms: int | None = None, request_id: str | None = None, board: str | None = None, depends_on: dict[str, str] | None = None, note: str = "", meta: dict[str, Any] | None = None, space: str | None = None, now_ms: int | None = None, sub: str | None = None, _caller: Caller = PROGRAM_CALLER) -> dict[str, Any]:
+        with self._lock: return self.state.resources.acquire(self, _caller, scope, mode=mode, capacity=capacity, ttl_ms=ttl_ms, request_id=request_id, board=board, depends_on=depends_on, note=note, meta=meta, space=space, now_ms=now_ms, sub=sub)
     def renew_resource(self, grant_id: str, *, ttl_ms: int = DEFAULT_TTL_MS, now_ms: int | None = None, also: Iterable[str] = (), meta: dict[str, Any] | None = None, _caller: Caller = PROGRAM_CALLER) -> dict[str, Any]:
         with self._lock: return self.state.resources.renew(self, _caller, grant_id, ttl_ms=ttl_ms, now_ms=now_ms, also=also, meta=meta)
     def expire_resource(self, grant_id: str, *, now_ms: int | None = None, _caller: Caller = PROGRAM_CALLER) -> dict[str, Any]:

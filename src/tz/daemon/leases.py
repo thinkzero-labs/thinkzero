@@ -181,7 +181,8 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
     paths, labels, hashes = req["paths"], req.get("labels") or {}, req.get("hashes") or {}
     root, repo, intent, soft = req.get("root"), req.get("repo"), str(req.get("intent") or "")[:200], bool(req.get("soft"))
     mode, deps, ttl_ms = req.get("mode"), req.get("depends_on") or {}, int(float(req["ttl"]) * 1000) if req.get("ttl") else None  # None: the scope's policy sets it
-    mine = {g["scope"]: g for g in rs.active(now_ms=now) if g["holder"] == seat and (g["meta"].get("root") == root)}
+    sub = req.get("sub") if isinstance(req.get("sub"), str) and req.get("sub") else None  # TZ_HOLDER: one editor under this seat
+    mine = {g["scope"]: g for g in rs.active(now_ms=now) if g["holder"] == seat and g.get("sub") == sub and (g["meta"].get("root") == root)}
     space = repo_space(repo or root)
     made: list[str] = []
     grants: list[dict[str, Any]] = []
@@ -191,7 +192,7 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
     lapsed: list[Any] = []
     for path in paths:
         old = mine.get(path)
-        others = [g for g in rs.active(path, now_ms=now) if g["holder"] != seat]
+        others = [g for g in rs.active(path, now_ms=now) if (g["holder"], g.get("sub")) != (seat, sub)]
         if old is not None and mode in (None, old["mode"]) and not deps and (soft or not intent or intent == old["note"]):
             keep = max(ttl_ms or 0, old["ttl_ms"])  # a hook's 120 s must not cut a longer claim short
             moved = {"sha": hashes[path]} if hashes.get(path) and hashes[path] != old["meta"].get("sha") else None  # the holder's own edit is the new baseline
@@ -203,7 +204,7 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
             rid = req.get("request_id")
             keep_mode = mode or (old["mode"] if old is not None else None)  # a new intent on a held path keeps its mode unless one is named
             try:
-                res = fl.acquire_resource(path, mode=keep_mode, capacity=req.get("capacity") or (old["capacity"] if old is not None and keep_mode == old["mode"] else None), space=space, request_id=(rid if len(paths) == 1 else f"{rid}-{hashlib.sha256(path.encode()).hexdigest()[:8]}") if rid else None, ttl_ms=ttl_ms if ttl_ms is not None or old is None else old["ttl_ms"], depends_on=deps or None, note=intent, meta={k: v for k, v in meta.items() if v is not None}, now_ms=now, _caller=who)
+                res = fl.acquire_resource(path, mode=keep_mode, capacity=req.get("capacity") or (old["capacity"] if old is not None and keep_mode == old["mode"] else None), space=space, request_id=(rid if len(paths) == 1 else f"{rid}-{hashlib.sha256(path.encode()).hexdigest()[:8]}") if rid else None, ttl_ms=ttl_ms if ttl_ms is not None or old is None else old["ttl_ms"], depends_on=deps or None, note=intent, meta={k: v for k, v in meta.items() if v is not None}, now_ms=now, sub=sub, _caller=who)
             except Exception:  # a refused path must not leave the earlier ones held
                 for gid in made:
                     fl.release_resource(gid, note="rolled back", _caller=who)
@@ -264,7 +265,7 @@ def _release(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
     shared: set[tuple[str | None, str]] = set()  # moved by a claim on no board: only these are named to a holder that did not name them
     for g in list(fl.state.resources.grants.values()):
         root = g["meta"].get("root")
-        if g["released_seq"] is not None or g["holder"] != who.agent:
+        if g["released_seq"] is not None or g["holder"] != who.agent or g.get("sub") != (req.get("sub") or None):  # one editor's done leaves a sibling's claims
             continue
         if want_root is not None and isinstance(root, str) and os.path.realpath(root) != want_root:
             continue
@@ -591,7 +592,7 @@ class LeaseStore:
         req: dict[str, Any] = {"op": "acquire", "seat": seat, "pid": pid, "paths": clean, "intent": (intent or "")[:200], "ttl": None if ttl is None else float(ttl),
                                "mode": "exclusive" if exclusive else mode, "soft": soft, "ticket": ticket, "capacity": capacity, "request_id": request_id,
                                "labels": {k: v for k, v in (labels or {}).items() if isinstance(k, str) and isinstance(v, str) and v and v != k},
-                               "depends_on": dict(depends_on or {})}
+                               "depends_on": dict(depends_on or {}), **({"sub": os.environ["TZ_HOLDER"]} if os.environ.get("TZ_HOLDER") else {})}
         if observe_files:
             base = os.path.abspath(cwd or os.getcwd())
             root = worktree_root(base)
@@ -618,7 +619,7 @@ class LeaseStore:
     def release(self, seat: str, paths: list[str] | None = None, *, root: str | None = None, etag: str | None = None, produces: list[str] | None = None) -> dict[str, Any]:
         """Close this seat's leases, stale ones too. With `paths`, only those. A file's hash becomes its etag unless one is given."""
         old = legacy_drop(self.folder, seat, paths, root)
-        res = self._do({"op": "release", "seat": seat, "paths": paths, "root": root, "etag": etag, "produces": list(produces or ())})
+        res = self._do({"op": "release", "seat": seat, "paths": paths, "root": root, "etag": etag, "produces": list(produces or ()), **({"sub": os.environ["TZ_HOLDER"]} if os.environ.get("TZ_HOLDER") else {})})
         res["released"] = [*old, *res["released"]]
         return res
 

@@ -1214,12 +1214,12 @@ def warn_reach(name: str, home: str | None, target: str, me: str, verb: str, tai
         pass
 
 
-def run_ask(fleet: str | None, home: str | None, target: str, question: str, *, cwd: str | None = None) -> int:
+def run_ask(fleet: str | None, home: str | None, target: str, question: str, *, cwd: str | None = None, thread: str | None = None) -> int:
     name, _root = resolve_repo_fleet(cwd, fleet=fleet)
     asker = _held_agent(name, home)
     if '/' not in target:
         try:
-            result = _ok(_rpc(name, home, [('send', {'to': target, 'body': question, 'ask': True, 'record_ask': True})])[0])
+            result = _ok(_rpc(name, home, [('send', {'to': target, 'body': question, 'ask': True, 'record_ask': True, **({'thread': thread} if thread else {})})])[0])
         except Exception as err:
             hint = 'tz agents' if 'is closed' in str(err) else 'tz doctor'
             return fail('ask', err, _way_out(err, hint, fleet, home))
@@ -1228,6 +1228,8 @@ def run_ask(fleet: str | None, home: str | None, target: str, question: str, *, 
         print(f"ok put {key} {result['claim']}")
         next_step('tz recv --wait 60 (the answer comes as mail)')
         return 0
+    if thread:
+        return fail('ask', ValueError(f'--task links mail to a task, but {target} is a path. Ask its holder by name'), f'tz ask <agent> --task {thread} "..."')
     try:
         taken = [str(row.get("key") or "") for row in _find(name, home, {"key": f"ask/{target.strip('/').replace('/', '-')}/{asker}-*", "limit": 100})]
     except Exception:

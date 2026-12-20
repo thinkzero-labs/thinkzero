@@ -31,6 +31,21 @@ The offer counts only when it is written under that seat's own name. tz trusts t
 
 Whoever started a project keeps it until you switch on the Hand off page. A project you made or wrote to first is yours, and your requests go out in your name. A seat that offers later cannot take a project, by offering or by sending to it. A closed seat does not coordinate. Its old threads stay readable.
 
+## Requests
+
+A request is one task. Its row on Today shows the latest question or result and one action for you.
+
+| Group | When | Action |
+|---|---|---|
+| Needs you | A message linked to the task asks you and has no answer | Answer |
+| Ready to review | It finished and you have not reviewed that result, or an input changed since | Review or Compare |
+| In progress | A worker holds it | Open |
+| Available | Nobody holds it yet | Open |
+
+Open a request to see the goal, the question for you, its result, its inputs and its history: offer, takes with their attempt, checkpoints, handoffs and linked messages. **New request** runs `tz offer` as you, for anyone or one seat. **Answer** runs `tz send <asker> --re <question> --task <task>` as you. The answer goes to the asker only. **Mark reviewed** names the exact result rev and is stored on this computer only. A newer result needs its own review.
+
+An agent links a message to a request with `tz send <seat> --task tz://<fleet>/task/<id>` or `tz ask <seat> --task ...`. Replies with `--re` join the thread. Nothing is inferred from titles or times.
+
 ## Threads from an agent
 
 A coordinator can open a thread from its own session. The page shows it when the key and the first line match this form. Run it as the coordinator, here `nova` asking `iris` in project `Ledger`:

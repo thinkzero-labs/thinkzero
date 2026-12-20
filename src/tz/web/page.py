@@ -35,6 +35,7 @@ KEY = re.compile(rf"brief:({PROJECT}):([0-9a-f]{{16}}):([0-9a-f]{{16}})")
 TITLE = re.compile(r"[\w .,?!()&+'-]{1,68}")
 HEX = re.compile(r"[a-f0-9]{16}")
 MID = re.compile(r"m\d{1,9}")
+TASK = re.compile(r"t\d{1,9}")
 # A seat lets the page send in its name by writing this key itself. Nobody else can write it for the seat.
 VOICE = re.compile(r"page/coordinator/([A-Za-z0-9][A-Za-z0-9_.-]{0,62})")
 NO = re.compile(r"(?:no|off|stop|closed|withdrawn)\b", re.I)
@@ -204,6 +205,91 @@ def rows(state: Any, voices: dict[str, str], me: str, verified: dict[str, Any], 
     return sorted(groups.values(), key=lambda t: -t["seq"])
 
 
+def current_rev(state: Any, ref: str) -> int | None:
+    """An input's revision now: a key's last write or a task's result. Matches core's TaskStore.rev for the owner."""
+    if ref.startswith("tz://"):
+        t = state.tasks.tasks.get(ref.rsplit("/", 1)[-1]) if f"tz://{state.fleet_name}/task/" in ref else None
+        return (t.get("end_seq") or t["updated_seq"]) if t else None
+    c = state.claims.claims.get(state.claims.by_board_key.get((None, ref)) or "")
+    return c["seq"] if c else None
+
+
+def requests(state: Any, me: str, label: Callable[[str], str], history: dict[str, list[dict[str, Any]]], reviewed: dict[str, int], now: int) -> list[dict[str, Any]]:
+    """One row per task. The task gives the goal, worker and result. Linked messages give questions and replies.
+    The row is a view over those records, with no status of its own to keep in sync."""
+    links: dict[str, list[dict[str, Any]]] = {}
+    for m in state.messages.messages.values():
+        if m.get("thread") and not m["cancelled"]:
+            links.setdefault(m["thread"], []).append(m)
+    out = []
+    for tid, t in state.tasks.tasks.items():
+        msgs, events = links.get(tid, []), history.get(tid, [])
+        at = max([e["at"] for e in events] + [int(_ts(m["t"], 0)) for m in msgs] + [0])
+        done = t["status"] in ("completed", "failed", "cancelled")
+        if done and now - at > 7 * DAY:
+            continue
+        asks = [m for m in msgs if m["to"] == me and m["ask"] and not m["answered_by"]]
+        pinned = (t.get("inputs") if done else t.get("pins")) or {}  # a result's checked inputs, or what the running attempt must still match
+        drift = [dict(input=k, checked=v, now=current_rev(state, k)) for k, v in pinned.items() if current_rev(state, k) != v]
+        rev, holder = t.get("end_seq"), t["holder"]
+        note = clean(t["note"], 200) if t["note"] is not None else ""
+        if asks:
+            section, action, line = "needs", "Answer", f"{label(asks[-1]['from'])} asks: {clean(asks[-1]['body'], 200)}"
+        elif t["status"] == "completed" and (reviewed.get(tid) != rev or drift):
+            section, action = "review", ("Compare" if drift else "Review")
+            line = (f"Inputs changed since the check: {', '.join(d['input'] for d in drift)}" if drift else clean(t["result"], 200))
+        elif t["status"] in ("running", "waiting", "blocked"):
+            last_note = next((e["seq"] for e in reversed(events) if e["kind"] == "note"), 0)
+            newest = max(msgs, key=lambda m: m["seq"], default=None)
+            line = f"{label(newest['from'])}: {clean(newest['body'], 200)}" if newest and newest["seq"] > last_note else note or clean(t["objective"], 200)
+            line = f"Pinned input moved: {', '.join(d['input'] for d in drift)}. The finish will be refused until it is checked again" if drift else line
+            section, action = "progress", "Open"
+        elif t["status"] == "ready":
+            section, action, line = "available", "Open", f"For {label(t['agent'])}" if t["agent"] else "Anyone can take it"
+        else:
+            section, action, line = "history", "Open", clean(t["result"] if t["status"] == "completed" else t["note"] or t.get("why") or "", 200)
+        items = [dict(e) for e in events] + [dict(kind="ask" if m["ask"] else "msg", mid=m["id"], by=m["from"], to=m["to"], seq=m["seq"], at=int(_ts(m["t"], 0)),
+                                                  body=clean(m["body"], 4000), open=m in asks, re=(m["re"] or "").rsplit("/", 1)[-1]) for m in msgs]
+        items.sort(key=lambda i: i["seq"])
+        out.append(dict(id=tid, address=t["address"], goal=clean(t["objective"], 140), objective=clean(t["objective"], 4000), status=t["status"],
+                        holder=holder or "", to=t["agent"] or "", attempt=t.get("attempt") or 0, protected=bool(t.get("protected") or t.get("pins")),
+                        section=section, action=action, line=line, at=at, seq=max([t["updated_seq"], *(m["seq"] for m in msgs)]), rev=rev or 0,
+                        result=clean(t["result"], 4000) if t["result"] is not None else "", inputs=dict(pinned), drift=drift,
+                        reviewed=reviewed.get(tid) == rev and rev is not None, items=items))
+    order = {"needs": 0, "review": 1, "progress": 2, "available": 3, "history": 4}
+    return sorted(out, key=lambda r: (order[r["section"]], -r["seq"]))
+
+
+def task_act(data: object, world: "World", run: Callable[[list[str], str], str]) -> dict[str, Any]:
+    """Two writes from a request thread: offer new work, or answer a question asked of you in it.
+    Each runs the same tz verb a shell would, as the person's seat."""
+    if not isinstance(data, dict) or type(data.get("op")) is not str or type(data.get("body")) is not str:
+        raise Refused("invalid")
+    body = data["body"]
+    if not 1 <= len(body) <= 950 or not body.strip() or any(ord(c) < 32 and c != "\n" for c in body):
+        raise Refused("invalid")
+    if reader.secret(body):
+        raise Refused("secret")
+    try:
+        world.read()
+    except ValueError:
+        raise RuntimeError("Fleet unreadable") from None
+    s = world.state
+    if data["op"] == "offer" and set(data) == {"op", "body", "to"} and type(data["to"]) is str:
+        if data["to"] and data["to"] not in world.askable():
+            raise Refused("invalid")
+        return dict(address=run(["offer", "-", *(["--to", data["to"]] if data["to"] else [])], body))
+    if (data["op"] == "answer" and set(data) == {"op", "body", "task", "mid"} and type(data["task"]) is str and TASK.fullmatch(data["task"])
+            and type(data["mid"]) is str and MID.fullmatch(data["mid"])):
+        m = s.messages.messages.get(data["mid"])
+        if not m or m.get("thread") != data["task"] or m["to"] != world.me or not m["ask"]:
+            raise Refused("invalid")
+        if m["answered_by"] or m["cancelled"]:
+            raise Refused("stale")
+        return dict(address=run(["send", m["from"], "-", "--re", m["address"], "--task", f"tz://{world.fleet}/task/{data['task']}"], body))
+    raise Refused("invalid")
+
+
 def child_env(environ: Any, fleet: str, sender: str) -> dict[str, str]:
     """What the sending child may see: where tz lives and the telemetry choice. No key, token or other tool's setting."""
     keep = ("HOME", "PATH", "LANG", "TMPDIR", "PYTHONPATH", "TZ_HOME", "TZ_FLEET_HOME", "XDG_STATE_HOME", "TZ_TELEMETRY", "DO_NOT_TRACK")
@@ -225,6 +311,18 @@ def wire(fleet: str, home: str | None) -> Send:
             raise RuntimeError("Unconfirmed")
         return ids[0], "queued_no_driver" in r.stdout + r.stderr
     return send
+
+
+def wire_tasks(fleet: str, home: str | None, me: str) -> Callable[[list[str], str], str]:
+    """Run one tz verb as the person's seat and return the address it wrote."""
+    def run(argv: list[str], body: str) -> str:
+        cmd = [sys.executable, "-P", "-m", "tz", *argv, "--jsonl", "--fleet", fleet, *(["--home", home] if home else [])]
+        r = subprocess.run(cmd, env=child_env(os.environ, fleet, me), text=True, input=body, capture_output=True, timeout=15)
+        ids = re.findall(rf'"ok"\s*:\s*"(tz://{re.escape(fleet)}/(?:msg|task)/[mt]\d+)"', r.stdout)
+        if r.returncode or len(ids) != 1:
+            raise RuntimeError("Unconfirmed")
+        return ids[0]
+    return run
 
 
 def dispatch(data: object, world: "World", send: Send) -> dict[str, Any]:
@@ -329,7 +427,7 @@ def summaries(state: Any, changes: list[dict[str, Any]], names: list[str], label
 
 class Local:
     """What the person decided on this page. Kept in one local file, never on the fleet."""
-    BLANK: dict[str, Any] = dict(verified={}, goals={}, coordinators={}, aside=[], caught=0, caught_at=0)
+    BLANK: dict[str, Any] = dict(verified={}, goals={}, coordinators={}, aside=[], caught=0, caught_at=0, reviewed={})
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -389,6 +487,11 @@ class Local:
             local["coordinators"][data["project"]] = dict(seat=data["seat"], at=now)
         elif op == "aside" and set(data) == {"op", "id", "on"} and type(data["id"]) is str and re.fullmatch(r"[\w:-]{1,40}", data["id"]) and type(data["on"]) is bool:
             local["aside"] = [x for x in local["aside"] if x != data["id"]][-199:] + ([data["id"]] if data["on"] else [])
+        elif op == "review" and set(data) == {"op", "task", "rev"} and type(data["task"]) is str and type(data["rev"]) is int:
+            t = world.state.tasks.tasks.get(data["task"])
+            if not t or t["status"] != "completed" or t.get("end_seq") != data["rev"]:
+                raise Refused("stale")  # review names the exact result; a newer one needs its own look
+            local["reviewed"][data["task"]] = data["rev"]
         elif op == "caught" and set(data) == {"op", "seq"} and type(data["seq"]) is int and 0 <= data["seq"] <= world.state.seq:
             local.update(caught=data["seq"], caught_at=now if data["seq"] else 0)
         else:
@@ -408,6 +511,7 @@ class World(reader.World):
     def reset(self) -> None:
         super().reset()
         self.wakes: dict[str, list[dict[str, Any]]] = {}
+        self.task_log: dict[str, list[dict[str, Any]]] = {}
         fold = self.state.fold
 
         def tap(ev: dict[str, Any]) -> None:
@@ -419,6 +523,16 @@ class World(reader.World):
                     log = self.wakes.setdefault(ev["agent"], [])
                     log.append(dict(kind=ev["kind"][7:], through=through, at=int(_ts(ev["t"], 0)), seq=ev["seq"]))
                     del log[:-400]
+            if ev["kind"].startswith("task.") and isinstance(ev.get("body"), dict):
+                b = ev["body"]
+                tid = b.get("id") if ev["kind"] == "task.add" else ev.get("task")
+                text = {"task.add": b.get("objective"), "task.note": b.get("text"), "task.hand": f"to {b.get('to')}", "task.cancel": b.get("reason"),
+                        "task.end": b.get("result") if b.get("status") == "completed" else b.get("note")}.get(ev["kind"], "")
+                if isinstance(tid, str) and not b.get("footprint_only"):
+                    log = self.task_log.setdefault(tid, [])
+                    log.append(dict(kind=ev["kind"][5:], by=ev.get("agent") or "", seq=ev["seq"], at=int(_ts(ev["t"], 0)), body=clean(text, 1200) if text else "",
+                                    status=b.get("status") or "", inputs=b.get("inputs") or {}))
+                    del log[:-60]
         self.state.fold = tap  # type: ignore[method-assign]
 
     def label(self, seat: str) -> str:
@@ -510,6 +624,7 @@ class World(reader.World):
         return dict(mode=self.mode, fleet=self.fleet, seq=base["seq"], time=now, threads=threads, needs=base["needs"], changes=base["changes"],
                     summaries=summaries(s, base["changes"], [p["name"] for p in projects], self.label, owners),
                     decisions=decisions, seats=seats, projects=projects, senders=voices, targets=targets, human=self.me,
+                    requests=requests(s, self.me, self.label, self.task_log, local["reviewed"], now),
                     local=dict(caught=local["caught"], caught_at=local["caught_at"], aside=local["aside"]),
                     suffix=suffix("{sender}").strip(), stale_after=STALE)
 
@@ -525,21 +640,32 @@ class Demo:
         self.path = self.folder / "log.jsonl"
         self.build()
 
-    def ev(self, kind: str, body: dict[str, Any], agent: str | None, ago: float = 0) -> int:
+    def ev(self, kind: str, body: dict[str, Any], agent: str | None, ago: float = 0, task: str | None = None) -> int:
         self.n += 1
         with self.path.open("ab") as f:
-            f.write(encode_line(dict(v=2, seq=self.n, t=stamp(time.time() - ago), fleet=self.FLEET, kind=kind, task=None, agent=agent, trace=None, body=body)))
+            f.write(encode_line(dict(v=2, seq=self.n, t=stamp(time.time() - ago), fleet=self.FLEET, kind=kind, task=task, agent=agent, trace=None, body=body)))
         return self.n
 
-    def msg(self, frm: str, to: str, body: str, re: str | None = None, key: str | None = None, ago: float = 0) -> str:
+    def msg(self, frm: str, to: str, body: str, re: str | None = None, key: str | None = None, ago: float = 0, thread: str | None = None, ask: bool = False) -> str:
         self.mid += 1
         mid = f"m{self.mid}"
         self.sent[mid] = self.ev("msg", dict(id=mid, to=to, target_kind="agent", target=to, body=body, re=f"tz://{self.FLEET}/msg/{re}" if re else None,
-                                             ask=bool(key), wake=bool(key), key=key, expires_at=None), frm, ago)
+                                             ask=bool(key) or ask, wake=bool(key), key=key, expires_at=None, **({"thread": thread} if thread else {})), frm, ago)
         return mid
 
-    def note(self, agent: str, key: str, body: str, ago: float) -> None:
-        self.ev("claim", dict(kind="question", id=str(self.n + 1), priority="low", body=body, key=key), agent, ago)
+    def task(self, kind: str, tid: str, who: str, ago: float, **body: Any) -> int:
+        """One task event as core writes it. task.add takes the goal; the rest name the task."""
+        if kind == "task.add":
+            self.tid += 1
+            body = dict(id=tid, objective=body["objective"], agent=body.get("agent"), key=None, space="_tz", about=[], needs=[], needs_any=[], parent=None, depth=0)
+        elif kind == "task.take":
+            body = dict(agent=who, seat=self.seat.get(who), role="local", **body)
+        elif kind == "task.note":
+            body = dict(reads=[], writes=[], sha=None, overlaps=[], **body)
+        return self.ev(kind, body, who, ago, task=None if kind == "task.add" else tid)
+
+    def note(self, agent: str, key: str, body: str, ago: float) -> int:
+        return self.ev("claim", dict(kind="question", id=str(self.n + 1), priority="low", body=body, key=key), agent, ago)
 
     def ask(self, sender: str, to: str, project: str, tid: str, title: str, body: str, ago: float, rid: str | None = None) -> str:
         return self.msg(sender, to, f"[Fleet/{project}/{title}] " + body + suffix(sender), key=f"brief:{project}:{tid}:{rid or tid}", ago=ago)
@@ -558,6 +684,7 @@ class Demo:
         self.n = self.mid = self.sid = 0
         self.seat: dict[str, str] = {}
         self.sent: dict[str, int] = {}
+        self.tid = 0
         self.fail = ""
         self.ev("fleet.open", {"salt": "demo"}, None, 30000)
         for agent, harness in [("nova", "codex"), ("claude", "claude"), ("iris", "unknown"), ("reed", "claude")]:
@@ -597,6 +724,41 @@ class Demo:
                   dict(text="Ledger Stage 1 graded 12 of 12", cite="run/demo-ledger-stage1"),
                   dict(text="PR 7 merged", cite="handback/demo-docs-merge")],
             next=[dict(text="Merge PR 50", who="ada", cite="status/claude")])), .7 * H)
+        self.requests(H)
+
+    def requests(self, H: float) -> None:
+        """Request threads: one task each, handed between harnesses, with a question for Ada in one."""
+        A, C, me = "nova", "claude", self.ME
+        api = self.note(A, "contract/profile-api", "Profile API returns id. user_id stays for one release. Demo record.", 6 * H)
+        self.task("task.add", "t1", me, 3 * H, objective="Show the customer ID on the profile page")
+        self.task("task.take", "t1", C, 2.9 * H)
+        self.task("task.note", "t1", C, 2.5 * H, text="Checkpoint: the page reads user_id. Tests pass on the old field. Demo record.")
+        self.task("task.hand", "t1", C, 2.4 * H, **{"from": C, "to": A, "named": True})
+        self.task("task.take", "t1", A, 2.3 * H, inputs={"contract/profile-api": api})
+        self.msg(A, me, "The API changed from user_id to id. Two clients still read user_id. Keep both for one release, or switch now?", ago=.4 * H, thread="t1", ask=True)
+        self.task("task.add", "t2", me, 5 * H, objective="Fix the timezone display on invoices")
+        self.task("task.take", "t2", C, 4.8 * H)
+        self.task("task.end", "t2", C, 1.2 * H, status="completed", result="Invoices show the account timezone. 12 checks passed at a31c2e. Demo record.", artifacts=[], sha="a31c2e")
+        self.task("task.add", "t3", A, 1.5 * H, objective="Update the profile fixtures for the new id field")
+        self.task("task.take", "t3", C, 1.4 * H)
+        self.task("task.note", "t3", C, .3 * H, text="Fixtures for 3 of 5 clients done. Demo record.")
+        self.task("task.add", "t4", me, .5 * H, objective="Add a CSV export to the ledger page")
+        self.task("task.add", "t5", A, 8 * H, objective="Rename user_id in the mobile API client")
+        self.task("task.take", "t5", C, 7.9 * H, inputs={"contract/profile-api": api})
+        self.task("task.end", "t5", C, 6.5 * H, status="completed", result="Mobile client reads id. Checked against the profile API decision. Demo record.", artifacts=[], sha=None, inputs={"contract/profile-api": api})
+        self.note(A, "contract/profile-api", "Profile API returns id only. user_id is gone. Demo record.", .2 * H)
+
+    def run(self, argv: list[str], body: str) -> str:
+        """The demo's tz offer and tz send --re --task, written straight to the scratch log."""
+        fail, self.fail = self.fail, ""
+        if fail:
+            raise RuntimeError("Unconfirmed")
+        if argv[:2] == ["offer", "-"]:
+            tid = f"t{self.tid + 1}"
+            self.task("task.add", tid, self.ME, 0, objective=body, agent=argv[3] if len(argv) > 3 else None)
+            return f"tz://{self.FLEET}/task/{tid}"
+        to, re_addr, task = argv[1], argv[4], argv[6]
+        return f"tz://{self.FLEET}/msg/" + self.msg(self.ME, to, body, re=re_addr.rsplit("/", 1)[-1], thread=task.rsplit("/", 1)[-1])
 
     def close(self, agent: str, mid: str | None = None, ago: float = 0, sender: str = "nova") -> None:
         self.ev("seat.gone", dict(seat=self.seat[agent], agent=agent, why="closed by _tz: quiet 1h with no live claim", closed=True, by="_tz"), agent, ago)
@@ -656,7 +818,7 @@ class Demo:
 
 FILES = {"/": ("fleet.html", "text/html"), "/fleet.js": ("fleet.js", "text/javascript"),
          "/fleet.css": ("fleet.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
-ACTIONS = {"/threads": "send", "/local": "local", "/demo": "demo"}
+ACTIONS = {"/threads": "send", "/local": "local", "/demo": "demo", "/tasks": "task"}
 CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'"
 
 
@@ -704,6 +866,8 @@ class Web(BaseHTTPRequestHandler):
                     result = dispatch(data, srv.world, srv.send)
                 elif action == "local":
                     result = srv.world.local.apply(data, srv.world)
+                elif action == "task":
+                    result = task_act(data, srv.world, srv.run)
                 else:
                     result = srv.demo.act(data, srv.world)
                 srv.world.cached = None
@@ -745,12 +909,12 @@ def make(port: int = PORT, *, demo: bool = False, fleet: str = "tz", home: str |
     if demo:
         server.demo = Demo(tempfile.mkdtemp(prefix="tz-fleet-demo-"))
         server.world = World(server.demo.path, Local(server.demo.folder / "local.json"), Demo.FLEET, Demo.ME, Demo.NAMES, mode="demo")
-        server.send = server.demo.send
+        server.send, server.run = server.demo.send, server.demo.run
     else:
         log = Path(fleet_log_path(fleet, home))
         server.demo = None
         server.world = World(log, Local(state or log.parent / "page.json"), fleet, me, only=only)
-        server.send = wire(fleet, home)
+        server.send, server.run = wire(fleet, home), wire_tasks(fleet, home, me)
     return server
 
 
