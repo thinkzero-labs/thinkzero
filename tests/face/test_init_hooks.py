@@ -73,6 +73,16 @@ class InitHooksTest(unittest.TestCase):
         freed = self.edit("bob", "a.py")
         self.assertEqual((freed.returncode, freed.stderr), (0, ""))
 
+    def test_a_subagent_seat_edits_what_it_claimed_in_the_same_session(self) -> None:
+        sub = self.tz("sub", "claim", "a.py", "subagent work", TZ_SEAT_FILE="", TZ_SESSION="s-main")  # TZ_AGENT=sub in the session's shell
+        self.assertEqual(sub.returncode, 0, sub.stderr)
+        mine = self.hook("main", {"session_id": "s-main", "hook_event_name": "PreToolUse", "tool_name": "Edit",
+                                  "tool_input": {"file_path": os.path.join(self.repo, "a.py")}}, "--claim")
+        self.assertEqual((mine.returncode, mine.stderr), (0, ""))  # the hook runs as the parent seat; the claim is its subagent's
+        other = self.edit("bob", "a.py")  # another session is still refused
+        self.assertEqual(other.returncode, 2)
+        self.assertIn("a.py is held by sub", other.stderr)
+
     def test_claim_solo_takes_nothing_while_another_seat_holds(self) -> None:
         self.assertEqual(self.tz("alice", "claim", "a.py", "rename the field").returncode, 0)
         solo = self.tz("bob", "claim", "--solo", "a.py", "pi: fix")
