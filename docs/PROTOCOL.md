@@ -158,6 +158,7 @@ A task keeps one address from offer to result. Three numbers sit on it, all from
 
 A checkpoint (`note`) moves the task's `updated_seq` but never the attempt.
 
+- The CLI `tz take`, `tz note` and `tz finish` print one line: `ok take <address> attempt N`, then the objective and any note, pins or files. `tz take` with nothing ready prints `ok take: nothing to take`. A refusal goes to stderr as `tz <verb>: <reason>. Try: tz tasks`, exit `1`. `--jsonl` prints the raw reply.
 - `take` returns `attempt`. `note`, `finish`, `fail` and `handoff` accept `attempt`. A stale one is refused with `attempt_ended`, even when the same seat name took the task again. Never look the attempt up by seat at finish time. The MCP relay binds the attempt from its own `take` and fills it in while the task still shows that attempt. It drops one the task no longer shows. The CLI does not: pass `tz finish --attempt N`.
 - `spawn(protect=true)` (`tz offer --protect`) makes the attempt required. A task with pinned inputs needs it too. An older client can read such a task but cannot finish it without the attempt. A steer override with `if_seq` still works and is the audited recovery path.
 - `inputs` maps an unboarded key or a task address to a revision. `take` and `note` store them as required pins. A `null` revision there pins the one current now (`tz take --input KEY`). Every pin must equal the current revision when written.

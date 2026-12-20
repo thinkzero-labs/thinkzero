@@ -187,7 +187,7 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
     made: list[str] = []
     grants: list[dict[str, Any]] = []
     stale_inputs: list[dict[str, Any]] = []
-    by_holder: dict[tuple[str, str | None], dict[str, Any]] = {}
+    by_holder: dict[tuple[Any, ...], dict[str, Any]] = {}
     drift: list[dict[str, Any]] = []
     lapsed: list[Any] = []
     for path in paths:
@@ -231,7 +231,7 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
             base = other["scope"][:-2] if other["scope"].endswith("/*") else other["scope"].rstrip("/")
             covers = not off_board and "://" not in base and base != path and (base == "." or path.startswith(base + "/"))  # the holder claimed a folder above this path
             above = None if not covers else "." if base == "." else om["label"] if isinstance(om.get("label"), str) and not other["scope"].endswith("/*") else base
-            row = by_holder.setdefault((other["holder"], om.get("root"), above), {"seat": other["holder"], "pid": om.get("pid"), "paths": [], "intent": "" if off_board else other.get("note") or "", "root": om.get("root"), "elsewhere": om.get("root") != root, "updated_t": (other["expires_ms"] - other["ttl_ms"]) / 1000, **_span(other)})
+            row = by_holder.setdefault((other["holder"], other.get("sub"), om.get("root"), above), {"seat": other["holder"], **({"sibling": other.get("sub") or ""} if other["holder"] == seat else {}), "pid": om.get("pid"), "paths": [], "intent": "" if off_board else other.get("note") or "", "root": om.get("root"), "elsewhere": om.get("root") != root, "updated_t": (other["expires_ms"] - other["ttl_ms"]) / 1000, **_span(other)})
             if above is not None:
                 row["within"] = above
             if label not in row["paths"]:
