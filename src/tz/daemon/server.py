@@ -554,6 +554,7 @@ class Server:
 
         writers: list[dict] = []
         claims: list[dict] = []
+        branches: list[dict] = []  # a write: other seats' branch/ records about this file, for the hook's unmerged line
         updated_writes = False
         peek_info: dict | None = None
         holds: list[dict] | None = []  # None in an isolated fleet: no key, so a hook reads the lease log itself
@@ -655,6 +656,13 @@ class Server:
                     )
                     if not is_fresh_sync and not c.get("about"):
                         continue
+                    if key_name.startswith("branch/"):
+                        if (is_write and c.get("agent") not in (found_agent, hello.get("self_agent")) and c.get("board") is None
+                                and (caller is None or not hasattr(self.fleet, "_sees") or self.fleet._sees(caller, c["address"]))
+                                and any(overlap_scope(rel_path, a) for a in c["about"])):
+                            branches.append({"seq": int(c["seq"]), "key": key_name, "agent": c.get("agent") or "", "t": c.get("t"),
+                                             "body": c.get("body") if isinstance(c.get("body"), str) and len(c["body"]) <= 16_384 else None})
+                        continue
                     prio, kind = c.get("priority"), c.get("kind")
                     if not is_fresh_sync and prio not in ("standing", "high") and kind not in ("decision", "question"):
                         continue
@@ -708,6 +716,7 @@ class Server:
                 "updated_writes": updated_writes,
                 "writers": writers,
                 "claims": claims,
+                **({"branches": sorted(branches, key=lambda b: b["seq"])[-5:]} if branches else {}),
                 "peek": peek_info,
                 **({"holds": holds} if holds is not None else {}),
                 "holding": holding,

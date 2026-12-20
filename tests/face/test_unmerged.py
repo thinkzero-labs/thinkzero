@@ -1,6 +1,7 @@
-"""A claim ends at tz done, but the branch lives until it merges. tz claim names another seat's unmerged branch on the file."""
+"""A claim ends at tz done, but the branch lives until it merges. tz claim, the edit hook and tz brief name another seat's unmerged branch on the file."""
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -47,6 +48,24 @@ class UnmergedBranch(base.WorldTest):
         self.assertEqual(len(warned), 1, claim.stdout)
         self.assertIn("ann changed SKILL.md, notes.md on branch feat-a", warned[0])
         self.assertIn("not in main here", warned[0])
+        self.assertRegex(warned[0], r"\(\w{7}, \d+[smh] ago\)")
+
+        # while bob holds the files, his brief says it too, and never as a raw branch/ fact
+        brief = tz("bob", b, "brief")
+        self.assertIn("unmerged: ann changed SKILL.md, notes.md on branch feat-a", brief.stdout)
+        self.assertNotIn("fact branch/", brief.stdout)
+
+        # bob's first edit of SKILL.md says it once; the next edit stays quiet
+        def edit(path: str) -> str:
+            payload = json.dumps({"session_id": "bob-unmerged", "tool_name": "Edit", "tool_input": {"file_path": path}, "cwd": b})
+            run = subprocess.run([sys.executable, "-m", "tz", "hook", "--fleet", resolve_repo_fleet(main)[0], "--home", home], input=payload, cwd=b,
+                                 env={**self._env(home, "bob"), "TZ_HOME": home}, capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            return json.loads(run.stdout)["hookSpecificOutput"]["additionalContext"] if run.stdout.strip() else ""
+
+        first = edit(os.path.join(b, "SKILL.md"))
+        self.assertIn("unmerged: ann changed SKILL.md on branch feat-a", first)
+        self.assertNotIn("unmerged:", edit(os.path.join(b, "SKILL.md")))
         self.assertEqual(tz("bob", b, "done", "SKILL.md", "notes.md").returncode, 0)
 
         # ann's own claim does not warn her about her own branch

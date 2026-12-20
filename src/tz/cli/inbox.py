@@ -17,7 +17,7 @@ from ..daemon.paths import fleet_dir
 from .output import ago
 
 NEWS_PREFIXES = ("contract/", "rule/", "handback/", "proposal/", "finding/", "dead-end/", "frontier/")
-HOUSEKEEPING = ('claim/', 'ask/', 'done/', 'head/', 'seat/')
+HOUSEKEEPING = ('claim/', 'ask/', 'done/', 'head/', 'seat/', 'branch/')  # branch/: tz brief says it as an unmerged line
 ALWAYS_KEYS = ("rule/", "contract/direction")
 _SAFE = re.compile(r"[^A-Za-z0-9._-]")
 
