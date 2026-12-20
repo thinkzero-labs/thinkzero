@@ -1,0 +1,257 @@
+"""`tz watch`: ask to be told when something happens. One tz mail when it does.
+
+A subscription is the seat's own key `watch/<seat>/<id>`, JSON `{"when": {...}, "until": ISO}`. The relay
+(`tz watch --run`, in watch_relay.py) checks every subscription and sends the seat one message. It records
+the end of each in `watch-fired/<seat>/<id>`, so a restart never fires anything twice.
+
+Sources: {"pr": "o/r#n", "is": "merged|closed|open"}, {"pr": "o/r#n", "checks": "done"}, {"key": "handback/"},
+{"at": "2026-12-20T09:00"}, {"every": "1h"}. A key set to `cancel` ends it. This file is the pure part:
+parsing, checking a spec and deciding what a subscription needs next. No network, no subprocess.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import sys
+import time
+from datetime import datetime, timezone
+from typing import Any
+
+from .output import fail, next_step
+
+DAY = 86400
+UNITS = {"s": 1, "m": 60, "h": 3600, "d": DAY}
+ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+PR = re.compile(r"([\w.-]+/[\w.-]+)#(\d+)")
+IS = ("merged", "closed", "open")
+AT_MARGIN = 3600  # how long past its time an `at` watch may still fire when it was set late or the relay was down
+FRESH_S = 900  # a relay that has not marked its status in this long is not running
+
+
+def stamp(text: str) -> float:
+    """Seconds since the epoch for an ISO time. A time with no zone is local."""
+    t = datetime.fromisoformat(str(text).replace("Z", "+00:00"))
+    return t.timestamp() if t.tzinfo else t.astimezone().timestamp()
+
+
+def span(text: object) -> int:
+    m = re.fullmatch(r"(\d+)([smhd])", str(text or ""))
+    if not m:
+        raise ValueError("every takes a number and s, m, h or d, like 1d")
+    return int(m[1]) * UNITS[m[2]]
+
+
+def validate(when: dict[str, Any]) -> None:
+    """Raise ValueError, in words, for a source the relay could never check."""
+    if "pr" in when:
+        if not PR.fullmatch(str(when["pr"])):
+            raise ValueError("pr takes owner/repo#number")
+        if "is" in when:
+            if when["is"] not in IS:
+                raise ValueError("is takes merged, closed or open")
+        elif when.get("checks") != "done":
+            raise ValueError("a pr needs is (merged, closed or open) or checks done")
+    elif "key" in when:
+        if not isinstance(when["key"], str) or not when["key"]:
+            raise ValueError("key takes a key prefix, like handback/")
+    elif "at" in when:
+        try:
+            stamp(when["at"])
+        except (ValueError, TypeError):
+            raise ValueError("at takes an ISO time, like 2026-12-20T09:00") from None
+    elif "every" in when:
+        span(when["every"])
+    else:
+        raise ValueError("unknown source. Use pr, key, at or every")
+
+
+def describe(when: object) -> str:
+    """The source in a few words, for a list. Anything may be in a key another tool wrote, so keep it short."""
+    if not isinstance(when, dict):
+        return "?"
+    if "pr" in when:
+        return f"pr {when['pr']} " + (f"is {when['is']}" if "is" in when else "checks done")
+    for k in ("key", "at", "every"):
+        if k in when:
+            return f"{k} {when[k]}"
+    return "?"
+
+
+def build_when(pr: str | None, is_: str | None, checks: bool, key: str | None, at: str | None, every: str | None) -> dict[str, Any]:
+    """The when from flags. Exactly one source."""
+    picked = {k: v for k, v in (("pr", pr), ("key", key), ("at", at), ("every", every)) if v}
+    if len(picked) != 1:
+        raise ValueError("name one source: --pr, --key, --at or --every")
+    when: dict[str, Any] = dict(picked)
+    if pr:
+        if bool(is_) == bool(checks):
+            raise ValueError("a pr needs --is merged|closed|open or --checks")
+        when.update({"is": is_} if is_ else {"checks": "done"})
+    elif is_ or checks:
+        raise ValueError("--is and --checks go with --pr")
+    validate(when)
+    return when
+
+
+def until_text(raw: str, now: float) -> str:
+    """`6h` is that long from now. Anything else is an ISO time."""
+    if re.fullmatch(r"\d+[smhd]", raw):
+        return datetime.fromtimestamp(now + span(raw), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    stamp(raw)
+    return raw
+
+
+def decide(seat: str, author: str, seq: int, body: str, t: float, state: dict[str, Any], now: float) -> tuple[Any, ...]:
+    """What one subscription needs on this pass, from its record and the relay's note about it. Pure.
+
+    ("skip",)                    it already ended, or a repeating one has nothing to do yet
+    ("end", end, note)           record this end, send nothing: refused, cancelled, invalid or expired
+    ("check", spec, state)       look at its source. `state` is the relay's note, reset if the seat wrote a new one
+    """
+    if state.get("sub") == seq and state.get("end"):
+        return ("skip",)
+    if state.get("sub") != seq:
+        state = {}  # the seat wrote a new subscription under the same id
+    if author != seat:
+        return ("end", "refused", f"written by {author}, not {seat}")
+    body = body.strip()
+    if body == "cancel":
+        return ("end", "cancelled", "the seat cancelled it")
+    try:
+        spec = json.loads(body)
+        assert isinstance(spec, dict) and isinstance(spec.get("when"), dict)
+        until = stamp(spec["until"]) if spec.get("until") else t + DAY
+        if not spec.get("until") and "at" in spec["when"]:
+            until = max(until, stamp(spec["when"]["at"]) + AT_MARGIN)  # a time further out than a day is not a day-old subscription
+    except Exception:
+        return ("end", "invalid", "not JSON with a when object")
+    if now >= until:
+        return ("end", "expired", "until passed before it fired")
+    try:
+        validate(spec["when"])
+    except ValueError as err:
+        return ("end", "invalid", str(err)[:200])
+    return ("check", spec, state)
+
+
+def run_watch(args: Any) -> int:
+    from ..daemon.autostart import resolve_repo_fleet
+    from .verbs import _held_agent, run_put
+
+    if args.run:
+        from .watch_relay import run_relay
+
+        return run_relay(args.fleet, args.home, every=args.poll, once=args.once, gh=args.gh)
+    try:
+        name, _root = resolve_repo_fleet(None, fleet=args.fleet)
+        me = _held_agent(name, args.home)
+    except Exception as err:
+        return fail("watch", err, "tz doctor")
+    if args.cancel:
+        key = f"watch/{me}/{args.cancel}"
+        if not [r for r in _safe_find(name, args.home, key) if r.get("key") == key]:
+            return fail("watch", f"you have no watch {args.cancel}", "tz watch")
+        buf = io.StringIO()
+        if run_put(name, args.home, key, "cancel", about=[], notify=["none"], hint=False, out=buf):
+            return fail("watch", buf.getvalue().strip().removeprefix("tz put: "), "tz watch")
+        print(f"ok watch {args.cancel} cancelled")
+        return 0
+    if not args.id:
+        return _list(name, args.home, me)
+    if not ID.fullmatch(args.id):
+        return fail("watch", f"id {args.id!r} takes letters, digits, . _ - up to 64", "tz watch pr70 --pr o/r#70 --is merged")
+    now = time.time()
+    try:
+        if args.spec:
+            spec = json.loads(args.spec)
+            if not isinstance(spec, dict):
+                raise ValueError("the spec is a JSON object")
+            spec = spec if "when" in spec else {"when": spec}
+            validate(spec["when"])
+            extra = set(spec) - {"when", "until", "wake"}
+            if extra:
+                raise ValueError(f"unknown field {sorted(extra)[0]}. Use when, until, wake")
+        else:
+            spec = {"when": build_when(args.pr, args.is_, args.checks, args.key, args.at, args.every)}
+        if args.until:
+            spec["until"] = until_text(args.until, now)
+        elif spec.get("until"):
+            stamp(spec["until"])
+        at = spec["when"].get("at")
+        if at and not spec.get("until"):
+            spec["until"] = datetime.fromtimestamp(max(stamp(at) + AT_MARGIN, now + DAY), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if at and stamp(spec["until"]) <= stamp(at):
+            raise ValueError("until is not later than at, so it could never fire")
+        if args.wake:
+            spec["wake"] = True
+    except (ValueError, TypeError) as err:
+        return fail("watch", err, 'tz watch pr70 --pr o/r#70 --is merged   or   tz watch hb --key handback/ --until 6h')
+    key = f"watch/{me}/{args.id}"
+    buf = io.StringIO()
+    if run_put(name, args.home, key, json.dumps(spec), about=[], notify=["none"], hint=False, out=buf):
+        return fail("watch", buf.getvalue().strip().removeprefix("tz put: "), "tz watch")
+    until = spec.get("until") or datetime.fromtimestamp(now + DAY).astimezone().strftime("%Y-%m-%dT%H:%M")
+    print(f"ok watch {args.id}: {describe(spec['when'])}, until {until}. One tz mail when it happens")
+    if not _relay_up(name, args.home):
+        print("note: no relay has run on this fleet in 15 minutes. Start it: tz watch --run (as seat watch), or this waits", file=sys.stderr)
+    next_step("tz wait --mail in the background, to be woken when it comes")
+    return 0
+
+
+def _safe_find(name: str, home: str | None, key: str) -> list[dict[str, Any]]:
+    from .verbs import _find
+
+    try:
+        return _find(name, home, {"key": key, "limit": 200})
+    except Exception:
+        return []
+
+
+def _relay_up(name: str, home: str | None) -> bool:
+    """The relay marks `status/watch` as it runs. Only a recent mark counts."""
+    from .verbs import _read_bodies
+
+    try:
+        rows = [r for r in _safe_find(name, home, "status/watch") if r.get("key") == "status/watch"]
+        got = _read_bodies(name, home, rows[:1], full=False)
+        return bool(got) and time.time() - stamp(got[0]["t"]) < FRESH_S
+    except Exception:
+        return True  # cannot tell: say nothing
+
+
+def _list(name: str, home: str | None, me: str) -> int:
+    from .verbs import _read_bodies
+
+    subs = [r for r in _safe_find(name, home, f"watch/{me}/") if str(r.get("key", "")).count("/") == 2]
+    ended = {str(r["key"]).rsplit("/", 1)[-1]: r for r in _safe_find(name, home, f"watch-fired/{me}/")}
+    if not subs:
+        print("ok watch: none of yours. Add one: tz watch pr70 --pr o/r#70 --is merged")
+        return 0
+    lines = []
+    for row in sorted(subs, key=lambda r: str(r["key"])):
+        sid = str(row["key"]).rsplit("/", 1)[-1]
+        rec = _read_bodies(name, home, [row], full=True)
+        body = str(rec[0].get("body") if rec else row.get("head") or "")
+        try:
+            spec = json.loads(body)
+        except ValueError:
+            spec = {}
+        spec = spec if isinstance(spec, dict) else {}
+        note: dict[str, Any] = {}
+        if sid in ended:
+            got = _read_bodies(name, home, [ended[sid]], full=True)
+            try:
+                note = json.loads(str(got[0].get("body"))) if got else {}
+            except ValueError:
+                note = {}
+        gone = body.strip() == "cancel" or (note.get("sub") == row.get("seq") and note.get("end"))
+        status = ("cancelled" if body.strip() == "cancel" else str(note.get("end"))) if gone else ("repeating" if "every" in (spec.get("when") or {}) else "waiting")
+        until = f", until {spec['until']}" if spec.get("until") and not gone else ""
+        lines.append(f"{sid:<14} {status:<10} {describe(spec.get('when'))}{until}")
+    live = sum(1 for ln in lines if ln.split()[1] in ("waiting", "repeating"))
+    print(f"ok watch: {len(lines)} of yours, {live} live")
+    print("\n".join(lines))
+    next_step("tz watch --cancel <id>")
+    return 0

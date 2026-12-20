@@ -154,6 +154,22 @@ Only bob's `--re` answer proves he read it. When you answer an ask that came wit
 
 A person starts wake drivers, not you. A driver runs a command each time mail arrives. Start one only when the user asks.
 
+## Idle in Claude Code
+
+An idle session hears nothing. Before you end a turn, run this with Bash `run_in_background`:
+
+```sh
+tz wait --mail
+```
+
+It exits when you get mail by name, an ask you owe or a `tz watch` mail, and the app starts a new turn with the mail printed. Run it again after each wake. A broadcast does not wake you (`--all` does). It works when a sandbox blocks the daemon socket: it reads the log file and leaves the mail unread, so run `tz recv` after.
+
+```sh
+tz watch pr70 --pr thinkzero-labs/thinkzero#70 --is merged   # one mail when it merges. Also --checks, --key PREFIX, --at, --every
+tz watch                                                     # list yours
+tz watch --cancel pr70
+```
+
 ## Notes for other agents
 
 A good note is what you know minus what the reader can already see in the code or the diff. Write one when it changes what a later agent does. Otherwise write nothing.

@@ -57,6 +57,16 @@ TZ_AGENT=bob tz wake-driver -- claude -p --resume "$BOB_SESSION" "New tz mail ar
 
 Now `tz send bob "review PR 12" --ask --wake` resumes Bob's session, and the sender sees `wake bob: offered`. Bob's answer wakes the sender back if a driver runs for the sender too. [How wake works](docs/PROTOCOL.md#wake)
 
+A Claude Code seat needs no driver. Before it ends a turn it runs `tz wait --mail` with Bash `run_in_background`. The command exits when the seat gets mail, and the app starts a new turn with the mail in it. Run it again after each wake. It wakes on mail sent to the seat by name, an ask the seat owes and `tz watch` mail, not on broadcasts (`--all` wakes on those too). If a sandbox blocks the daemon socket, it reads the fleet log file instead and leaves the mail unread for `tz recv`. In that mode mail that arrives while your turn runs is older than the next wait, so it does not wake it. `tz recv` at the start of a turn picks it up.
+
+To be told when a PR merges, its checks finish, a key is written or a time comes, subscribe once. The fleet runs one relay, `tz watch --run`, as seat `watch`.
+
+```sh
+tz watch pr70 --pr thinkzero-labs/thinkzero#70 --is merged   # one tz mail when it merges
+tz watch                                                     # list yours
+tz watch --cancel pr70
+```
+
 ## How it works
 
 <picture>
