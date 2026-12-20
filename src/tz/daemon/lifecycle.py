@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import faulthandler
 import fcntl
 import inspect
 import json
@@ -29,6 +30,7 @@ BACKUPS_KEEP = 5  # the log only grows, so an older backup is a prefix of a newe
 PINNED_KEYS = ("boards", "rights", "captains")
 DEFAULT_GRACE = 120.0
 DEFAULT_STOP_WAIT = 30.0
+STOP_DEADLINE = 25.0  # under DEFAULT_STOP_WAIT; a stand that has not stopped by then dumps its thread stacks to stand.log and exits
 SPOOL_EVERY = 1.0  # seconds between git-hook spool scans
 GONE_REASON = "exit"
 DEFAULT_IDLE = 900.0  # an auto-started stand exits after this many seconds with no seat linked and no call
@@ -496,6 +498,7 @@ class Daemon:
         self.fleet: Any = None
         self.door: Any = None
         self._stopping = threading.Event()
+        self._signalled = False
         self._stopped = False
         self._fleet_opened = False
         self._job_threads: list[threading.Thread] = []
@@ -701,20 +704,25 @@ class Daemon:
             if hasattr(signal, "SIGHUP"):
                 prev[signal.SIGHUP] = signal.signal(signal.SIGHUP, signal.SIG_IGN)
             for sig in (signal.SIGTERM, signal.SIGINT):
-                prev[sig] = signal.signal(sig, lambda _s, _f: self._stopping.set())
+                # No lock in a handler: Event.set() takes the Lock that _stopping.wait() below may hold, and never returns.
+                prev[sig] = signal.signal(sig, lambda _s, _f: setattr(self, "_signalled", True))
         started = False
         try:
             self.start()
             started = True
-            while not self._stopping.wait(0.2):
+            while not self._signalled and not self._stopping.wait(0.2):
                 if why := self._should_exit():
                     self.exit_reason = why
                     self._say(f"stand exit: {why}")
                     break
+            if in_main:
+                faulthandler.dump_traceback_later(STOP_DEADLINE, exit=True)
             return self.stop(backup=not self.exit_reason.startswith("orphan"))
         finally:
             if not self._stopped:
                 self.stop(backup=started)
+            if in_main:
+                faulthandler.cancel_dump_traceback_later()
             for sig, handler in prev.items():
                 signal.signal(sig, handler)
 
