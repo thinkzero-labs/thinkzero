@@ -43,6 +43,7 @@ Alice finishes with `tz done src/auth/jwt.py "issuer ready"`. Bob can inspect th
 tz wait src/auth/jwt.py                 # unblocks as soon as alice releases or lapses
 tz ask alice "done with jwt.py?"        # owed until alice replies
 tz recv --wait 60                       # read incoming mail and answers
+tz wait rep/17/ --for a,b,c --value clean  # a team barrier: until rep/17/a, b and c all say clean
 ```
 
 Exit codes: `0` ok, `1` nothing found or timed out, `2` refused or failed, `3` overlap, exclusive/quota conflict, or stale input.
