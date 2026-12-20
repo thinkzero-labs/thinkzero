@@ -1,12 +1,12 @@
-"""Opt-in usage counts. Off unless the user says yes.
+"""Anonymous usage counts, on by default. Docs: docs/TELEMETRY.md.
 
-A command appends one small JSON line to a spool file and never touches the network. The daemon sends
-the spool at most once an hour in a background thread, with a short timeout, and drops it after
-`MAX_FAILS` failed tries. With no daemon the spool waits, capped at `SPOOL_MAX` bytes.
+Each command adds one to its verb in a small file in tz's state folder. The first command after the UTC day
+turns moves the finished day aside and hands it to a detached child, which sends it to PostHog once and exits.
+So an install sends at most one event a day, and no command waits on the network.
 
-Each event is `FIELDS` and nothing else: the tz version, the verb (never its arguments), the exit code,
-the error class name, a random install ID and the hour. Never the log, a path, a seat, fleet or repo name.
-`TZ_TELEMETRY=0` and `DO_NOT_TRACK=1` turn it off whatever the saved answer says.
+The event is the fields `payload` builds and nothing else: a random install ID, versions, OS, arch, a CI flag,
+a harness label, verb counts, two size buckets and two yes/no flags. Never a name, path, key, host or text.
+Off with `TZ_TELEMETRY=0`, `DO_NOT_TRACK=1` or `tz telemetry off`. Off while `API_KEY` is empty.
 """
 
 from __future__ import annotations
@@ -16,29 +16,31 @@ import os
 import re
 import sys
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 
 from ._home import user_home
-from .mcp.detect_harness import _ENV_MARKERS
 
-ENDPOINT = "https://t.thinkzero.ai/v1/events"
-FIELDS = ("v", "cmd", "exit", "err", "id", "hour", "n")
-ROTATE_S = 90 * 86400  # the install ID is replaced after this many seconds
-SEND_EVERY_S = 3600.0  # at most one send try per hour, across every daemon on the machine
-MAX_FAILS = 3  # failed tries in a row before the waiting events are dropped
-SPOOL_MAX = 128 * 1024  # bytes; a full spool takes no new events until it is sent
-MAX_BATCH = 200  # rows per send; the Worker stores at most this many
-POST_TIMEOUT_S = 5.0
-AGENT_VARS = (  # set in shells an agent runs: never ask there. Harness markers live in mcp/detect_harness.py
-    "TZ_AGENT", "TZ_HARNESS", "TZ_SESSION", "CLAUDE_CODE_SESSION_ID", "PI_CODING_AGENT_DIR", *(name for name, _ in _ENV_MARKERS),
+API_KEY = ""  # PostHog project API key. Empty: nothing is recorded or sent
+HOST = "https://us.i.posthog.com"
+EVENT = "tz_daily"
+POST_TIMEOUT_S = 5.0  # the detached child's limit; a command never waits on it
+LOCK_WAIT_S = 0.05  # a call that cannot get the counts file this fast skips its count
+NAMES_MAX = 10  # distinct agent or fleet tags kept a day; the top bucket is 10+
+HARNESS_MARKERS = (  # env var -> fixed label. Only presence is read, never the value
+    ("CLAUDECODE", "claude-code"),
+    ("CODEX_THREAD_ID", "codex"), ("CODEX_SESSION_ID", "codex"), ("CODEX_SANDBOX", "codex"),
+    ("PI_CODING_AGENT", "pi"), ("PI_CODING_AGENT_DIR", "pi"),
+    ("CURSOR_AGENT", "cursor"), ("CURSOR_CONVERSATION_ID", "cursor"),
 )
-_ERR = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+HARNESSES = ("claude-code", "codex", "pi", "cursor", "none")
+PROPS = (  # the allowlist: every property an event may carry
+    "day", "tz_version", "python", "os", "arch", "ci", "harness", "harnesses", "calls", "verbs",
+    "agents", "fleets", "wake", "mcp", "$process_person_profile", "$geoip_disable",
+)
 _CMD = re.compile(r"[a-z][a-z-]{0,23}")
+_ID = re.compile(r"[0-9a-f]{32}")
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _OFF_WORDS = ("0", "false", "off", "no")
-QUESTION = (
-    "Help improve tz? Send anonymous usage counts: tz version, command name, exit code, error name.\n"
-    "Never your files, paths, names or the log. Change it any time: tz telemetry on|off. [y/N] "
-)
 
 
 def folder(env: Mapping[str, str] | None = None) -> str:
@@ -51,7 +53,7 @@ def folder(env: Mapping[str, str] | None = None) -> str:
 
 
 def env_off(env: Mapping[str, str] | None = None) -> str | None:
-    """The variable that forces telemetry off, or None. It wins over a saved yes."""
+    """The variable that turns telemetry off, or None. It wins over `tz telemetry on`."""
     env = os.environ if env is None else env
     if env.get("TZ_TELEMETRY", "").strip().lower() in _OFF_WORDS:
         return "TZ_TELEMETRY=" + env["TZ_TELEMETRY"].strip()
@@ -77,234 +79,240 @@ def _write(path: str, data: dict) -> None:
     os.replace(tmp, path)
 
 
-def load(tdir: str) -> dict:
-    """The saved answer: `asked`, `on`, and while on, `id` and `id_at`."""
-    return _read(os.path.join(tdir, "config.json"))
-
-
-def enabled(tdir: str, env: Mapping[str, str] | None = None) -> bool:
-    return env_off(env) is None and load(tdir).get("on") is True
-
-
-def _new_id() -> str:
-    import secrets
-
-    return secrets.token_hex(16)  # random, not made from the user, host, machine or repo
-
-
-def set_on(tdir: str, on: bool, now: float | None = None) -> dict:
-    """Save the answer. Yes makes a fresh install ID. No forgets the ID and drops the spool."""
-    cfg = {"asked": True, "on": bool(on)}
-    if on:
-        cfg.update(id=_new_id(), id_at=int(time.time() if now is None else now))
-    # Both ways: no event made under an older answer or ID goes out with the new one.
-    for name in ("spool.jsonl", "sending.jsonl"):
+def _drop(tdir: str, *names: str) -> None:
+    for name in names:
         try:
             os.remove(os.path.join(tdir, name))
         except FileNotFoundError:
             pass
+
+
+def load(tdir: str) -> dict:
+    """The saved choice: `on` (missing means on) and the install `id`."""
+    return _read(os.path.join(tdir, "config.json"))
+
+
+def enabled(tdir: str, env: Mapping[str, str] | None = None) -> bool:
+    return bool(API_KEY) and env_off(env) is None and load(tdir).get("on") is not False
+
+
+def install_id(tdir: str, cfg: dict | None = None) -> str:
+    """The random install ID, made once. Not made from the user, host, machine or repo."""
+    cfg = load(tdir) if cfg is None else cfg
+    if isinstance(cfg.get("id"), str) and _ID.fullmatch(cfg["id"]):
+        return cfg["id"]
+    import uuid
+
+    cfg["id"] = uuid.uuid4().hex
+    _write(os.path.join(tdir, "config.json"), cfg)
+    return cfg["id"]
+
+
+def set_on(tdir: str, on: bool) -> dict:
+    """Save the choice. Off forgets the ID and drops the counts not yet sent."""
+    cfg = {"on": bool(on)}
+    if on and isinstance(old := load(tdir).get("id"), str) and _ID.fullmatch(old):
+        cfg["id"] = old
+    _drop(tdir, "usage.json", "pending.json", "spool.jsonl", "sending.jsonl", "send.json")  # the last three: the old opt-in spool
     _write(os.path.join(tdir, "config.json"), cfg)
     return cfg
 
 
-def current_id(tdir: str, cfg: dict, now: float) -> str:
-    """The install ID, replaced with a new random one once it is `ROTATE_S` old."""
-    made = cfg.get("id_at")
-    if isinstance(cfg.get("id"), str) and isinstance(made, int) and 0 <= now - made < ROTATE_S:
-        return cfg["id"]
-    cfg.update(id=_new_id(), id_at=int(now))
-    if load(tdir).get("on") is True:  # a `tz telemetry off` since this call read the config wins
-        _write(os.path.join(tdir, "config.json"), cfg)
-    return cfg["id"]
+def harness(env: Mapping[str, str]) -> str:
+    """A fixed label for the agent harness that runs this call, from env markers only."""
+    return next((label for var, label in HARNESS_MARKERS if env.get(var)), "none")
 
 
-def event(version: str, cmd: str, code: int, err: str | None, install_id: str, now: float) -> dict:
-    """One event, exactly `FIELDS`. A verb or error name that does not look like one is sent as `other`."""
-    return {
-        "v": str(version)[:32],
-        "cmd": cmd if _CMD.fullmatch(cmd or "") else "other",
-        "exit": code if isinstance(code, int) and 0 <= code <= 255 else 255,
-        "err": "" if not err else err if _ERR.fullmatch(err) else "other",
-        "id": install_id,
-        "hour": int(now) // 3600 * 3600,
-        "n": 1,
+def in_ci(env: Mapping[str, str]) -> bool:
+    ci = env.get("CI", "").strip().lower()
+    return bool(ci and ci not in _OFF_WORDS) or bool(env.get("GITHUB_ACTIONS"))
+
+
+def bucket(n: int) -> str:
+    return "0" if n <= 0 else "1" if n == 1 else "2-3" if n <= 3 else "4-9" if n <= 9 else "10+"
+
+
+def _tag(install: str, name: str) -> str:
+    """A local stand-in for a name, so the day file can count distinct names without holding them. Never sent."""
+    import hashlib
+
+    return hashlib.sha256(f"{install}\0{name}".encode()).hexdigest()[:12]
+
+
+def today(now: float) -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(now))
+
+
+def tally(day: dict, cmd: str, *, install: str, agent: str | None, fleet: str | None, env: Mapping[str, str], wake: bool, mcp: bool) -> dict:
+    """Add one call to a day's counts, in place."""
+    from . import __version__
+
+    verbs = day.setdefault("verbs", {})
+    verb = cmd if _CMD.fullmatch(cmd or "") else "other"
+    verbs[verb] = int(verbs.get(verb, 0)) + 1
+    hs = day.setdefault("harness", {})
+    h = harness(env)
+    hs[h] = int(hs.get(h, 0)) + 1
+    for field, name in (("agents", agent), ("fleets", fleet)):
+        tags = day.setdefault(field, [])
+        if name and len(tags) < NAMES_MAX and (t := _tag(install, name)) not in tags:
+            tags.append(t)
+    day["ci"] = bool(day.get("ci")) or in_ci(env)
+    day["wake"] = bool(day.get("wake")) or wake
+    day["mcp"] = bool(day.get("mcp")) or mcp
+    day["v"] = __version__
+    return day
+
+
+def _count(d: object) -> int:
+    return d if isinstance(d, int) and not isinstance(d, bool) and d > 0 else 0
+
+
+def payload(day: dict, install: str, key: str | None = None) -> dict:
+    """The PostHog event for one finished day. Only `PROPS`; a value that does not fit its shape is dropped or replaced."""
+    verbs = {k: _count(v) for k, v in (day.get("verbs") or {}).items() if isinstance(k, str) and _CMD.fullmatch(k) and _count(v)}
+    seen = {k: _count(v) for k, v in (day.get("harness") or {}).items() if k in HARNESSES and _count(v)}
+    stamp = day.get("day") if isinstance(day.get("day"), str) and _DAY.fullmatch(day["day"]) else today(time.time())
+    props = {
+        "day": stamp,
+        "tz_version": v if re.fullmatch(r"[0-9A-Za-z.+-]{1,32}", v := str(day.get("v") or "")) else "other",
+        "python": f"{sys.version_info[0]}.{sys.version_info[1]}",
+        "os": sys.platform if sys.platform in ("darwin", "linux") else "other",
+        "arch": a if (a := os.uname().machine.lower()) in ("arm64", "aarch64", "x86_64", "amd64", "i686", "armv7l") else "other",
+        "ci": day.get("ci") is True,
+        "harness": max(seen, key=lambda k: (seen[k], k)) if seen else "none",
+        "harnesses": sorted(seen),
+        "calls": sum(verbs.values()),
+        "verbs": verbs,
+        "agents": bucket(len(day.get("agents") or [])),
+        "fleets": bucket(len(day.get("fleets") or [])),
+        "wake": day.get("wake") is True,
+        "mcp": day.get("mcp") is True,
+        "$process_person_profile": False,
+        "$geoip_disable": True,
     }
+    return {"api_key": API_KEY if key is None else key, "event": EVENT, "distinct_id": install, "timestamp": f"{stamp}T12:00:00Z", "properties": props}
 
 
-def record(cmd: str, code: int, err: str | None = None, *, env: Mapping[str, str] | None = None, now: float | None = None) -> bool:
-    """Append one event to the spool when telemetry is on. Never raises, never waits on the network."""
-    try:
-        tdir = folder(env)
-        if not enabled(tdir, env):
-            return False
-        cfg = load(tdir)
-        t = time.time() if now is None else now
-        from . import __version__
+def _lock(tdir: str) -> int | None:
+    """An exclusive lock on the counts, or None after `LOCK_WAIT_S`. The caller closes the fd."""
+    import fcntl
 
-        line = json.dumps(event(__version__, cmd, code, err, current_id(tdir, cfg, t), t), separators=(",", ":")) + "\n"
-        fd = os.open(os.path.join(tdir, "spool.jsonl"), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    fd = os.open(os.path.join(tdir, "usage.lock"), os.O_RDWR | os.O_CREAT, 0o600)
+    end = time.monotonic() + LOCK_WAIT_S
+    while True:
         try:
-            if os.fstat(fd).st_size + len(line) > SPOOL_MAX:
-                return False
-            os.write(fd, line.encode())
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() >= end:
+                os.close(fd)
+                return None
+            time.sleep(0.002)
+
+
+def record(cmd: str, *, agent: str | None = None, fleet: str | None = None, wake: bool = False, mcp: bool = False,
+           env: Mapping[str, str] | None = None, now: float | None = None) -> str:
+    """Count one call, and start the send of a finished day if none ran today. Never raises, prints or waits on the network."""
+    try:
+        if not API_KEY:
+            return "off"
+        env = os.environ if env is None else env
+        tdir = folder(env)
+        if env_off(env) or (cfg := load(tdir)).get("on") is False:
+            return "off"
+        os.makedirs(tdir, mode=0o700, exist_ok=True)
+        install, date = install_id(tdir, cfg), today(time.time() if now is None else now)
+        if (fd := _lock(tdir)) is None:
+            return "busy"
+        try:
+            path, pending = os.path.join(tdir, "usage.json"), os.path.join(tdir, "pending.json")
+            day = _read(path)
+            if day.get("day") != date:
+                if day.get("verbs"):  # a newer finished day replaces one that never got out
+                    _write(pending, {k: v for k, v in day.items() if k != "tried"})
+                day = {"day": date, "tried": day.get("tried")}
+            tally(day, cmd, install=install, agent=agent, fleet=fleet, env=env, wake=wake, mcp=mcp)
+            job = None
+            if day.get("tried") != date and (done := _read(pending)).get("verbs"):
+                day["tried"] = date  # one try a day, whatever it brings
+                job = {"url": HOST.rstrip("/") + "/i/v0/e/", "body": payload(done, install), "pending": pending, "day": done.get("day")}
+            _write(path, day)
         finally:
             os.close(fd)
-        return True
+        if job is None:
+            return "counted"
+        _spawn(job)
+        return "sending"
     except Exception:
-        return False
+        return "error"
 
 
-def _lines(path: str) -> list[dict]:
-    out = []
+def _spawn(job: dict) -> None:
+    """Start `python -m tz.telemetry` in its own process group with the job on stdin, and do not wait for it."""
+    data = json.dumps(job, separators=(",", ":")).encode()
+    r, w = os.pipe()
     try:
-        with open(path, encoding="utf-8") as fh:
-            for raw in fh:
-                try:
-                    ev = json.loads(raw)
-                except ValueError:
-                    continue
-                if isinstance(ev, dict) and set(ev) == set(FIELDS):
-                    out.append(ev)
-    except OSError:
-        pass
-    return out
+        os.posix_spawn(
+            sys.executable, [sys.executable, "-P", "-m", "tz.telemetry"], dict(os.environ),
+            file_actions=[(os.POSIX_SPAWN_DUP2, r, 0), (os.POSIX_SPAWN_OPEN, 1, os.devnull, os.O_WRONLY, 0), (os.POSIX_SPAWN_OPEN, 2, os.devnull, os.O_WRONLY, 0)],
+            setpgroup=0,  # a Ctrl-C at the terminal does not reach it
+        )
+        os.close(r)
+        r = -1
+        os.write(w, data)  # one small job; the pipe holds it without blocking
+    finally:
+        os.close(w)
+        if r >= 0:
+            os.close(r)
 
 
-def batch(events: list[dict]) -> list[dict]:
-    """Fold equal events into one row with a count, so an hour of `tz claim` is one row. At most `MAX_BATCH` rows."""
-    rows: dict[tuple, dict] = {}
-    for ev in events:
-        k = tuple(ev[f] for f in FIELDS if f != "n")
-        if k in rows:
-            rows[k]["n"] += ev["n"]
-        elif len(rows) < MAX_BATCH:
-            rows[k] = {f: ev[f] for f in FIELDS}
-    return list(rows.values())
-
-
-def _post(rows: list[dict]) -> bool:
+def _send(job: dict) -> bool:
+    """Post one day once. On success, drop it, unless a newer day replaced it meanwhile."""
     import urllib.request
 
     from . import __version__
 
-    req = urllib.request.Request(
-        ENDPOINT, data=json.dumps({"events": rows}, separators=(",", ":")).encode(), method="POST",
-        headers={"content-type": "application/json", "user-agent": f"tz/{__version__}"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=POST_TIMEOUT_S) as resp:
-            return 200 <= resp.status < 300
-    except Exception:
-        return False
-
-
-def flush(tdir: str | None = None, *, env: Mapping[str, str] | None = None, now: float | None = None, post: Callable[[list[dict]], bool] | None = None) -> str:
-    """Send the spool if telemetry is on and the last try is an hour old. One try, no loop. Returns what it did."""
-    tdir = folder(env) if tdir is None else tdir
-    if not enabled(tdir, env):
-        return "off"
-    import fcntl
-
-    t = time.time() if now is None else now
-    fd = os.open(os.path.join(tdir, "send.lock"), os.O_RDWR | os.O_CREAT, 0o600)
-    try:
+    req = urllib.request.Request(job["url"], data=json.dumps(job["body"], separators=(",", ":")).encode(), method="POST",
+                                 headers={"content-type": "application/json", "user-agent": f"tz/{__version__}"})
+    with urllib.request.urlopen(req, timeout=POST_TIMEOUT_S) as resp:
+        if not 200 <= resp.status < 300:
+            return False
+    tdir = os.path.dirname(job["pending"])
+    if (fd := _lock(tdir)) is not None:
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return "busy"
-        state_path = os.path.join(tdir, "send.json")
-        state = _read(state_path)
-        if 0 <= t - float(state.get("tried", 0)) < SEND_EVERY_S:
-            return "wait"
-        spool, sending = os.path.join(tdir, "spool.jsonl"), os.path.join(tdir, "sending.jsonl")
-        if not os.path.exists(sending):  # a batch that failed last time goes first; new events wait for the next hour
-            try:
-                os.replace(spool, sending)
-            except FileNotFoundError:
-                return "empty"
-        rows, sent, fails = batch(_lines(sending)), state.get("sent"), 0
-        if not rows:
-            result = "empty"
-        elif (post or _post)(rows):
-            result, sent = "sent", int(t)
-        else:
-            fails = int(state.get("fails", 0)) + 1
-            result = "failed" if fails < MAX_FAILS else "dropped"
-        if result != "failed":
-            # A command that opened the spool just before the rename may have written here after the read. That
-            # event is dropped with the batch: a small loss, never a second send.
-            try:
-                os.remove(sending)
-            except FileNotFoundError:  # `tz telemetry off` ran during the send
-                pass
-            fails = 0
-        _write(state_path, {"tried": int(t), "sent": sent, "fails": fails})
-        return result
-    finally:
-        os.close(fd)
+            if _read(job["pending"]).get("day") == job["day"]:
+                _drop(tdir, os.path.basename(job["pending"]))
+        finally:
+            os.close(fd)
+    return True
 
 
-def _count(path: str) -> int:
-    try:
-        with open(path, "rb") as fh:
-            return sum(1 for _ in fh)
-    except OSError:
-        return 0
-
-
-def _age(seconds: float) -> str:
-    days = int(seconds // 86400)
-    hours = int(seconds // 3600)
-    return f"{days} day{'s' * (days != 1)}" if days else (f"{hours} h" if hours else "under an hour")
-
-
-def status(tdir: str | None = None, *, env: Mapping[str, str] | None = None, now: float | None = None) -> list[str]:
-    """What `tz telemetry status` prints: on or off and why, the ID age, the spool count and one event as it would be sent."""
+def status(tdir: str | None = None, *, env: Mapping[str, str] | None = None) -> list[str]:
+    """What `tz telemetry status` prints: on or off and why, today's count, and the event as it would be sent."""
     from . import __version__
 
+    env = os.environ if env is None else env
     tdir = folder(env) if tdir is None else tdir
-    t = time.time() if now is None else now
     cfg, forced = load(tdir), env_off(env)
-    on = forced is None and cfg.get("on") is True
-    why = f"{forced} is set" if forced else ("you turned it on" if on else ("you turned it off" if cfg.get("asked") else "never turned on"))
+    on = enabled(tdir, env)
+    why = (f"{forced} is set" if forced else "you turned it off" if cfg.get("on") is False
+           else "this build has no project key, so nothing is recorded or sent" if not API_KEY else "the default")
     out = [f"telemetry: {'on' if on else 'off'} ({why})"]
-    if isinstance(cfg.get("id_at"), int) and cfg.get("id"):
-        out.append(f"install id: made {_age(t - cfg['id_at'])} ago, replaced after 90 days")
-    waiting = _count(os.path.join(tdir, "spool.jsonl")) + _count(os.path.join(tdir, "sending.jsonl"))
-    sent = _read(os.path.join(tdir, "send.json")).get("sent")
-    last = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(sent)) if isinstance(sent, int) else "never"
-    out.append(f"waiting to send: {waiting} event{'s' * (waiting != 1)}, last sent: {last}")
-    queued = _lines(os.path.join(tdir, "spool.jsonl"))
-    sample = queued[-1] if queued else event(__version__, "claim", 0, None, cfg["id"] if on and cfg.get("id") else "<random id made when you turn it on>", t)
-    out.append(f"{'last event' if queued else 'sample event'}: " + json.dumps(sample, separators=(",", ":")))
-    out.append(f"sent to: {ENDPOINT}, at most once an hour, by the tz daemon")
-    out.append(f"unset {forced.split('=')[0]} to let the saved answer count" if forced else "turn off: tz telemetry off, or TZ_TELEMETRY=0" if on else "turn on: tz telemetry on")
+    day, pending = _read(os.path.join(tdir, "usage.json")), _read(os.path.join(tdir, "pending.json"))
+    calls = sum(_count(v) for v in (day.get("verbs") or {}).values())
+    out.append(f"counted today: {calls} call{'s' * (calls != 1)}" + (f", waiting to send: {pending['day']}" if pending.get("day") else ""))
+    sample = pending if pending.get("verbs") else day if day.get("verbs") else {"day": today(time.time()), "verbs": {"claim": 1}, "harness": {harness(env): 1}, "v": __version__}
+    shown = payload(sample, cfg["id"] if isinstance(cfg.get("id"), str) else "<random id>", key="<project key>")
+    out.append("event as sent: " + json.dumps(shown, separators=(",", ":")))
+    out.append(f"sent to: {HOST}, at most once a day, by the first tz call after the UTC day turns")
+    out.append(f"unset {forced.split('=')[0]} to turn it back on" if forced else "turn off: tz telemetry off, or TZ_TELEMETRY=0" if on or not API_KEY else "turn on: tz telemetry on")
     return out
 
 
-def may_ask(env: Mapping[str, str] | None = None, stdin=None, stdout=None) -> bool:
-    """Ask only a person at a terminal: not in CI, not in an agent's shell, not when env already says off."""
-    env = os.environ if env is None else env
-    stdin, stdout = (sys.stdin if stdin is None else stdin), (sys.stdout if stdout is None else stdout)
-    if env_off(env) or any(env.get(v) for v in AGENT_VARS):
-        return False
-    if (ci := env.get("CI", "").strip().lower()) and ci not in _OFF_WORDS:
-        return False
+if __name__ == "__main__":  # the detached sender `_spawn` starts
     try:
-        return bool(stdin and stdout and stdin.isatty() and stdout.isatty())
-    except (AttributeError, ValueError, OSError):
-        return False
-
-
-def ask_once(tdir: str | None = None, *, env: Mapping[str, str] | None = None, stdin=None, stdout=None, read: Callable[[str], str] | None = None) -> bool | None:
-    """`tz init` asks once, default no. None when it did not ask."""
-    tdir = folder(env) if tdir is None else tdir
-    if load(tdir).get("asked") or not may_ask(env, stdin, stdout):
-        return None
-    try:
-        answer = (read or input)(QUESTION)
-    except (EOFError, KeyboardInterrupt, OSError):
-        answer = ""
-    yes = answer.strip().lower() in ("y", "yes")
-    set_on(tdir, yes)
-    return yes
+        _send(json.loads(sys.stdin.read() or "{}"))
+    except Exception:
+        pass
+    raise SystemExit(0)
