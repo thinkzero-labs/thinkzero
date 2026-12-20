@@ -85,6 +85,21 @@ class QuietTaskVerbs(base.WorldTest):
         done = self.tz("carol", "finish", "v2 price", "--attempt", attempt, "--input", f"request/pricing={new}")
         self.assertRegex(done.stdout, r"^ok finish tz://\S+ completed\n$")
 
+    def test_done_on_a_pinned_task_frees_the_files_and_says_how_to_finish(self) -> None:
+        self.assertEqual(self.tz("lead", "put", "request/pricing", "v1").returncode, 0)
+        self._track(resolve_repo_fleet(self.repo)[0], self.home)
+        self.assertEqual(self.tz("lead", "offer", "quote the price").returncode, 0)
+        attempt = re.search(r"attempt (\d+)", self.tz("bob", "take", "--input", "request/pricing").stdout)[1]  # type: ignore[index]
+        self.assertEqual(self.tz("bob", "claim", "a.txt", "price table").returncode, 0)
+        done = self.tz("bob", "done", "priced")
+        self.assertEqual(done.returncode, 2, done.stdout)
+        self.assertRegex(done.stderr, r"released 1 file, but tz://\S+ is pinned to inputs, so done cannot finish it\. "
+                                      r'Try: tz finish "priced" --attempt N, with the attempt tz take printed\n$')
+        self.assertEqual(self.tz("carol", "claim", "a.txt", "next").returncode, 0)  # the file is free
+        rev = json.loads(self.tz("lead", "get", "request/pricing", "--jsonl").stdout.splitlines()[-1])["seq"]
+        fin = self.tz("bob", "finish", "priced", "--attempt", attempt, "--input", f"request/pricing={rev}")
+        self.assertRegex(fin.stdout, r"^ok finish tz://\S+ completed\n$")  # the task stayed bob's
+
     def test_a_claim_that_meets_your_own_sibling_editor_names_it(self) -> None:
         self.assertEqual(self.tz("lead", "claim", "a.txt", "one", holder="cliw/1").returncode, 0)
         self._track(resolve_repo_fleet(self.repo)[0], self.home)

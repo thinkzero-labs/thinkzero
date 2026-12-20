@@ -1663,6 +1663,7 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
             return fail("done", f"{agent} holds no claim or task", "tz claim <path>", out)
         if isinstance(held, dict) and str(held.get("key") or "").startswith("own/"):
             held = None  # a standing lane task is not finished by one piece of work
+        kept = None
         sha = git_text(work, ["rev-parse", "HEAD"]).strip()
         dirty = agent_dirty(work)
         live, lapsed, taken = lapsed_claims(agent, leases, [str(row["key"])[len(f"claim/{agent}/") :] for row in mine])
@@ -1679,7 +1680,9 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
             try:
                 _ok(_rpc(name, home, [('finish', finish)])[0])
             except Exception as err:
-                return fail('done', err, 'tz tasks', out)
+                if not (fenced := re.search(r" is (protected|pinned to inputs)\. Pass the attempt", str(err))):
+                    return fail('done', err, 'tz tasks', out)
+                kept = (held, fenced[1])  # its finish needs the attempt tz take printed, which done cannot pass. Free the files, keep the task
         posted = run_put(
             fleet,
             home,
@@ -1699,6 +1702,9 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
             _rpc(name, home, [("publish", {"claim": {"kind": "evidence", "priority": "low", "body": None}, "key": row["key"]})])
     except Exception as err:
         return fail("done", err, _way_out(err, "tz stop" if isinstance(err, OldDaemonError) else "tz doctor", fleet, home), out)
+    if kept is not None:
+        return fail("done", f"released {len(live)} file{'s' if len(live) != 1 else ''}, but {kept[0]['address']} is {kept[1]}, so done cannot finish it",
+                    f'tz finish "{summary or "result"}" --attempt N, with the attempt tz take printed', out)
     sha_part = f" sha={sha}" if sha else ""
     print(f"ok done {agent}{sha_part} released={len(live)} file{'s' if len(live) != 1 else ''}", file=out or sys.stdout, flush=True)
     if lapsed:
