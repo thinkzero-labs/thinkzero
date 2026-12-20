@@ -526,6 +526,12 @@ class TestClaimModesOnADaemon(base.WorldTest):
             os.close(write_end)
         self.assertEqual((piped.returncode, "POST /login returns 201" in piped.stdout), (0, True))
 
+        # `tz find x 2>&1 | python -c 'json.load(...)'`: stderr merged into a piped stdout gets no stamp, so the JSON parses
+        merged = subprocess.run([sys.executable, "-m", "tz", "find", "login"], cwd=repo, env={**self._env(home, "ada"), "TZ_HOME": home}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", timeout=20)
+        self.assertEqual(merged.returncode, 0, merged.stdout)
+        self.assertNotIn("at: ", merged.stdout)
+        self.assertEqual(json.loads(merged.stdout)[0]["key"], "contract/api")
+
     def test_get_of_one_key_prints_it_whole_and_a_cut_line_says_how_to_see_it_all(self) -> None:
         repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
         base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
