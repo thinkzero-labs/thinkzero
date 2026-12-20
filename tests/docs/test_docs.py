@@ -487,8 +487,16 @@ console.log(JSON.stringify(out, (k, v) => v === undefined ? null : v));
 
 class TestDocsDiagramsAndExecutableExamples(unittest.TestCase):
     def test_public_docs_clean_links_and_no_internal_artifacts(self) -> None:
-        for forbidden in ("CLAUDE.md", "AGENTS.md", os.path.join("docs", "site"), os.path.join("docs", "L2-PILOT.md")):
+        for forbidden in (os.path.join("docs", "site"), os.path.join("docs", "L2-PILOT.md")):
             self.assertFalse(os.path.exists(os.path.join(REPO_ROOT, forbidden)), f"internal/AI artifact still present: {forbidden}")
+        # AGENTS.md and CLAUDE.md are public agent docs: no local paths or private fleet records in them
+        for name in ("AGENTS.md", "CLAUDE.md"):
+            with open(os.path.join(REPO_ROOT, name), encoding="utf-8") as fh:
+                text = fh.read()
+            for leak in ("/Users/", "/home/", "contract/now", "proposal/sam", "@thinkzero.ai"):
+                self.assertNotIn(leak, text, f"{name} carries private material: {leak}")
+        with open(os.path.join(REPO_ROOT, "CLAUDE.md"), encoding="utf-8") as fh:
+            self.assertEqual(fh.readline().strip(), "@AGENTS.md", "CLAUDE.md must load AGENTS.md first")
 
         for path in REQUIRED_DOCS:
             rel = os.path.relpath(path, REPO_ROOT)
