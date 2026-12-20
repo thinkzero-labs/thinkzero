@@ -472,7 +472,7 @@ class Fleet:
                 if m["from"] == SYSTEM or m["from"] in kept:
                     continue
                 try:
-                    msgs.send(self, PROGRAM_CALLER, m["from"], f"{who} is closed ({label}). Your ask {m['id']} gets no answer from it. tz agents lists who is active", re=m["address"])
+                    msgs.send(self, PROGRAM_CALLER, m["from"], f"{who} is closed ({label}). Your ask {m['id']} stays in its mail and may get an answer when it is back. It no longer owes one. To get an answer sooner, ask another seat. tz agents lists who is active", re=m["address"])
                     told += 1
                 except Refused:
                     kept.add(m["from"])  # the program's message limit: this asker's asks and records stay open

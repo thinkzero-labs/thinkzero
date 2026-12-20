@@ -601,7 +601,7 @@ class Demo:
     def close(self, agent: str, mid: str | None = None, ago: float = 0, sender: str = "nova") -> None:
         self.ev("seat.gone", dict(seat=self.seat[agent], agent=agent, why="closed by _tz: quiet 1h with no live claim", closed=True, by="_tz"), agent, ago)
         if mid:
-            self.msg("_tz", sender, f"{agent} is closed (closed by _tz: quiet 1h with no live claim). Your ask {mid} gets no answer from it. tz agents lists who is active", re=mid, ago=ago)
+            self.msg("_tz", sender, f"{agent} is closed (closed by _tz: quiet 1h with no live claim). Your ask {mid} stays in its mail and may get an answer when it is back. It no longer owes one. To get an answer sooner, ask another seat. tz agents lists who is active", re=mid, ago=ago)
 
     def send(self, sender: str, target: str, body: str, key: str) -> tuple[str, bool]:
         fail, self.fail = self.fail, ""
