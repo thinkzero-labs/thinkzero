@@ -32,7 +32,10 @@ def scratch_env(base: str, fleet: str) -> dict[str, str]:
 def make_scratch(path: str | None) -> str:
     """Make `path` (default: a new temp folder) and its home, tmp and state folders. Refuse a folder holding anything else."""
     if path is None:
-        base = os.path.realpath(tempfile.mkdtemp(prefix="tz-scratch-"))
+        try:  # /tmp first: a socket path stops at 104 bytes on macOS, and its own temp folder is long
+            base = os.path.realpath(tempfile.mkdtemp(prefix="tz-scratch-", dir="/tmp"))
+        except OSError:  # a sandbox may only allow $TMPDIR
+            base = os.path.realpath(tempfile.mkdtemp(prefix="tz-scratch-"))
     else:
         base = os.path.realpath(os.path.expanduser(path))
         if os.path.exists(base) and not os.path.isdir(base):

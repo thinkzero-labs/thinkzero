@@ -6,12 +6,10 @@ The daemon (`src/tz/daemon/`) owns the log file and its socket. `src/tz/core/` h
 
 ## Test
 
-Run from the repository root. Tests start real daemons, so give them a scratch home. That keeps them off any fleet you run yourself. Keep the scratch path short: macOS caps a socket path at 104 bytes, and its default temp folder is long enough to fail two tests.
+Run from the repository root. Tests start real daemons, so give them a scratch home. That keeps them off any fleet you run yourself. `tz scratch` makes one in a new folder under `/tmp` (macOS caps a socket path at 104 bytes, and its default temp folder is long enough to fail two tests) and runs the command after `--` with its own `HOME`, `TMPDIR` and `TZ_HOME`.
 
 ```sh
-S=$(mktemp -d /tmp/tz.XXXXXX); mkdir -p "$S/tmp"
-env HOME="$S" TZ_HOME="$S/tz" XDG_STATE_HOME="$S/state" TMPDIR="$S/tmp" \
-  PYTHONPATH=src python3 -W error -m unittest discover -s tests -t . -q
+PYTHONPATH=src python3 -m tz scratch -- python3 -W error -m unittest discover -s tests -t . -q
 PYTHONPATH=src python3 -W error -m tz.gym.replay
 ```
 
@@ -46,7 +44,7 @@ A claim that exits `3` means another agent holds the file. Ask them with `tz ask
 
 With one git worktree per agent, run `tz wt sync` before you open a PR, so the branch sits on the latest main. After it merges, `tz wt retire <folder>` removes the worktree.
 
-To try your changes, run `PYTHONPATH=src python3 -m tz ...` with the scratch `HOME` above. Do not restart or kill a daemon you did not start, because other agents depend on it.
+To try your changes, run `PYTHONPATH=src python3 -m tz scratch -- python3 -m tz ...`. Do not restart or kill a daemon you did not start, because other agents depend on it.
 
 ## Safety
 
