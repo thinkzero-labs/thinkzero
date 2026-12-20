@@ -68,6 +68,9 @@ class Precedence(unittest.TestCase):
         self.assertNotIn("(old)", got["a"].reason)
         self.assertIn("closed, mail waits", got["a"].reason)
         self.assertEqual(got["b"].reason, "closed (left: done), 1 waiting for it")
+        both = asks + [("a", "c", "which port?", NOW - 60)]  # the newest ask leads; the older one to the closed seat is still not old
+        got = seat_states([write("a", 4000)], NOW, seats=["a"], live={}, closed={"b": "left: done"}, unread={}, asks=both, handoffs={}, answered={})
+        self.assertNotIn("oldest", got["a"].reason)
 
     def test_a_decision_the_decider_has_not_answered_blocks_and_an_answered_one_does_not(self) -> None:
         h = {"handoff/a": {"key": "handoff/a", "by": "a", "ask": "ship it?", "decider": "lead", "t": iso(OLD_ASK_S + 60), "seq": 5}}
