@@ -63,10 +63,13 @@ def record(fleet: str, home: str | None, agent: str, work: str, rpc: Any) -> dic
 
 
 def merged(work: str, sha: str, ref: str) -> bool | None:
-    """True when `sha` is in `ref` here, False when it is not, None when this checkout does not know the sha."""
+    """True when `sha` is in `ref` here or was squash merged, False when it is not, None when this checkout does not know the sha."""
     if not git_text(work, ["rev-parse", "--verify", "-q", f"{sha}^{{commit}}"]).strip():
         return None
-    return git_text(work, ["merge-base", sha, ref]).strip() == sha
+    if git_text(work, ["merge-base", sha, ref]).strip() == sha:
+        return True
+    tree = git_text(work, ["merge-tree", "--write-tree", ref, sha]).splitlines()  # squash merged: merging it again changes nothing
+    return bool(tree) and tree[0] == git_text(work, ["rev-parse", f"{ref}^{{tree}}"]).strip()
 
 
 def _here(work: str) -> str:

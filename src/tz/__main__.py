@@ -864,6 +864,20 @@ def _cmd_get(args: argparse.Namespace) -> int:
     return run_get(args.fleet, args.home, args.target, about=args.about, full=args.full, jsonl=args.jsonl)
 
 
+def _cmd_wt(args: argparse.Namespace) -> int:
+    from .cli import worktrees
+
+    here = os.getcwd()
+    if args.action == "sync":
+        return worktrees.run_sync(here, every=args.all)
+    if args.action == "retire":
+        if not (args.paths or args.merged or args.moved):
+            print("tz wt retire: name a worktree folder, or pass --merged or --moved. List them: tz wt", file=sys.stderr)
+            return 2
+        return worktrees.run_retire(here, args.paths, merged_only=args.merged, moved=args.moved, unmerged=args.unmerged, every=args.all)
+    return worktrees.run_list(here, every=args.all, json_out=args.json)
+
+
 def _cmd_ask(args: argparse.Namespace) -> int:
     from .cli.output import fail
     from .cli.verbs import run_ask
@@ -1461,6 +1475,15 @@ def build_parser() -> argparse.ArgumentParser:
     _world_flags(dn)
     dn.set_defaults(fn=_cmd_done)
 
+    wt = sub.add_parser("wt", help="Worktrees of this repo: behind main, merged, uncommitted. sync brings them to the latest main, retire removes merged ones")
+    wt.add_argument("action", nargs="?", choices=("list", "sync", "retire"), default="list", help="list (default), sync (fetch, fast-forward main, rebase this worktree if never pushed) or retire")
+    wt.add_argument("paths", nargs="*", help="retire: worktree folders to remove. Each must be merged and have nothing uncommitted")
+    wt.add_argument("--merged", action="store_true", help="retire: every clean merged worktree. Retire your own, ask before a sweep")
+    wt.add_argument("--unmerged", action="store_true", help="retire: also a named clean worktree whose branch has not merged. The branch keeps every commit")
+    wt.add_argument("--moved", action="store_true", help="retire: unregister worktrees moved by hand (a .trash folder) or deleted. Their files stay")
+    wt.add_argument("--all", action="store_true", help="Every worktree of every repo in the folder that holds this one. With sync: the human's sweep")
+    wt.add_argument("--json", action="store_true", help="list: one JSON object")
+    wt.set_defaults(fn=_cmd_wt)
     dr = sub.add_parser("doctor", help="Show the fleet the cli, hook and MCP each use, the daemon, machine checks, and what init would change")
     _world_flags(dr)
     dr.add_argument("--prune", action="store_true", help="Move fleet folders whose repo is gone or moved, quiet for a week, to <home>-trash. Nothing is deleted")
