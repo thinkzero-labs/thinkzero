@@ -427,6 +427,13 @@ def call_cli(
     ack, out = _rpc_once(sock_path, hello, calls, timeout=timeout)
     if not ack.get("ok") and seat_id and ack.get("end") in ("gone", "denied", "replaced"):
         ack, out = _rpc_once(sock_path, keep_hello, calls, timeout=timeout)
+    if not ack.get("ok") and "invalid ticket signature" in str(ack.get("error")) and saved.get("role") == "local" and not (code or ticket_file or seat_file):
+        # Seat files are named by fleet, session and agent, not by home. A fleet of the same name in another home can
+        # rewrite the file between the local seat check and this read. Mint again from this fleet's key, once
+        from ..daemon.autostart import ensure_local_seat
+
+        ticket, eff_code = ensure_local_seat(fleet_name, home)["ticket"], None
+        ack, out = _rpc_once(sock_path, {"tz": 2, "ticket": ticket, "keep": True, "harness": detect_harness()}, calls, timeout=timeout)
     if not ack.get("ok"):
         raise TicketError(ack.get("error") or "authentication failed")
     global _SKEW_SAID
