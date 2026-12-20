@@ -106,7 +106,8 @@ class TaskStore:
 
     def handoff(self, fleet: Fleet, caller: Caller, task: str, agent: str, if_seq: int, if_gone_seq: int | None = None, attempt: int | None = None) -> str:
         t = self._observed(fleet, caller, task, if_seq)
-        require(valid_name(agent) and agent in self.seats.agents and agent != (t["holder"] or t["agent"]), "choose a different known agent")
+        require(valid_name(agent) and agent in self.seats.agents, f"{agent} has not joined this fleet. Seats on it: tz brief")
+        require(agent != (t["holder"] or t["agent"]), f"{t['address']} is already with {agent}")
         if if_gone_seq is not None:
             require(caller.may('steer'), 'recovering work requires the steer right')
             require(type(if_gone_seq) is int and self.gone_seq(t) == if_gone_seq, 'holder sessions changed or still open; refresh before recovering')

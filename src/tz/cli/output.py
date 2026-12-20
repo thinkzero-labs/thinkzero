@@ -90,6 +90,10 @@ def overlap_line(item: dict[str, Any], now: float | None = None) -> str:
     where = f" in {item.get('root')}" if item.get("elsewhere") and item.get("root") else ""
     path = paths[0]
     ask = shlex.quote(f"are you done with {path}?")
+    if isinstance(item.get("sibling"), str):  # another editor under this same seat: asking yourself answers nothing
+        env = f"TZ_HOLDER={shlex.quote(item['sibling'])}" if item["sibling"] else "TZ_HOLDER unset"
+        what = f"holds {'the whole repo' if item.get('within') == '.' else 'the folder ' + str(item['within'])} over" if isinstance(item.get("within"), str) else "is editing"
+        return f"overlap: your other editor ({env}) {what} {', '.join(paths)}{where}{intent}, active {age}. Finish there, or free it: {env if item['sibling'] else 'env -u TZ_HOLDER'} tz done {shlex.quote(str(item.get('within') or path))}"
     if isinstance(item.get("within"), str):  # name the folder, or the holder looks like it edits a file it never opened
         folder = "the whole repo" if item["within"] == "." else f"the folder {_clean(item['within'], 120).rstrip('/')}/"
         return f"overlap: {seat} holds {folder}{where}{intent}, which covers {', '.join(paths)}. Active {age}. Wait: tz wait {shlex.quote(path)}  Ask: tz ask {shlex.quote(seat)} {ask}"

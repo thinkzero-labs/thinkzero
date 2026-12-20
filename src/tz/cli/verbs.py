@@ -801,7 +801,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
     lease = acquired["lease"]
     over = acquired.get("overlaps") or []
     stale_in = acquired.get("stale_inputs") or []
-    others = sorted({str(item.get("seat")) for item in over if item.get("kind") != "drift" and item.get("seat")})
+    others = sorted({"your other editor" if isinstance(item.get("sibling"), str) else str(item.get("seat")) for item in over if item.get("kind") != "drift" and item.get("seat")})
     in_quota = lease.get("mode") == "quota"  # a quota is meant to be shared up to its size, so the other holders are not a warning
     for item in over:  # the warning comes first: a reader who stops at line one must not think the file is theirs alone
         if item.get("kind") == "drift" or not in_quota:

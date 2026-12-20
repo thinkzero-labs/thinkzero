@@ -466,12 +466,35 @@ def _task_extras(args: argparse.Namespace, out: dict[str, object]) -> dict[str, 
     return out
 
 
-def _cmd_take(args: argparse.Namespace) -> int:
+def _task_said(verb: str, res: dict, jsonl: bool) -> int:
+    """take, note and finish: one line for a person, the raw reply with --jsonl, a refusal on stderr."""
     from .cli.client import emit_output
+    from .cli.output import fail
 
+    if jsonl:
+        emit_output(res.get("ok") if verb == "take" and "ok" in res else res, jsonl=True)
+        return 0 if "refused" not in res else 1
+    if "refused" in res:
+        return fail(verb, str(res["refused"]), "tz tasks", code=1)
+    ok = res.get("ok")
+    if not isinstance(ok, dict):
+        print("ok take: nothing to take. Open tasks: tz tasks" if verb == "take" else f"ok {verb}", flush=True)
+        return 0
+    tail = {"take": f"attempt {ok.get('attempt')}", "finish": str(ok.get("status") or "")}.get(verb, "")
+    files = ", ".join(str(p) for p in ok.get("writes") or [])
+    print(f"ok {verb} {ok.get('address')}" + (f" {tail}" if tail else "") + (f" writes {files}" if files else ""), flush=True)
+    if verb == "take":
+        print(str(ok.get("objective") or ""), flush=True)  # the objective in full: it is the work
+        for k in ("note", "needs", "needs_any", "reads", "writes", "sha", "parent", "pins"):
+            v = ok.get(k)
+            if v and not (k == "writes" and files):
+                print(f"{k}: " + (v if isinstance(v, str) else " ".join(f"{a}={b}" for a, b in v.items()) if isinstance(v, dict) else ", ".join(map(str, v))), flush=True)
+    return 0
+
+
+def _cmd_take(args: argparse.Namespace) -> int:
     res = _cli_call_helper(args, [("take", _task_extras(args, {}))])[0]
-    emit_output(res.get("ok") if args.jsonl and "ok" in res else res, jsonl=args.jsonl)
-    return 0 if "refused" not in res else 1
+    return _task_said("take", res, args.jsonl)
 
 
 def _cmd_offer(args: argparse.Namespace) -> int:
@@ -500,8 +523,6 @@ def _cmd_offer(args: argparse.Namespace) -> int:
 
 
 def _cmd_note(args: argparse.Namespace) -> int:
-    from .cli.client import emit_output
-
     nargs: dict[str, object] = {"text": args.text}
     if args.task:
         nargs["task"] = args.task
@@ -512,8 +533,7 @@ def _cmd_note(args: argparse.Namespace) -> int:
     if args.sha:
         nargs["sha"] = args.sha
     res = _cli_call_helper(args, [("note", _task_extras(args, nargs))])[0]
-    emit_output(res, jsonl=args.jsonl)
-    return 0 if "refused" not in res else 1
+    return _task_said("note", res, args.jsonl)
 
 
 def _cmd_publish(args: argparse.Namespace) -> int:
@@ -710,16 +730,13 @@ def _cmd_cancel(args: argparse.Namespace) -> int:
 
 
 def _cmd_finish(args: argparse.Namespace) -> int:
-    from .cli.client import emit_output
-
     fargs: dict[str, object] = {"result": args.result}
     if args.task:
         fargs["task"] = args.task
     if args.sha:
         fargs["sha"] = args.sha
     res = _cli_call_helper(args, [("finish", _task_extras(args, fargs))])[0]
-    emit_output(res, jsonl=args.jsonl)
-    return 0 if "refused" not in res else 1
+    return _task_said("finish", res, args.jsonl)
 
 
 def _cmd_tasks(args: argparse.Namespace) -> int:
