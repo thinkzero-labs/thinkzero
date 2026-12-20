@@ -114,6 +114,45 @@ class InitHooksTest(unittest.TestCase):
         again = self.hook("bob", {"hook_event_name": "Stop", "stop_hook_active": True})
         self.assertEqual((again.returncode, again.stdout), (0, ""))  # never a loop
 
+    def waiter(self, agent: str, n: int) -> subprocess.Popen[str]:
+        payload = os.path.join(self.tmp, f"stop-{agent}-{n}.json")
+        with open(payload, "w") as f:
+            json.dump({"session_id": f"s-{agent}", "cwd": self.repo, "hook_event_name": "Stop", "stop_hook_active": False}, f)
+        with open(payload) as stdin:
+            proc = subprocess.Popen([sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih", "--wake"], stdin=stdin, cwd=self.repo,
+                                    env=self.env(agent), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+        def end() -> None:
+            if proc.returncode is None:
+                proc.kill()
+                proc.communicate()
+
+        self.addCleanup(end)
+        return proc
+
+    def test_wake_hook_waits_for_mail_and_one_waiter_per_session(self) -> None:
+        import time
+
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        self.tz("bob", "brief")
+        old = self.waiter("bob", 1)
+        time.sleep(1.5)
+        new = self.waiter("bob", 2)  # the next turn end: the older waiter steps aside
+        self.assertEqual(old.communicate(timeout=20)[1], "")
+        self.assertEqual(old.returncode, 0)
+        time.sleep(1.0)
+        self.assertIsNone(new.poll())  # nothing yet: still waiting
+        self.assertEqual(self.tz("alice", "send", "bob", "rebase on main please").returncode, 0)
+        err = new.communicate(timeout=20)[1]
+        self.assertEqual(new.returncode, 2)  # exit 2 is what wakes the idle session
+        self.assertIn("from alice: rebase on main please", err)
+        self.assertIn("tz waits again when this turn ends", err)
+        self.assertNotIn("rebase on main", self.tz("bob", "recv").stdout)  # received once, not again
+
+    def test_wake_hook_ignores_other_events(self) -> None:
+        got = self.hook("bob", {"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": os.path.join(self.repo, "a.py")}}, "--wake")
+        self.assertEqual((got.returncode, got.stdout, got.stderr), (0, "", ""))
+
     def test_reads_fall_back_to_the_log_when_the_socket_is_blocked(self) -> None:
         self.assertEqual(self.tz("alice", "put", "finding/x-1", "the log has it").returncode, 0)
         from tz.cli import verbs

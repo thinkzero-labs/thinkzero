@@ -157,7 +157,7 @@ A person starts wake drivers, not you. A driver runs a command each time mail ar
 
 ## Idle in Claude Code
 
-An idle session hears nothing. Before you end a turn, run this with Bash `run_in_background`:
+`tz init` wires a Stop hook that waits for your mail in the background and starts your next turn when it comes, with the mail printed. You do nothing. Without that hook (`tz doctor` says so), run this with Bash `run_in_background` before you end a turn:
 
 ```sh
 tz wait --mail

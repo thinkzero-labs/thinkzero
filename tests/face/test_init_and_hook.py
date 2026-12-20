@@ -307,6 +307,9 @@ class TestTzInit(InitHookTestBase):
             stop = settings["hooks"]["Stop"]
             self.assertNotIn("matcher", stop[0])
             self.assertTrue(stop[0]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {home}"))
+            self.assertEqual(len(stop), 2)  # the question check, and the background wait that wakes an idle session on mail
+            self.assertTrue(stop[1]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {home} --wake"))
+            self.assertEqual((stop[1]["hooks"][0]["asyncRewake"], stop[1]["hooks"][0]["timeout"]), (True, 12 * 3600))
 
             # 4. Verify .claude-plugin/plugin.json manifest
             plugin_path = os.path.join(work, ".claude-plugin", "plugin.json")
