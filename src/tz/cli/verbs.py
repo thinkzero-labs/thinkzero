@@ -930,8 +930,9 @@ def run_put(
         payload["if_seq"] = if_seq
     try:
         res = _rpc(name, home, [("publish", payload)])[0]
-        print(f"ok put {key} {_ok(res)}", file=out or sys.stdout)
-        told, missed = _notify(name, home, key, fact, notify)
+        address = _ok(res)
+        print(f"ok put {key} {address}", file=out or sys.stdout)
+        told, missed = _notify(name, home, key, fact, notify, address if isinstance(address, str) and address.startswith("tz://") else None)
         for seat in told:
             print(f"told {seat}", file=out or sys.stdout)
         for seat, missed_why in missed:  # the record is written either way, so this is a warning and the exit code stays 0
@@ -971,8 +972,9 @@ def watch_offer(key: str, fact: str) -> str:
     return ""
 
 
-def _notify(name: str, home: str | None, key: str, fact: str, notify: list[str] | None) -> tuple[list[str], list[tuple[str, str]]]:
+def _notify(name: str, home: str | None, key: str, fact: str, notify: list[str] | None, address: str | None = None) -> tuple[list[str], list[tuple[str, str]]]:
     """Message the seats named by `--notify`. A `handback/` or `proposal/` key tells the fleet's captains unasked.
+    The message names the revision just written, so work done on it can cite it.
 
     Returns who was told and, with the reason, who was not. It never raises: the record is already written.
     """
@@ -988,9 +990,11 @@ def _notify(name: str, home: str | None, key: str, fact: str, notify: list[str] 
             seats = captains(read_log(log_path)[0]) if os.path.isfile(log_path) else []
     except Exception as err:
         return told, [(" ".join(s for s in (notify or []) if s != "none") or "anyone", " ".join(str(err).split()) or type(err).__name__)]
+    from .handoff import cite_hint
+
     head = " ".join(str(fact).split())
     for seat in dict.fromkeys(s for s in seats if s and s != me):
-        send = {"to": seat, "body": f"{key} from {me}: {head[:200]}{'…' if len(head) > 200 else ''} Read it: tz get {key} --full", "wake": True}
+        send = {"to": seat, "body": f"{key} from {me}: {head[:200]}{'…' if len(head) > 200 else ''} Read it: tz get {key} --full" + (f". {cite_hint(address)}" if address else ""), "wake": True}
         try:
             reply, quiet = _rpc(name, home, [("send", send)])[0], ""
             why = str(reply.get("refused", ""))
@@ -1521,13 +1525,14 @@ def _seat_or(fleet: str | None, home: str | None, cwd: str | None) -> str:
         return "<seat>"
 
 
-def note_done(fleet: str | None, home: str | None, why: str, paths: list[str], *, cwd: str | None = None, out: TextIO | None = None) -> int:
-    """`tz done a.py "why"`: keep the why. It goes in `done/<seat>` with the paths released, as a whole `tz done` writes."""
+def note_done(fleet: str | None, home: str | None, why: str, paths: list[str], *, cwd: str | None = None, out: TextIO | None = None, cites: list[str] | None = None) -> int:
+    """`tz done a.py "why"`: keep the why. It goes in `done/<seat>` with the paths released, as a whole `tz done` writes.
+    `--cites` keeps the records this work acted on in the same `done/<seat>`."""
     work, said = os.path.abspath(cwd or os.getcwd()), io.StringIO()
     try:
         agent = _held_agent(auto_join(fleet, home, cwd), home)
         body = json.dumps({"summary": why, "sha": git_text(work, ["rev-parse", "HEAD"]).strip(), "paths": paths}, ensure_ascii=False, separators=(",", ":"))
-        if run_put(fleet, home, f"done/{agent}", body, about=paths, kind="evidence", priority="low", cwd=work, out=said, hint=False) == 0:
+        if run_put(fleet, home, f"done/{agent}", body, about=paths, kind="evidence", priority="low", cwd=work, out=said, hint=False, cites=cites) == 0:
             print(said.getvalue(), end="", file=out or sys.stdout)
             return 0
         reason = said.getvalue().strip().split(". Try:")[0].removeprefix("tz put: ") or "the put failed"
@@ -1535,6 +1540,11 @@ def note_done(fleet: str | None, home: str | None, why: str, paths: list[str], *
         reason = str(err)
     # The claim is gone, so the same command again would be a whole `tz done`. Say how to keep the text instead.
     return fail("done", f"{', '.join(paths)} released, but the text was not kept: {reason}", f'tz doctor, then tz claim {" ".join(paths)} "keep the note" and the same tz done again', out)
+
+
+def _nothing_to_cite(token: str, cites: list[str], out: TextIO | None) -> int:
+    """`tz done <key> --cites`: the key is closed, but closing a record is not work, so there is no done record to cite on."""
+    return fail("done", f"{token} closed, but --cites needs work to keep it with: a released file or a whole tz done", f'tz done "what you did" --cites {cites[0]}', out)
 
 
 def _looks_like_path(word: str, cwd: str | None, *, lone: bool = True) -> bool:
@@ -1573,9 +1583,9 @@ def _spaced_file(text: str, fleet: str | None, home: str | None, cwd: str | None
     return None
 
 
-def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None, relay: bool = False) -> int:
+def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None, relay: bool = False, cites: list[str] | None = None) -> int:
     """Release, then name this branch's unmerged files: a claim ends here, but the branch lives until it merges."""
-    code = _run_done(fleet, home, summary, cwd=cwd, out=out, words=words, etag=etag, produces=produces, relay=relay)
+    code = _run_done(fleet, home, summary, cwd=cwd, out=out, words=words, etag=etag, produces=produces, relay=relay, cites=cites)
     if code == 0:
         try:
             name = auto_join(fleet, home, cwd)
@@ -1586,8 +1596,9 @@ def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | No
     return code
 
 
-def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None, relay: bool = False) -> int:
+def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None, relay: bool = False, cites: list[str] | None = None) -> int:
     token = summary.strip()
+    cites = [c for c in cites or [] if c]
     # Resolve one exact identity before guessing path list vs task summary.
     item = words[0] if words else summary
     first = item.strip()
@@ -1600,9 +1611,14 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
         if code is None:
             return fail('done', 'no matching question or file claim', 'tz get', out)
         why = ' '.join(words[1:]).strip() if words else ''
-        return note_done(fleet, home, why, released, cwd=cwd, out=out) if not code and why and released else code
-    if token and len(token.split()) == 1 and (code := close_one(fleet, home, token, cwd=cwd, out=out, etag=etag, produces=produces)) is not None:
-        return code
+        if not code and cites and not released:
+            return _nothing_to_cite(item, cites, out)
+        return note_done(fleet, home, why, released, cwd=cwd, out=out, cites=cites) if not code and (why or cites) and released else code
+    one: list[str] = []
+    if token and len(token.split()) == 1 and (code := close_one(fleet, home, token, cwd=cwd, out=out, etag=etag, produces=produces, freed=one)) is not None:
+        if code or not cites:
+            return code
+        return note_done(fleet, home, "", one, cwd=cwd, out=out, cites=cites) if one else _nothing_to_cite(token, cites, out)
     # Keep the relay's original whitespace while consuming *each* path.
     # A spaced first path must not turn the rest of the release into a note.
     rest = words or [summary]
@@ -1641,7 +1657,7 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
             cause = "--etag and --produces take one path" if etag or produces else "paths go before the text" if quoted is not None else "it is not a path you hold"
             return fail("done", f"{', '.join(freed) or first} done, but not {stray[0]}: {cause}", f"tz find --key claim/{_seat_or(fleet, home, cwd)}/", out)
         why = " ".join(rest).strip()
-        return note_done(fleet, home, why, freed, cwd=cwd, out=out) if why and freed else 0
+        return note_done(fleet, home, why, freed, cwd=cwd, out=out, cites=cites) if (why or cites) and freed else 0
     # A failed file release must not silently become a whole-task summary.
     lone = len(words or []) <= 1
     if first and (not lone or len(first.split()) == 1) and _looks_like_path(first, cwd, lone=lone):
@@ -1694,6 +1710,7 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
             cwd=work,
             out=out,
             hint=False,
+            cites=cites or None,
         )
         if posted != 0:
             return posted

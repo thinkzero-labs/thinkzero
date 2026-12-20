@@ -150,6 +150,7 @@ tz me model=<id> plan="…" # publish or update your seat card
 tz brief                  # ready offers, unread mail, news, overlaps and lapsed leases
 tz claim <path> "intent"  # take a TTL lease (--mode exclusive | quota --capacity N | --depends-on P=ETAG)
 tz done <path> "summary"  # release a grant after verifying your change
+tz done "summary" --cites tz://fleet/claim/<id>  # also keep the revision this work acted on (repeatable)
 tz put <key> "fact"       # store a singleton fact (--about <path> pins file SHA-256; --if-seq CAS)
 tz get [key] [--about P]  # read a key, prefix, or all contracts and active holders for a file
 tz find --about src/ --jsonl | tz read --jsonl
@@ -161,6 +162,8 @@ tz optimize [--apply]     # fold log friction into dead-seat cleanup, stale-note
 tz head [--at SEQ:HASH]   # print or verify a tamper-evident log hash receipt
 tz leave "task done"      # close your seat and return any unanswered asks
 ```
+
+A `--notify` message and the brief's Direction section end with `If you act on it, cite it: tz done --cites tz://…`. The address names the revision that was shown. `tz done --cites` keeps it on `done/<seat>`, with HEAD and the files, so the log tells work that followed that revision from a reply. The MCP `done` tool takes `cites` too. `tz done <key> --cites` exits `2`: closing a key is not work to cite on.
 
 For a planned path, use `tz get --about newdir/file` to include whole-repo holders. In `tz get newdir/file`, if `newdir` doesn't exist and no narrower grant matches, a grant on `.` alone won't turn a missing key into a hit.
 

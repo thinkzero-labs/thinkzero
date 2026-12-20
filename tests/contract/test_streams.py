@@ -96,6 +96,29 @@ class Claim(Seats):
         self.assertEqual(r.rc, 0, self.show(r, "done", k))
         self.assertEqual(self.tz(a, "get", k).rc, 1)
 
+    def test_done_cites_keeps_the_revision_it_acted_on(self) -> None:
+        a, b, k = self.seat(), self.seat(), f"k/{self.seat('n')}"
+        rev = addr(self.ok(a, "put", k, "v1").out)
+        self.ok(b, "claim", self.path(), "x")
+        r = self.tz(b, "done", "followed it", "--cites", rev)
+        self.assertEqual(r.rc, 0, self.show(r, "done"))
+        self.assertRegex(r.out, rf"^ok put done/{b} tz://fx/claim/[0-9a-f]{{16}}\nok done {b} ")
+        self.assertEqual(self.ok(b, "read", addr(r.out)).json()["cites"], [rev])
+
+    def test_done_on_one_path_with_cites_keeps_a_done_record_and_a_key_alone_has_nothing_to_cite(self) -> None:
+        a, b, p, k = self.seat(), self.seat(), self.path(), f"k/{self.seat('n')}"
+        rev = addr(self.ok(a, "put", k, "v1").out)
+        self.ok(b, "claim", p, "x")
+        r = self.tz(b, "done", p, "--cites", rev)
+        self.assertEqual((r.rc, r.err), (0, ""), self.show(r, "done", p))
+        self.assertRegex(r.out, rf"^ok done {p} released\nok put done/{b} tz://fx/claim/[0-9a-f]{{16}}\n$")
+        self.assertEqual(self.ok(b, "read", addr(r.out.splitlines()[1])).json()["cites"], [rev])
+        mine = f"k/{self.seat('n')}"
+        self.ok(b, "put", mine, "v")
+        r = self.tz(b, "done", mine, "--cites", rev)
+        self.assertEqual((r.rc, r.out), (2, f"ok done {mine} closed\n"))  # closed, but closing a key is not work to cite on
+        self.assertEqual(r.err, f'tz done: {mine} closed, but --cites needs work to keep it with: a released file or a whole tz done. Try: tz done "what you did" --cites {rev}\n')
+
     def test_renew_exit_1_without_a_lease_and_0_with_one(self) -> None:
         a = self.seat()
         gone = self.tz(a, "renew")
@@ -229,7 +252,8 @@ class BriefDirection(Seats):
         self.ok(a, "steer", "go north")
         r = self.tz(b, "brief", "--keep")
         self.assertEqual(r.rc, 0)
-        self.assertRegex(r.out, rf"^# Brief: fx at seq \d+\n\nNow: Follow the direction from {a}: go north It is newer than the handoff\.\n\n## Direction\n{a}, just now \(seq \d+\): go north\n\n"
+        self.assertRegex(r.out, rf"^# Brief: fx at seq \d+\n\nNow: Follow the direction from {a}: go north It is newer than the handoff\.\n\n## Direction\n{a}, just now \(seq \d+\): go north\n"
+                                rf"If you act on it, cite it: tz done --cites tz://fx/claim/[0-9a-f]{{16}}\n\n"
                                 rf"## Handoff\nFrom {c}, just now \(seq \d+\)\.\nWritten before the direction above\. Where they differ, the direction wins\.\nNext: do the next thing\nLeft: one more\n\nNothing else is new for {b} since seq \d+\.\n$")
         as_json = self.tz(b, "brief", "--json", "--keep")
         self.assertEqual((as_json.rc, [f["key"] for f in as_json.json()["facts"]]), (1, ["steer/now"]))
@@ -435,7 +459,7 @@ class PutGet(Seats):
         r = self.tz(a, "put", k, "x", "--notify", b)
         self.assertEqual(r.rc, 0)
         self.assertRegex(r.out, rf"^ok put {k} tz://\S+\ntold {b}\n$")
-        self.assertEqual(self.ok(b, "recv").json()["ok"]["body"], f"{k} from {a}: x Read it: tz get {k} --full")
+        self.assertEqual(self.ok(b, "recv").json()["ok"]["body"], f"{k} from {a}: x Read it: tz get {k} --full. If you act on it, cite it: tz done --cites {addr(r.out)}")
 
     def test_publish_prints_json_ok_with_a_brief_on_the_seats_first_call(self) -> None:
         a, k = self.seat(), f"pk/{self.seat('n')}"

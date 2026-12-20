@@ -73,6 +73,7 @@ tz done "issuer ready"                        # 4. release all your files and re
 - `tz claim`, your first edit and `tz brief` print `unmerged:` when another seat changed that file on a branch that has not merged here. Ask them when it merges before you edit, or expect a merge conflict.
 - `tz done` also tells you when a file you released is not committed yet.
 - `tz done src/auth/jwt.py` releases one path and keeps the rest. Add text after the path and it is kept with HEAD: `tz done src/auth/jwt.py "issuer ready"`.
+- A `--notify` message and the brief's Direction section end with `If you act on it, cite it: tz done --cites tz://…`. That address names the revision you were shown. Pass it to the `tz done` that finishes the work, so the log links your work to that revision. A reply does not link it.
 
 A claim lapses after 120 seconds with no `tz` call from you. Before a long run: `tz renew --ttl 900`.
 

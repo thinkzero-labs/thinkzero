@@ -105,7 +105,7 @@ class PiClaims(Seats):
         self.ok(a, "put", "n/pi", "v", "--notify", b)
         loud = self.tz(b, "peek", FLEET, "--home", self.home, "--agent", b)
         self.assertEqual(loud.rc, 0)
-        self.assertRegex(loud.out, r"^tz alert: 1 unread msg, read in full: tz recv --all; .*Read it: tz get n/pi --full\n$")
+        self.assertRegex(loud.out, r"^tz alert: 1 unread msg, read in full: tz recv --all; .*Read it: tz get n/pi --full\. If you act on it, cite it: tz done --cites tz://\S+/claim/[0-9a-f]{16}\n$")
         self.assertEqual(loud.err, "")
 
 
@@ -241,7 +241,7 @@ EXPECTED_TOOLS = {
     "claim": {"properties": {"depends_on": {"items": {"type": "string"}, "type": "array"}, "intent": {"type": "string"}, "mode": {"enum": ["advisory", "exclusive", "quota"], "type": "string"}, "target": {"type": "string"}, "ttl": {"type": "number"}}, "required": ["target"]},
     "put": {"properties": {"about": {"items": {"type": "string"}, "type": "array"}, "fact": {"type": "string"}, "key": {"type": "string"}, "notify": {"items": {"type": "string"}, "type": "array"}}, "required": ["key", "fact"]},
     "get": {"properties": {"about": {"type": "string"}, "full": {"type": "boolean"}, "target": {"type": "string"}}, "required": []},
-    "done": {"properties": {"etag": {"type": "string"}, "produces": {"items": {"type": "string"}, "type": "array"}, "summary": {"type": "string"}}, "required": []},
+    "done": {"properties": {"cites": {"items": {"type": "string"}, "type": "array"}, "etag": {"type": "string"}, "produces": {"items": {"type": "string"}, "type": "array"}, "summary": {"type": "string"}}, "required": []},
 }
 
 

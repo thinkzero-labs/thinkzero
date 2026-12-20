@@ -65,7 +65,9 @@ def _record(ev: dict[str, Any], load: Callable[[Any], Any]) -> dict[str, Any] | 
         return None
     rec = {"key": key, "seq": int(ev["seq"]), "t": _line(ev.get("t")), "by": str(ev.get("agent") or "?")}
     if key == STEER_KEY:
-        return rec | {"text": main, "answers": _line(body.get("answers"))}
+        cid = ev["body"].get("id")
+        address = f"tz://{ev.get('fleet')}/claim/{cid}" if isinstance(cid, str) and cid and isinstance(ev.get("fleet"), str) and ev.get("fleet") else None
+        return rec | {"text": main, "answers": _line(body.get("answers")), "address": address}
     left = body.get("left") if isinstance(body.get("left"), list) else []
     return rec | {"next": main, "left": [x for x in (_line(v, 240) for v in left[:32]) if x], "ask": _line(body.get("ask")),
                   "decider": _line(body.get("decider")), "workspace": _line(body.get("workspace")),
@@ -191,7 +193,7 @@ def shape(state: dict[str, Any], tip: int, *, fleet: str, here: str, roots: dict
         if waiting:
             needs.append({"key": key, "from": h["by"], "ask": h["ask"], "decider": h.get("decider"), "seq": h["seq"], "t": h.get("t")})
     view = {"v": 1, "fleet": fleet, "seq": tip, "workspace": roots.get(here) or os.path.basename(here),
-            "direction": direction and {k: direction.get(k) for k in ("text", "by", "seq", "t", "answers")},
+            "direction": direction and {k: direction.get(k) for k in ("text", "by", "seq", "t", "answers", "address")},
             "needs_you": needs, "handoffs": shown, "now": _now(direction, shown, needs)}
     if props := proposals_of(state):  # new keys, present only when a proposal is open, so every other view is unchanged
         view |= {"proposals": props, "proposal_deciders": state.get("stewards") or []}
@@ -241,6 +243,11 @@ def _ago(t: str | None, now: float | None) -> str:
     return "just now"
 
 
+def cite_hint(address: str) -> str:
+    """How to link work to a record. The address names this revision, so the link stays exact after the key changes."""
+    return f"If you act on it, cite it: tz done --cites {address}"
+
+
 def render(view: dict[str, Any], now: float | None = None, reader: str | None = None) -> str:
     """The brief as text. Same words on the terminal and in .tz/brief.md. With no `now`, times are absolute.
     A `reader` who may steer is told how to accept a proposal; the file has no reader, so it shows who it waits on."""
@@ -252,6 +259,8 @@ def render(view: dict[str, Any], now: float | None = None, reader: str | None = 
                     f"  Answer: tz steer --answer {n['key']} \"your decision\""]
     if d := view["direction"]:
         out += ["", "## Direction", f"{d['by']}, {_ago(d['t'], now)} (seq {d['seq']}): {d['text']}"]
+        if d.get("address"):
+            out.append(cite_hint(d["address"]))
     deciders = view.get("proposal_deciders") or []
     for p in view.get("proposals", [])[:3]:
         seats = p["seat"] + (f" (also {', '.join(p['also'])})" if p.get("also") else "")

@@ -124,6 +124,12 @@
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
+     "cites": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
      "etag": {
       "type": "string"
      },
