@@ -116,6 +116,7 @@ def _who_path(fleet_name: str, session: str) -> str:
 
 _ASSIGN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=")
 _SEAT_NAME = re.compile(r"[A-Za-z0-9._-]+")
+_SCRATCH_CALL = re.compile(r"(?:^|[\s;&|(`/])tz\s+scratch\b")  # `tz scratch` sets its own fleet, so a line that runs it names no seat
 
 
 def _runs_tz(words: list[str]) -> bool:
@@ -147,9 +148,10 @@ def command_seat(command: str, fleet: str | None = None, home: str | None = None
     or `python* -m tz`. Earlier `export` and `unset` in the same command carry over. A `TZ_HOME` other than `home`, or a
     `TZ_FLEET` other than `fleet` (the home and fleet the hook serves), marks a scratch run, which names no one. Heredoc bodies and
     commands that do not parse never count. The last counting call wins. On fleet `tz`,
-    `export TZ_FLEET=tz TZ_AGENT=amy; tz brief` names amy, and `TZ_FLEET=scr TZ_AGENT=amy tz brief` does not.
+    `export TZ_FLEET=tz TZ_AGENT=amy; tz brief` names amy, and `TZ_FLEET=scr TZ_AGENT=amy tz brief` does not. A command
+    that mentions `tz scratch` anywhere (`eval "$(tz scratch d)"; TZ_AGENT=amy tz brief`) is scratch too.
     """
-    if "TZ_AGENT" not in command:  # most Bash calls name no seat; skip the parse
+    if "TZ_AGENT" not in command or _SCRATCH_CALL.search(command):  # most Bash calls name no seat; skip the parse
         return None
     lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()<>\n")
     lex.whitespace, lex.whitespace_split = " \t\r", True

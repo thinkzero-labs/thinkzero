@@ -167,3 +167,5 @@ From the repository root with Python 3.12 or newer, run the suite and replay the
 PYTHONPATH=src python3 -W error -m unittest discover -s tests -t . -q
 PYTHONPATH=src python3 -W error -m tz.gym.replay
 ```
+
+To try tz without touching your fleet, run `eval "$(tz scratch)"`. It gives the shell its own `HOME`, `TMPDIR` and `TZ_HOME` in a new temp folder, with fleet `scratch`. `tz scratch DIR -- CMD` runs one command in the scratch fleet at `DIR` instead, and `tz scratch DIR -- tz stop` stops its daemon.
