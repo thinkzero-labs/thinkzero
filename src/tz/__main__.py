@@ -903,7 +903,8 @@ def _cmd_wait(args: argparse.Namespace) -> int:
 
     if not args.topic:
         return fail("wait", "name a key or a file to wait on", "tz wait <path> --timeout 60   or   tz wait --mail")
-    return run_wait(args.fleet, args.home, args.topic, timeout=30.0 if args.timeout is None else args.timeout, kind=args.wait_kind, since=args.since)
+    names = None if args.names is None else [n.strip() for n in args.names.split(",")]
+    return run_wait(args.fleet, args.home, args.topic, timeout=30.0 if args.timeout is None else args.timeout, kind=args.wait_kind, since=args.since, names=names, value=args.value)
 
 
 def _cmd_watch(args: argparse.Namespace) -> int:
@@ -1453,7 +1454,9 @@ def build_parser() -> argparse.ArgumentParser:
     kinds.add_argument("--scope", action="store_const", dest="wait_kind", const="free")
     kinds.add_argument("--key", action="store_const", dest="wait_kind", const="changed")
     wt.add_argument("--timeout", type=float, default=None, help="0 to 600 seconds (default: 30). With --mail: up to 43200 (default: 43200)")
-    wt.add_argument("--since", type=int, default=None, metavar="SEQ", help="Wake on a change after this seq, not only after now. A prefix wait (rules/) prints 'ok wait KEY SEQ'; pass that SEQ back so a loop misses nothing")
+    wt.add_argument("--since", type=int, default=None, metavar="SEQ", help="Wake on a change after this seq, not only after now. A prefix wait (rules/) prints 'ok wait KEY SEQ'; pass that SEQ back so a loop misses nothing. With --for: only keys written after SEQ count")
+    wt.add_argument("--for", dest="names", metavar="A,B,C", help="With a prefix (rep/17/): block until every name has a key under it, rep/17/a and so on. Prints 'ok wait rep/17/ SEQ'. Exit 1 on timeout names who is missing")
+    wt.add_argument("--value", metavar="TEXT", help="With --for: each key must equal TEXT, for example clean")
     _world_flags(wt)
     wt.set_defaults(fn=_cmd_wait)
 
@@ -1524,6 +1527,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     tr = sub.add_parser("try", help="See a collision in a throwaway repo")
     tr.set_defaults(fn=lambda a: __import__("tz.runner.try_demo", fromlist=["run_try"]).run_try())
+
+    sc = sub.add_parser("scratch", help="Make a throwaway fleet home and print its exports for eval, or run a command in it: tz scratch [DIR] -- CMD")
+    sc.add_argument("--fleet", "-f", default="scratch", help="Fleet name inside the scratch home (default scratch)")
+    sc.add_argument("rest", nargs=argparse.REMAINDER, metavar="[DIR] [-- CMD ...]", help="Folder to use (default: a new temp folder), then a command to run in it")
+    sc.set_defaults(fn=lambda a: __import__("tz.runner.scratch", fromlist=["run_scratch"]).run_scratch(a.rest, a.fleet))
 
     at = sub.add_parser("audit-tasks", help="Run every audit gate on mined benchmark task bundles")
     at.add_argument("path", help="Task directory (with task.toml) or suite folder of tasks")

@@ -43,6 +43,7 @@ Alice finishes with `tz done src/auth/jwt.py "issuer ready"`. Bob can inspect th
 tz wait src/auth/jwt.py                 # unblocks as soon as alice releases or lapses
 tz ask alice "done with jwt.py?"        # owed until alice replies
 tz recv --wait 60                       # read incoming mail and answers
+tz wait rep/17/ --for a,b,c --value clean  # a team barrier: until rep/17/a, b and c all say clean
 ```
 
 Exit codes: `0` ok, `1` nothing found or timed out, `2` refused or failed, `3` overlap, exclusive/quota conflict, or stale input.
@@ -167,3 +168,5 @@ From the repository root with Python 3.12 or newer, run the suite and replay the
 PYTHONPATH=src python3 -W error -m unittest discover -s tests -t . -q
 PYTHONPATH=src python3 -W error -m tz.gym.replay
 ```
+
+To try tz without touching your fleet, run `eval "$(tz scratch)"`. It gives the shell its own `HOME`, `TMPDIR` and `TZ_HOME` in a new temp folder, with fleet `scratch`. `tz scratch DIR -- CMD` runs one command in the scratch fleet at `DIR` instead, and `tz scratch DIR -- tz stop` stops its daemon.

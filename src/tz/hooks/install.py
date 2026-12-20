@@ -889,8 +889,10 @@ def _session_event(event, fleet, home, payload, session, who, stream):
         return 0
     names = ", ".join(dict.fromkeys(_clean(m.get("from"), 40) for m in asks))
     n = len(asks)
+    first = asks[0]
+    answer = f'tz send {_clean(first.get("from"), 40)} "<answer>" --re {_clean(first.get("id"), 40)}'
     reason = (f"tz: seat {me} has {n} unread question{'s' if n != 1 else ''} from {names}, and they are waiting on the answer. "
-              "Read with tz recv, answer with tz reply, then stop.")
+              f"Read with tz recv, answer each with {answer}, then stop.")
     out.write(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False) + "\n")
     out.flush()
     return 0
