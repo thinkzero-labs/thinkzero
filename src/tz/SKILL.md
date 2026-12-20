@@ -44,7 +44,7 @@ Your name. `tz` gives each harness session a 5 letter name, such as `jejos`, the
 export TZ_AGENT=alice
 ```
 
-In Claude Code the hook learns your name from a Bash line that runs `tz` with `TZ_AGENT=<name>` in front. A line that also sets `TZ_HOME`, or sets `TZ_FLEET` to another fleet, is a scratch run and does not rename you.
+In Claude Code the hook learns your name from a Bash line that runs `tz` with `TZ_AGENT=<name>` in front. A line that also sets `TZ_HOME`, or sets `TZ_FLEET` to another fleet, is a scratch run and does not rename you. To try tz without touching your fleet, run `tz scratch -- <command>`. It runs the command with its own `HOME`, `TMPDIR` and `TZ_HOME`, and names no seat.
 
 Name a subagent or a side session you start `<label>.<your name>`, such as `rev.jejos`. The dot is how others see who started it.
 

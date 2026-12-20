@@ -1524,6 +1524,11 @@ def build_parser() -> argparse.ArgumentParser:
     tr = sub.add_parser("try", help="See a collision in a throwaway repo")
     tr.set_defaults(fn=lambda a: __import__("tz.runner.try_demo", fromlist=["run_try"]).run_try())
 
+    sc = sub.add_parser("scratch", help="Make a throwaway fleet home and print its exports for eval, or run a command in it: tz scratch [DIR] -- CMD")
+    sc.add_argument("--fleet", "-f", default="scratch", help="Fleet name inside the scratch home (default scratch)")
+    sc.add_argument("rest", nargs=argparse.REMAINDER, metavar="[DIR] [-- CMD ...]", help="Folder to use (default: a new temp folder), then a command to run in it")
+    sc.set_defaults(fn=lambda a: __import__("tz.runner.scratch", fromlist=["run_scratch"]).run_scratch(a.rest, a.fleet))
+
     at = sub.add_parser("audit-tasks", help="Run every audit gate on mined benchmark task bundles")
     at.add_argument("path", help="Task directory (with task.toml) or suite folder of tasks")
     at.add_argument("--schema-only", action="store_true", help="Check Gates 1-2 only (skip shell execution)")
