@@ -186,6 +186,9 @@ def export_grpo_trajectories(
                 s = ensure_seat(sid, ag)
                 cur_tid = s["last_task"]
                 ok = bool(body.get("ok", True))
+                for run in body.get("quiet") or ():  # calls left off the log because they told nothing, in order before this one
+                    if isinstance(run, list) and len(run) == 2 and isinstance(run[1], int):
+                        s["calls"].extend({"seq": seq, "t": ev["t"], "tool": str(run[0]), "ok": True, "task": make_address(fleet_name, "task", cur_tid) if cur_tid else None, "quiet": True} for _ in range(min(run[1], 1000)))
                 entry: dict[str, Any] = {
                     "seq": seq, "t": ev["t"], "tool": tool, "ok": ok,
                     "task": make_address(fleet_name, "task", cur_tid) if cur_tid else None,
@@ -716,6 +719,9 @@ def _index_episode(events: list[dict[str, Any]], rep: dict[str, Any]) -> dict[st
                 by_id[cid] = rec
         elif kind == "call" and agent in usage:
             told = body.get("told_state") if isinstance(body.get("told_state"), list) else []
+            for run in body.get("quiet") or ():  # calls the fleet left off the log because they told nothing; same seq, in order
+                if isinstance(run, list) and len(run) == 2 and isinstance(run[1], int):
+                    calls.extend({"seq": ev["seq"], "agent": agent, "tool": str(run[0]), "ok": True, "told": [], "body": {"tool": str(run[0]), "quiet": True}} for _ in range(min(run[1], 1000)))
             calls.append({"seq": ev["seq"], "agent": agent, "tool": str(body.get("tool") or ""), "ok": bool(body.get("ok", True)), "told": told, "body": body})
         elif kind in ("task.note", "collision"):
             named: set[str] = set()

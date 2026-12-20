@@ -235,7 +235,7 @@ Every line in `log.jsonl` is one event with exactly these fields, in this order:
 | Agent | `seat.join` event, `face/seats.json`, agent file in `$TMPDIR` | A name plus a token. The daemon keeps the token hash. `seat.join` also records `harness` (`claude`, `codex`, `pi`, `unknown`): `TZ_HARNESS`, else the MCP `clientInfo.name`, else `CLAUDECODE` / `CODEX_THREAD_ID`. Old joins have none. Names are not bound to a process |
 | Task | `task.*` events | Objective, needs, holder, status (`blocked`, `ready`, `running`, `waiting`, `completed`, `failed`, `cancelled`), read and write footprint |
 | Message | `msg` event | To an agent, role, board or task. `ask: true` makes it owed until the target replies to the asker |
-| Cursor | `call` event, `face/seats.json` | Each reply returns `cursor {state, inbox}`. The next call sends it back as a receipt. Only then are news and mail marked seen. This is why `tz recv` makes one extra call |
+| Cursor | `call` event, `face/seats.json` | Each reply returns `cursor {state, inbox}`. The next call sends it back as a receipt. Only then are news and mail marked seen. This is why `tz recv` makes one extra call. A read (find, read, tasks, agents, recv, wait and the like) that tells nothing and acks nothing writes no `call` event and changes no state. The seat's next written call lists it under `quiet: [[tool, n], ...]`, runs in call order, so a trace can still replay every call. A seat writes at least one `call` every 5 minutes, so its last act survives a restart |
 | Value | `values/<sha256>` | A body over `32,768` bytes is stored by hash, with a `4096` char head in the event |
 
 ## Sequences
