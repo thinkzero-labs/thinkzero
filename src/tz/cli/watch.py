@@ -5,7 +5,8 @@ A subscription is the seat's own key `watch/<seat>/<id>`, JSON `{"when": {...}, 
 the end of each in `watch-fired/<seat>/<id>`, so a restart never fires anything twice.
 
 Sources: {"pr": "o/r#n", "is": "merged|closed|open"}, {"pr": "o/r#n", "checks": "done"}, {"key": "handback/"},
-{"at": "2026-12-20T09:00"}, {"every": "1h"}. A key set to `cancel` ends it. This file is the pure part:
+{"at": "2026-12-20T09:00"}, {"every": "1h"}. A key set to `cancel` ends it. `"for": "<seat>"` mails that seat
+instead: the watch stays the setter's to list and cancel, so a seat hands an asker a watch instead of a promise. This file is the pure part:
 parsing, checking a spec and deciding what a subscription needs next. No network, no subprocess.
 """
 
@@ -28,6 +29,30 @@ PR = re.compile(r"([\w.-]+/[\w.-]+)#(\d+)")
 IS = ("merged", "closed", "open")
 AT_MARGIN = 3600  # how long past its time an `at` watch may still fire when it was set late or the relay was down
 FRESH_S = 900  # a relay that has not marked its status in this long is not running
+
+
+PR_LINK = re.compile(r"github\.com/([\w.-]+/[\w.-]+)/pull/(\d+)")
+PR_REF = re.compile(r"(?<![\w./#-])([A-Za-z0-9][\w.-]*/[\w.-]+)#(\d+)\b")
+SET_FOR = "set a watch for you"  # the notice --for sends. tz recv offers no second watch for it
+WAITS = re.compile(r"\b(wait\w*|block\w*)\b", re.I)
+
+
+def pr_in(text: object) -> str:
+    """The first GitHub PR a text names, as owner/repo#n: a pull link or owner/repo#n. "" if none."""
+    text = str(text or "")
+    m = PR_LINK.search(text) or PR_REF.search(text)
+    return f"{m[1]}#{m[2]}" if m else ""
+
+
+def offer(text: object, to: str = "") -> str:
+    """The `tz watch` command for the first PR in a text, for a next: line. With `to`, the hand-off form, so the
+    seat that would promise "I'll tell you when it merges" gives the asker a watch instead. "" if no PR."""
+    ref = pr_in(text)
+    if not ref:
+        return ""
+    n = ref.rsplit("#", 1)[1]
+    sid = f"pr{n}-{to}" if to and ID.fullmatch(f"pr{n}-{to}") else f"pr{n}-merged"
+    return f"tz watch {sid} --pr {ref} --is merged" + (f" --for {to}" if to else "")
 
 
 def stamp(text: str) -> float:
@@ -142,6 +167,10 @@ def decide(seat: str, author: str, seq: int, body: str, t: float, state: dict[st
         return ("end", "invalid", "not JSON with a when object")
     if now >= until:
         return ("end", "expired", "until passed before it fired")
+    if "for" in spec and not ID.fullmatch(str(spec["for"])):
+        return ("end", "invalid", "for takes a seat name")
+    if "for" in spec and "every" in spec["when"]:
+        return ("end", "invalid", "for does not go with every")
     try:
         validate(spec["when"])
     except ValueError as err:
@@ -191,9 +220,9 @@ def run_watch(args: Any) -> int:
                 raise ValueError("the spec is a JSON object")
             spec = spec if "when" in spec else {"when": spec}
             validate(spec["when"])
-            extra = set(spec) - {"when", "until", "wake"}
+            extra = set(spec) - {"when", "until", "wake", "for"}
             if extra:
-                raise ValueError(f"unknown field {sorted(extra)[0]}. Use when, until, wake")
+                raise ValueError(f"unknown field {sorted(extra)[0]}. Use when, until, wake, for")
         else:
             spec = {"when": build_when(args.pr, args.is_, args.checks, args.key, args.at, args.every)}
         if args.until:
@@ -207,6 +236,14 @@ def run_watch(args: Any) -> int:
             raise ValueError("until is not later than at, so it could never fire")
         if args.wake:
             spec["wake"] = True
+        if args.for_:
+            spec["for"] = args.for_
+        if spec.get("for") == me:
+            del spec["for"]  # a watch for yourself is a plain watch
+        if "for" in spec and not ID.fullmatch(str(spec["for"])):
+            raise ValueError(f"--for takes a seat name, not {str(spec['for'])[:40]!r}")
+        if "for" in spec and "every" in spec["when"]:
+            raise ValueError("--for takes a one-shot watch, not --every, since that seat could not cancel a repeat")
     except (ValueError, TypeError) as err:
         return fail("watch", err, 'tz watch pr70 --pr o/r#70 --is merged   or   tz watch hb --key handback/ --until 6h')
     key = f"watch/{me}/{args.id}"
@@ -214,11 +251,31 @@ def run_watch(args: Any) -> int:
     if run_put(name, args.home, key, json.dumps(spec), about=[], notify=["none"], hint=False, out=buf):
         return fail("watch", buf.getvalue().strip().removeprefix("tz put: "), "tz watch")
     until = spec.get("until") or datetime.fromtimestamp(now + DAY).astimezone().strftime("%Y-%m-%dT%H:%M")
-    print(f"ok watch {args.id}: {describe(spec['when'])}, until {until}. One tz mail when it happens")
+    to = spec.get("for")
+    print(f"ok watch {args.id}: {describe(spec['when'])}, until {until}. One tz mail {'to ' + to + ' ' if to else ''}when it happens")
     if not _relay_up(name, args.home):
         print("note: no relay has run on this fleet in 15 minutes. Start it: tz watch --run (as seat watch), or this waits", file=sys.stderr)
+    if to:
+        why = _tell(name, args.home, to, f"{me} {SET_FOR}: one tz mail when {describe(spec['when'])}, until {until}. No need to wait on a promise. To stop it: tz ask {me} 'cancel watch {args.id}'")
+        if why:  # the watch is set either way, so this is a warning and the exit code stays 0
+            print(f"not told {to}: {why}. The watch still mails them when it fires", file=sys.stderr)
+        else:
+            print(f"told {to}")
+        next_step(f"nothing to keep: the relay mails {to}. Cancel it: tz watch --cancel {args.id}")
+        return 0
     next_step("the tz Stop hook wakes you when it comes. Without the hook: tz wait --mail in the background")
     return 0
+
+
+def _tell(name: str, home: str | None, seat: str, body: str) -> str:
+    """Mail a seat a plain notice. Returns why it did not go, or ""."""
+    from .verbs import _rpc
+
+    try:
+        reply = _rpc(name, home, [("send", {"to": seat, "body": body, "notice": True})])[0]
+    except Exception as err:
+        return " ".join(str(err).split()) or type(err).__name__
+    return " ".join(str(reply.get("refused") or "").split())
 
 
 def _safe_find(name: str, home: str | None, key: str) -> list[dict[str, Any]]:
@@ -278,7 +335,7 @@ def _list(name: str, home: str | None, me: str) -> int:
         gone = bool(status)
         status = status or ("repeating" if "every" in (spec.get("when") or {}) else "waiting")
         until = f", until {spec['until']}" if spec.get("until") and not gone else ""
-        what = body.strip().partition(":")[2].strip() if is_cancel(body) else describe(spec.get("when"))
+        what = body.strip().partition(":")[2].strip() if is_cancel(body) else describe(spec.get("when")) + (f", for {spec['for']}" if spec.get("for") else "")
         lines.append(f"{sid:<14} {status:<10} {what or '?'}{until}")
     live = sum(1 for ln in lines if ln.split()[1] in ("waiting", "repeating"))
     print(f"ok watch: {len(lines)} of yours, {live} live")

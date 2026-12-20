@@ -1,5 +1,5 @@
 """`tz watch --run`: the relay. As seat `watch` it checks every `watch/<seat>/<id>` subscription each pass and
-sends the seat one tz mail when its source happens. See watch.py for the keys and the sources.
+sends the seat one tz mail when its source happens, or the seat its "for" names. See watch.py for the keys and the sources.
 
 It reads GitHub with `gh api` (a subprocess, which is why this is not in core/). It never prints a login.
 Text that comes from outside the fleet is cut, redacted and labeled as data before it goes into mail.
@@ -187,14 +187,16 @@ class Relay:
         if not hit:
             return
         repeat = "every" in spec["when"]
-        stop = f"\nStop it: tz watch --cancel {sid}" if repeat else ""
-        msg = f"[watch {sid}] {what}." + (f" {link}" if link else "") + outside(text) + stop
+        to = str(spec.get("for") or seat)  # decide() checked it is a seat name
+        by = f" Set for you by {seat}." if to != seat else ""
+        stop = f"\nStop it: tz watch --cancel {sid}" if repeat else ""  # decide() refuses every with for
+        msg = f"[watch {sid}] {what}." + (f" {link}" if link else "") + by + outside(text) + stop
         count = state.get("count", 0) + 1
         # Record first. A crash after this loses one mail. It never sends one twice.
         self.mark(done_key, head["seq"], "" if repeat else "fired", what, last=self.clock(), count=count)
-        ok, why, retry = self.store.send(seat, msg, bool(spec.get("wake")))
+        ok, why, retry = self.store.send(to, msg, bool(spec.get("wake")))
         if ok:
-            self.log(sub=key, fired=what, count=count)
+            self.log(sub=key, fired=what, count=count, **({"to": to} if to != seat else {}))
         elif retry:  # the fleet's message limit: undo the record and try again next pass
             self.mark(done_key, head["seq"], "", state.get("note", ""), last=state.get("last"), count=state.get("count", 0))
             self.log(sub=key, retry=why)

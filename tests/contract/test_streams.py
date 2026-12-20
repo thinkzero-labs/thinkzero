@@ -698,6 +698,55 @@ class Views(Seats):
         r = self.tz(self.seat(), "watch")
         self.assertEqual((r.rc, r.out), (0, "ok watch: none of yours. Add one: tz watch pr70 --pr o/r#70 --is merged\n"))
 
+class Watch(Seats):
+    """Its own fleet: the handbacks and statuses these write would grow the shared world snapshot in Views."""
+
+    def test_a_pr_in_your_own_output_offers_the_exact_watch(self) -> None:
+        a, b = self.seat(), self.seat()
+        self.tz(b, "me")
+        r = self.ok(a, "put", f"handback/{a}", "PR open: https://github.com/o/r/pull/103")
+        self.assertEqual(r.err, "next: tz watch pr103-merged --pr o/r#103 --is merged (one tz mail when it merges)\n")
+        r = self.ok(a, "put", f"status/{a}", "blocked on o/r#102")
+        self.assertEqual(r.err, "next: tz watch pr102-merged --pr o/r#102 --is merged (one tz mail when it merges)\n")
+        r = self.ok(a, "put", f"status/{a}", "reviewing o/r#102")  # a status that waits on nothing offers no watch
+        self.assertEqual(r.err, f"next: tz get status/{a}\n")
+        r = self.ok(a, "send", b, "I will tell you when o/r#103 merges")
+        self.assertTrue(r.err.endswith(f"next: tz watch pr103-{b} --pr o/r#103 --is merged --for {b} (mails {b} when it merges, so nobody keeps a promise)\n"), r.err)
+        r = self.ok(b, "recv")
+        self.assertTrue(r.err.endswith("next: tz watch pr103-merged --pr o/r#103 --is merged (one tz mail when it merges)\n"), r.err)
+
+    def test_watch_for_another_seat_tells_it_now_and_mails_it_when_it_fires(self) -> None:
+        import os
+        import stat
+        import sys
+
+        a, b = self.seat(), self.seat()
+        self.tz(b, "me")
+        r = self.ok(a, "watch", "pr7-x", "--pr", "o/r#7", "--is", "merged", "--for", b)
+        self.assertRegex(r.out, rf"^ok watch pr7-x: pr o/r#7 is merged, until \S+\. One tz mail to {b} when it happens\ntold {b}\n$")
+        self.assertTrue(r.err.endswith(f"next: nothing to keep: the relay mails {b}. Cancel it: tz watch --cancel pr7-x\n"), r.err)
+        told = self.ok(b, "recv").json()["ok"]
+        self.assertEqual(told["from"], a)
+        self.assertIn(f"{a} set a watch for you: one tz mail when pr o/r#7 is merged", told["body"])
+        self.assertRegex(self.ok(a, "watch").out, rf"pr7-x +waiting +pr o/r#7 is merged, for {b}\n")
+        gh = os.path.join(self.tmp, "fake-gh")
+        with open(gh, "w", encoding="utf-8") as fh:
+            fh.write(f"#!{sys.executable}\nimport json\nprint(json.dumps({{'merged_at': '2026-12-20T10:00:00Z', 'state': 'closed', 'html_url': 'https://github.com/o/r/pull/7', 'title': 'Fix'}}))\n")
+        os.chmod(gh, os.stat(gh).st_mode | stat.S_IEXEC)
+        self.ok("watch", "watch", "--run", "--once", "--gh", gh)
+        fired = self.ok(b, "recv").json()["ok"]
+        self.assertEqual(fired["from"], "watch")
+        self.assertTrue(fired["body"].startswith(f"[watch pr7-x] o/r#7 is merged. https://github.com/o/r/pull/7 Set for you by {a}."), fired["body"])
+        self.assertEqual(self.ok(a, "recv").json(), {"ok": None})  # the setter keeps no promise and gets no mail
+        self.assertRegex(self.ok(a, "watch").out, r"pr7-x +fired ")
+        bad = self.tz(a, "watch", "x", "--pr", "o/r#7", "--is", "merged", "--for", "no one")
+        self.assertEqual((bad.rc, bad.out), (2, ""))
+        self.assertIn("--for takes a seat name", bad.err)
+        for argv in (("rep", "--every", "1h", "--for", b), ("rep", '{"when": {"every": "1h"}, "for": "%s"}' % b)):
+            r = self.tz(a, "watch", *argv)
+            self.assertEqual((r.rc, r.out), (2, ""), r.err)
+            self.assertIn("--for takes a one-shot watch, not --every", r.err)
+
 
 class Worktrees(Seats):
     def test_wt_list_json_keys_and_retire_without_a_target_is_exit_2(self) -> None:

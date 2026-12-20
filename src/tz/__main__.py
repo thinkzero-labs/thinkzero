@@ -631,6 +631,13 @@ def _cmd_send(args: argparse.Namespace) -> int:
     still = asks_from(args.fleet, args.home, args.to) if answers and "refused" not in res else None
     for key in sorted(set(answers) - set(still)) if still is not None else ():
         print(f"closed {key}", file=sys.stderr)
+    if "refused" not in res and not args.jsonl and not args.to.startswith("#") and "/" not in args.to:
+        from .cli.watch import offer
+
+        if cmd := offer(text, args.to):  # a PR in the mail: hand them a watch, so nobody keeps a promise to tell them
+            from .cli.output import next_step
+
+            next_step(f"{cmd} (mails {args.to} when it merges, so nobody keeps a promise)")
     return 0 if "refused" not in res else 2
 
 
@@ -700,6 +707,14 @@ def _cmd_recv(args: argparse.Namespace) -> int:
         from .cli.output import next_step
 
         next_step("; ".join(f'tz send {who} "<your answer>"' for who in askers) + " (the reply closes the ask)")
+    elif not args.jsonl:
+        from .cli.watch import SET_FOR, offer
+
+        cmd = next((c for m in (got if isinstance(got, list) else [got]) if isinstance(m, dict) and m.get("from") != "watch" and SET_FOR not in str(m.get("body") or "") and (c := offer(m.get("body")))), "")
+        if cmd:  # mail names a PR: watch it instead of waiting on a promise to be told
+            from .cli.output import next_step
+
+            next_step(f"{cmd} (one tz mail when it merges)")
     if args.wait and "ok" in res and not got:  # a wait that ends empty is a miss, like tz wait
         print(f"no mail in {args.wait:g}s", file=sys.stderr)
         return 1
@@ -1475,6 +1490,7 @@ def build_parser() -> argparse.ArgumentParser:
     wc.add_argument("--every", metavar="SPAN", help="Fire each time this passes: 30m, 1h, 1d. Cancel it to stop")
     wc.add_argument("--until", metavar="ISO|SPAN", help="Give up then, like 6h or an ISO time (default: 24h)")
     wc.add_argument("--wake", action="store_true", help="Ask for a wake with the mail. Needs a wake driver on your seat")
+    wc.add_argument("--for", dest="for_", metavar="SEAT", help="Mail this seat instead of you, and tell it now. Hand an asker a watch instead of a promise. It stays yours to cancel")
     wc.add_argument("--cancel", metavar="ID", help="Cancel one of yours")
     wc.add_argument("--run", action="store_true", help="Run the relay as seat watch. One per fleet")
     wc.add_argument("--poll", type=float, default=60.0, help="With --run: seconds between passes (default: 60)")

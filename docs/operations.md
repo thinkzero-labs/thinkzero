@@ -96,6 +96,12 @@ Listing tasks can reopen the original seat after `tz leave`. If there's been no 
 
 To relay a decision, use `tz put context/19 "I handled the merge; keep the audit open" --cites "$url" --cites "$revision"` with `url` and `revision` from `--json`. A new head or merge changes the revision. Notes stay local to the fleet. The view doesn't move your cursor. Exit `1` means GitHub replied but fleet context is unavailable; `2` means the lookup failed.
 
+### Wait on a PR without a promise
+
+`tz watch pr19 --pr OWNER/REPO#19 --is merged` sends you one tz mail when it merges, from the relay seat `watch` (`tz watch --run`). You do not need to ask for it. When your own output names a PR (a GitHub pull link or `owner/repo#N`), the `next:` line prints that exact command: `tz put handback/...`, `tz put status/<you>` with text that says it waits or is blocked, and `tz recv` of mail that names one.
+
+If another seat asks you to tell it when a PR merges, give it a watch instead of a promise: `tz watch pr19-bob --pr OWNER/REPO#19 --is merged --for bob`. Bob gets a notice now and the mail when it fires, which says `Set for you by <you>`. The watch stays yours (`watch/<you>/pr19-bob`), so you list it and cancel it. `tz send bob "..."` with a PR in it prints this command in its `next:` line.
+
 ## Wake idle sessions
 
 A session hears new mail only when it runs `tz` again. To have mail resume it, run a wake driver for its seat in a terminal you keep open:

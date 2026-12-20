@@ -937,7 +937,7 @@ def run_put(
         for seat, missed_why in missed:  # the record is written either way, so this is a warning and the exit code stays 0
             print(f"not told {seat}: {missed_why}. Try: " + ("tz agents" if "is closed" in missed_why else f"tz send {seat} 'see {key}'"), file=sys.stderr)
         if hint:
-            next_step(f"tz get {key}")
+            next_step(watch_offer(key, fact) or f"tz get {key}")
     except Exception as err:
         why = str(err)
         if about is None and len(scopes) > 64 and 'about must be a list of up to 64' in why:
@@ -959,6 +959,16 @@ def run_put(
                 return fail("put", f"{key} was written by {writer}. Only {writer}, or a seat that may steer, can replace it", f"tz put {key}-2 ... for a record of your own, or tz ask {writer} 'please update {key}'", out)
         return fail("put", err, _way_out(err, f"tz put {key} ... --cites <tz:// address>" if "cites" in why else "tz put -h", fleet, home), out)
     return 0
+
+
+def watch_offer(key: str, fact: str) -> str:
+    """A handback, or a status that says it waits or is blocked, that names a PR: the watch that ends the wait."""
+    from .watch import WAITS, offer
+
+    if key.startswith("handback/") or (key.startswith("status/") and WAITS.search(fact)):
+        cmd = offer(fact)
+        return f"{cmd} (one tz mail when it merges)" if cmd else ""
+    return ""
 
 
 def _notify(name: str, home: str | None, key: str, fact: str, notify: list[str] | None) -> tuple[list[str], list[tuple[str, str]]]:
