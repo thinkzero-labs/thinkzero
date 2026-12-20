@@ -293,6 +293,8 @@ class WorkerTests(unittest.TestCase):
         spawn = ("import subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
                  "open(sys.argv[1], 'w').write(str(p.pid)); time.sleep(30)")
         for sig, code in ((signal.SIGTERM, 143), (signal.SIGINT, 130), (signal.SIGHUP, 129)):
+            if sig == signal.SIGINT and signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+                continue  # run under nohup or a script's `&`: the driver inherits the ignore, as Unix programs do
             with self.subTest(sig=sig.name):
                 pidfile = self.repo / f"grandchild-{sig.name}"
                 self.call(self.peer, "tz_post", {"to": "ask:alice", "text": sig.name})  # new mail, so a third failed try is still offered

@@ -612,6 +612,11 @@ class TestDay0AndChaos(WorldTest):
 
         # past the fleet's 50 wakes an hour, --notify still delivers the mail and says it did not wake them
         self.assertIn("told bob\n", tz("put", "finding/first", "seen", "--notify", "bob").stdout)
+        empty = tz("put", "finding/first", "")  # clearing a record is tz done, and the refusal says so
+        self.assertIn("To close finding/first instead. Try: tz done finding/first", empty.stderr)
+        self.assertIn("ok done finding/first closed", tz("done", "finding/first").stdout)
+        both = tz("put", "finding/both", "seen", "--notify", "bob,ada")  # a comma list, as briefs write it
+        self.assertEqual((both.stdout.count("told bob\n"), both.stdout.count("told ada\n"), "not told" in both.stderr), (1, 1, False), both.stderr)
         spend = f"from tz.cli.verbs import _rpc\nfor i in range(60): _rpc('day0', {home!r}, [('send', {{'to': 'bob', 'body': f'wake {{i}}', 'wake': True}})])"
         spent = subprocess.run([sys.executable, "-c", spend], cwd=work, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
         self.assertEqual(spent.returncode, 0, spent.stderr)
