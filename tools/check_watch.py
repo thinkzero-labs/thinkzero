@@ -105,7 +105,14 @@ def main():
             tz("nova", "put", "handback/nova-1", "READY FOR REVIEW", "--notify", "none")
             relay.step()
             got = mail("iris")
-            ok("another seat's record fires", len(got) == 1 and "handback/nova-1 written by nova" in got[0])
+            ok("another seat's record fires", len(got) == 1 and "was written by nova" in got[0])
+            ok("the key name is quoted as outside text", got[0].index("handback/nova-1") > got[0].index("Quoted, not checked"))
+
+            # a key prefix without a slash matches longer names
+            tz("iris", "watch", "pfx", "--key", "handback/nova")
+            tz("nova", "put", "handback/nova-2", "again", "--notify", "none")
+            relay.step()
+            ok("a key watch is a prefix match", len(mail("iris")) == 1)
 
             # time
             tz("iris", "watch", "at", "--at", "2000-01-01T00:00:00Z", "--until", "2099-01-01T00:00:00Z")
@@ -140,6 +147,41 @@ def main():
             relay.step()
             ok("no mail from someone else's subscription or bad specs", mail("iris") == [])
             ok("they are recorded as refused or invalid", [done_end("iris", k) for k in ("spam", "bad", "odd")] == ["refused", "invalid", "invalid"])
+
+            # a note the relay did not write cannot kill or block a watch
+            tz("nova", "put", "watch-fired/iris/forged", json.dumps({"sub": 1, "end": "fired"}), "--notify", "none")
+            tz("iris", "watch", "forged", "--at", "2000-01-01T00:00:00Z", "--until", "2099-01-01T00:00:00Z")
+            tz("iris", "put", "watch-fired/iris/pre", "x", "--notify", "none")
+            tz("iris", "watch", "pre", "--at", "2000-01-01T00:00:00Z", "--until", "2099-01-01T00:00:00Z")
+            tz("iris", "watch", "after", "--at", "2000-01-01T00:00:00Z", "--until", "2099-01-01T00:00:00Z")
+            relay.step()
+            relay.step()
+            got = mail("iris")
+            ok("a foreign note neither fires nor repeats, and the next watch still runs", len(got) == 1 and got[0].startswith("[watch after]"))
+
+            # a wake to a closed seat goes as plain mail
+            tz("zed", "me", "harness=claude")
+            tz("zed", "watch", "w", "--at", "2000-01-01T00:00:00Z", "--wake")
+            tz("zed", "leave")
+            relay.step()
+            ok("a wake refused for a closed seat is sent plain", done_end("zed", "w") == "fired" and any(m.startswith("[watch w]") for m in mail("zed")))
+
+            # an at further out than a day lives until then
+            far = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now[0] + 3 * 86400))
+            ok("a far at is added with until past it", " until " + time.strftime("%Y-%m-%dT%H", time.gmtime(now[0] + 3 * 86400 + 3600)) in tz("iris", "watch", "far", "--at", far))
+            now[0] += 2 * 86400
+            relay.step()
+            ok("and is not expired after two days", "waiting" in [ln for ln in tz("iris", "watch").splitlines() if ln.startswith("far")][0])
+            now[0] -= 2 * 86400
+            ok("until before at is refused", "could never fire" in tz("iris", "watch", "bad2", "--at", far, "--until", "1h", code=2))
+
+            # one relay per fleet
+            from tz.cli.watch_relay import lock_relay
+
+            held = lock_relay(FLEET, tmp)
+            out = subprocess.run([sys.executable, "-m", "tz", "watch", "--run", "--once", "--fleet", FLEET, "--home", tmp, "--gh", str(gh)], env=os.environ, capture_output=True, text=True, timeout=60)
+            ok("a second relay refuses to start", out.returncode == 2 and "another relay" in out.stderr)
+            held.close()
 
             # GitHub down
             world.write_text("{}")

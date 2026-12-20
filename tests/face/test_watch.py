@@ -54,6 +54,13 @@ class Decide(unittest.TestCase):
             self.assertEqual(self.go(body=body)[:2], ("end", "invalid"), body)
 
 
+    def test_an_at_far_out_is_not_expired_by_the_day_default(self):
+        body = json.dumps({"when": {"at": "2026-12-25T09:00:00Z"}})
+        written = 1_797_724_800.0  # 2026-12-20T00:00Z
+        self.assertEqual(self.go(body=body, t=written, now=written + 4 * 86400)[0], "check")
+        self.assertEqual(self.go(body=body, t=written, now=written + 5.5 * 86400)[:2], ("end", "expired"))
+
+
 class Spec(unittest.TestCase):
     def test_flags_make_one_source(self):
         self.assertEqual(build_when("o/r#7", "merged", False, None, None, None), {"pr": "o/r#7", "is": "merged"})
@@ -156,6 +163,15 @@ class LogFallback(unittest.TestCase):
         self.write(msg(1, "m9", "iris", "nova", "new"), mode="w", raw='{"kind":"msg" broken\n')
         mail.refresh()
         self.assertEqual([r["id"] for r in mail.pending()], ["m9"])
+
+    def test_expired_and_marked_read_mail_is_not_pending(self):
+        gone = msg(1, "m1", "iris", "nova", "old")
+        gone["body"]["expires_at"] = 1.0
+        read = {"v": 2, "seq": 3, "t": "2026-12-20T00:00:02.000Z", "fleet": "f", "kind": "msg.read", "task": None, "agent": "iris", "trace": None, "body": {"address": "tz://f/msg/m2", "seq": 2}}
+        self.write(gone, msg(2, "m2", "iris", "nova", "read via msg.read"), read, msg(4, "m4", "iris", "nova", "live"), mode="w")
+        mail = Mail("iris", self.path)
+        mail.refresh()
+        self.assertEqual([r["id"] for r in mail.pending()], ["m4"])
 
     def test_a_missing_log_is_no_mail(self):
         mail = Mail("iris", self.path)

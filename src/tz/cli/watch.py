@@ -26,6 +26,7 @@ UNITS = {"s": 1, "m": 60, "h": 3600, "d": DAY}
 ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 PR = re.compile(r"([\w.-]+/[\w.-]+)#(\d+)")
 IS = ("merged", "closed", "open")
+AT_MARGIN = 3600  # how long past its time an `at` watch may still fire when it was set late or the relay was down
 FRESH_S = 900  # a relay that has not marked its status in this long is not running
 
 
@@ -122,6 +123,8 @@ def decide(seat: str, author: str, seq: int, body: str, t: float, state: dict[st
         spec = json.loads(body)
         assert isinstance(spec, dict) and isinstance(spec.get("when"), dict)
         until = stamp(spec["until"]) if spec.get("until") else t + DAY
+        if not spec.get("until") and "at" in spec["when"]:
+            until = max(until, stamp(spec["when"]["at"]) + AT_MARGIN)  # a time further out than a day is not a day-old subscription
     except Exception:
         return ("end", "invalid", "not JSON with a when object")
     if now >= until:
@@ -176,6 +179,11 @@ def run_watch(args: Any) -> int:
             spec["until"] = until_text(args.until, now)
         elif spec.get("until"):
             stamp(spec["until"])
+        at = spec["when"].get("at")
+        if at and not spec.get("until"):
+            spec["until"] = datetime.fromtimestamp(max(stamp(at) + AT_MARGIN, now + DAY), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if at and stamp(spec["until"]) <= stamp(at):
+            raise ValueError("until is not later than at, so it could never fire")
         if args.wake:
             spec["wake"] = True
     except (ValueError, TypeError) as err:

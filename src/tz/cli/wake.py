@@ -42,6 +42,7 @@ class Mail:
 
     def __init__(self, seat: str, path: str) -> None:
         self.seat, self.path, self.events, self.bodies, self.offset, self.ino, self.seq, self.rest = seat, path, [], {}, 0, None, 0, b""
+        self.expires, self.read = {}, set()
 
     def feed(self, line: str) -> None:
         """Keep a line only if it is mail to this seat, a cancelled message, or this seat's own receipt of mail."""
@@ -53,9 +54,13 @@ class Mail:
             body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
             if ev.get("kind") == "msg" and body.get("target_kind") == "agent" and body.get("target") == self.seat:
                 self.bodies[str(body.get("id"))] = _text(body.get("body"))
+                if body.get("expires_at"):
+                    self.expires[str(body.get("id"))] = float(body["expires_at"])
                 self.events.append(ev)
             elif ev.get("kind") == "msg.cancel":
                 self.events.append(ev)
+            elif ev.get("kind") == "msg.read" and ev.get("agent") == self.seat:
+                self.read.add(str(body.get("address") or "").rsplit("/", 1)[-1])
         elif '"kind":"call"' in line and self.seat in line and '"told_inbox":[]' not in line:
             ev = json.loads(line)
             if ev.get("agent") == self.seat:
@@ -67,6 +72,7 @@ class Mail:
             st = os.stat(self.path)
             if st.st_ino != self.ino or st.st_size < self.offset:
                 self.events, self.bodies, self.offset, self.ino, self.rest = [], {}, 0, st.st_ino, b""
+                self.expires, self.read = {}, set()
             if st.st_size == self.offset:
                 return
             with open(self.path, "rb") as fh:
@@ -85,7 +91,8 @@ class Mail:
     def pending(self) -> list[dict[str, Any]]:
         from .inbox import unread
 
-        return unread(self.events, self.seat)
+        now = time.time()
+        return [r for r in unread(self.events, self.seat) if r["id"] not in self.read and now < self.expires.get(r["id"], now + 1)]
 
 
 def reachable(fleet: str, home: str | None) -> bool:
@@ -145,13 +152,11 @@ def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = Fal
         rows = [r for r in mail.pending() if worth(r, everything) and (up or r["seq"] > start)]
         if rows:
             got = _receive(name, home, seat, rows) if up else None
-            if got == []:  # another call of this seat read it first
-                time.sleep(poll)
-                continue
-            marked = got is not None
-            _show(seat, got if marked else [{**r, "body": mail.bodies.get(r["id"], r["head"])} for r in rows], marked, out)
-            next_step("act on it, then run tz wait --mail in the background again before you end your turn")
-            return 0
+            if got != []:  # [] means another call of this seat read it first
+                marked = got is not None
+                _show(seat, got if marked else [{**r, "body": mail.bodies.get(r["id"], r["head"])} for r in rows], marked, out)
+                next_step("act on it, then run tz wait --mail in the background again before you end your turn")
+                return 0
         if time.monotonic() >= end:
             return fail("wait", f"no mail for {seat} in {timeout:g}s", "tz wait --mail", code=EXIT_MISS)
         time.sleep(poll)
