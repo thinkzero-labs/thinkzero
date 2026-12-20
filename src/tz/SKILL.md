@@ -68,6 +68,7 @@ tz done "issuer ready"                        # 4. release all your files and re
 
 - `tz brief` shows ready offers addressed to you, unread mail and changes. Pending offers keep exit `0`; exit `1` means clear. `tz take` accepts the next task, including an open offer any seat may take; use `tz live --focus` in a terminal to choose one. `tz offer "goal" [--to SEAT] [--file PATH]` hands out work: with `--to` it waits for that seat, without it any seat can take it. It also shows keys other seats stored since your last brief, with a head of each value, and the files other seats hold. `tz recv` reads your mail.
 - `tz claim` prints any stored rule about that file. `tz get --about <path>` shows them again. Follow them.
+- `tz claim` also prints `unmerged:` when another seat changed that file on a branch that has not merged here. Ask them when it merges before you edit, or expect a merge conflict.
 - `tz done` also tells you when a file you released is not committed yet.
 - `tz done src/auth/jwt.py` releases one path and keeps the rest. Add text after the path and it is kept with HEAD: `tz done src/auth/jwt.py "issuer ready"`.
 
