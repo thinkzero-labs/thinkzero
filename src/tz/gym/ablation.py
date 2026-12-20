@@ -397,7 +397,7 @@ def _build_no_mcp_command(
             "--no-skills", "--no-context-files", "--no-prompt-templates",
             "--agent-dir", scratch_home, "--model", str(opts.get("model") or "openai-codex/gpt-5.4"), prompt,
         ]
-        extra = {"HOME": scratch_home}
+        extra = {"HOME": scratch_home, **({"TZ_CLAIM_SOLO": "0"} if opts.get("pi_extension") else {})}  # the arm as first measured: a held file is shared, not refused
     elif harness == "claude":
         joined = ",".join(work)
         argv = [

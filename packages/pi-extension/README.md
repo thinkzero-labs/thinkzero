@@ -77,7 +77,14 @@ and published versions for cross-worktree handoffs.
 
 The text comes from `tz claim`, word for word. It names the holder, their intent and the next command.
 
-A shared file. The edit runs and this is added to its tool result:
+A file another seat holds. Nothing is written and this is the block reason, the same refusal Claude Code's tz hook gives:
+
+```
+tz blocked this edit of a.txt. Nothing was written.
+tz claim: a.txt held by alice (pi: rewrite the greeting), so --solo took nothing. Try: tz ask alice "may I edit a.txt?", or tz wait --scope a.txt
+```
+
+With `TZ_CLAIM_SOLO=0` the file is shared instead. The edit runs and this is added to its tool result:
 
 ```
 tz conflict on a.txt. This edit was applied. Read this before the next edit:
@@ -151,6 +158,7 @@ export default function (pi) {
 | `home` | `TZ_HOME` | default state folder | Where fleets keep state |
 | `socket` | `TZ_SOCKET` | auto | Socket for `tz relay` and `tz peek` |
 | `claimMode` | `TZ_CLAIM_MODE` | the fleet's policy, else `advisory` | `exclusive` makes this session's claims block others |
+| `solo` | `TZ_CLAIM_SOLO` | on | an edit of a file another seat holds is refused, naming the holder. `TZ_CLAIM_SOLO=0` shares it instead |
 | `intent` | `TZ_CLAIM_INTENT` | first line of the prompt | The intent other agents see |
 | `reviewInputs` | `TZ_REVIEW_INPUTS` | off | JSON map from each output to its required local input paths |
 | `trackWrites` | `TZ_TRACK_WRITES` | on | Set the option to `false` or the variable to `0` to turn claims off |

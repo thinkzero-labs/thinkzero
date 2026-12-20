@@ -25,6 +25,7 @@ from ..daemon.autostart import (
     ensure_daemon,
     resolve_repo_fleet,
     harness_pid,
+    hook_holders,
     renew_seat,
     git_top,
     worktree_root,
@@ -236,7 +237,15 @@ def format_snapshot(snap: dict[str, Any], budget: int = 150) -> str:
 def _rpc(fleet: str, home: str | None, calls: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
     from .client import call_cli
 
-    out = call_cli(auto_join(fleet, home), calls, home=home)
+    try:
+        out = call_cli(auto_join(fleet, home), calls, home=home)
+    except Exception as err:
+        from .logview import blocked, can_serve, serve
+
+        if not (can_serve(calls) and blocked(err)):
+            raise
+        name = resolve_repo_fleet(fleet=fleet)[0]
+        return serve(name, home, calls, _held_agent(name, home))  # a sandbox that blocks the socket can still read the log
     return list(out) if isinstance(out, list) else [out]
 
 
@@ -654,7 +663,7 @@ def split_claim_args(words: list[str], exists: Any, is_dir: Any = None) -> tuple
     return paths, rest[0] if rest else ""
 
 
-def run_claim_argv(fleet: str | None, home: str | None, words: list[str], *, ttl: float | None = None, exclusive: bool = False, mode: str | None = None, depends_on: list[str] | None = None, capacity: int | None = None, request_id: str | None = None) -> int:
+def run_claim_argv(fleet: str | None, home: str | None, words: list[str], *, ttl: float | None = None, exclusive: bool = False, mode: str | None = None, depends_on: list[str] | None = None, capacity: int | None = None, request_id: str | None = None, solo: bool = False) -> int:
     work = os.getcwd()
     try:
         paths, intent = split_claim_args(words, lambda w: "://" in w or os.path.lexists(os.path.join(work, w)), lambda w: os.path.isdir(os.path.join(work, w)))
@@ -662,10 +671,11 @@ def run_claim_argv(fleet: str | None, home: str | None, words: list[str], *, ttl
         return fail("claim", err, f'tz claim {words[0]} "what you will change"')
     if fresh := [p for p in paths[1:] if "://" not in p and not os.path.lexists(os.path.join(work, p))]:
         print(f"new: {', '.join(fresh)} {'is' if len(fresh) == 1 else 'are'} not on disk yet, claimed as new", file=sys.stderr)
-    return run_claim(fleet, home, paths, intent, ttl=ttl, exclusive=exclusive, mode=mode, depends_on=depends_on, capacity=capacity, request_id=request_id)
+    return run_claim(fleet, home, paths, intent, ttl=ttl, exclusive=exclusive, mode=mode, depends_on=depends_on, capacity=capacity, request_id=request_id, solo=solo)
 
 
-def run_claim(fleet: str | None, home: str | None, target: str | list[str], intent: str, *, cwd: str | None = None, out: TextIO | None = None, ttl: float | None = None, exclusive: bool = False, mode: str | None = None, depends_on: list[str] | None = None, capacity: int | None = None, request_id: str | None = None) -> int:
+def run_claim(fleet: str | None, home: str | None, target: str | list[str], intent: str, *, cwd: str | None = None, out: TextIO | None = None, ttl: float | None = None, exclusive: bool = False, mode: str | None = None, depends_on: list[str] | None = None, capacity: int | None = None, request_id: str | None = None, solo: bool = False) -> int:
+    """`solo`: refuse (exit 3, nothing taken) while another seat holds any of the files, as the edit hook does."""
     w = out or sys.stdout
     work = os.path.abspath(cwd or os.getcwd())
     typed = [t.strip() for t in ([target] if isinstance(target, str) else target)]
@@ -684,7 +694,7 @@ def run_claim(fleet: str | None, home: str | None, target: str | list[str], inte
     if named and len(named) != len(typed):
         return fail("claim", "files and scheme:// resources go on separate claims", f"tz claim {named[0]}", out)
     if named:
-        return _claim_held(fleet, home, cwd, w, out, list(dict.fromkeys(typed)), {}, intent, work, ttl, mode, deps, files=False, capacity=capacity, request_id=request_id)
+        return _claim_held(fleet, home, cwd, w, out, list(dict.fromkeys(typed)), {}, intent, work, ttl, mode, deps, files=False, capacity=capacity, request_id=request_id, solo=solo)
     real_work = os.path.realpath(work)
     spots = [os.path.normpath(os.path.join(real_work, raw)) for raw in typed]
     tops = {git_top(spot) or worktree_root(work) for spot in spots}
@@ -723,7 +733,7 @@ def run_claim(fleet: str | None, home: str | None, target: str | list[str], inte
             else:
                 repo_name = os.path.basename(root.rstrip(os.sep))
                 labels[rel] = f"{repo_name}/" if rel == "." else f"{repo_name}/{rel}"
-    return _claim_held(fleet, home, cwd, w, out, list(dict.fromkeys(targets)), labels, intent, root, ttl, mode, deps, files=True, capacity=capacity, request_id=request_id)
+    return _claim_held(fleet, home, cwd, w, out, list(dict.fromkeys(targets)), labels, intent, root, ttl, mode, deps, files=True, capacity=capacity, request_id=request_id, solo=solo)
 
 
 def _file_scope(raw: str, work: str, root: str, known: set[str] | frozenset[str] = frozenset()) -> str:
@@ -775,12 +785,17 @@ def _about(target: str, label: str, root: str) -> list[str]:
 
 
 def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO, out: TextIO | None, targets: list[str], labels: dict[str, str],
-                intent: str, work: str, ttl: float | None, mode: str | None, deps: dict[str, str], *, files: bool, capacity: int | None = None, request_id: str | None = None) -> int:
+                intent: str, work: str, ttl: float | None, mode: str | None, deps: dict[str, str], *, files: bool, capacity: int | None = None, request_id: str | None = None, solo: bool = False) -> int:
     """Take the grants, say who else is there, and leave a findable claim record."""
     shown = " ".join(labels.get(t, t) for t in targets)
     try:
         name = auto_join(fleet, home, cwd)
         agent = _held_agent(name, home)
+        if solo and (held := hook_holders(name, targets, home=home, cwd=work, agent=agent)) and not any(h["exclusive"] for h in held):  # an exclusive hold refuses below, in its own words
+            h = held[0]
+            note = f" ({_clean(h['intent'], 80)})" if h.get("intent") else ""
+            return fail("claim", f"{labels.get(h['path'], h['path'])} held by {h['seat']}{note}, so --solo took nothing",
+                        f"tz ask {h['seat']} \"may I edit {labels.get(h['path'], h['path'])}?\", or tz wait --scope {h['path']}", out, EXIT_OVERLAP)
         acquired = LeaseStore(name, home=home).acquire(
             agent,
             harness_pid(),

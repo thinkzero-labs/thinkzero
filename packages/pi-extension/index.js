@@ -354,6 +354,8 @@ export default function thinkzeroExtension(pi, opts = {}) {
   const readTtl = Number(opts.readTtl ?? env.TZ_READ_TTL) > 0 ? Number(opts.readTtl ?? env.TZ_READ_TTL) : 60;
   const timeoutMs = opts.timeoutMs ?? opts.peekTimeoutMs ?? 300;
   const claimMode = opts.claimMode || env.TZ_CLAIM_MODE || "";
+  // Solo: an edit of a file another seat holds is refused, as Claude Code's tz hook refuses it. TZ_CLAIM_SOLO=0 shares it instead.
+  let solo = opts.solo ?? env.TZ_CLAIM_SOLO !== "0";
   const fixedIntent = opts.intent || env.TZ_CLAIM_INTENT || "";
 
   // One seat for the whole Pi session: the hooks, the relay and any `tz` the agent runs in bash.
@@ -586,11 +588,17 @@ export default function thinkzeroExtension(pi, opts = {}) {
       if (last && last.state === "held" && now - Math.max(last.at, lastCall) < ((last.ttl || 120) * 1000) / 2) return undefined;
 
       const said = intentOf() || `edit ${target}`;
-      const args = ["claim", ...where, ...(claimMode ? ["--mode", claimMode] : []), ...(opts.claimTtl ? ["--ttl", opts.claimTtl] : []), "--", target, `pi: ${said}`];
+      const args = ["claim", ...where, ...(solo ? ["--solo"] : []), ...(claimMode ? ["--mode", claimMode] : []), ...(opts.claimTtl ? ["--ttl", opts.claimTtl] : []), "--", target, `pi: ${said}`];
       touched = true;
       edited = true;
-      const asked = tz(args, cwd, undefined, true);
-      const claim = readClaim(await within(asked, timeoutMs * 2, none)); // its own deadline, and one more for the call already running
+      let asked = tz(args, cwd, undefined, true);
+      let answer = await within(asked, timeoutMs * 2, none); // its own deadline, and one more for the call already running
+      if (solo && /unrecognized arguments: --solo/.test(answer?.stderr || "")) {
+        solo = false; // a tz older than --solo: claim as before rather than leave the edit unclaimed
+        asked = tz(args.filter((a) => a !== "--solo"), cwd, undefined, true);
+        answer = await within(asked, timeoutMs * 2, none);
+      }
+      const claim = readClaim(answer);
       if (claim.state === "unknown") {
         // An answer after the deadline still reaches the agent: a refusal rides on the next tool result.
         asked.then((res) => {

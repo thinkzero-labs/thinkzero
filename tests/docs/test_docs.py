@@ -336,7 +336,7 @@ const load = (ext, agent, more = {{}}) => {{
 }};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const ctx = {{ cwd: process.cwd() }};
-const bob = load(bobExt, "bob");
+const bob = load(bobExt, "bob", {{ solo: false }});  // the shared story below; solo, the default, refuses a.txt as the hook does
 const xena = load(xenaExt, "xena");
 const out = {{}};
 out.start = await bob.get("before_agent_start")({{ messageType: "user", prompt: "add a footer\\nand keep the header" }}, ctx);

@@ -138,13 +138,17 @@ def _cmd_peek(args: argparse.Namespace) -> int:
 
 
 def _cmd_hook(args: argparse.Namespace) -> int:
+    if args.git_pre_commit:
+        from .hooks.pre_commit import run as run_pre_commit
+
+        return run_pre_commit(args.fleet, args.home, args.repo)
     from .hooks.install import run_hook
 
     return run_hook(
         args.fleet,
         home=args.home,
         repo=args.repo,
-        socket_path=args.socket, block=args.block, exit_2=args.exit_2,
+        socket_path=args.socket, block=args.block, exit_2=args.exit_2, claim=args.claim,
     )
 
 
@@ -777,7 +781,7 @@ def _cmd_world(args: argparse.Namespace) -> int:
 def _cmd_claim(args: argparse.Namespace) -> int:
     from .cli.verbs import run_claim_argv
 
-    return run_claim_argv(args.fleet, args.home, [args.target, *args.intent], ttl=args.ttl, exclusive=args.block, mode=args.mode, depends_on=args.depends_on, capacity=args.capacity, request_id=args.request_id)
+    return run_claim_argv(args.fleet, args.home, [args.target, *args.intent], ttl=args.ttl, exclusive=args.block, mode=args.mode, depends_on=args.depends_on, capacity=args.capacity, request_id=args.request_id, solo=args.solo)
 
 
 def _cmd_put(args: argparse.Namespace) -> int:
@@ -1069,13 +1073,15 @@ def build_parser() -> argparse.ArgumentParser:
     pk.add_argument("--claude-hook", action="store_true", help="Emit Claude Code PreToolUse JSON")
     pk.set_defaults(fn=_cmd_peek)
 
-    hk = sub.add_parser("hook", help="Automatic PreToolUse and PostToolUse radar (collisions, claims, asks)")
+    hk = sub.add_parser("hook", help="Harness hooks: brief at SessionStart, a claim before each edit, a question check at Stop")
     hk.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
     hk.add_argument("--home", help="Base fleets state directory")
     hk.add_argument("--repo", help="Repository root for normalizing file paths")
     hk.add_argument("--socket", help="Explicit Unix socket path")
     hk.add_argument("--block", action="store_true", help="Require a conflict-free write; fail closed on unknown writes")
     hk.add_argument("--exit-2", action="store_true", help="Report a blocking hook decision on stderr with exit 2")
+    hk.add_argument("--claim", action="store_true", help="Before Edit or Write: claim the file; exit 2 naming the holder when another seat holds it")
+    hk.add_argument("--git-pre-commit", action="store_true", help="As a git pre-commit hook: refuse a commit that touches a file another seat holds")
     hk.set_defaults(fn=_cmd_hook)
 
     ini = sub.add_parser("init", help="Zero-config workspace setup: files, hooks, plugin manifest, stand & invite")
@@ -1318,6 +1324,7 @@ def build_parser() -> argparse.ArgumentParser:
     cl.add_argument("intent", nargs="*", default=[], help="More paths that exist, then one quoted intent")
     _world_flags(cl)
     cl.add_argument("--block", "--exclusive", dest="block", action="store_true", help="Same as --mode exclusive")
+    cl.add_argument("--solo", action="store_true", help="Take nothing and exit 3 while another seat holds any of the files, as the edit hook does")
     cl.add_argument("--mode", choices=("advisory", "exclusive", "quota"), default=None, help="advisory warns on overlap, exclusive refuses it, quota admits up to the scope's capacity (default: the fleet's policy for the scope, else advisory)")
     cl.add_argument("--capacity", type=int, default=None, help="With --mode quota and no fleet policy: how many agents may hold the scope at once (default 1). A later caller can only ask for less")
     cl.add_argument("--request-id", default=None, help="A key for safe retries: the same id returns the same live grant")

@@ -146,7 +146,7 @@ def init_plan(directory: str, fleet: str | None, home: str | None) -> list[str]:
     for rel, build in (
         (".mcp.json", relay),
         *([(ih.CURSOR_MCP, relay)] if use_cursor else []),
-        (".claude/settings.local.json", lambda d: [ih._merge_hook_list(d.setdefault("hooks", {}), ev, m, hook_cmd) for ev, m in (("PreToolUse", ih.HOOK_MATCHER), ("PostToolUse", ih.POST_HOOK_MATCHER))]),
+        (".claude/settings.local.json", lambda d: d.__setitem__("hooks", ih.claude_hooks(d["hooks"] if isinstance(d.get("hooks"), dict) else {}, hook_cmd))),
         (".claude-plugin/plugin.json", None),
     ):
         path = os.path.join(directory, rel)
@@ -386,6 +386,10 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
         return fail("doctor", f"this machine fails {len(bad)} check{'s' if len(bad) != 1 else ''} ({', '.join(bad)}), see the FAIL lines", "fix them, then tz doctor")
     if skill := skill_row(root):
         print(f"{'skill':<8} {skill}", file=w)
+    from .sandbox import sandbox_rows
+
+    for harness, allow in sandbox_rows(cli, home):  # what a sandboxed shell must allow before tz can write from it
+        print(f"{'sandbox':<8} {harness}: {allow}", file=w)
     plan = init_plan(root, fleet, home)
     print(f"{'init':<8} {'; '.join(plan) if plan else 'nothing to change'}", file=w)
     used = {name for _door, name, _how in rows if name}
