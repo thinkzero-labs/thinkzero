@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -97,6 +98,9 @@ class InitHooksTest(unittest.TestCase):
         out = json.loads(stop.stdout)
         self.assertEqual(out["decision"], "block")
         self.assertIn("1 unread question from alice", out["reason"])
+        cmd = re.search(r'tz send alice "<answer>" --re (m\d+)', out["reason"])
+        self.assertIsNotNone(cmd, out["reason"])  # a verb that exists, with the id to answer
+        self.assertEqual(self.tz("bob", "send", "alice", "8080", "--re", cmd.group(1)).returncode, 0)
         again = self.hook("bob", {"hook_event_name": "Stop", "stop_hook_active": True})
         self.assertEqual((again.returncode, again.stdout), (0, ""))  # never a loop
 
