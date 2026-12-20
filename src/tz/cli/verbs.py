@@ -484,7 +484,7 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
     # or become ready independently of the reader's news cursor.
     tasks = State.from_events(name, (ev for ev in events if ev["kind"].startswith("task."))).tasks
     offers = [{"id": tid, "address": task["address"], "goal": _clean(head_line(task["objective"]), 100)}
-              for tid in tasks.open_ids if (task := tasks.tasks[tid])["status"] == "ready" and task["agent"] == me]
+              for tid in tasks.open_ids if (task := tasks.tasks[tid])["status"] == "ready" and task["agent"] in (me, None)]  # None: an open offer any seat may take
     leases_status = "ok"
     try:
         recs = list(LeaseStore(name, home=home).reap(events).get("leases", {}).values()) if os.path.isdir(fleet_dir(name, home)) else []
@@ -1047,13 +1047,17 @@ def run_get(
             if target and not merged and "/" in target and not target.endswith("/") and not about:  # `finding/dogfood` is the start of `finding/dogfood-gc-1`: list those like `finding/`
                 parent = target.rsplit("/", 1)[0]
                 merged = [r for r in _find(name, home, {"key": parent, "limit": 256}) if r.get("key") and str(r["key"]).startswith(target)][:20]
+            exact = [r for r in merged if target and r.get("key") == target]
+            if exact:  # a key read prints that value alone: claims about the same-named path would read as part of it. `--about` shows them
+                merged = exact[:1]
             full = full or (len(merged) == 1 and merged[0].get("key") == target)  # one key asked for and found: show all of it
             items = _read_bodies(name, home, merged, full=full)
     except Exception as err:
         return fail("get", err, _way_out(err, "tz doctor", fleet, home), out)
     from .file_versions import freshness
     items = [freshness(item, cwd or os.getcwd()) for item in items]
-    path = (about if not target else None) or (target if not about and target and not target.startswith("tz://") and (on_disk or "/" in target) else None)  # grants answer a path or a resource URI, not a key
+    keyed = bool(target) and len(items) == 1 and items[0].get("key") == target  # an exact key: no grant rows after its value
+    path = (about if not target else None) or (target if not about and not keyed and target and not target.startswith("tz://") and (on_disk or "/" in target) else None)  # grants answer a path or a resource URI, not a key
     claims = any(str(i.get("key") or "").startswith("claim/") for i in items)
     if claims or path:
         from .file_versions import repo_scope
@@ -1161,6 +1165,8 @@ def reach_note(target: str, me: str, rows: list, heard: dict[str, float], now: f
     seen = last.get(target)
     if row is None or (target not in gone and seen is not None and now - seen <= active_s):
         return None  # tz itself, a role, a seat id, or an agent that is working now
+    if shut := row.get("closed"):
+        return f"{target} is closed ({shut}). The mail is stored and waits: it reads it on its next tz brief once it returns. {now_line}"
     when = f"last active {ago(now - seen)} ago" if seen is not None else "never active"
     left = ", its connection is gone" if target in gone else ""
     return f"{target} is idle ({when}{left}). Nothing wakes it: it sees this on its next tz call. {now_line}"

@@ -4,6 +4,7 @@ import hashlib
 import http.server
 import json
 import os
+import signal
 from pathlib import Path
 import subprocess
 import sys
@@ -286,6 +287,38 @@ class WorkerTests(unittest.TestCase):
             stopped.terminate()
             self.assertEqual(stopped.wait(timeout=8), 143)
         self.assertEqual(rpc(self.unix, "tz/driver.status", {}), {"status": "queued_no_driver", "offer": None})
+
+    def test_a_driver_stopped_mid_command_stops_what_the_command_started(self):
+        # A resume like `claude -p` starts tool and MCP processes. They go when the driver is stopped.
+        spawn = ("import subprocess, sys, time; p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+                 "open(sys.argv[1], 'w').write(str(p.pid)); time.sleep(30)")
+        for sig, code in ((signal.SIGTERM, 143), (signal.SIGINT, 130), (signal.SIGHUP, 129)):
+            with self.subTest(sig=sig.name):
+                pidfile = self.repo / f"grandchild-{sig.name}"
+                self.call(self.peer, "tz_post", {"to": "ask:alice", "text": sig.name})  # new mail, so a third failed try is still offered
+                with self.driver(spawn, pidfile) as stopped:
+                    end = time.time() + 8
+                    while not (pidfile.exists() and pidfile.read_text()) and time.time() < end:
+                        time.sleep(0.05)
+                    grandchild = int(pidfile.read_text())
+                    try:
+                        stopped.send_signal(sig)
+                        self.assertEqual(stopped.wait(timeout=8), code)
+                        end = time.time() + 3  # killed, then reaped by init
+                        while time.time() < end:
+                            try:
+                                os.kill(grandchild, 0)
+                            except ProcessLookupError:
+                                break
+                            time.sleep(0.05)
+                        else:
+                            self.fail(f"grandchild {grandchild} outlived a driver stopped by {sig.name}")
+                    finally:
+                        try:
+                            os.kill(grandchild, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                self.assertEqual(rpc(self.unix, "tz/driver.status", {})["offer"], None)
 
     def test_a_driver_that_leaves_with_its_offer_open_gives_it_back(self):
         # A driver stopped after the daemon hands it an offer and before its command starts never learns the offer's id.

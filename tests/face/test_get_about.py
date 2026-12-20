@@ -56,6 +56,27 @@ class GetOnADaemon(base.WorldTest):
         exact = tz('get', 'finding/dogfood')
         self.assertEqual((exact.returncode, keys(exact)), (0, ['finding/dogfood']), exact.stdout)
 
+    def test_an_exact_key_named_like_a_path_prints_its_value_alone(self) -> None:
+        repo, home = os.path.join(self.tmp, 'repo'), os.path.join(self.tmp, 'home')
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+
+        def tz(seat: str, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, '-m', 'tz', *args], cwd=repo, env={**self._env(home, seat), 'TZ_HOME': home},
+                                  capture_output=True, text=True, encoding='utf-8', timeout=20)
+
+        self.assertEqual(tz('bob', 'claim', 'code/x.py', 'pricing').returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        self.assertEqual(tz('bob', 'claim', 'code/y.py', 'pricing').returncode, 0)
+        self.assertEqual(tz('ann', 'put', 'code/x.py', 'def price():\n    return 1').returncode, 0)
+        for flags in (['--full'], []):  # a script that reads one key gets the value and nothing after it
+            got = tz('ann', 'get', 'code/x.py', *flags)
+            self.assertEqual((got.returncode, got.stdout), (0, 'code/x.py\tdef price():\n    return 1\n'), got.stderr)
+        about = tz('ann', 'get', '--about', 'code/x.py')  # who holds the path is still one flag away
+        self.assertIn('claim/bob/code/x.py', about.stdout)
+        path = tz('ann', 'get', 'code/y.py')  # a path with no key of its name still shows its claims
+        self.assertIn('claim/bob/code/y.py', path.stdout)
+
     def test_about_narrows_a_key_never_word_searches_and_lapsed_claims_say_so(self) -> None:
         repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
         base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]

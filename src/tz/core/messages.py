@@ -43,7 +43,7 @@ class MessageStore:
             require(to != SYSTEM or re is not None or any(m["from"] == SYSTEM for m in self.owed(caller.agent)), f"{SYSTEM} is the program and reads only replies to its own asks. Send to an agent by name: tz agents lists them")
             require(to == SYSTEM or valid_name(to), f"invalid recipient {to!r}")
             shut = None if caller.program else (self.seats.agents.get(to) or {}).get("closed")
-            require(not shut, f"agent {to} is closed ({shut}). It reads nothing until it calls tz again")
+            require(not (shut and wake), f"agent {to} is closed ({shut}). A wake would restart a seat closed on purpose. Send without --wake: the mail waits and it reads it when it returns")
             tk, tgt = ("agent" if (to == SYSTEM or to in self.seats.agents) else ("role" if to in self.seats.roles else "name")), to
         require(re is None or (bool(pr := parse_address(self.fleet_name, re)) and pr[0] == "msg" and fleet._sees(caller, re)), NOT_YOURS)
         exp_at, mid = (None if expires is None else (float(expires) if float(expires) > 1e9 else time.time() + float(expires))), f"m{self.seq_id + 1}"
