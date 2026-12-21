@@ -10,29 +10,39 @@
 <div id="demo" hidden>Demo fleet. Everything here is made up.</div>
 <div id="app">
  <nav id="side" aria-label="Fleet">
-  <a class="brand" href="/view" aria-label="thinkzero"><span aria-hidden="true">th<span class="wm-i">ı</span>nkzero</span></a>
+  <a class="brand" href="#now" aria-label="thinkzero"><span aria-hidden="true">th<span class="wm-i">ı</span>nkzero</span></a>
   <div id="nav">
-   <a class="nav" href="#needs"><span class="grow">Needs you</span><span id="navNeeds" class="n"></span></a>
-   <a class="nav" href="#agents"><span class="grow">Agents</span><span id="navAgents" class="n"></span></a>
-   <a class="nav" href="#handled"><span class="grow">Handled without you</span><span id="navHandled" class="n"></span></a>
-   <a class="nav" href="#sent"><span class="grow">Sent</span><span id="navSent" class="n"></span></a>
-   <div class="label">Coordinator</div>
-   <ul id="coord"></ul>
+   <a class="nav" href="#now" data-tab="now"><span class="grow">Now</span><span id="navNeeds" class="n"></span></a>
+   <a class="nav" href="#agents" data-tab="agents"><span class="grow">Agents</span><span id="navAgents" class="n"></span></a>
+   <a class="nav" href="#activity" data-tab="activity"><span class="grow">Activity</span><span id="navActivity" class="n"></span></a>
+   <a class="nav out" href="/"><span class="grow">Projects</span><span class="n">↗</span></a>
   </div>
-  <dl id="keys" aria-label="Keys">
-   <div><dt>J K</dt><dd>move</dd></div><div><dt>1 2</dt><dd>pick</dd></div><div><dt>↵</dt><dd>send</dd></div><div><dt>U</dt><dd>undo</dd></div>
-   <div><dt>S</dt><dd>sync</dd></div><div><dt>H</dt><dd>resume</dd></div><div><dt>A</dt><dd>all</dd></div><div><dt>T</dt><dd>theme</dd></div>
+  <button id="keysBtn" type="button" aria-expanded="false" aria-controls="keys"><kbd>?</kbd> Keys</button>
+  <dl id="keys" aria-label="Keys" hidden>
+   <div><dt>← →</dt><dd>page</dd></div><div><dt>J K</dt><dd>move</dd></div><div><dt>1 2</dt><dd>pick</dd></div><div><dt>↵</dt><dd>send</dd></div>
+   <div><dt>U</dt><dd>undo</dd></div><div><dt>S</dt><dd>sync</dd></div><div><dt>H</dt><dd>resume</dd></div><div><dt>A</dt><dd>all agents</dd></div><div><dt>T</dt><dd>theme</dd></div>
   </dl>
-  <div id="conn"><span id="connDot" class="dot"></span><span id="connText" role="status">Connecting</span><a class="link" href="/">Projects</a></div>
+  <div id="conn"><span id="connDot" class="dot"></span><span id="connText" role="status">Connecting</span></div>
  </nav>
  <main id="main" tabindex="-1">
-  <section id="needs" aria-labelledby="needsH"><h2 id="needsH" class="head">Needs you <span id="needsN" class="n"></span></h2><ol id="needList" class="rows"></ol></section>
-  <section id="handled" aria-label="Handled without you"><ol id="handledList" class="rows"></ol></section>
-  <section id="sent" aria-labelledby="sentH" hidden><h2 id="sentH" class="head">Sent <span id="sentN" class="n"></span></h2><ol id="sentList" class="rows"></ol></section>
-  <section id="agents" aria-labelledby="agentsH"><h2 id="agentsH" class="head loomhead"><span>Agents <span id="agentsN" class="n"></span></span><span id="axis" aria-hidden="true"></span></h2>
-   <ol id="agentList" class="rows"></ol>
-   <div id="legend" aria-hidden="true"><span class="lg work">working</span><span class="lg idle">between acts</span><span class="lg clash">same file</span><span class="lg check">test passed</span><span class="lg now">now</span></div>
-  </section>
+  <div id="now" class="tab">
+   <h1 id="status" aria-live="polite"></h1>
+   <p id="statusSub"></p>
+   <section id="needs" aria-labelledby="needsH"><h2 id="needsH" class="head">Needs you <span id="needsN" class="n"></span></h2><ol id="needList" class="rows"></ol></section>
+   <section id="flight" aria-labelledby="flightH" hidden><h2 id="flightH" class="head">Sent, waiting to land <span id="flightN" class="n"></span></h2><ol id="flightList" class="rows"></ol></section>
+   <section id="working" aria-labelledby="workingH"><h2 id="workingH" class="head">Working now <span id="workingN" class="n"></span></h2><ol id="workList" class="rows"></ol></section>
+   <section id="handled" aria-label="Handled without you"><ol id="handledList" class="rows"></ol></section>
+  </div>
+  <div id="agents" class="tab" hidden>
+   <section aria-labelledby="agentsH"><h2 id="agentsH" class="head loomhead"><span>Agents <span id="agentsN" class="n"></span></span><span id="axis" aria-hidden="true"></span></h2>
+    <ol id="agentList" class="rows"></ol>
+    <div id="legend" aria-hidden="true"><span class="lg work">working</span><span class="lg idle">between acts</span><span class="lg clash">same file</span><span class="lg check">test passed</span><span class="lg now">now</span></div>
+   </section>
+  </div>
+  <div id="activity" class="tab" hidden>
+   <section aria-labelledby="sentH"><h2 id="sentH" class="head">You sent <span id="sentN" class="n"></span></h2><ol id="sentList" class="rows"></ol></section>
+   <section aria-labelledby="doneH"><h2 id="doneH" class="head">tz handled without you <span id="doneN" class="n"></span></h2><ol id="doneList" class="rows"></ol></section>
+  </div>
  </main>
  <aside id="peek" aria-label="Before you send" aria-live="polite"></aside>
 </div>

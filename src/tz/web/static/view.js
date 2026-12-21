@@ -18,7 +18,8 @@ function h(tag, props, ...kids) {
 const KIND = { clash: 'Same file', handoff: 'Quiet', answer: 'Asked you', sync: 'Missed', agent: 'Agent' };
 const STATE = { active: 'Active', quiet: 'Quiet · unknown', closed: 'Closed', absent: 'Not here' };
 const RANK = { active: 0, quiet: 1, closed: 2, absent: 3 };
-let V = null, sel = null, picks = {}, drafts = {}, busy = false, lastSent = null, failed = 0, all = false;
+const TABS = ['now', 'agents', 'activity'];
+let V = null, sel = null, picks = {}, drafts = {}, busy = false, lastSent = null, failed = 0, all = false, tab = 'now';
 try { all = localStorage.getItem('tz-view-all') === '1'; } catch { }
 const ago = t => { const s = Math.max(0, Math.round(V.time - t)); return s < 60 ? s + 's ago' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + 'h ago' : Math.round(s / 86400) + 'd ago'; };
 const dur = s => s < 3600 ? Math.round(s / 60) + ' min' : Math.round(s / 360) / 10 + 'h';
@@ -65,9 +66,22 @@ function groups() {
     { ...e, title: e.verb + ' ' + e.names.length + ' seats: ' + e.why, sub: e.names.join(', ') } : { ...e, title: e.what, sub: '' });
 }
 
-// What J and K move through: the needs, the handled line, then the agents on the Loom. Sent items are picked by click.
-const order = () => V ? [...V.needs.map(r => ({ list: 'need', id: r.id })), ...(V.handled.length ? [{ list: 'handled', id: 'all' }] : []),
-  ...shown().map(a => ({ list: 'agent', id: a.seat }))] : [];
+// Three pages, one level of detail each. Now: what needs you, what is in flight, who is working. Agents: the Loom. Activity: what you sent and what tz did.
+const working = () => sorted().filter(a => a.state === 'active' || a.clash);
+const inFlight = () => V.tracker.filter(t => t.people.some(p => !p.acted));
+// What J and K move through on the current page.
+const order = () => !V ? [] : tab === 'agents' ? shown().map(a => ({ list: 'agent', id: a.seat })) :
+  tab === 'activity' ? [...V.tracker.map(t => ({ list: 'sent', id: t.id })), ...(V.handled.length ? [{ list: 'handled', id: 'all' }] : [])] :
+  [...V.needs.map(r => ({ list: 'need', id: r.id })), ...inFlight().map(t => ({ list: 'sent', id: t.id })),
+    ...working().map(a => ({ list: 'agent', id: a.seat })), ...(V.handled.length ? [{ list: 'handled', id: 'all' }] : [])];
+function go(t) {
+  if (!TABS.includes(t)) t = 'now';
+  if (t === tab) return;
+  tab = t; sel = null;
+  if (location.hash.slice(1) !== t) history.replaceState(null, '', '#' + t);
+  if (V) render();
+  $('main').scrollTop = 0; window.scrollTo(0, 0);
+}
 const rowOf = s => !s ? null : s.list === 'need' ? V.needs.find(r => r.id === s.id) : s.list === 'agent' ? V.agents.find(a => a.seat === s.id)?.row : null;
 const same = (a, b) => a && b && a.list === b.list && a.id === b.id;
 function choose(s) { sel = s; render(); }
@@ -86,24 +100,45 @@ function fold() {
 
 function render() {
   if (V.mode === 'demo') $('demo').hidden = false;
-  if (sel && sel.list === 'sent' && !V.tracker.find(t => t.id === sel.id)) sel = null;
-  else if (sel && sel.list === 'handled' && !V.handled.length) sel = null;
-  else if (sel && (sel.list === 'need' || sel.list === 'agent') && !order().some(x => same(x, sel))) sel = null;   // handled, sent, changed or folded away
+  if (sel && !order().some(x => same(x, sel))) sel = null;   // handled, sent, changed, folded away or on another page
   if (!sel) sel = order()[0] || null;
-  const vis = shown();
-  $('navNeeds').textContent = V.needs.length || ''; $('needsN').textContent = V.needs.length || '';
-  $('navSent').textContent = V.tracker.length || ''; $('sentN').textContent = V.tracker.length || '';
-  $('navHandled').textContent = V.handled.length || ''; $('navAgents').textContent = vis.length || '';
-  $('agentsN').textContent = vis.length === V.agents.length ? V.agents.length : vis.length + ' of ' + V.agents.length;
-  const c = V.coordinator;
-  $('coord').replaceChildren(h('li', {}, h('span', { class: 'dot ' + dot(c.state) }), h('span', { text: c.seat }), h('span', { class: 'holder', text: c.why })));
-  $('needList').replaceChildren(...(V.needs.length ? V.needs.map(needRow) : [h('li', { class: 'empty', text: 'Nothing needs you.' })]));
+  for (const t of TABS) $(t).hidden = t !== tab;
+  document.querySelectorAll('#nav [data-tab]').forEach(a => a.classList.toggle('here', a.dataset.tab === tab));
+  const vis = shown(), work = working(), fly = inFlight(), c = V.coordinator;
+  const holding = V.agents.filter(a => a.state === 'quiet' && a.files.length).length;
+  $('navNeeds').textContent = V.needs.length || ''; $('navAgents').textContent = vis.length || '';
+  $('navActivity').textContent = (V.tracker.length + V.handled.length) || '';
+  // Now: one sentence, then only what moves.
+  $('status').textContent = V.needs.length ? plural(V.needs.length, 'thing') + ' need' + (V.needs.length === 1 ? 's' : '') + ' you' : 'Nothing needs you';
+  $('statusSub').replaceChildren(...[plural(work.length, 'agent') + ' working', holding ? holding + ' quiet holding work' : '', fly.length ? fly.length + ' sent, waiting to land' : '',
+    V.handled.length ? plural(V.handled.length, 'thing') + ' handled without you' : '', 'coordinator ' + (c.state === 'active' ? 'active' : c.why)].filter(Boolean)
+    .flatMap((x, i) => i ? [h('span', { class: 'sep', text: ' · ' }), x] : [x]));
+  $('needsN').textContent = V.needs.length || '';
+  $('needs').hidden = !V.needs.length;
+  $('needList').replaceChildren(...V.needs.map(needRow));
+  $('flight').hidden = !fly.length; $('flightN').textContent = fly.length || '';
+  $('flightList').replaceChildren(...fly.map(sentRow));
+  $('workingN').textContent = work.length || '';
+  $('workList').replaceChildren(...(work.length ? work.map(workRow) : [h('li', { class: 'empty', text: 'Nobody is working right now.' })]));
   $('handledList').replaceChildren(...(V.handled.length ? [handledRow()] : []));
-  $('sent').hidden = !V.tracker.length;
-  $('sentList').replaceChildren(...V.tracker.map(sentRow));
+  // Agents: the Loom.
+  $('agentsN').textContent = vis.length === V.agents.length ? V.agents.length : vis.length + ' of ' + V.agents.length;
   $('axis').replaceChildren(...axis());
   $('agentList').replaceChildren(...vis.map(agentRow), ...(vis.length ? [] : [h('li', { class: 'empty', text: 'Nobody acted in the last ' + dur(V.span_s) + '.' })]), ...[foldRow(vis.length)].filter(Boolean));
+  // Activity: what you sent, then what tz did.
+  $('sentN').textContent = V.tracker.length || '';
+  $('sentList').replaceChildren(...(V.tracker.length ? V.tracker.map(sentRow) : [h('li', { class: 'empty', text: 'Nothing sent from here today.' })]));
+  const gs = groups();
+  $('doneN').textContent = V.handled.length || '';
+  $('doneList').replaceChildren(...(gs.length ? gs.map(g => h('li', {}, h('div', { class: 'row done' }, icon('done'),
+    h('div', { class: 'txt' }, h('div', { class: 'title', text: g.title }), g.sub ? h('div', { class: 'sub', text: g.sub }) : null), h('span', { class: 'when', text: ago(g.at) })))) :
+    [h('li', { class: 'empty', text: 'Nothing today.' })]));
   renderPeek();
+}
+function workRow(a) {
+  return pickable({ list: 'agent', id: a.seat }, 'work ' + (a.clash ? 'clash' : ''), icon(a.clash ? 'hot' : a.state),
+    h('div', { class: 'txt' }, h('div', { class: 'title' }, a.seat, a.clash ? h('span', { class: 'kind clash', text: ' Same file' }) : null), h('div', { class: 'sub', text: a.plan || 'No plan said' })),
+    h('span', { class: 'when', text: ago(a.acted) }));
 }
 function opts(row) {
   return h('div', { class: 'opts' }, row.options.map((o, i) => h('button', {
@@ -265,17 +300,23 @@ document.addEventListener('keydown', e => {
   const typing = /^(TEXTAREA|INPUT)$/.test(document.activeElement?.tagName || '');
   if (typing) { if (e.key === 'Enter' && (e.metaKey || !e.shiftKey)) { e.preventDefault(); send(); } else if (e.key === 'Escape') document.activeElement.blur(); return; }
   const k = e.key.toLowerCase(), row = sel && (sel.list === 'need' || sel.list === 'agent') ? rowOf(sel) : null;
-  if (k === 'j') move(1);
+  if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') go(TABS[(TABS.indexOf(tab) + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length]);
+  else if (k === '?') keys();
+  else if (k === 'j') move(1);
   else if (k === 'k') move(-1);
   else if (/^[1-9]$/.test(k) && row) { const o = row.options[+k - 1]; if (o) { pick(row, o.id); if (row.answer) document.querySelector('#peek textarea')?.focus(); } }
   else if (k === 'enter' && row) { e.preventDefault(); send(); }
   else if (k === 'u') undo();
   else if (k === 's') agentKey('sync');
   else if (k === 'h') agentKey('handoff');
-  else if (k === 'a') fold();
+  else if (k === 'a') { if (tab === 'agents') fold(); else go('agents'); }
   else if (k === 't') theme();
   else return;
   e.preventDefault();
 });
+function keys() { const k = $('keys'), b = $('keysBtn'); k.hidden = !k.hidden; b.setAttribute('aria-expanded', String(!k.hidden)); }
+$('keysBtn').addEventListener('click', keys);
+window.addEventListener('hashchange', () => go(location.hash.slice(1)));
+tab = TABS.includes(location.hash.slice(1)) ? location.hash.slice(1) : 'now';
 load();
 setInterval(() => { if (!busy && document.visibilityState === 'visible') load(); }, 4000);
