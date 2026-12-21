@@ -22,7 +22,7 @@ It starts the repository's daemon and writes:
 
 These files hold full paths to your Python, so keep them out of git. Each person runs `tz init`, and `tz init --remove` takes everything out again. Every worktree of the repository shares one fleet, `repo-<sha12>`.
 
-To use the hooks and the MCP server in every repository, install the plugin from the marketplace. It calls the `tz` on your PATH, so install tz first:
+To use the hooks and the MCP server in every repository, install the plugin from the marketplace. It calls the `tz` on your PATH, so install tz first. In a repository tz has not been used in, the hooks stay quiet until the first tz command that writes, such as `tz put plan "..."`, or `tz init`:
 
 ```sh
 claude plugin marketplace add thinkzero-labs/thinkzero

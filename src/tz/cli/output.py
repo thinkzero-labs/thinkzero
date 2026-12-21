@@ -353,7 +353,8 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
             rows.append((door, "", "not wired"))
     for door, name, how in rows:
         print(f"{door:<8} {name or '-':<20} {how}", file=w)
-    for mark, name, detail in harness_rows(cli, _mcp_server_spec(cli, home), inspect_environment(), directory=root):
+    harnesses = harness_rows(cli, _mcp_server_spec(cli, home), inspect_environment(), directory=root)
+    for mark, name, detail in harnesses:
         print(f"{name:<8} {'ok: ' if mark == 'ok' else ''}{detail}", file=w)
     status = daemon_status(cli, home=home)
     prog = recorded_program(fleet_dir(cli, home))
@@ -402,7 +403,8 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
         print(f"ok: the cli uses {cli}. Some doors are not wired.", file=w)
         next_step("tz init")
     else:
-        print(f"ok: every door uses {cli}.", file=w)
+        away = [name for _mark, name, detail in harnesses if "is set to fleet" in detail]  # one config for every repo, so not an error here
+        print(f"ok: every door uses {cli}" + (f", but {', '.join(away)} is set to another fleet: see its row." if away else "."), file=w)
     return 0
 
 

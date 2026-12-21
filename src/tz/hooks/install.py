@@ -1355,7 +1355,7 @@ def inspect_environment(
     return [
         _row("claude", bool(claude_bin), bool(claude_bin) and os.path.exists(os.path.join(user_home, ".claude")), "claude auth login", "Install Claude Code, then run: claude auth login"),
         _row("codex", bool(codex_bin), os.path.exists(os.path.join(codex_home, "auth.json")), "codex login", "Install Codex CLI, then run: codex login"),
-        _row("pi", bool(pi_bin), os.path.exists(os.path.join(pi_dir, "auth.json")), "pi login", "Install Pi CLI, then run: pi login"),
+        _row("pi", bool(pi_bin), os.path.exists(os.path.join(pi_dir, "auth.json")), "pi auth login <provider>", "Install Pi CLI, then run: pi auth login <provider>"),
         {"name": "cursor", "installed": cursor, "auth_ready": False, "status": "found" if cursor else "missing", "hint": "" if cursor else "Install Cursor (optional)"},  # its login is never checked, so never "ready"
     ]
 
