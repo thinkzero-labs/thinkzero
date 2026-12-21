@@ -147,6 +147,36 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual((fresh.returncode, fresh.stdout), (0, ""))  # the next turn's Stop is quiet too
         self.assertEqual(json.loads(self.tz("bob", "brief", "--json").stdout)["unread"], [])
 
+    def test_cursor_stop_injects_an_unread_question_only_once(self) -> None:
+        def chook(agent: str, payload: dict) -> subprocess.CompletedProcess[str]:
+            env = {k: v for k, v in self.env(agent).items() if not k.startswith("CURSOR_")}
+            body = {"conversation_id": f"conv-{agent}", "workspace_roots": [self.repo], **payload}
+            return subprocess.run(
+                [sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih"],
+                input=json.dumps(body), cwd=self.repo, env=env, capture_output=True, text=True, timeout=60,
+            )
+
+        self.assertEqual(self.tz("bob", "me").returncode, 0)
+        self.assertEqual(self.tz("alice", "ask", "bob", "which port?").returncode, 0)
+        first = chook("bob", {"hook_event_name": "stop", "status": "completed", "loop_count": 0})
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue(first.stdout.strip(), first.stderr)
+        doc = json.loads(first.stdout)
+        self.assertIn("1 unread question from alice", doc["followup_message"])
+        self.assertNotIn("decision", doc)
+        second = chook("bob", {"hook_event_name": "stop", "status": "completed", "loop_count": 0})
+        self.assertEqual((second.returncode, second.stdout), (0, ""))  # still unread, already delivered
+        looped = chook("bob", {"hook_event_name": "stop", "status": "completed", "loop_count": 1})
+        self.assertEqual((looped.returncode, looped.stdout), (0, ""))
+        failed = chook("bob", {"hook_event_name": "stop", "status": "error", "loop_count": 0})
+        self.assertEqual((failed.returncode, failed.stdout), (0, ""))
+
+        self.assertEqual(self.tz("alice", "ask", "bob", "and the host?").returncode, 0)
+        err = chook("bob", {"hook_event_name": "stop", "status": "error", "loop_count": 0})
+        self.assertEqual((err.returncode, err.stdout), (0, ""))  # failed: do not inject
+        retry = chook("bob", {"hook_event_name": "stop", "status": "completed", "loop_count": 0})
+        self.assertEqual((retry.returncode, retry.stdout), (0, ""))  # already failed: still silent
+
     def commit(self, agent: str, rel: str) -> subprocess.CompletedProcess[str]:
         """The pre-commit check with `rel` staged."""
         subprocess.run(["git", "add", rel], cwd=self.repo, check=True, env=self.env(agent))

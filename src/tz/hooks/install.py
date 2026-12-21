@@ -845,14 +845,52 @@ def _claim_gate(fleet, home, rel_path, session, who, cwd):
     return 2
 
 
+def _is_cursor_payload(payload: dict[str, Any]) -> bool:
+    """Cursor hooks send `conversation_id` without Claude Code's `session_id`, and Stop sends `loop_count`."""
+    if "loop_count" in payload:
+        return True
+    return bool(payload.get("conversation_id")) and not payload.get("session_id")
+
+
+def _stop_mark_path(fleet: str, home: str | None, agent: str) -> str:
+    from ..daemon.paths import fleet_dir
+
+    return os.path.join(fleet_dir(fleet, home), "seen", _safe_token(agent, 80) + ".stop.json")
+
+
+def _load_stop_marks(path: str) -> dict[str, list[str]]:
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {"delivered": [], "failed": []}
+    if not isinstance(data, dict):
+        return {"delivered": [], "failed": []}
+    out: dict[str, list[str]] = {}
+    for key in ("delivered", "failed"):
+        rows = data.get(key)
+        out[key] = [x for x in rows if isinstance(x, str)][-MAX_SEEN_ENTRIES:] if isinstance(rows, list) else []
+    return out
+
+
+def _save_stop_marks(path: str, marks: dict[str, list[str]]) -> None:
+    try:
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    except OSError:
+        return
+    _write_json(path, {key: marks.get(key, [])[-MAX_SEEN_ENTRIES:] for key in ("delivered", "failed")})
+
+
 def _session_event(event, fleet, home, payload, session, who, stream):
-    """SessionStart prints `tz brief` into the session. Stop keeps this seat's claims live, and blocks once while
-    the seat has an unread question: another seat is waiting on the answer. Both read the log, never the socket."""
+    """SessionStart prints `tz brief` into the session. Stop keeps this seat's claims live, and prompts once for
+    an unread question: another seat is waiting on the answer. A prompt already delivered, answered, or failed
+    is not injected again. Both read the log, never the socket."""
     from ..daemon.autostart import renew_seat, session_seat
 
     h = os.fspath(home) if home is not None else None
     out = stream if stream is not None else sys.stdout
     me = who or session_seat(fleet, session, h)
+    cursor_mode = _is_cursor_payload(payload)
     if event == "sessionstart":
         from ..cli.verbs import run_brief
 
@@ -877,8 +915,11 @@ def _session_event(event, fleet, home, payload, session, who, stream):
         renew_seat(fleet, me, h)
     except Exception:
         pass
-    if payload.get("stop_hook_active"):
+    if payload.get("stop_hook_active") or (cursor_mode and payload.get("loop_count")):
         return 0  # asked once this turn already: never hold a session in a loop
+    mark_path = _stop_mark_path(fleet, h, me)
+    marks = _load_stop_marks(mark_path)
+    seen = set(marks["delivered"]) | set(marks["failed"])
     try:
         from ..cli.inbox import unread
         from ..core.log import read_log
@@ -888,6 +929,14 @@ def _session_event(event, fleet, home, payload, session, who, stream):
         asks = [m for m in unread(read_log(log_path)[0], me) if m.get("ask")] if os.path.isfile(log_path) else []
     except Exception:
         return 0
+    status = payload.get("status") if isinstance(payload.get("status"), str) else ""
+    if cursor_mode and status in ("aborted", "error"):
+        failed = [str(m["id"]) for m in asks if m.get("id") and str(m["id"]) not in seen]
+        if failed:
+            marks["failed"] = marks["failed"] + failed
+            _save_stop_marks(mark_path, marks)
+        return 0  # a failed or aborted turn must not start another injection
+    asks = [m for m in asks if str(m.get("id") or "") not in seen]
     if not asks:
         return 0
     names = ", ".join(dict.fromkeys(_clean(m.get("from"), 40) for m in asks))
@@ -896,8 +945,11 @@ def _session_event(event, fleet, home, payload, session, who, stream):
     answer = f'tz send {_clean(first.get("from"), 40)} "<answer>" --re {_clean(first.get("id"), 40)}'
     reason = (f"tz: seat {me} has {n} unread question{'s' if n != 1 else ''} from {names}, and they are waiting on the answer. "
               f"Read with tz recv, answer each with {answer}, then stop.")
-    out.write(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False) + "\n")
+    reply = {"followup_message": reason} if cursor_mode else {"decision": "block", "reason": reason}
+    out.write(json.dumps(reply, ensure_ascii=False) + "\n")
     out.flush()
+    marks["delivered"] = marks["delivered"] + [str(m["id"]) for m in asks if m.get("id")]
+    _save_stop_marks(mark_path, marks)
     return 0
 
 
@@ -1015,7 +1067,8 @@ def run_hook(
 ) -> int:
     """Emit nothing on a clean tool call and gate conflicting writes before execution.
 
-    SessionStart prints the brief and Stop asks once for an unread question, whatever the flags. With `claim`
+    SessionStart prints the brief and Stop asks once for an unread question, whatever the flags. A later Stop
+    stays quiet for that same question even if it is still unread. With `claim`
     (what `tz init` writes), a PreToolUse write claims its file and is refused only while another seat holds it."""
     try:
         # Claude Code sets CLAUDE_PLUGIN_ROOT for a plugin's hooks. With the plugin and `tz init` both in place each event
