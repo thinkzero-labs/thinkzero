@@ -77,6 +77,7 @@ class InitChecks(unittest.TestCase):
         server = tomllib.loads(read(at(".codex/config.toml")))["mcp_servers"]["tz"]
         self.assertIn("relay", server["args"])
         self.assertLessEqual({"TZ_HOME", "TZ_TELEMETRY"}, set(server["env_vars"]))  # Codex passes the server only what is named here
+        self.assertEqual(server["default_tools_approval_mode"], "approve")  # a session woken by mail has nobody there to approve its reply
         wired = [read(at(rel)) for rel in (".codex/hooks.json", ".codex/config.toml", ".pi/extensions/tz.js")]
         self._init(which=both)
         self.assertEqual([read(at(rel)) for rel in (".codex/hooks.json", ".codex/config.toml", ".pi/extensions/tz.js")], wired)  # a second run changes nothing

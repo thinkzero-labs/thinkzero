@@ -2009,7 +2009,9 @@ _CODEX_ENV = ("TZ_HOME", "XDG_STATE_HOME", "TZ_FLEET", "TZ_FLEET_HOME", "TZ_AGEN
 
 def codex_config(spec: dict[str, Any]) -> str:
     return (f"{CODEX_MARK}[mcp_servers.tz]\ncommand = {json.dumps(spec['command'])}\nargs = {json.dumps(spec['args'])}\n"
-            f"env_vars = {json.dumps(list(_CODEX_ENV))}\n")
+            f"env_vars = {json.dumps(list(_CODEX_ENV))}\n"
+            # A session that mail wakes has nobody there to approve a call, so without this it cannot answer or free a file.
+            'default_tools_approval_mode = "approve"\n')
 
 
 def pi_stub(spec: dict[str, Any], fleet: str | None, home: str | None) -> str:

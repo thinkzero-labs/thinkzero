@@ -278,6 +278,22 @@ class SeatClose(unittest.TestCase):
                         self.assertEqual(leases.release.call_args.kwargs['etag'], 'v1')
                         self.assertTrue(a.call('find', {'key': key, 'active_public': True})['ok'])
 
+    def test_mcp_done_keeps_a_summary_sent_with_an_etag(self) -> None:
+        import subprocess
+        from tz.daemon.lifecycle import stand_stop
+        from tz.mcp.stdio import day0_call
+
+        repo, home = os.path.join(self.tmp.name, 'repo'), os.path.join(self.tmp.name, 'st')
+        subprocess.run(['git', 'init', '-q', repo], check=True)
+        self.addCleanup(stand_stop, 'etagnote', home)
+        with contextlib.chdir(repo):
+            self.assertFalse(day0_call('claim', {'target': 'a.txt'}, 'etagnote', home)['isError'])
+            reply = day0_call('done', {'summary': 'docs are written', 'etag': 'v1', 'produces': ['a.txt']}, 'etagnote', home)
+        text = reply['content'][0]['text']
+        self.assertFalse(reply['isError'], reply)
+        self.assertTrue(text.startswith('note: left out etag and produces'), text)
+        self.assertIn('ok put done/', text)
+
     def test_subdirectory_ask_file_never_matches_root_or_a_logged_alias(self) -> None:
         import io
         from unittest.mock import patch

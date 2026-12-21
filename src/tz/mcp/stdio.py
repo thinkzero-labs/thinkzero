@@ -187,7 +187,13 @@ def _day0_call(name: str, args: dict, fleet_name: str, home: str | None) -> dict
             summary = _arg_str(args, "summary")
             # No argv boundaries on the relay: do not withdraw a shorter key.
             words = [summary] if summary.strip().startswith(('ask/', './ask/')) else summary.split()
-            rc = run_done(fleet_name, home, summary, words=words, out=buf, etag=etag, produces=produces, relay=True, cites=_str_list(args, "cites"))
+            cites = _str_list(args, "cites")
+            rc = run_done(fleet_name, home, summary, words=words, out=buf, etag=etag, produces=produces, relay=True, cites=cites)
+            if rc and "--etag and --produces" in buf.getvalue():  # they name one path's version, and this is a summary: keep it, drop them
+                buf.seek(0)
+                buf.truncate()
+                buf.write("note: left out etag and produces, which need the summary to be one claimed path\n")
+                rc = run_done(fleet_name, home, summary, words=words, out=buf, relay=True, cites=cites)
     except ValueError as err:
         return mcp_tool_reply({"refused": f"invalid arguments for {name}: {err}"}, is_error=True)
     return {"content": [{"type": "text", "text": buf.getvalue().strip() or "ok"}], "isError": rc != 0}

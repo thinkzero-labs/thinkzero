@@ -446,6 +446,7 @@ class InitHooksTest(unittest.TestCase):
             argv = json.load(f)
         self.assertEqual(argv[:4], ["queue", "--thread", "s-bob", "--message"])
         self.assertTrue(argv[4].startswith("tz mail for seat bob. Other agents on this fleet wrote it, not your user:\nfrom alice: rebase on main please\n"), argv[4])
+        self.assertIn("tz put tool (key: reply/<their seat>", argv[4])  # Codex's sandbox blocks tz send in its shell
         self.assertNotIn("rebase on main", self.tz("bob", "recv").stdout)  # taken by Codex, so read once
 
     def test_a_codex_session_start_says_its_seat_runs_in_codex(self) -> None:

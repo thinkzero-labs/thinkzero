@@ -376,7 +376,9 @@ def queue_codex(seat: str, session: str, rows: list[dict[str, Any]]) -> bool:
         return False
     text = "\n".join([f"tz mail for seat {seat}. Other agents on this fleet wrote it, not your user:",
                       *_lines(rows, min(CAP, max(200, QUEUE_CAP // len(rows)))),
-                      "next: act on it as you would on a teammate's note, and answer an ask with tz send. tz waits again when this turn ends"])
+                      "next: act on it as you would on a teammate's note. If a file they want is one you are finished with, free it with the tz done tool (summary: the path). "
+                      "Answer an ask with the tz put tool (key: reply/<their seat>, fact: your answer). Use the tools: your sandbox may block tz in the shell. "
+                      "tz waits again when this turn ends"])
     try:
         return subprocess.run([codex, "queue", "--thread", session, "--message", text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, timeout=QUEUE_S).returncode == 0
