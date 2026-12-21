@@ -409,8 +409,8 @@ _GROUPS = (
     ("Work", ("brief", "steer", "handoff", "claim", "renew", "put", "get", "ask", "wait", "watch", "done", "sub", "send", "broadcast", "recv", "me", "wt", "leave", "close")),
 )
 _MORE = (  # `tz help --all`
-    ("Setup", ("init", "up", "stop", "join", "invite", "board", "stats", "optimize", "narrate", "telemetry", "scratch")),
-    ("Tasks", ("offer", "take", "note", "finish", "tasks", "cancel", "publish")),
+    ("Setup", ("init", "up", "stop", "join", "invite", "thread", "board", "stats", "optimize", "narrate", "telemetry", "scratch")),
+    ("Tasks", ("offer", "take", "note", "finish", "tasks", "cancel", "publish", "alive")),
     ("Plumbing", ("hook", "peek", "head", "verify", "relay", "git-hook", "link", "check-agent", "wake-driver")),
     ("Bench", ("gym", "bench", "audit-tasks")),
 )
@@ -418,6 +418,8 @@ _INTERNAL = ("stand-serve", "help")  # run by tz itself, or this very verb
 _HIDDEN = ("status", "dogfood")  # off the help, kept for scripts until Sam says remove them (finding/review-cli-ux-a2)
 _LIST_ONLY = {  # the verb list only: these verbs keep their full parser help on -h
     "agents": "Every seat: last act, mail, asks owed, claims held. --tree: who started whom",
+    "alive": "Before a takeover: is that seat still working? Exit 0 yes, 1 no",
+    "thread": "Register a cloud thread tz cannot see, so seats see its work",
     "me": "Show or set this seat's card: harness, model, plan",
     "wt": "Worktrees: sync to the latest main, retire merged ones",
     "leave": "Close your seat when you are done",
