@@ -13,6 +13,7 @@ import os
 import re
 import signal
 import sys
+import time
 from typing import Any
 
 from ..cli.output import fail
@@ -22,13 +23,13 @@ from .worker_driver import run_child
 FAILS = 3  # starts in a row that fail before the driver stops
 
 
-def running(seat: str, rows: list[dict[str, Any]]) -> bool:
-    """Might anyone be running `seat`? Only a closed seat says no: left on purpose (tz leave, tz close, an exit hook such
-    as SessionEnd, the idle close) or never joined. An open but quiet seat may still run, so nothing starts. Pure.
+def running(seat: str, rows: list[dict[str, Any]], now: float) -> bool:
+    """Might anyone be running `seat`? Only a closed seat says no (wake.seat_state): left on purpose or never joined.
+    An open but quiet seat may still run, so nothing starts. Pure."""
+    from ..cli.wake import seat_state
 
-    Same rule as seat_state in change/wait-closed: switch to that helper once it lands."""
-    r = next((r for r in rows if isinstance(r, dict) and r.get("name") == seat), None)
-    return bool(r) and not r.get("closed")
+    row = next((r for r in rows if isinstance(r, dict) and r.get("name") == seat), None)
+    return seat_state(row, now) != "closed"
 
 
 class Ledger:
@@ -151,7 +152,7 @@ def run_fresh_driver(args) -> int:
             reply = _rpc(name, home, [("agents", {"all": True})])[0]
             if "refused" in reply:  # a daemon from before `all`
                 reply = _rpc(name, home, [("agents", {})])[0]
-            if running(seat, [r for r in _ok(reply) or [] if isinstance(r, dict)]):
+            if running(seat, [r for r in _ok(reply) or [] if isinstance(r, dict)], time.time()):
                 say(f"{len(new)} ask(s) for {seat} wait, and its seat is open, so it may still run. Nothing starts until it closes")
             elif ledger.today() >= cap:
                 line = f"cap reached ({cap} of {cap} starts today). {new[0]['key']} waits for {seat}"

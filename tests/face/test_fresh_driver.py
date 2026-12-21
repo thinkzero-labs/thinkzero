@@ -162,12 +162,12 @@ class FreshDriverTests(unittest.TestCase):
         self.assertIn("--cap goes with --fresh", plain.stderr)
 
     def test_only_a_closed_or_missing_seat_counts_as_not_running(self):
-        self.assertFalse(running("c", []))  # never joined
-        self.assertFalse(running("c", [{"name": "c", "closed": "left", "idle": 1.0}]))
+        self.assertFalse(running("c", [], 0.0))  # never joined
+        self.assertFalse(running("c", [{"name": "c", "closed": "left", "idle": 1.0}], 0.0))
         # open but quiet, even gone for an hour, may still run (a seat in tz wait --mail shows gone): nothing starts
-        self.assertTrue(running("c", [{"name": "c", "phase": "gone", "idle": 3600.0}]))
-        self.assertTrue(running("c", [{"name": "c", "idle": 5.0}]))
-        self.assertFalse(running("c", [{"name": "other", "idle": 5.0}]))
+        self.assertTrue(running("c", [{"name": "c", "phase": "gone", "idle": 3600.0}], 0.0))
+        self.assertTrue(running("c", [{"name": "c", "idle": 5.0}], 0.0))
+        self.assertFalse(running("c", [{"name": "other", "idle": 5.0}], 0.0))
 
 if __name__ == "__main__":
     unittest.main()
