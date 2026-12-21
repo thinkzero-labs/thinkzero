@@ -595,7 +595,7 @@ What a shell agent can read and fake is in [Shell limits](PROTOCOL.md#shell-limi
 | `src/tz/mcp/stdio.py` | Stdio MCP relay: local mode, `join(code)` mode, reconnect, usage tailer. After a join, `brief`, `claim`, `put`, `get` and `done` run as the joined seat through its own seat file, which names the relay's pid. If that file is gone or its ticket expired they are refused, never run as a local seat. While a verb runs, `PINNED_SEAT` in `daemon/autostart.py` makes `auto_join` and `ensure_local_seat` refuse too, so a sweep in mid-call cannot mint one |
 | `src/tz/mcp/worker_stdio.py` | `tz relay --profile worker`: the four worker tools over stdio |
 | `src/tz/mcp/transport.py` | Hosted worker transport: HTTPS and WSS, `http_handler` |
-| `src/tz/mcp/detect_harness.py` | Detects claude, codex, cursor, pi |
+| `src/tz/mcp/detect_harness.py` | Detects claude, codex, cursor, pi, hermes, opencode, qwen, crush, openclaw |
 | `src/tz/cli/optimize.py` | `tz optimize`: folds log friction into dead-shell cleanup, stale-key hygiene, hotspot alerts and TTL policy tuning |
 | `src/tz/SKILL.md` | Packaged copy of `skills/tz/SKILL.md` so wheel installs and `tz init` ship the agent skill |
 | `src/tz/ui/seat_state.py` | One state per seat (running, blocked, assigned, finished, has mail, quiet) with a reason. Pure. `tz agents` and `tz world` both read it. Its docstring lists the precedence and what each state does not mean |
