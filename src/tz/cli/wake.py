@@ -16,7 +16,7 @@ import json
 import os
 import sys
 import time
-from typing import Any, Callable, TextIO
+from typing import Any, Callable, Mapping, TextIO
 
 from ..core.types import SYSTEM_NAMES
 from .broadcast import MARK
@@ -291,12 +291,45 @@ def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = Fal
     return 0
 
 
+def _argv(pid: int) -> list[str]:
+    """A process's arguments, or [] when they cannot be read. `ps` loses the quoting, so a prompt comes back as words."""
+    import subprocess
+
+    try:
+        with open(f"/proc/{pid}/cmdline", encoding="utf-8", errors="replace") as fh:
+            return fh.read().split("\0")
+    except OSError:
+        pass
+    try:
+        return subprocess.run(["ps", "-ww", "-o", "args=", "-p", str(pid)], capture_output=True, text=True, errors="replace", timeout=5).stdout.split()
+    except (OSError, subprocess.SubprocessError):
+        return []
+
+
+def one_shot(environ: Mapping[str, str] | None = None, argv: Callable[[int], list[str]] = _argv) -> bool:
+    """Whether the Claude Code session above this hook is a `claude -p` that answers and exits. It has no next turn to
+    wake, and it holds its answer back until every Stop hook ends. A stream-json session (the Agent SDK, the desktop app)
+    stays up for more turns, so it still waits. A `claude -p` started inside another session inherits
+    CLAUDE_CODE_ENTRYPOINT from it, so the arguments are read too."""
+    env = os.environ if environ is None else environ
+    if env.get("CLAUDE_CODE_SESSION_ATTENDED") == "1":
+        return False
+    pid = env.get("CLAUDE_PID") or ""
+    args = argv(int(pid) if pid.isdigit() else os.getppid())
+    if "--input-format=stream-json" in args or ("--input-format", "stream-json") in zip(args, args[1:]):
+        return False
+    return env.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli" or "-p" in args or "--print" in args
+
+
 def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeout: float = WAKE_S, poll: float = POLL_S, out: TextIO | None = None) -> int:
     """`tz hook --wake`, which `tz init` wires to Claude Code's Stop event with asyncRewake: wait for mail in the background
     and exit 2 with it, which starts the idle session's next turn. Each turn end starts a new waiter. A waiter that sees a
-    newer one for its session, whose session has exited, or whose seat closed, exits 0 quietly and reads nothing."""
+    newer one for its session, whose session has exited, or whose seat closed, exits 0 quietly and reads nothing.
+    In a `claude -p` that exits after its answer it does not wait at all."""
     from ..daemon.paths import fleet_dir
 
+    if one_shot():
+        return 0
     out = out or sys.stderr  # an asyncRewake hook shows the session its stderr
     path = os.path.join(fleet_dir(name, home), "wake", "".join(c if c.isalnum() or c in "-_" else "_" for c in session)[:96] or "session")
     began = time.time()

@@ -37,7 +37,7 @@ class InitHooksTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def env(self, agent: str, **extra: str) -> dict[str, str]:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("TZ_") and k != "TMPDIR"}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CLAUDE")) and k != "TMPDIR"}
         return env | {"PYTHONPATH": SRC, "TZ_HOME": self.home, "TZ_FLEET": "ih", "TZ_AGENT": agent, "TZ_TELEMETRY": "0",
                       "TZ_SEAT_FILE": os.path.join(self.tmp, f"seat-{agent}.json"), "TMPDIR": self.tmp} | extra
 
@@ -133,6 +133,28 @@ class InitHooksTest(unittest.TestCase):
 
         self.addCleanup(end)
         return proc
+
+    def test_wake_hook_does_not_hold_a_one_shot_claude_open(self) -> None:
+        self.tz("bob", "brief")
+        hook = self.waiter("bob", 1, self.env("bob", CLAUDE_CODE_ENTRYPOINT="sdk-cli", CLAUDE_CODE_SESSION_ATTENDED="0"))
+        self.assertEqual(hook.communicate(timeout=20), ("", ""))  # no mail came: it left on its own
+        self.assertEqual(hook.returncode, 0)
+
+    def test_one_shot_reads_the_session_not_only_its_inherited_entrypoint(self) -> None:
+        from tz.cli.wake import _argv, one_shot
+
+        def kind(cmd: str, **env: str) -> bool:
+            return one_shot({"CLAUDE_PID": "7", **env}, lambda pid: cmd.split() if pid == 7 else [])
+
+        self.assertTrue(kind("claude -p say ok", CLAUDE_CODE_ENTRYPOINT="sdk-cli", CLAUDE_CODE_SESSION_ATTENDED="0"))
+        self.assertTrue(kind("claude --print say ok", CLAUDE_CODE_ENTRYPOINT="claude-desktop"))  # started inside a desktop session
+        self.assertTrue(kind("", CLAUDE_CODE_ENTRYPOINT="sdk-cli"))  # ps said nothing
+        self.assertFalse(kind("claude", CLAUDE_CODE_ENTRYPOINT="cli"))
+        self.assertFalse(kind("claude what does -p do", CLAUDE_CODE_ENTRYPOINT="cli", CLAUDE_CODE_SESSION_ATTENDED="1"))
+        for fmt in ("--input-format stream-json", "--input-format=stream-json"):  # the Agent SDK keeps the session up
+            self.assertFalse(kind(f"claude -p {fmt} --output-format stream-json", CLAUDE_CODE_ENTRYPOINT="sdk-cli"))
+        self.assertTrue(kind("claude -p say ok --output-format stream-json", CLAUDE_CODE_ENTRYPOINT="sdk-cli"))
+        self.assertTrue(any("python" in a.lower() for a in _argv(os.getpid())))
 
     def test_wake_hook_waits_for_mail_and_one_waiter_per_session(self) -> None:
         import time
