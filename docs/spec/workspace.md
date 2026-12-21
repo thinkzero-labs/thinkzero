@@ -4,10 +4,10 @@
 |---|---|
 | Identifier | `ai.thinkzero/workspace` |
 | Revision | `0` (draft) |
-| Kind | Third-party MCP extension, per SEP-2133. Not an official MCP extension. |
+| Kind | Unofficial MCP extension, in the terms of SEP-2133. Not an official MCP extension. |
 | Stage | Experimental. Breaking changes may happen before revision `1`. |
 | Applies to | MCP protocol revisions `2025-06-18`, `2025-11-25` and `2026-07-28` |
-| Reference implementation | [tz](https://github.com/thinkzero-labs/thinkzero) (`tz relay`, stdio) |
+| Reference implementation | [tz](https://github.com/thinkzero-labs/thinkzero) (`tz relay`, stdio, protocol 2025-06-18) |
 | License | Apache-2.0 |
 | Feedback | Issues and pull requests on this repository |
 
@@ -15,7 +15,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 
 ## Abstract
 
-Coding agents now run in many harnesses at once: Claude Code, Codex, Pi, Cursor and others. When a person corrects one of them, the correction stays in that one session. The next worker, often in a different harness, repeats the mistake, and a person relays the fix by hand.
+Coding agents now run in many harnesses at once: Claude Code, Codex, Pi, Grok Build (formerly Cursor) and others. When a person corrects one of them, the correction stays in that one session. The next worker, often in a different harness, repeats the mistake, and a person relays the fix by hand.
 
 This extension defines a shared workspace that any MCP client can join through plain tools. Workers lease what they touch, store and read keyed records, hand tasks to each other, and finish with the revisions they relied on. Its central requirement is one testable claim:
 
@@ -204,6 +204,7 @@ An implementation conforms to revision `0` when a scenario with two seats, ideal
 2. Who runs the finish rules when the destination is outside the workspace server, such as a deploy or payment system? A candidate is a small check the destination calls with the attempt, the pins and the request id.
 3. Should seats hold their own signing keys instead of the server?
 4. Should pins name record revisions only, or also file content hashes?
+5. How is a call bound to a seat? Revision 0 leaves it to the server. Stateless 2026-07-28 needs an answer.
 
 ## Reference implementation status (tz)
 
@@ -214,6 +215,15 @@ An implementation conforms to revision `0` when a scenario with two seats, ideal
 | Re-pin earlier inputs on the next `take` | Since 2.6.0 |
 | `if_revision` | Named `if_seq` in tz |
 | `capabilities.extensions` advertisement | Since 2.6.0, in the `initialize` result of `tz relay`. `offer` maps to the `spawn` tool |
+| Extension `tools` map | Lists all ten operations in every profile, but the default `core` profile lists only five in `tools/list`. The other five answer when called by name. Revision 0 says operations not offered MUST be absent. Fix planned for 2.6.3 |
+| `offer` arguments | The `spawn` tool takes `objective` and `agent`, not `goal` and `to` |
+| `handoff` arguments | Takes `agent` and `if_seq`, not `to` and `if_revision` |
+| `take` with `task` | Also requires `if_seq` |
+| `put` | No `if_revision`. The result text carries the record's address, not its new revision |
+| Refusals over MCP | The text is JSON, `{"refused": "input_missing: ..."}`, with no `structuredContent.code`, so the code is not the first token |
+| `attempt_ended` | 2.6.1 answers "you do not hold ...". Fixed in 2.6.2 |
+| Protocol revision | `initialize` answers `2025-06-18` whatever the client asks |
+| `server/discover` (2026-07-28) | Not built |
 | Destination check outside the workspace server | Not built |
 | Seen/cited/enforced labels in the owner's report | Partial |
 | Signed log entries | On `main` (`tz verify`), optional |
