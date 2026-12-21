@@ -1528,6 +1528,13 @@ def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | Non
             lines.append("dropped the git pre-commit hook")
     except OSError:
         pass
+    from . import git_exclude
+
+    try:
+        if git_exclude.remove(abs_dir):
+            lines.append("dropped the tz init block from .git/info/exclude")
+    except OSError:
+        pass
     skill_path = os.path.join(abs_dir, SKILL_REL)
     shipped = shipped_skill_path()
     if os.path.isfile(skill_path) and _is_tz_skill(skill_path) and (not shipped or os.path.realpath(skill_path) != shipped):
@@ -1746,6 +1753,70 @@ def check_socket_health(socket_path: str, *, timeout: float = HEALTH_TIMEOUT) ->
     return bool(reply and reply.get("ok")), (time.perf_counter() - t0) * 1000.0
 
 
+def _glyphs(stream: TextIO) -> dict[str, str]:
+    """The marks of init's check rows, in plain letters where the stream cannot print them."""
+    marks = {"ok": "✓", "fail": "✗", "todo": "→"}
+    try:
+        "".join(marks.values()).encode(getattr(stream, "encoding", None) or "utf-8")
+    except (LookupError, UnicodeEncodeError):
+        return {"ok": "ok", "fail": "x", "todo": "->"}
+    return marks
+
+
+def verify_init(
+    directory: str,
+    *,
+    env_rows: list[dict[str, Any]],
+    cursor: bool,
+    skill: bool,
+    pre_commit: str | None,
+    hook_cmd: str,
+    spec: dict[str, Any],
+    which_fn: Callable[[str], str | None] | None = None,
+) -> list[tuple[str, str, str]]:
+    """Read back what `tz init` wrote: one (mark, harness, detail) per harness. mark is ok, fail (detail ends in a
+    fix) or todo (a step init leaves to the person, such as Codex's own config). The same reads `tz doctor` makes."""
+
+    def load(rel: str) -> dict[str, Any]:
+        try:
+            with open(os.path.join(directory, rel), encoding="utf-8") as f:
+                data = json.load(f)
+            return data if isinstance(data, dict) else {}
+        except (OSError, ValueError, RecursionError):
+            return {}
+
+    def served(rel: str) -> bool:
+        return _is_tz_server((load(rel).get("mcpServers") or {}).get("tz"))
+
+    rows: list[tuple[str, str, str]] = []
+    settings = os.path.join(".claude", "settings.local.json")
+    hooked = any(_is_tz_hook_entry(e) for e in ((load(settings).get("hooks") or {}).get("PreToolUse") or []))
+    missing = [what for what, ok in (("tz hooks in " + settings, hooked), ("the tz server in .mcp.json", served(".mcp.json"))) if not ok]
+    if missing:
+        rows.append(("fail", "claude code", f"no {' or '.join(missing)}. fix: tz init -v, then tz doctor"))
+    else:
+        rows.append(("ok", "claude code", f"hooks + MCP server{' + skill' if skill else ''} ({settings}, .mcp.json)"))
+    if cursor:
+        if served(CURSOR_MCP):
+            rows.append(("ok", "cursor", f"MCP server ({CURSOR_MCP}), approve once: cursor-agent mcp enable tz, or switch tz on in Cursor Settings, MCP"))  # Cursor loads a project MCP server only after the user approves it
+        else:
+            rows.append(("fail", "cursor", f"no tz server in {CURSOR_MCP}. fix: tz init -v, then tz doctor"))
+    installed = {r["name"] for r in env_rows if r.get("installed")}
+    if "codex" in installed:  # init never writes Codex's own config, the user runs this
+        rows.append(("todo", "codex", "run: codex mcp add tz -- " + shlex.join([spec["command"], *spec["args"]])))
+    if "pi" in installed:
+        rows.append(("todo", "pi", "run: pi install npm:@thinkzero/pi, so each Pi edit claims its file and one another seat holds is refused"))
+    if pre_commit == "wrote":
+        rows.append(("ok", "git", "pre-commit claim check, for Codex, Pi and a shell"))
+    elif pre_commit == "kept":
+        rows.append(("todo", "git", f"this repo has its own pre-commit hook, so init left it. Add the claim check to it: {hook_cmd} --git-pre-commit"))
+    if found := _tz_on_path(which_fn):
+        rows.append(("ok", "shell", f"tz on PATH ({found})"))
+    else:
+        rows.append(("fail", "shell", f"tz is not on PATH, so the files call {sys.executable} -m tz. fix: uv tool update-shell, then open a new terminal"))
+    return rows
+
+
 def run_init(
     *,
     directory: str | os.PathLike[str] = ".",
@@ -1865,32 +1936,41 @@ def run_init(
         else (f"up (pid {pid}, socket ok in {health_ms:.2f}ms)" if (health_ok and health_ms is not None) else f"up (pid {pid}, socket pending)")
     )
     wrote = f"{('fleet_program.py (new) · ' if prog_created else 'fleet_program.py (kept) · ') if named and os.path.exists(prog_path) else ''}.mcp.json · .claude/settings.local.json{' · git pre-commit hook' if pre_commit == 'wrote' else ''}{' · .claude/skills/tz/SKILL.md' if skill_written else ''}{' · .claude-plugin/plugin.json' if plugin_written else ''}{' · .cursor/mcp.json · .cursor/rules/tz.mdc' if cursor_path else ''}"
-    codex_row = None
-    if any(r["name"] == "codex" and r["installed"] for r in env_rows):  # init never writes Codex's own config, the user runs this
-        spec = _mcp_server_spec(fleet, home, which_fn=which_fn)
-        codex_row = ("codex", "codex mcp add tz -- " + shlex.join([spec["command"], *spec["args"]]))
-    pi_row = ("pi", "pi install npm:@thinkzero/pi, so each Pi edit claims its file and one another seat holds is refused") if any(r["name"] == "pi" and r["installed"] for r in env_rows) else None
-    git_row = ("git", f"this repo has its own pre-commit hook, so init left it. Add the claim check to it: {hook_cmd} --git-pre-commit") if pre_commit == "kept" else None
-    cursor_row = ("cursor", "approve tz once: cursor-agent mcp enable tz, or switch tz on in Cursor Settings, MCP") if cursor_path else None  # Cursor loads a project MCP server only after the user approves it
+    wrote_rels = [*(["fleet_program.py"] if named and os.path.exists(prog_path) else []), ".mcp.json", os.path.join(".claude", "settings.local.json"),
+                  *([os.path.dirname(SKILL_REL) + os.sep] if skill_written else []), *([os.path.join(".claude-plugin", "plugin.json")] if plugin_written else []),
+                  *([CURSOR_MCP, CURSOR_RULE] if cursor_path else [])]
+    from . import git_exclude
+
+    try:
+        excluded = git_exclude.add(abs_dir, wrote_rels)  # None outside git
+    except OSError:
+        excluded = None
+    checks = verify_init(abs_dir, env_rows=env_rows, cursor=bool(cursor_path), skill=skill_written, pre_commit=pre_commit, hook_cmd=hook_cmd,
+                         spec=_mcp_server_spec(fleet, home, which_fn=which_fn), which_fn=which_fn)
+    glyph = _glyphs(out)
     left_row = None if plugin_written else ("left", ".claude-plugin/plugin.json is not thinkzero's, so init did not touch it")
-    first = [("try", 'tz steer "what to build", then tz brief. When you stop: tz handoff "where you got to"'), ("watch", "tz world")]
+    first = [("next", 'tz steer "what to build", then tz brief. When you stop: tz handoff "where you got to"'), ("watch", "tz world")]
     auth_row = None
     if not any(r["status"] == "ready" for r in env_rows) and (need := next((r for r in env_rows if r["status"] == "auth_needed"), None)):
         auth_row = ("auth", f"{need['name']}: {need['hint']}")
+    check_rows = [(f"{glyph[mark]} {name}", detail) for mark, name, detail in checks]
+    git_note = "kept out of git via .git/info/exclude" if excluded else ""
     if verbose:  # every row init has always printed, then the first steps
-        rows = [("dir", abs_dir), ("daemon", daemon_line), ("wrote", wrote), ("harnesses", "  ".join(f"{r['name']}:{r['status']}" for r in env_rows))]
+        rows = [("dir", abs_dir), ("daemon", daemon_line), ("wrote", wrote + (f" ({git_note})" if git_note else "")), ("harnesses", "  ".join(f"{r['name']}:{r['status']}" for r in env_rows))]
         if getattr(out, "isatty", lambda: False)():  # a join code goes to a terminal only, never into a log or a pipe
             rows.append(("invite", f"captain agent -> {invite['code']}{f' --home {abs_home}' if abs_home else ''}"))
-        rows += [r for r in (auth_row, left_row, git_row, codex_row, pi_row, cursor_row) if r] + [("undo", "tz init --remove"), ("watch", "tz agents"), ("next", 'TZ_AGENT=<your name> tz claim <path> "what you will change"')]
-        rows += [("try", first[0][1]), ("world", "tz world")]
-    else:  # what a first-time person must read: that it is on, what to keep out of git, what to type. A second machine joins with `tz invite`
+        rows += check_rows + [r for r in (auth_row, left_row) if r] + [("undo", "tz init --remove"), ("watch", "tz agents"), ("claim", 'TZ_AGENT=<your name> tz claim <path> "what you will change"')]
+        rows += [first[0], ("world", "tz world")]
+    else:  # what a first-time person must read: that it is on, what it wired and what is left, what to type. A second machine joins with `tz invite`
         kept = ["fleet_program.py"] if named and os.path.exists(prog_path) else []
         names = ", ".join([*kept, ".mcp.json", ".claude/", *(["git pre-commit hook"] if pre_commit == "wrote" else []), *([".claude-plugin/"] if plugin_written else []), *([".cursor/"] if cursor_path else [])])
         up = daemon_line if no_daemon else "daemon up" if health_ok else f"daemon starting (pid {pid}, socket pending)"
-        rows = [("ready", f"{fleet}, {up}"), ("wrote", f"{names} (local paths: keep out of git)"), ("undo", "tz init --remove")]
-        rows += [r for r in (auth_row, left_row, git_row, codex_row, pi_row, cursor_row) if r] + first
+        rows = [("ready", f"{fleet}, {up}"), *check_rows, ("wrote", (f"{git_note}: " if git_note else "") + names), ("undo", "tz init --remove")]
+        rows += [r for r in (auth_row, left_row) if r] + first
     cols = shutil.get_terminal_size((100, 30)).columns - 1
-    lines = [s_mut + label.ljust(10) + s_rst + (value if verbose or label in ("codex", "cursor") else cut(value, cols - 10)) for label, value in rows]  # a cut command cannot be pasted
+    width = max(10, *(len(label) + 2 for label, _ in rows))
+    whole = {label for label, _ in check_rows}  # a cut command cannot be pasted
+    lines = [s_mut + label.ljust(width) + s_rst + (value if verbose or label in whole else cut(value, cols - width)) for label, value in rows]
     out.write("\n".join(lines) + "\n\n" + frame(load(fleet, abs_home), cols, color=styled) + "\n")  # what init did comes first, the fleet view after
     out.flush()
 
@@ -1906,6 +1986,8 @@ def run_init(
         "health_ok": health_ok,
         "health_ms": health_ms,
         "env": env_rows,
+        "checks": checks,
+        "excluded": excluded,
     }
 
 

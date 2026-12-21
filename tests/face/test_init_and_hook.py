@@ -117,8 +117,8 @@ class TestInitKeepsUserFiles(InitHookTestBase):
         with mock.patch("shutil.get_terminal_size", return_value=os.terminal_size((40, 20))):  # a narrow screen must not cut the command
             run_init(directory=work, fleet="keep", home=os.path.join(self.tmp, "h"), no_daemon=True, stream=out,
                      environ={"HOME": self.tmp}, home_dir=self.tmp, which_fn=lambda n: "/bin/codex" if n == "codex" else None)
-        line = next(ln for ln in out.getvalue().splitlines() if ln.startswith("codex "))
-        argv = shlex.split(line.split(None, 1)[1])
+        line = next(ln for ln in out.getvalue().splitlines() if ln.startswith("→ codex "))
+        argv = shlex.split(line.partition("run: ")[2])
         self.assertEqual(argv[:5], ["codex", "mcp", "add", "tz", "--"])
         self.assertEqual(argv[-5:], ["relay", "--fleet", "keep", "--home", os.path.abspath(os.path.join(self.tmp, "h"))])
         self.assertFalse(os.path.exists(os.path.join(self.tmp, ".codex")))  # init never writes Codex's own config
