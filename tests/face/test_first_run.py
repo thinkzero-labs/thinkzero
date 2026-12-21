@@ -29,7 +29,9 @@ class FirstRun(unittest.TestCase):
             text = out.getvalue()
             self.assertIn('tz steer "', text)
             self.assertNotIn("tz claim", text)  # a lease is for two seats on one file, not the first thing to try
-            self.assertIn("keep out of git", text)
+            self.assertIn("kept out of git via .git/info/exclude", text)
+            self.assertIn("\nnext ", text)
+            self.assertNotIn("\ntry ", text)
             self.assertNotIn("harnesses", text)
             self.assertIn("harnesses", loud.getvalue())  # nothing is lost, it moved behind -v
             with open(os.path.join(repo, ".tz", "brief.md"), encoding="utf-8") as f:
