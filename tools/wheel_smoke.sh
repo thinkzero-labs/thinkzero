@@ -42,10 +42,6 @@ grep -q "^init *nothing to change" <<<"$out"
 echo "== tz optimize runs cleanly from wheel"
 bare TZ_AGENT=a "$tz" optimize >/dev/null
 
-echo "== tz try: the two-agent demo ends on its result line"
-out=$(bare "$tz" try 2>&1) || { echo "$out" | tail -5; echo "FAIL: tz try"; exit 1; }
-grep "^tz try:" <<<"$out"
-
 echo "== tz world --screen shows the fleet with the daemon up"
 out=$(bare TZ_AGENT=a "$tz" world --screen 2>&1) || { echo "$out"; echo "FAIL: tz world --screen"; exit 1; }
 grep -q "daemon up" <<<"$out" || { echo "$out"; echo "FAIL: the screen does not say the daemon is up"; exit 1; }

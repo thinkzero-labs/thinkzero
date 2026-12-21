@@ -603,7 +603,7 @@ What a shell agent can read and fake is in [Shell limits](PROTOCOL.md#shell-limi
 | `src/tz/ui/calm.py` | The calm screen bare `tz` prints on a terminal. `load` folds the log once, `frame` is pure text (data in, string out), and `step` is the line editor `tz live` uses for `d` and `s`. Fleet text has its control characters cleaned before it is drawn. Only a terminal run loads it |
 | `src/tz/ui/fold.py` | The log in plain words: seats, work threads, event feed. The narrator reads it |
 | `src/tz/face/`, `src/tz/stand/` | Old names. Re-exports only. `stand/git_hook.py` runs installed hooks |
-| `src/tz/runner/` | Harness adapters, role pools, check-agent, SSH link, `tz try` |
+| `src/tz/runner/` | Harness adapters, role pools, check-agent, SSH link |
 | `src/tz/integrations/` | Harbor, `verifiers`, LangChain bridges |
 | `src/tz/gym/` | CoordGym scenarios, `tz bench`, `tz audit-tasks` |
 | `packages/pi-extension/` | Pi: registers `tz relay`, runs `tz brief` before a run, `tz claim` on edits (blocks on an exclusive hold), `tz done` at exit |
