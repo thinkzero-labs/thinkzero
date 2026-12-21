@@ -74,6 +74,65 @@ class InitHooksTest(unittest.TestCase):
         freed = self.edit("bob", "a.py")
         self.assertEqual((freed.returncode, freed.stderr), (0, ""))
 
+    def test_a_session_that_only_edited_frees_its_files_when_it_ends(self) -> None:
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        self.assertEqual(self.edit("bob", "a.py").returncode, 0)  # the hook's claim: bob never ran tz
+        self.assertEqual(self.edit("alice", "a.py").returncode, 2)
+        end = self.hook("bob", {"hook_event_name": "SessionEnd", "reason": "other"}, "--claim")
+        self.assertEqual((end.returncode, end.stdout, end.stderr), (0, "", ""))
+        self.assertEqual(self.edit("alice", "a.py").returncode, 0)
+
+    def test_other_agents_edit_tools_claim_too(self) -> None:
+        self.assertEqual(self.tz("alice", "claim", "a.py", "rename the field").returncode, 0)
+        a, b = os.path.join(self.repo, "a.py"), os.path.join(self.repo, "b.py")
+        for event, tool, tin in (
+            ("pre_tool_call", "write_file", {"path": a, "content": "x"}),  # Hermes
+            ("pre_tool_call", "patch", {"path": "a.py", "old_string": "x", "new_string": "y"}),
+            ("PreToolUse", "write_file", {"file_path": a, "content": "x"}),  # Qwen Code
+            ("PreToolUse", "notebook_edit", {"notebook_path": a, "new_source": "x"}),
+            ("BeforeTool", "write_file", {"file_path": a, "content": "x"}),  # Gemini CLI
+            ("BeforeTool", "replace", {"file_path": a, "old_string": "x", "new_string": "y"}),
+            ("PreToolUse", "search_replace", {"file_path": a, "old_string": "x", "new_string": "y"}),  # Grok Build
+            ("PreToolUse", "edit", {"filePath": a, "oldString": "x", "newString": "y"}),
+        ):
+            with self.subTest(event=event, tool=tool):
+                held = self.hook("bob", {"hook_event_name": event, "tool_name": tool, "tool_input": tin}, "--claim")
+                self.assertEqual((held.returncode, held.stdout), (2, ""), held.stderr)
+                self.assertIn("a.py is held by alice", held.stderr)
+        goose = {"session_id": "s-bob", "working_dir": self.repo, "hook_event_name": "PreToolUse", "tool_name": "write", "tool_input": {"path": "a.py"}}
+        away = subprocess.run([sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih", "--claim"], input=json.dumps(goose), cwd=self.tmp,
+                              env=self.env("bob"), capture_output=True, text=True, timeout=60)
+        self.assertEqual(away.returncode, 2, away.stderr)
+        free = self.hook("bob", {"hook_event_name": "pre_tool_call", "tool_name": "write_file", "tool_input": {"path": b, "content": "x"}}, "--claim")
+        self.assertEqual((free.returncode, free.stderr), (0, ""))
+        self.assertIn("b.py is held by bob", self.edit("alice", "b.py").stderr)  # and the claim is on the log
+        read = self.hook("bob", {"hook_event_name": "pre_tool_call", "tool_name": "read_file", "tool_input": {"path": a}}, "--claim")
+        self.assertEqual((read.returncode, read.stdout, read.stderr), (0, "", ""))
+
+    def test_a_patch_claims_every_file_it_names_or_none(self) -> None:
+        self.assertEqual(self.tz("alice", "claim", "a.py", "rename the field").returncode, 0)
+
+        def patch(agent: str, *lines: str, tool: str = "apply_patch", key: str = "command", event: str = "PreToolUse") -> subprocess.CompletedProcess[str]:
+            body = "\n".join(("*** Begin Patch", *lines, "*** End Patch"))
+            return self.hook(agent, {"hook_event_name": event, "tool_name": tool, "tool_input": {key: body}}, "--claim")
+
+        both = ("*** Update File: b.py", "@@", "-x = 1", "+x = 2", "*** Update File: a.py", "@@", "-x = 1", "+x = 2")
+        for tool, key, event in (("apply_patch", "command", "PreToolUse"), ("apply_patch", "input", "PreToolUse"), ("patch", "patch", "pre_tool_call")):
+            with self.subTest(tool=tool, key=key):
+                held = patch("bob", *both, tool=tool, key=key, event=event)
+                self.assertEqual(held.returncode, 2)
+                self.assertIn("tz: a.py is held by alice", held.stderr)  # the held file, not the first one in the patch
+        moved = patch("bob", "*** Move File: b.py -> a.py", tool="patch", key="patch", event="pre_tool_call")
+        self.assertEqual(moved.returncode, 2)
+        env = patch("bob", "*** Environment ID: e1", *both)
+        self.assertEqual(env.returncode, 2)
+        self.assertEqual(self.edit("carol", "b.py").returncode, 0)  # a refused patch took nothing
+        self.assertEqual(self.tz("carol", "done", "b.py").returncode, 0)
+        free = patch("bob", "*** Update File: b.py", "@@", "-x = 1", "+x = 2", "*** Add File: c.py", "+y = 1")
+        self.assertEqual((free.returncode, free.stderr), (0, ""))
+        for rel in ("b.py", "c.py"):
+            self.assertIn(f"{rel} is held by bob", self.edit("alice", rel).stderr)
+
     def test_a_subagent_seat_edits_what_it_claimed_in_the_same_session(self) -> None:
         sub = self.tz("sub", "claim", "a.py", "subagent work", TZ_SEAT_FILE="", TZ_SESSION="s-main")  # TZ_AGENT=sub in the session's shell
         self.assertEqual(sub.returncode, 0, sub.stderr)
@@ -83,6 +142,10 @@ class InitHooksTest(unittest.TestCase):
         other = self.edit("bob", "a.py")  # another session is still refused
         self.assertEqual(other.returncode, 2)
         self.assertIn("a.py is held by sub", other.stderr)
+        body = "*** Begin Patch\n*** Update File: a.py\n@@\n-x = 1\n+x = 2\n*** Add File: c.py\n+y = 1\n*** End Patch"
+        both = self.hook("main", {"session_id": "s-main", "hook_event_name": "PreToolUse", "tool_name": "apply_patch", "tool_input": {"command": body}}, "--claim")
+        self.assertEqual((both.returncode, both.stderr), (0, ""))
+        self.assertEqual(self.edit("bob", "c.py").returncode, 2)  # the patch's other file is claimed too
 
     def test_a_later_claim_does_not_stop_a_subagent_that_was_first(self) -> None:
         def main_edit() -> subprocess.CompletedProcess[str]:

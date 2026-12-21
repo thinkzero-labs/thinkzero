@@ -836,23 +836,28 @@ def _same_session(fleet: str, session: str | None, seat: str) -> bool:
     return bool(session and seat) and os.path.isfile(agent_seat_path(fleet, session, seat))
 
 
-def hook_claim(fleet: str, path: str, *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None) -> tuple[str, list[dict[str, Any]]]:
-    """The edit hook's claim. ("held", []) once this seat holds `path`; ("busy", holders) when another seat held it
-    first, and nothing is taken; ("unknown", []) when the log cannot be read or written; ("off", []) with no fleet log."""
+def hook_claim(fleet: str, paths: list[str], *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None) -> tuple[str, list[dict[str, Any]]]:
+    """The edit hook's claim. ("held", []) once this seat holds every path; ("busy", holders) when another seat held
+    one first, and nothing is taken; ("unknown", []) when the log cannot be read or written; ("off", []) with no fleet log."""
     from .leases import LeaseStore, LogBusyError
 
     if not os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")):
         return "off", []
-    held = hook_holders(fleet, [path], home=home, session=session, cwd=cwd, agent=agent, ahead=True)
+    held = hook_holders(fleet, paths, home=home, session=session, cwd=cwd, agent=agent, ahead=True)
     if held is None:
         return "unknown", []
     if held:
         return "busy", held
+    if len(paths) > 1:  # a subagent of this session may hold some of them under its own TZ_AGENT name: claim the rest
+        mates = {p for p in paths if any(_same_session(fleet, session, h["seat"]) for h in hook_holders(fleet, [p], home=home, session=session, cwd=cwd, agent=agent) or [])}
+        paths = [p for p in paths if p not in mates]
+        if not paths:
+            return "held", []
     seat = (_agent_name(agent) if agent else None) or session_seat(fleet, session, home)
     until = time.monotonic() + 3.0
     while True:
         try:
-            res = LeaseStore(fleet, home=home, timeout=0.5).acquire(seat, harness_pid(), [path], "edit", cwd or os.getcwd(), soft=True, ttl=CLAIM_TTL, solo=True)
+            res = LeaseStore(fleet, home=home, timeout=0.5).acquire(seat, harness_pid(), paths, "edit", cwd or os.getcwd(), soft=True, ttl=CLAIM_TTL, solo=True)
             break
         except LogBusyError:  # no daemon, and another call has the log: it may be claiming this very file, so wait for it
             if time.monotonic() > until:
@@ -864,7 +869,7 @@ def hook_claim(fleet: str, path: str, *, home: str | None = None, session: str |
         if _same_session(fleet, session, str(res.get("holder"))):
             return "held", []  # a subagent of this session claimed it under its own TZ_AGENT name: the edit is its own
         # another seat took it in the gap
-        return "busy", [{"seat": str(res.get("holder") or "another seat"), "path": path, "intent": str(res.get("intent") or ""), "exclusive": True}]
+        return "busy", [{"seat": str(res.get("holder") or "another seat"), "path": (res.get("paths") or paths)[0], "intent": str(res.get("intent") or ""), "exclusive": True}]
     return "held", []
 
 

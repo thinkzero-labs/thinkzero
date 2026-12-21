@@ -44,7 +44,13 @@ END_TAIL = 4 * 1024 * 1024  # bytes of log the SessionEnd hook reads to see whic
 SESSION_MATCHER = "startup|resume|compact"  # when the brief is printed into the session
 LEGACY_HOOK_MATCHER = "Edit|Write|MultiEdit|Read|Bash|apply_patch"  # the radar hook before 2.4, still served for old installs
 POST_HOOK_MATCHER = "Edit|Write|MultiEdit|Read"
-_WRITE_TOOLS = frozenset(("edit", "write", "multiedit", "notebookedit", "strreplace"))
+# Claude Code, then the names other agents give the same tools: write_file (Hermes, Qwen Code, Gemini CLI), patch (Hermes),
+# replace (Gemini CLI), notebook_edit (Qwen Code), search_replace and hashline_edit (Grok Build).
+_WRITE_TOOLS = frozenset(("edit", "write", "multiedit", "notebookedit", "strreplace", "write_file", "patch", "replace", "notebook_edit",
+                          "search_replace", "hashline_edit"))
+_PATCH_TOOLS = frozenset(("apply_patch", "patch"))  # may name several files in one patch body (Codex, OpenClaw, Hermes)
+# Other agents' names for Claude Code's events, lowercase with no underscores: Hermes, then Gemini CLI.
+_EVENT_ALIASES = {"pretoolcall": "pretooluse", "posttoolcall": "posttooluse", "beforetool": "pretooluse", "aftertool": "posttooluse"}
 _FILE_TOOLS = _WRITE_TOOLS | frozenset(("read", "view"))
 
 
@@ -754,7 +760,7 @@ def _resolved_scope(path, root):
 
 
 def _patch_scopes(tool_input, root, cwd):
-    text = tool_input.get("patch") or tool_input.get("command")
+    text = tool_input.get("patch") or tool_input.get("patchText") or tool_input.get("command") or tool_input.get("input")
     if not isinstance(text, str):
         return []
     lines = text.strip().splitlines()
@@ -764,16 +770,18 @@ def _patch_scopes(tool_input, root, cwd):
     for line in lines[1:-1]:
         if not line.startswith("*** "):
             continue
-        if line == "*** End of File":
+        if line == "*** End of File" or line.startswith("*** Environment ID: "):  # Codex names the environment when it has several
             continue
-        match = next((p for p in ("*** Add File: ", "*** Delete File: ", "*** Update File: ", "*** Move to: ")
+        match = next((p for p in ("*** Add File: ", "*** Delete File: ", "*** Update File: ", "*** Move to: ", "*** Move File: ")
                       if line.startswith(p)), None)
         if match is None:
             return []
-        path = normalize_hook_path(line[len(match):], repo=root, cwd=cwd)
-        if not path:
-            return []
-        scopes.append(_resolved_scope(path, root))
+        named = line[len(match):]
+        for raw in named.split(" -> ", 1) if match == "*** Move File: " else [named]:  # Hermes puts both names on one line
+            path = normalize_hook_path(raw, repo=root, cwd=cwd)
+            if not path:
+                return []
+            scopes.append(_resolved_scope(path, root))
     return list(dict.fromkeys(scopes))
 
 
@@ -825,18 +833,20 @@ def _strict_gate(fleet, home, socket_path, session, who, scopes, stream, exit_2)
     return None
 
 
-def _claim_gate(fleet, home, rel_path, session, who, cwd):
-    """`tz hook --claim` before an edit: claim the file for this seat. Exit 2 naming the holder when another seat
-    holds it, and nothing is taken. Silent otherwise, and silent when tz cannot tell: a broken hook never blocks."""
+def _claim_gate(fleet, home, paths, session, who, cwd):
+    """`tz hook --claim` before an edit: claim its files for this seat, all of a patch's files or none. Exit 2 naming the
+    holder when another seat holds one, and nothing is taken. Silent otherwise, and silent when tz cannot tell: a broken
+    hook never blocks."""
     from ..daemon.autostart import hook_claim
 
     try:
-        state, held = hook_claim(fleet, rel_path, home=os.fspath(home) if home is not None else None, session=session, cwd=cwd, agent=who)
+        state, held = hook_claim(fleet, paths, home=os.fspath(home) if home is not None else None, session=session, cwd=cwd, agent=who)
     except Exception:
         return 0
     if state != "busy" or not held:
         return 0
-    first, path = held[0], _clean(rel_path, 200)
+    first = held[0]
+    path = _clean(first.get("path") or paths[0], 200)
     seat = _clean(first.get("seat"), 40) or "another seat"
     also = sorted({_clean(h.get("seat"), 40) for h in held[1:]} - {seat})
     note = _clean(first.get("intent"), 120).replace('"', "'") if first.get("intent") != "edit" else ""  # "edit" is the hook's own claim: no news
@@ -967,8 +977,12 @@ def _session_end(fleet: str, home: str | os.PathLike[str] | None, payload: dict[
             with open(mark, "w", encoding="utf-8") as fh:
                 fh.write("ended")
         seats = _end_seats(fleet, session, me)
-        if not seats:
-            return 0  # this session never joined the daemon: nothing to close
+        if not seats:  # this session never joined the daemon: no seat to close, but its edit hook may have claimed files
+            if os.path.isfile(os.path.join(fleet_dir(fleet, h), "log.jsonl")):
+                from ..daemon.leases import LeaseStore
+
+                LeaseStore(fleet, home=h, timeout=0.5).release(me)
+            return 0
         gone = _left_already(fleet, h, {saved["agent"] for saved in seats})
         sock = _face_sock(find_fleet_dir(fleet, home=h, prefer=("sock", "joins")))
     except Exception:
@@ -1038,6 +1052,7 @@ def run_hook(
         if os.environ.get("CLAUDE_PLUGIN_ROOT") and _init_wired(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()):
             return 0
         payload = _parse_hook_stdin(stdin)
+        payload.setdefault("cwd", payload.get("working_dir"))  # Goose's name for it
         tool_low = str(payload.get("tool_name") or "").lower()
         tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
 
@@ -1045,7 +1060,7 @@ def run_hook(
         rel_path: str | None = None
         lease_root: str | None = None
         if tool_low in _FILE_TOOLS:
-            raw_path = tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or tool_input.get("target_file")
+            raw_path = tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or tool_input.get("target_file") or tool_input.get("filePath")
             rel_path = normalize_hook_path(
                 raw_path,
                 repo=os.fspath(repo) if repo is not None else None,
@@ -1077,6 +1092,7 @@ def run_hook(
         except Exception:
             pass  # a repo that moved is not worth losing the write check
         event_low = event_name.replace("_", "").lower()
+        event_low = _EVENT_ALIASES.get(event_low, event_low)
         if wake:
             if event_low != "stop" or not session_id or (route := _wake_route(payload, session_id)) is None:
                 return 0
@@ -1090,10 +1106,16 @@ def run_hook(
         if event_low in ("sessionstart", "stop"):
             return _session_event(event_low, fleet_name, home, payload, session_id, who, stream)
         if claim and not block and event_low == "pretooluse":
-            if not (is_write and rel_path) or (os.path.isabs(rel_path) and lease_root is None):
+            files = [rel_path] if is_write and rel_path else []
+            if tool_low in _PATCH_TOOLS and not files:
+                lease_root = _file_top(".", hook_cwd)
+                files = _patch_scopes(tool_input, lease_root or hook_cwd, hook_cwd)
+            if lease_root is None:
+                files = [f for f in files if not os.path.isabs(f)]
+            if not files:
                 return 0  # no file, or a scratch file outside every repo: nothing to claim
-            return _claim_gate(fleet_name, home, rel_path, session_id, who, lease_root or hook_cwd)
-        after = event_name.replace("_", "").lower() == "posttooluse"
+            return _claim_gate(fleet_name, home, files, session_id, who, lease_root or hook_cwd)
+        after = event_low == "posttooluse"
         leases_on = _leases_on()
         passive = not block and not leases_on
         patch_scopes: list[str] = []
@@ -1104,7 +1126,7 @@ def run_hook(
                                              not is_write, after)
             except Exception:
                 read_warning = None
-        if not after and tool_low == "apply_patch":
+        if not after and tool_low in _PATCH_TOOLS and not rel_path:
             root = repo or lease_root or _file_top(".", hook_cwd) or hook_cwd
             scopes = _patch_scopes(tool_input, root, hook_cwd)
             if scopes and block:
