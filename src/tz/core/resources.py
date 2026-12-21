@@ -25,9 +25,9 @@ def _clean_scope(scope: object) -> str:
     return str(scope).strip()
 
 
-def _hits(a: str, b: str) -> bool:
+def _hits(a: str, b: str, *, tails: bool = True) -> bool:
     """Scopes meet. A bare `.` is the whole tree: it meets every plain path, and no URI."""
-    return overlap_scope(a, b) or ("." in (_plain(a), _plain(b)) and "://" not in a + b)
+    return overlap_scope(a, b, tails=tails) or ("." in (_plain(a), _plain(b)) and "://" not in a + b)
 
 
 def _seen(rows: Iterable[dict[str, Any]], caller: Caller, boards: dict[str, frozenset[str]] | None = None) -> list[dict[str, Any]]:
@@ -73,7 +73,7 @@ class ResourceStore:
                 continue
             if space is not None and g["space"] not in (None, space):
                 continue
-            if scope is None or _hits(g["scope"], scope):
+            if scope is None or _hits(g["scope"], scope, tails=space is None or g["space"] is None):
                 out.append(dict(g))
         out.sort(key=lambda r: r["fence"])
         return out

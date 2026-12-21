@@ -225,7 +225,7 @@ class InitHooks(Seats):
         cmd = [BIN] if BIN else [sys.executable, "-m", "tz"]
         stop = json.dumps({"session_id": f"s-{b}", "cwd": self.repo, "hook_event_name": "Stop", "stop_hook_active": False})
         waiter = subprocess.Popen([*cmd, "hook", "--fleet", FLEET, "--wake"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                  text=True, encoding="utf-8", env=env_for(self.home, b), cwd=self.repo)
+                                  text=True, encoding="utf-8", env={**env_for(self.home, b), "CLAUDECODE": "1"}, cwd=self.repo)
         self.addCleanup(lambda: waiter.poll() is None and (waiter.kill(), waiter.communicate()))
         with self.assertRaises(subprocess.TimeoutExpired):
             waiter.communicate(stop, timeout=1.5)  # no mail yet: still waiting

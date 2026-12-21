@@ -41,6 +41,7 @@ class AttemptTests(unittest.TestCase):
         self.ok(self.a.call("handoff", {"task": t, "agent": "b", "if_seq": self.task(t)["updated_seq"], "attempt": first}))
         mid = self.ok(self.b.call("take"))["attempt"]
         self.ok(self.b.call("handoff", {"task": t, "agent": "a", "if_seq": self.task(t)["updated_seq"], "attempt": mid}))
+        self.no(self.a.call("finish", {"task": t, "result": "x", "attempt": first}), "attempt_ended")  # also while it holds nothing
         again = self.ok(self.a.call("take"))["attempt"]
         self.assertNotEqual(again, first)
         self.no(self.a.call("finish", {"result": "x", "attempt": first}), "attempt_ended")
@@ -97,7 +98,7 @@ class AttemptTests(unittest.TestCase):
                 self.put("other/key", "unrelated")
                 rev3 = self.put("request/pricing", f"v3 {protect}")  # a late correction
                 self.no(self.b.call("finish", {"result": "stale", "attempt": b["attempt"], "inputs": b["pins"]}), "input_changed")
-                self.no(self.a.call("finish", {"task": t, "result": "late", "attempt": a["attempt"], "inputs": {"request/pricing": rev3}}), "do not hold")
+                self.no(self.a.call("finish", {"task": t, "result": "late", "attempt": a["attempt"], "inputs": {"request/pricing": rev3}}), "attempt_ended")
                 self.ok(self.b.call("note", {"text": "checked v3", "attempt": b["attempt"], "inputs": {"request/pricing": None}}))
                 self.ok(self.b.call("finish", {"result": "v3 price", "attempt": b["attempt"], "inputs": {"request/pricing": rev3}}))
         self.assertEqual(State.from_log("tt", self.f.log.path), self.f.state)

@@ -37,7 +37,7 @@ class InitHooksTest(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def env(self, agent: str, **extra: str) -> dict[str, str]:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("TZ_") and k != "TMPDIR"}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CLAUDE")) and k != "TMPDIR"}
         return env | {"PYTHONPATH": SRC, "TZ_HOME": self.home, "TZ_FLEET": "ih", "TZ_AGENT": agent, "TZ_TELEMETRY": "0",
                       "TZ_SEAT_FILE": os.path.join(self.tmp, f"seat-{agent}.json"), "TMPDIR": self.tmp} | extra
 
@@ -84,6 +84,35 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual(other.returncode, 2)
         self.assertIn("a.py is held by sub", other.stderr)
 
+    def test_a_later_claim_does_not_stop_a_subagent_that_was_first(self) -> None:
+        def main_edit() -> subprocess.CompletedProcess[str]:
+            return self.hook("main", {"session_id": "s-main", "hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": os.path.join(self.repo, "a.py")}}, "--claim")
+
+        sub = {"TZ_SEAT_FILE": "", "TZ_SESSION": "s-main"}
+        self.assertEqual(self.tz("sub", "claim", "a.py", "subagent work", **sub).returncode, 0)
+        self.assertEqual(self.tz("bob", "claim", "a.py", "later").returncode, 3)
+        for _ in range(2):  # then again after the subagent claims with a new intent, which keeps its place
+            mine = main_edit()
+            self.assertEqual((mine.returncode, mine.stderr), (0, ""))
+            self.assertIn("a.py is held by sub", self.edit("bob", "a.py").stderr)
+            self.assertEqual(self.tz("sub", "claim", "a.py", "subagent work, more", **sub).returncode, 0)
+        self.assertEqual(self.tz("sub", "done", "a.py", **sub).returncode, 0)
+        self.assertIn("a.py is held by bob", main_edit().stderr)
+
+    def test_one_file_of_a_folder_gives_no_place_in_line_for_the_rest(self) -> None:
+        os.makedirs(os.path.join(self.repo, "src"), exist_ok=True)
+        self.assertEqual(self.tz("alice", "claim", "src/x.py", "mine").returncode, 0)
+        self.assertEqual(self.tz("bob", "claim", "src/y.py", "his").returncode, 0)
+        for folder in ("src/", "src/*"):
+            solo = self.tz("alice", "claim", "--solo", folder, "all of it")
+            self.assertEqual(solo.returncode, 3, solo.stdout)
+            self.assertIn("held by bob", solo.stderr)
+        self.assertEqual(self.edit("bob", "src/y.py").returncode, 0)
+        shared = self.tz("alice", "claim", "src/", "all of it")
+        self.assertEqual(shared.returncode, 3)
+        self.assertIn("not exclusive: bob holds src/y.py", shared.stdout)
+        self.assertEqual(self.edit("bob", "src/y.py").returncode, 0)
+
     def test_claim_solo_takes_nothing_while_another_seat_holds(self) -> None:
         self.assertEqual(self.tz("alice", "claim", "a.py", "rename the field").returncode, 0)
         solo = self.tz("bob", "claim", "--solo", "a.py", "pi: fix")
@@ -118,13 +147,84 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual((fresh.returncode, fresh.stdout), (0, ""))  # the next turn's Stop is quiet too
         self.assertEqual(json.loads(self.tz("bob", "brief", "--json").stdout)["unread"], [])
 
+    def commit(self, agent: str, rel: str) -> subprocess.CompletedProcess[str]:
+        """The pre-commit check with `rel` staged."""
+        subprocess.run(["git", "add", rel], cwd=self.repo, check=True, env=self.env(agent))
+        return self.tz(agent, "hook", "--fleet", "ih", "--git-pre-commit")
+
+    def test_a_later_shared_claim_does_not_stop_the_first_holder(self) -> None:
+        with open(os.path.join(self.repo, "a.py"), "w") as f:
+            f.write("x = 1\n")
+        self.assertEqual(self.tz("alice", "claim", "a.py", "first").returncode, 0)
+        self.assertEqual(self.tz("bob", "claim", "a.py", "second").returncode, 3)
+        for _ in range(2):  # then again after alice claims with a new intent, which keeps her place
+            self.assertEqual((self.edit("alice", "a.py").returncode, self.commit("alice", "a.py").returncode), (0, 0))
+            self.assertIn("a.py is held by alice", self.edit("bob", "a.py").stderr)
+            self.assertIn("a.py is held by alice", self.commit("bob", "a.py").stderr)
+            for solo in ([], ["--solo"]):  # she is told about bob, and not told to wait for him
+                again = self.tz("alice", "claim", *solo, "a.py", "first, more")
+                self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+                self.assertIn("note: bob claimed a.py after you, so you keep it", again.stdout)
+                self.assertNotIn("not exclusive", again.stdout)
+        self.assertEqual(self.tz("bob", "claim", "--solo", "a.py", "x").returncode, 3)
+        self.tz("alice", "done", "a.py")
+        self.assertEqual((self.edit("bob", "a.py").returncode, self.commit("bob", "a.py").returncode), (0, 0))
+        self.tz("alice", "claim", "a.py", "back")  # she let go, so now she is the later one
+        self.assertIn("a.py is held by bob", self.edit("alice", "a.py").stderr)
+
+    def test_the_first_holder_is_worked_out_file_by_file(self) -> None:
+        os.makedirs(os.path.join(self.repo, "src"), exist_ok=True)
+        self.assertEqual(self.tz("alice", "claim", "src/a.py", "mine").returncode, 0)
+        self.assertEqual(self.tz("bob", "claim", "src/", "the folder").returncode, 3)
+        self.assertEqual(self.edit("alice", "src/a.py").returncode, 0)
+        self.assertIn("src/a.py is held by alice", self.edit("bob", "src/a.py").stderr)
+        self.assertIn("src/b.py is held by bob", self.edit("alice", "src/b.py").stderr)  # bob had this one first
+        self.assertEqual(self.edit("bob", "src/b.py").returncode, 0)
+
+    def test_an_edit_hook_waits_for_a_busy_log_with_no_daemon(self) -> None:
+        from tz.daemon.autostart import hook_claim
+        from tz.daemon.leases import LeaseStore, LogBusyError
+
+        self.tz("alice", "put", "plan", "start")
+        real, calls = LeaseStore.acquire, []
+
+        def busy_first(store, seat, *args, **kw):
+            calls.append(seat)
+            if len(calls) == 1:  # alice has the log for her own claim while bob asks
+                real(store, "alice", None, ["a.py"], "edit", self.repo, soft=True, solo=True)
+                raise LogBusyError("the log is busy")
+            return real(store, seat, *args, **kw)
+
+        with mock.patch.object(LeaseStore, "acquire", busy_first):
+            state, held = hook_claim("ih", "a.py", home=self.home, session="s-bob", cwd=self.repo, agent="bob")
+        self.assertEqual((state, [h["seat"] for h in held], calls), ("busy", ["alice"], ["bob", "bob"]))
+
+    def test_two_seats_that_both_found_a_file_free_do_not_both_get_it(self) -> None:
+        from tz.daemon.leases import LeaseStore
+
+        self.tz("alice", "put", "plan", "start")
+        store = LeaseStore("ih", home=self.home)
+        self.assertTrue(store.acquire("alice", None, ["a.py"], "edit", self.repo, soft=True, solo=True)["ok"])
+        late = store.acquire("bob", None, ["b.py", "a.py"], "edit", self.repo, soft=True, solo=True)  # its check ran before alice's claim landed
+        self.assertEqual((late["ok"], late["holder"], late["paths"]), (False, "alice", ["a.py"]))
+        self.assertEqual({rec["seat"] for rec in store.reap()["leases"].values()}, {"alice"})  # and nothing is left behind
+        self.assertTrue(store.acquire("alice", None, ["a.py"], "edit", self.repo, soft=True, solo=True)["ok"])
+
+    def test_two_files_that_end_alike_are_two_files(self) -> None:
+        self.assertEqual(self.tz("alice", "claim", "src/index.ts", "root").returncode, 0)
+        other = self.tz("bob", "claim", "packages/a/src/index.ts", "package")
+        self.assertEqual((other.returncode, other.stdout.split()[:2]), (0, ["ok", "claim"]))
+        self.assertEqual((self.edit("alice", "src/index.ts").returncode, self.edit("bob", "packages/a/src/index.ts").returncode), (0, 0))
+        self.assertIn("held by bob", self.edit("alice", "packages/a/src/index.ts").stderr)
+        self.assertEqual(self.tz("carol", "claim", "packages/a/src/", "folder").returncode, 3)  # a folder still meets the files under it
+
     def waiter(self, agent: str, n: int, env: dict[str, str] | None = None) -> subprocess.Popen[str]:
         payload = os.path.join(self.tmp, f"stop-{agent}-{n}.json")
         with open(payload, "w") as f:
             json.dump({"session_id": f"s-{agent}", "cwd": self.repo, "hook_event_name": "Stop", "stop_hook_active": False}, f)
         with open(payload) as stdin:
             proc = subprocess.Popen([sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih", "--wake"], stdin=stdin, cwd=self.repo,
-                                    env=env or self.env(agent), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                    env={"CLAUDECODE": "1", **(env or self.env(agent))}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
         def end() -> None:
             if proc.returncode is None:
@@ -133,6 +233,48 @@ class InitHooksTest(unittest.TestCase):
 
         self.addCleanup(end)
         return proc
+
+    def test_wake_hook_does_not_hold_a_one_shot_claude_open(self) -> None:
+        self.tz("bob", "brief")
+        hook = self.waiter("bob", 1, self.env("bob", CLAUDE_CODE_ENTRYPOINT="sdk-cli", CLAUDE_CODE_SESSION_ATTENDED="0"))
+        self.assertEqual(hook.communicate(timeout=20), ("", ""))  # no mail came: it left on its own
+        self.assertEqual(hook.returncode, 0)
+
+    def test_one_shot_reads_the_session_not_only_its_inherited_entrypoint(self) -> None:
+        from tz.cli.wake import _argv, one_shot
+
+        def kind(cmd: str, **env: str) -> bool:
+            return one_shot({"CLAUDE_PID": "7", **env}, lambda pid: cmd.split() if pid == 7 else [])
+
+        self.assertTrue(kind("claude -p say ok", CLAUDE_CODE_ENTRYPOINT="sdk-cli", CLAUDE_CODE_SESSION_ATTENDED="0"))
+        self.assertTrue(kind("claude --print say ok", CLAUDE_CODE_ENTRYPOINT="claude-desktop"))  # started inside a desktop session
+        for entry in ("claude-desktop", "cli"):  # and one that somebody is at
+            self.assertTrue(kind("claude -p say ok", CLAUDE_CODE_ENTRYPOINT=entry, CLAUDE_CODE_SESSION_ATTENDED="1"))
+        self.assertTrue(kind("", CLAUDE_CODE_ENTRYPOINT="sdk-cli"))  # ps said nothing
+        self.assertFalse(kind("", CLAUDE_CODE_ENTRYPOINT="claude-desktop", CLAUDE_CODE_SESSION_ATTENDED="1"))
+        self.assertFalse(kind("claude", CLAUDE_CODE_ENTRYPOINT="cli"))
+        self.assertTrue(one_shot({}, lambda pid: ["copilot"]))  # another harness reading Claude Code's settings
+        self.assertFalse(one_shot({"CLAUDECODE": "1"}, lambda pid: ["claude"]))
+        self.assertFalse(kind("claude fix the parser", CLAUDE_CODE_ENTRYPOINT="cli", CLAUDE_CODE_SESSION_ATTENDED="1"))
+        for fmt in ("--input-format stream-json", "--input-format=stream-json"):  # the Agent SDK keeps the session up
+            self.assertFalse(kind(f"claude -p {fmt} --output-format stream-json", CLAUDE_CODE_ENTRYPOINT="sdk-cli"))
+        self.assertTrue(kind("claude -p say ok --output-format stream-json", CLAUDE_CODE_ENTRYPOINT="sdk-cli"))
+        self.assertTrue(any("python" in a.lower() for a in _argv(os.getpid())))
+
+    def test_plugin_hooks_step_aside_where_init_wired_the_repo(self) -> None:
+        self.tz("alice", "put", "contract/api", "v2")
+        payload = json.dumps({"session_id": "s-bob", "cwd": self.repo, "hook_event_name": "SessionStart", "source": "startup"})
+
+        def plugin(project: str) -> str:
+            env = self.env("bob", CLAUDE_PLUGIN_ROOT="/plugins/tz", CLAUDE_PROJECT_DIR=project)
+            return subprocess.run([sys.executable, "-m", "tz", "hook"], input=payload, cwd=self.repo, env=env, capture_output=True, text=True, timeout=60).stdout
+
+        wired = os.path.join(self.tmp, "wired")
+        os.makedirs(os.path.join(wired, ".claude"))
+        with open(os.path.join(wired, ".claude", "settings.local.json"), "w") as f:
+            json.dump({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "tz hook --fleet ih"}]}]}}, f)
+        self.assertEqual(plugin(wired), "")
+        self.assertIn("contract/api", plugin(os.path.join(self.tmp, "plain")))
 
     def test_wake_hook_waits_for_mail_and_one_waiter_per_session(self) -> None:
         import time
@@ -184,7 +326,7 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual(shell(None, "recv").returncode, 0)  # the bare call: an auto seat in the plain file
         self.assertEqual(shell("ui", "recv").returncode, 0)
         self.assertEqual(self.tz("alice", "send", "ui", "for ui").returncode, 0)
-        env = {k: v for k, v in self.env("x").items() if k not in ("TZ_SEAT_FILE", "TZ_AGENT")}
+        env = {k: v for k, v in self.env("x", CLAUDECODE="1").items() if k not in ("TZ_SEAT_FILE", "TZ_AGENT")}
         payload = os.path.join(self.tmp, "stop-ui.json")
         with open(payload, "w") as f:
             json.dump({"session_id": "s-ui", "cwd": self.repo, "hook_event_name": "Stop", "stop_hook_active": False}, f)

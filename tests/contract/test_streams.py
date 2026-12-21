@@ -737,7 +737,7 @@ class Views(Seats):
         self.assertRegex(self.tz(a, "stats").out, r"^Fleet: fx  events=\d+  last_seq=\d+  torn=0\n")
         d = self.tz(a, "doctor")
         self.assertEqual(d.rc, 0)
-        self.assertRegex(d.out, r"^cli +fx +\$TZ_FLEET\nhook +- +not wired\nmcp +- +not wired\ndaemon +up, pid \d+\nagent +" + a + "\n")
+        self.assertRegex(d.out, r"^cli +fx +\$TZ_FLEET\nhook +- +not wired\nmcp +- +not wired\n(?:(?:codex|pi) .*\n)*daemon +up, pid \d+\nagent +" + a + "\n")
         self.assertEqual(sorted(self.tz(a, "optimize", "--json").json()), sorted(["fleet", "seq", "done_runs", "lapsed_runs", "lapse_rate", "current_file_ttl_s", "recommend_ttl_s",
                                                                               "hotspots", "dead_shell_seats", "orphan_asks", "superseded_keys", "stale_pinned_keys"]))
         self.assertIn("utc_day", self.tz(a, "dogfood").json())

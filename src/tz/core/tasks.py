@@ -157,8 +157,8 @@ class TaskStore:
         require(t['status'] not in FINAL_STATUSES, f"{t['address']} is {t['status']}")
         # Local workers also have steer. A normal worker call must never imply an override.
         owns = t['holder'] == caller.agent and (not t.get('named') or t['seat'] == caller.seat)
+        self._fence(t, attempt, override=not owns)  # first, so a replaced worker reads attempt_ended
         require(owns or (if_seq is not None and caller.may('steer')), f"you do not hold {t['address']}; refresh before acting")
-        self._fence(t, attempt, override=not owns)
         return t
 
     def note(self, fleet: Fleet, caller: Caller, text: object, task: str | None = None, reads: Iterable[str] = (), writes: Iterable[str] = (), sha: str | None = None, if_seq: int | None = None, footprint_only: bool = False, inputs: dict[str, int] | None = None, attempt: int | None = None) -> dict[str, Any]:

@@ -145,8 +145,9 @@ class TestPackagingAndManifests(unittest.TestCase):
         tz_mcp = plugin["mcpServers"]["tz"]
         self.assertEqual(tz_mcp["command"], "tz")
         self.assertEqual(tz_mcp["args"], ["relay"])
-        pre = plugin["hooks"]["PreToolUse"]
-        self.assertTrue(any(h.get("command") == "tz hook" for entry in pre for h in entry.get("hooks", [])))
+        from tz.hooks.install import claude_hooks
+
+        self.assertEqual(plugin["hooks"], claude_hooks({}, "tz hook"))  # the plugin guards a repo the way tz init does
 
         with open(market_path, encoding="utf-8") as fh:
             market = json.load(fh)

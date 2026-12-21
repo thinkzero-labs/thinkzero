@@ -481,6 +481,7 @@ def _typed_here(rec: dict[str, Any], path: str) -> str:
 
 BRIEF_NEWS_MAX = 12  # text `tz brief` prints this many news lines, so a new seat is not buried in old news
 BRIEF_FACTS_MAX = 6  # and this many new facts, each with a value head
+BRIEF_DONE_MAX = 3  # and this many `tz done` notes, one per seat
 BRIEF_HELD_MAX = 5  # and this many claims other seats hold
 BRIEF_PLANS_MAX = 5  # and this many plans of other seats at work
 
@@ -489,7 +490,7 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
     """`tz brief`: pending offers and mail, plus changes since the last look."""
     from ..core.fleet import State
     from ..core.types import head_line
-    from .inbox import _short, facts, load_seen, news, news_rows, save_seen, unread, unread_rows
+    from .inbox import _short, facts, finished, load_seen, news, news_rows, save_seen, unread, unread_rows
 
     w = out or sys.stdout
     name, _root = resolve_repo_fleet(fleet=fleet, root_needed=False)
@@ -528,6 +529,7 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
     # A seat with a `tz sub` filter gets its keys through news. Without one, a key outside the news topics
     # (`rules/fuel`) a teammate stored since this seat's last brief shows here with its value, on every brief.
     new_facts = [] if seen.get("sub") else facts(events, me, since)
+    landed = [] if seen.get("sub") else finished(events, me, since)
     overlapped = {(str(r.get("seat")), p) for r in recs if r.get("status") == "live" for p in r.get("paths") or [] if (str(r.get("root") or ""), p) in held}
     held_by_others = [{"seat": str(r.get("seat") or "?"), "path": str(r["labels"].get(p) or p) if isinstance(r.get("labels"), dict) else p, "intent": _clean(str(r.get("intent") or ""), 60)}
                       for r in sorted(recs, key=lambda r: -float(r.get("updated_t") or 0))
@@ -536,6 +538,8 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
     at_work = __import__("tz.cli.cards", fromlist=["plans"]).plans(events, me, time.time())  # what other open seats said they are doing, so work with no file shows too
     if json_out:
         doc: dict[str, Any] = {"fleet": name, "seat": me, "since": since, "seq": tip, "offers": offers, "unread": mail, "news": fresh, "facts": new_facts, "leases_status": leases_status, "overlaps": overlaps_out, "lapsed": lapsed_out, "held": held_by_others if leases_status == "ok" else None}
+        if landed:  # a new key, present only while another seat finished something since the last look
+            doc["done"] = landed
         if at_work:  # a new key, present only while another open seat has a plan
             doc["plans"] = at_work
         try:  # a new key, present only while a steer proposal is open
@@ -583,6 +587,10 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
             lines += [f"fact {row}: {f['head']}" for row, f in zip(news_rows(shown_facts), shown_facts)]
             if len(shown_facts) < len(new_facts):
                 lines.append(f"and {len(new_facts) - len(shown_facts):,} more facts since seq {since}. Read one: tz get <key>. List them: tz find --since {since} --sort recent")
+        if landed:
+            fresh = fresh or [{}]  # a teammate finished something: exit 0
+            shown_done = landed if show_all else landed[:BRIEF_DONE_MAX]
+            lines += [f"done {_short(d['agent'])} {row.rsplit(' ', 1)[-1]}: {d['head']}" for row, d in zip(news_rows(shown_done), shown_done)]
         if short:
             if short_new:
                 fresh = fresh or [{}]  # a new direction or handoff, or a decision still open: exit 0
@@ -798,7 +806,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
     try:
         name = auto_join(fleet, home, cwd)
         agent = _held_agent(name, home)
-        if solo and (held := hook_holders(name, targets, home=home, cwd=work, agent=agent)) and not any(h["exclusive"] for h in held):  # an exclusive hold refuses below, in its own words
+        if solo and (held := hook_holders(name, targets, home=home, cwd=work, agent=agent, ahead=True)) and not any(h["exclusive"] for h in held):  # an exclusive hold refuses below, in its own words
             h = held[0]
             note = f" ({_clean(h['intent'], 80)})" if h.get("intent") else ""
             return fail("claim", f"{labels.get(h['path'], h['path'])} held by {h['seat']}{note}, so --solo took nothing",
@@ -810,7 +818,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
             intent or "claim",
             work,
             ttl=None if ttl is None else max(1.0, min(float(ttl), 86_400.0)), mode=mode,  # no --ttl: the scope's policy sets it
-            labels=labels or None, depends_on=deps, observe_files=files, capacity=capacity, request_id=request_id,
+            labels=labels or None, depends_on=deps, observe_files=files, capacity=capacity, request_id=request_id, solo=solo,
         )
         __import__("tz.cli.cards", fromlist=["touch"]).touch(name, home, agent, work)  # keep the seat card's worktree and branch current
     except OldDaemonError as err:
@@ -826,11 +834,16 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
     lease = acquired["lease"]
     over = acquired.get("overlaps") or []
     stale_in = acquired.get("stale_inputs") or []
-    others = sorted({"your other editor" if isinstance(item.get("sibling"), str) else str(item.get("seat")) for item in over if item.get("kind") != "drift" and item.get("seat")})
     in_quota = lease.get("mode") == "quota"  # a quota is meant to be shared up to its size, so the other holders are not a warning
+    after = [] if in_quota else [item for item in over if item.get("later")]  # seats that claimed after this one: they wait, it does not
+    over = [item for item in over if item not in after]
+    others = sorted({"your other editor" if isinstance(item.get("sibling"), str) else str(item.get("seat")) for item in over if item.get("kind") != "drift" and item.get("seat")})
     for item in over:  # the warning comes first: a reader who stops at line one must not think the file is theirs alone
         if item.get("kind") == "drift" or not in_quota:
             print(drift_line(item, git=git_top(os.path.join(work, str(item.get("path") or "."))) is not None) if item.get("kind") == "drift" else overlap_line(item), file=w)
+    for item in after:
+        what = ", ".join(_clean(p, 120) for p in ([item["within"]] if item.get("within") else item["paths"])[:4])
+        print(f"note: {_clean(item['seat'], 40)} claimed {what} after you, so you keep it", file=w)
     for item in stale_in:
         print(f"stale input: {item['scope']} is now {item['current']} (by {item['by']}), you built on {item['expected']}", file=w)
     held = (f"{lease['mode']} " if lease.get("mode") in ("exclusive", "quota") else "") + f"agent={agent} lease={lease['lease_id']} ttl={float(lease['ttl']):g}s"
@@ -842,7 +855,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
         calls = [("publish", {"claim": {"kind": "evidence", "priority": "low", "body": intent or "claim"},
                               "key": f"claim/{agent}/{labels.get(t, t)}", "about": _about(t, labels.get(t, t), work) if files else [t]}) for t in targets]
         warnings = [{"seat": item["seat"], "paths": item["paths"]}
-                    for item in acquired.get("overlaps", []) if item.get("kind") != "drift"]
+                    for item in over if item.get("kind") != "drift"]
         if warnings and not in_quota:
             calls.append(("publish", {"claim": {"kind": "evidence", "priority": "low",
                                                 "body": {"observation": "claim.overlap", "warnings": warnings}}}))
@@ -874,7 +887,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
     if files:  # a seat that released its claim may still have this file changed on a branch that has not merged
         from .unmerged import print_lines
         print_lines(agent, work, targets, lambda t: _find(name, home, {"about": t, "limit": 20}), lambda rows: _read_bodies(name, home, rows, full=True), w)
-    if not in_quota and any(item.get("kind") != "drift" for item in acquired.get("overlaps") or []):
+    if not in_quota and any(item.get("kind") != "drift" for item in over):
         return EXIT_OVERLAP
     if stale_in:
         next_step(f"read {stale_in[0]['scope']} again, then tz claim {shown} --depends-on {stale_in[0]['scope']}={stale_in[0]['current']}")

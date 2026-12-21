@@ -10,7 +10,7 @@ description: Install and use thinkzero (`tz`), a CLI that keeps agent fleets in 
 ## Install
 
 ```sh
-uv tool install thinkzero    # or: pipx install thinkzero
+uv tool install thinkzero    # no uv: curl -LsSf https://thinkzero.ai/install | sh
 tz --version
 ```
 
@@ -90,6 +90,8 @@ The command exits `3`. Do not edit that file. Pick one:
 - `tz ask alice "are you done with src/auth/jwt.py?"`, then `tz recv --wait 60` for the answer.
 
 If you no longer need the file, `tz done src/auth/jwt.py` drops your shared claim. You can claim it again later.
+
+`note: bob claimed src/auth/jwt.py after you, so you keep it` is not an overlap: you were first, so carry on.
 
 ## Worker MCP
 

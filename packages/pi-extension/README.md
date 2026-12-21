@@ -4,10 +4,10 @@ Keep Pi sessions in the same repository in sync with [tz](https://github.com/thi
 
 ## Install and check
 
-Install the Thinkzero CLI with Python 3.12 or newer. Pi 1.9.0 needs Node 22.19 or newer. The extension has no npm dependencies.
+Install the Thinkzero CLI. Pi 1.9.0 needs Node 22.19 or newer. The extension has no npm dependencies.
 
 ```sh
-uv tool install thinkzero
+curl -LsSf https://thinkzero.ai/install | sh
 pi install npm:@thinkzero/pi
 pi list
 ```

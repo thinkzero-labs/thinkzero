@@ -54,6 +54,26 @@ class BriefShowsTeammatesFacts(base.WorldTest):
         self.assertEqual(len(doc["facts"]), 9)
         self.assertEqual(doc["held"], [{"seat": "ann", "path": "a.txt", "intent": "reprice the night shift"}])
 
+    def test_a_fresh_seat_sees_what_another_seat_finished(self) -> None:
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+        self.assertEqual(self._tz(repo, home, "ann", "claim", "a.txt", "add the total").returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        self.assertEqual(self._tz(repo, home, "ann", "done", "total added, tests pass").returncode, 0)
+        self.assertEqual(self._tz(repo, home, "ann", "leave").returncode, 0)
+
+        doc = json.loads(self._tz(repo, home, "bob", "brief", "--json", "--keep").stdout)
+        self.assertEqual([(d["agent"], d["head"]) for d in doc["done"]], [("ann", "total added, tests pass")])
+        first = self._tz(repo, home, "bob", "brief")
+        self.assertEqual(first.returncode, 0, first.stdout)
+        self.assertRegex(first.stdout, r"(?m)^done ann \S+: total added, tests pass$")
+        again = self._tz(repo, home, "bob", "brief")
+        self.assertEqual(again.returncode, 1, again.stdout)
+        self.assertNotIn("done ann", again.stdout)
+        own = self._tz(repo, home, "ann", "brief")
+        self.assertNotIn("done ann", own.stdout)  # a seat's own note is not news to it
+
     def test_a_brief_shows_what_other_open_seats_say_they_are_doing(self) -> None:
         """Two seats nearly cut one release: the plan was on the release seat's card, and only tz live showed it."""
         repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")

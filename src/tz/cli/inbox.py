@@ -139,6 +139,23 @@ def facts(events: list[dict[str, Any]], agent: str, since: int, skip: tuple[str,
             for ev in public_facts(events, since) if ev.get('agent') != agent and not (key := ev['body']['key']).startswith(skip)]
 
 
+def finished(events: list[dict[str, Any]], agent: str, since: int) -> list[dict[str, Any]]:
+    """What other seats said when they ran `tz done` after `since`, newest first, one row per seat. A seat that joins once
+    the work is done finds no claim, plan or mail about it, so this is the only line that tells it."""
+    rows = []
+    for ev in public_facts(events, since):
+        key = ev['body']['key']
+        if not key.startswith('done/') or ev.get('agent') == agent:
+            continue
+        try:
+            said = json.loads(ev['body'].get('body'))
+        except (TypeError, ValueError):  # a value kept apart for its size, or one written by hand
+            continue
+        if isinstance(said, dict) and isinstance(why := said.get('summary'), str) and why.strip():
+            rows.append({'key': key, 'agent': str(ev.get('agent') or '?'), 'seq': ev['seq'], 't': ev.get('t'), 'head': _head(why, 90)})
+    return rows
+
+
 def captains(events: list[dict[str, Any]]) -> list[str]:
     """The fleet's captains, from the last `fleet.open` line. Logs before 2.1 call them admins."""
     for ev in reversed(events):

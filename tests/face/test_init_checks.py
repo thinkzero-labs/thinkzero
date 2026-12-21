@@ -47,6 +47,32 @@ class InitChecks(unittest.TestCase):
         self.assertIn("fix: uv tool update-shell", rows["✗ shell"])  # no tz on PATH in this test
         self.assertEqual([c[1] for c in result["checks"]][:2], ["claude code", "codex"])
 
+    def test_codex_and_pi_read_back_as_done_once_the_person_added_tz(self) -> None:
+        both = lambda n: f"/bin/{n}" if n in ("codex", "pi") else None  # noqa: E731
+        rows = lambda text: {ln.split("  ")[0]: ln for ln in text.splitlines()}  # noqa: E731
+
+        def write(rel: str, text: str) -> None:
+            path = os.path.join(self.tmp, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+
+        before = rows(self._init(which=both)[0])
+        self.assertIn("→ codex", before)
+        self.assertIn("→ pi", before)
+        write(".codex/config.toml", '[mcp_servers.tz]\ncommand = "/bin/tz"\nargs = ["relay", "--fleet", "chk"]\n')
+        write(".pi/agent/settings.json", '{"packages": ["npm:@thinkzero/pi"]}')
+        after = rows(self._init(which=both)[0])
+        self.assertIn("config.toml", after["✓ codex"])
+        self.assertIn("settings.json", after["✓ pi"])
+        write(".codex/config.toml", '[mcp_servers.tz]\ncommand = "/bin/tz"\nargs = ["relay", "--fleet", "other"]\n')
+        moved = rows(self._init(which=both)[0])["→ codex"]
+        self.assertIn("set to fleet other", moved)
+        self.assertIn("run: codex mcp add tz -- ", moved)
+        for broken in ("not toml [", 'mcp_servers = 3\n', '[mcp_servers.tz]\nurl = "https://x"\n'):
+            write(".codex/config.toml", broken)
+            self.assertIn("→ codex", rows(self._init(which=both)[0]))
+
     def test_a_broken_file_reads_back_as_a_fail_row_with_a_fix(self) -> None:
         from tz.hooks.install import verify_init
 
