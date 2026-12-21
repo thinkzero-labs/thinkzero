@@ -405,7 +405,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
 
 
 _GROUPS = (
-    ("Look", ("live", "fleet", "launch", "history", "agents", "world", "find", "read", "doctor", "try")),
+    ("Look", ("live", "fleet", "launch", "history", "agents", "world", "find", "read", "doctor")),
     ("Work", ("brief", "steer", "handoff", "claim", "renew", "put", "get", "ask", "wait", "watch", "done", "sub", "send", "broadcast", "recv", "me", "wt", "leave", "close")),
 )
 _MORE = (  # `tz help --all`
@@ -445,7 +445,6 @@ _SHORT = {  # the verb list and -h
     "watch": "Get one tz mail when a PR merges, checks finish, a key is written or a time comes. No id: list yours",
     "done": "Release your files and record HEAD",
     "doctor": "Show the fleet each door uses, machine checks, and what init would change",
-    "try": "See a collision in a throwaway repo, in a few seconds",
     "world": "Same as a bare tz: one calm screen on a terminal (--all: the long view), JSON when piped. --screen: plain fleet screen, --agent: JSON snapshot",
     "init": "Wire this repo's hook, MCP and plugin to its fleet. --remove undoes it",
     "telemetry": "Anonymous daily usage counts: status to see what is sent, on, or off",
@@ -525,7 +524,7 @@ def polish_help(parser: Any) -> Any:
         hp.set_defaults(fn=show)
     parser.formatter_class = argparse.RawDescriptionHelpFormatter
     parser.usage = "tz [<verb>] [options]   (tz <verb> -h for one verb)"
-    parser.description = "thinkzero: real-time coordination for agent fleets."
+    parser.description = "thinkzero: a CLI for agent fleets. Keep your agents in sync."
     parser.epilog = "\n".join(lines) + _EXAMPLES
     put = sub.choices.get("put")
     if put is not None:

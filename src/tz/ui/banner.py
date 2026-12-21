@@ -10,7 +10,7 @@ from collections.abc import Iterator, Mapping
 
 EMBER, INK, DIM, BOLD, RST = "\033[38;2;255;75;31m", "\033[38;2;170;170;165m", "\033[2m", "\033[1m", "\033[0m"
 EMBER_256, INK_256 = "\033[38;5;202m", "\033[38;5;248m"  # the nearest 256-colour cells, for a terminal that does not say COLORTERM=truecolor
-TAGLINE = "Real-time coordination for agent fleets."  # Sam, proposal/sam-taglines-daemon-1217: the same line as the site
+TAGLINE = "Keep your agents in sync."  # the same line as the site
 COLS, ROWS = 16, 4  # cells; each cell is 2 dots wide and 4 high
 _BIT = {(0, 0): 0x01, (0, 1): 0x02, (0, 2): 0x04, (1, 0): 0x08, (1, 1): 0x10, (1, 2): 0x20, (0, 3): 0x40, (1, 3): 0x80}
 # Bezier control points in the mark's 24 x 24 view box, from tz-mark-ink.svg

@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 170" width="880" height="170" role="img" aria-label="The first agent leaves the goal and next check in a shared note. The next agent, in another harness, reads it and verifies the fix.">
+<style>
+text { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Segoe UI', Arial, sans-serif; fill: #161616; }
+.mono { font-family: 'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace; }
+.mid { fill: #55555a; } .dim { fill: #6e6e73; } .faint { fill: #85858a; } .hot { fill: #d93c16; } .hot2 { fill: #b8320f; }
+.page { fill: #fafaf8; stroke: #e5e5e0; }
+.surface { fill: #f2f2ef; stroke: #e5e5e0; }
+.card { fill: #ffffff; stroke: #e5e5e0; }
+.knob { fill: #d4d4ce; }
+.dash { fill: none; stroke: #d4d4ce; stroke-dasharray: 4 4; }
+.line { stroke: #e5e5e0; } .wire { stroke: #d4d4ce; stroke-width: 1.4; fill: none; }
+.band { fill: #ffe6dc; stroke: #d93c16; stroke-width: 1.6; }
+.claude { fill: #8a6414; } .claude-box { fill: #8a6414; fill-opacity: .14; stroke: #8a6414; stroke-width: 1.4; } .codex { fill: #2563c9; } .codex-box { fill: #2563c9; fill-opacity: .14; stroke: #2563c9; stroke-width: 1.4; } .cursor { fill: #6d4fd8; } .cursor-box { fill: #6d4fd8; fill-opacity: .14; stroke: #6d4fd8; stroke-width: 1.4; } .pi { fill: #0c7a6c; } .pi-box { fill: #0c7a6c; fill-opacity: .14; stroke: #0c7a6c; stroke-width: 1.4; } .shell { fill: #55555a; } .shell-box { fill: #55555a; fill-opacity: .14; stroke: #55555a; stroke-width: 1.4; } 
+</style>
+<rect class="page" x=".5" y=".5" width="879" height="169" rx="20"/>
+<rect class="claude-box" x="40" y="44" width="240" height="82" rx="12"/><text class="mono claude" x="60" y="76" font-size="12.5" font-weight="500">claude-1 · Claude Code</text><text x="60" y="104" font-size="16">Finds the bug, stops</text>
+<rect class="codex-box" x="600" y="44" width="240" height="82" rx="12"/><text class="mono codex" x="620" y="76" font-size="12.5" font-weight="500">codex-1 · Codex</text><text x="620" y="104" font-size="16">Verifies the fix</text>
+<rect class="band" x="330" y="44" width="220" height="82" rx="12"/><text class="mono hot2" x="350" y="76" font-size="12" font-weight="500" letter-spacing=".9">TZ · SHARED NOTE</text><text x="350" y="104" font-size="16">Goal and next check</text>
+<path class="wire" d="M286 85h38m-8-7 8 7-8 7M556 85h38m-8-7 8 7-8 7"/>
+</svg>

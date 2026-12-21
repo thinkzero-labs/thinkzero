@@ -21,7 +21,7 @@ FIXTURE = os.path.join(HERE, "surface.json")
 # The least argv each verb on `tz help --all` accepts. A new verb fails here until it has a line.
 MINIMAL_ARGV = {
     "live": [], "fleet": [], "launch": [], "history": [], "agents": [], "world": [], "find": ["x"], "read": ["tz://f/msg/m1"],
-    "doctor": [], "try": [], "brief": [], "steer": ["x"], "handoff": ["next steps"], "claim": ["a.py"], "renew": [],
+    "doctor": [], "brief": [], "steer": ["x"], "handoff": ["next steps"], "claim": ["a.py"], "renew": [],
     "put": ["k/x", "v"], "get": [], "ask": ["b", "q"], "wait": ["k"], "watch": [], "done": [], "sub": [], "send": ["b", "m"],
     "broadcast": ["m"], "recv": [], "me": [], "leave": [], "close": ["b"], "wt": [], "init": [], "up": [], "stop": [],
     "join": ["code"], "invite": ["b"], "scratch": [], "board": [], "stats": [], "optimize": [], "narrate": [], "telemetry": [],
@@ -97,9 +97,9 @@ class Surface(unittest.TestCase):
         self.assertEqual(self.now["help"], self.want["help"], "tz help changed: file change/<branch> --notify, then TZ_REGEN_CONTRACT=1")
         self.assertEqual(self.now["help_all"], self.want["help_all"], "tz help --all changed")
 
-    def test_the_first_screen_has_29_verbs_and_help_all_63(self) -> None:
-        self.assertEqual(sum(len(v) for _g, v in self.want["help"]), 29)
-        self.assertEqual(sum(len(v) for _g, v in self.want["help_all"]), 63)
+    def test_the_first_screen_has_28_verbs_and_help_all_62(self) -> None:
+        self.assertEqual(sum(len(v) for _g, v in self.want["help"]), 28)
+        self.assertEqual(sum(len(v) for _g, v in self.want["help_all"]), 62)
 
     def test_every_verbs_flags_and_positionals(self) -> None:
         for verb in sorted(set(self.now["verbs"]) | set(self.want["verbs"])):

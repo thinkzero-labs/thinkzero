@@ -2,7 +2,7 @@
 # The Linux step of tools/release_check.sh. Runs inside a clean python:3.12-slim container.
 # /src is the exported commit (read-only), /dist holds the wheel built from it.
 # git and node are installed first, so the Pi extension tests run too.
-# It runs the suite and the replay from source, then installs the wheel with no network and runs tz try.
+# It runs the suite and the replay from source, then installs the wheel with no network and has two seats claim one file.
 set -uo pipefail
 cp -r /src /work && cd /work
 (apt-get update -qq && apt-get install -y -qq git nodejs >/dev/null) 2>&1 | grep -v debconf | tail -1
@@ -21,6 +21,7 @@ python -m venv /v && /v/bin/pip install -q --no-index /dist/thinkzero-*.whl || {
 mkdir /r && cd /r && git init -q .
 bare() { env -i HOME=/root PATH=/v/bin:/usr/bin:/bin "$@"; }
 bare tz --version || { echo "FAIL: tz --version"; exit 1; }
-out=$(bare tz try 2>&1) || { echo "$out" | tail -5; echo "FAIL: tz try"; exit 1; }
-grep "^tz try:" <<<"$out" || { echo "FAIL: tz try printed no result line"; exit 1; }
+bare TZ_AGENT=a tz claim app.py "seat a edits" >/dev/null || { echo "FAIL: tz claim"; exit 1; }
+out=$(bare TZ_AGENT=b tz claim app.py "seat b edits" 2>&1); rc=$?
+[ $rc -eq 3 ] && grep -q "overlap: a is editing app.py" <<<"$out" || { echo "$out"; echo "FAIL: the second claim did not see the first (exit $rc)"; exit 1; }
 echo "linux check OK"

@@ -84,11 +84,11 @@ jobs:
           ! tar -tzf dist/thinkzero-*.tar.gz | grep -iE 'hold-?out|held.?out|(^|/)\.env|secret|ledger|salt|CLAUDE\.md|AGENTS\.md|explainer\.html|docs/site|telemetry-worker'
       - name: Install wheel with uv tool install and run end-to-end smoke
         run: tools/wheel_smoke.sh dist/thinkzero-*.whl
-      - name: Install sdist in isolated venv and verify CLI + demo
+      - name: Install sdist in isolated venv and verify CLI
         run: |
           uv venv .sdist-venv --python 3.12
           uv pip install --python .sdist-venv/bin/python dist/thinkzero-*.tar.gz
           env -i HOME="$RUNNER_TEMP/shome" PATH="$PWD/.sdist-venv/bin:/usr/bin:/bin" tz --version
-          env -i HOME="$RUNNER_TEMP/shome" PATH="$PWD/.sdist-venv/bin:/usr/bin:/bin" tz try
+          env -i HOME="$RUNNER_TEMP/shome" PATH="$PWD/.sdist-venv/bin:/usr/bin:/bin" tz help >/dev/null
       - name: Crash, kill -9, torn-line & corrupt-log recovery gate
         run: bash tools/gate_smoke.sh

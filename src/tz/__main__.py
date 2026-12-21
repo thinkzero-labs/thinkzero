@@ -1567,9 +1567,6 @@ def build_parser() -> argparse.ArgumentParser:
     hp.add_argument("verb", nargs="?", help="Show the help of this verb, same as tz <verb> -h")
     hp.add_argument("--all", action="store_true", help="Every verb")
 
-    tr = sub.add_parser("try", help="See a collision in a throwaway repo")
-    tr.set_defaults(fn=lambda a: __import__("tz.runner.try_demo", fromlist=["run_try"]).run_try())
-
     sc = sub.add_parser("scratch", help="Make a throwaway fleet home and print its exports for eval, or run a command in it: tz scratch [DIR] -- CMD")
     sc.add_argument("--fleet", "-f", default="scratch", help="Fleet name inside the scratch home (default scratch)")
     sc.add_argument("rest", nargs=argparse.REMAINDER, metavar="[DIR] [-- CMD ...]", help="Folder to use (default: a new temp folder), then a command to run in it")
