@@ -411,7 +411,7 @@ _GROUPS = (
 _MORE = (  # `tz help --all`
     ("Setup", ("init", "up", "stop", "join", "invite", "board", "stats", "optimize", "narrate", "telemetry", "scratch")),
     ("Tasks", ("offer", "take", "note", "finish", "tasks", "cancel", "publish")),
-    ("Plumbing", ("hook", "peek", "head", "relay", "git-hook", "link", "check-agent", "wake-driver")),
+    ("Plumbing", ("hook", "peek", "head", "verify", "relay", "git-hook", "link", "check-agent", "wake-driver")),
     ("Bench", ("gym", "bench", "audit-tasks")),
 )
 _INTERNAL = ("stand-serve", "help")  # run by tz itself, or this very verb
@@ -470,6 +470,7 @@ _SHORT = {  # the verb list and -h
     "hook": "The PreToolUse hook tz init wires in",
     "peek": "Fast urgent-update check for hooks",
     "head": "The log's seq:hash, or check the `at` stamp of a reply",
+    "verify": "Check each record was signed by the seat that wrote it and is unchanged. --export: receipts, AAT, OpenTelemetry",
     "relay": "The stdio MCP door",
     "audit-tasks": "Run every audit gate on mined benchmark task bundles",
 }

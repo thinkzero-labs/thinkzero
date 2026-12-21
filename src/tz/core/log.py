@@ -92,7 +92,7 @@ class Log:
         except OSError:
             os.close(lease_fd)
             raise Busy(f"{self.path}: another process holds this fleet log") from None
-        self._lease_fd, self._pid, self._fd = lease_fd, os.getpid(), None
+        self._lease_fd, self._pid, self._fd, self.tap = lease_fd, os.getpid(), None, None  # tap(ev, line): called after each write, under the writer's lock
         try:
             self._fd = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
             with open(self.path, "rb") as f:
@@ -124,6 +124,8 @@ class Log:
             raise
         self._ends_newline, self.seq, ev = True, self.seq + 1, json.loads(raw.decode("utf-8"))
         self.chain.add(ev, raw[:-1])
+        if self.tap is not None:
+            self.tap(ev, raw[:-1])
         return ev
 
     def mark(self, fleet: str) -> dict:

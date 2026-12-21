@@ -970,13 +970,13 @@ _FLEET_HELP = "Fleet name (default: $TZ_FLEET, then the fleet tz init wired, the
 # payload's cwd and `init` from --dir; the day-0 verbs resolve in face/world_cli.py.
 _RESOLVE_FLEET = {
     "status", "dogfood", "stop", "invite", "board", "stats", "report", "peek", "git-hook", "relay", "join",
-    "find", "read", "take", "offer", "note", "publish", "send", "broadcast", "recv", "cancel", "finish", "tasks", "head",
+    "find", "read", "take", "offer", "note", "publish", "send", "broadcast", "recv", "cancel", "finish", "tasks", "head", "verify",
 }
 
 
 # One-shot views that fold the whole log and exit. Cyclic GC walking that heap was about a fifth of their time, and the
 # process ends before garbage matters. Anything that loops or serves (up, relay, wait, watch, live, narrate) keeps it.
-_NO_GC = {"world", "agents", "brief", "fleet", "history", "me", "get", "find", "read", "tasks", "doctor", "stats", "report", "head", "peek", "status"}
+_NO_GC = {"world", "agents", "brief", "fleet", "history", "me", "get", "find", "read", "tasks", "doctor", "stats", "report", "head", "verify", "peek", "status"}
 _STAMPED = {"find", "read", "tasks", "get", "brief"}  # verbs that show shared state end with an `at:` line on stderr
 
 
@@ -1529,6 +1529,13 @@ def build_parser() -> argparse.ArgumentParser:
     _world_flags(hd)
     hd.add_argument("--at", metavar="SEQ:HASH", help="The `at` value of a reply. Exit 0 if this log still holds that history, 1 if it has not reached that seq, 2 if it differs")
     hd.set_defaults(fn=lambda a: __import__("tz.cli.output", fromlist=["run_head"]).run_head(a.fleet, a.home, a.at))
+    vf = sub.add_parser("verify", help="Check that each record was signed by the seat that wrote it and is unchanged. --export writes receipts, AAT or OpenTelemetry")
+    _world_flags(vf)
+    vf.add_argument("--since", type=int, default=0, metavar="SEQ", help="Check signatures, or export records, only after this seq (hashes are always checked)")
+    vf.add_argument("--export", choices=("receipts", "checkpoint", "keys", "aat", "otlp"), help="receipts: noa.receipt/0.1 JSONL (IETF SCITT agent receipts draft). checkpoint: signed head. keys: JWK Set. aat: Agent Audit Trail JSONL (IETF draft). otlp: OpenTelemetry OTLP/JSON spans")
+    vf.add_argument("--out", metavar="FILE", help="With --export: write to FILE instead of stdout")
+    vf.add_argument("--json", action="store_true", help="One JSON object with every check")
+    vf.set_defaults(fn=lambda a: __import__("tz.cli.verify", fromlist=["run_verify"]).run_verify(a.fleet, a.home, a.since, a.export, a.out, a.json))
     na_ = sub.add_parser("narrate", help="Post a plain summary of what the fleet did since the last one (status/digest). Runs Claude on your subscription, never an API key")
     _world_flags(na_)
     na_.add_argument("--every", type=float, default=0, help="Seconds between runs; 0 runs once (try 900)")
