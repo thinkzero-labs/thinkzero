@@ -13,25 +13,26 @@
   <a class="brand" href="/view" aria-label="thinkzero"><span aria-hidden="true">th<span class="wm-i">ı</span>nkzero</span></a>
   <div id="nav">
    <a class="nav" href="#needs"><span class="grow">Needs you</span><span id="navNeeds" class="n"></span></a>
-   <a class="nav" href="#sent"><span class="grow">Sent</span><span id="navSent" class="n"></span></a>
-   <a class="nav" href="#handled"><span class="grow">Handled without you</span><span id="navHandled" class="n"></span></a>
    <a class="nav" href="#agents"><span class="grow">Agents</span><span id="navAgents" class="n"></span></a>
+   <a class="nav" href="#handled"><span class="grow">Handled without you</span><span id="navHandled" class="n"></span></a>
+   <a class="nav" href="#sent"><span class="grow">Sent</span><span id="navSent" class="n"></span></a>
    <div class="label">Coordinator</div>
    <ul id="coord"></ul>
   </div>
   <dl id="keys" aria-label="Keys">
    <div><dt>J K</dt><dd>move</dd></div><div><dt>1 2</dt><dd>pick</dd></div><div><dt>↵</dt><dd>send</dd></div><div><dt>U</dt><dd>undo</dd></div>
-   <div><dt>S</dt><dd>sync</dd></div><div><dt>H</dt><dd>resume</dd></div><div><dt>T</dt><dd>theme</dd></div>
+   <div><dt>S</dt><dd>sync</dd></div><div><dt>H</dt><dd>resume</dd></div><div><dt>A</dt><dd>all</dd></div><div><dt>T</dt><dd>theme</dd></div>
   </dl>
   <div id="conn"><span id="connDot" class="dot"></span><span id="connText" role="status">Connecting</span><a class="link" href="/">Projects</a></div>
  </nav>
  <main id="main" tabindex="-1">
-  <section id="needs" aria-labelledby="needsH"><h2 id="needsH" class="label">Needs you <span id="needsN"></span></h2><ol id="needList" class="rows"></ol></section>
-  <section id="sent" aria-labelledby="sentH"><h2 id="sentH" class="label">Sent</h2><ol id="sentList" class="rows"></ol></section>
-  <section id="handled" aria-labelledby="handledH"><h2 id="handledH" class="label">Handled without you <span id="handledN"></span></h2><ol id="handledList" class="rows"></ol></section>
-  <section id="agents" aria-labelledby="agentsH"><h2 id="agentsH" class="label">Agents</h2>
-   <div id="legend" aria-hidden="true"><span class="lg work">working</span><span class="lg clash">same file</span><span class="lg check">test passed</span><span class="lg span">last 2h</span></div>
-   <ol id="agentList" class="rows"></ol></section>
+  <section id="needs" aria-labelledby="needsH"><h2 id="needsH" class="head">Needs you <span id="needsN" class="n"></span></h2><ol id="needList" class="rows"></ol></section>
+  <section id="handled" aria-label="Handled without you"><ol id="handledList" class="rows"></ol></section>
+  <section id="sent" aria-labelledby="sentH" hidden><h2 id="sentH" class="head">Sent <span id="sentN" class="n"></span></h2><ol id="sentList" class="rows"></ol></section>
+  <section id="agents" aria-labelledby="agentsH"><h2 id="agentsH" class="head loomhead"><span>Agents <span id="agentsN" class="n"></span></span><span id="axis" aria-hidden="true"></span></h2>
+   <ol id="agentList" class="rows"></ol>
+   <div id="legend" aria-hidden="true"><span class="lg work">working</span><span class="lg idle">between acts</span><span class="lg clash">same file</span><span class="lg check">test passed</span><span class="lg now">now</span></div>
+  </section>
  </main>
  <aside id="peek" aria-label="Before you send" aria-live="polite"></aside>
 </div>
