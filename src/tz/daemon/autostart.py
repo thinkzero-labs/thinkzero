@@ -761,19 +761,20 @@ def _file_sha(cwd: str, rel: str) -> str | None:
     return digest.hexdigest()
 
 
-def _paths_hit(left: list[str], right: list[str]) -> list[str]:
+def _paths_hit(left: list[str], right: list[str], *, tails: bool = True) -> list[str]:
     hits: list[str] = []
     for path in left:
         for other in right:
-            if path == other or "." in (path, other) or overlap_scope(path, other):
+            if path == other or "." in (path, other) or overlap_scope(path, other, tails=tails):
                 hits.append(other if path == "." and other != "." else path)
                 break
     return list(dict.fromkeys(hits))
 
 
-def hook_holders(fleet: str, paths: list[str], *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None) -> list[dict[str, Any]] | None:
+def hook_holders(fleet: str, paths: list[str], *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None, ahead: bool = False) -> list[dict[str, Any]] | None:
     """Other seats' live leases on `paths`, read from the lease log: `{seat, path, intent, exclusive}` rows. Takes
-    nothing and writes nothing. [] when clear or there is no fleet, None when the log cannot be read."""
+    nothing and writes nothing. [] when clear or there is no fleet, None when the log cannot be read. `ahead`: only seats
+    that held a path before this one did. A later shared claim must not stop the first holder, or each waits for the other."""
     from .leases import LeaseStore, repo_id
 
     if not os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")):
@@ -787,17 +788,28 @@ def hook_holders(fleet: str, paths: list[str], *, home: str | None = None, sessi
         rows = list(LeaseStore(fleet, home=home, timeout=0.25).reap()["leases"].values())
     except Exception:  # a bad record of any shape: an overflow, a wrong type, a line nested too deep
         return None
-    out: list[dict[str, Any]] = []
-    for rec in rows:
-        if rec.get("seat") == me or rec.get("status") != "live" or not isinstance(rec.get("paths"), list):
+    own: list[tuple[int, list[str], bool]] = []  # since which log line, what is held, and whether its root is unknown
+    theirs: list[tuple[int, list[str], bool, dict[str, Any]]] = []
+    for at, rec in enumerate(rows):
+        if rec.get("status") != "live" or not isinstance(rec.get("paths"), list):
             continue
         root = rec.get("root") if isinstance(rec.get("root"), str) else None
         if mine and root and not rec.get("any_root") and repo_id(root) != mine:
             continue
-        if not (hit := _paths_hit(paths, [p for p in rec["paths"] if isinstance(p, str)])):
+        since = first if type(first := rec.get("first")) is int else at  # an older daemon sends no `first`, but its rows come in order
+        held = [p for p in rec["paths"] if isinstance(p, str)]
+        tails = not (mine and root)
+        if rec.get("seat") == me:
+            own.append((since, held, tails))
+        else:
+            theirs.append((since, held, tails, rec))
+    out: list[dict[str, Any]] = []
+    for since, held, tails, rec in theirs:
+        left = [p for p in paths if not any(s < since and _paths_hit([p], h, tails=t) for s, h, t in own)] if ahead else paths
+        if not (hit := _paths_hit(left, held, tails=tails)):
             continue
         out.append({"seat": str(rec.get("seat")), "path": hit[0], "intent": str(rec.get("intent") or ""),
-                    "exclusive": bool(rec.get("exclusive") and _paths_hit(paths, [p for p in rec["exclusive"] if isinstance(p, str)]))})
+                    "exclusive": bool(rec.get("exclusive") and _paths_hit(left, [p for p in rec["exclusive"] if isinstance(p, str)], tails=tails))})
     return out
 
 
@@ -825,13 +837,13 @@ def _same_session(fleet: str, session: str | None, seat: str) -> bool:
 
 
 def hook_claim(fleet: str, path: str, *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None) -> tuple[str, list[dict[str, Any]]]:
-    """The edit hook's claim. ("held", []) once this seat holds `path`; ("busy", holders) when another seat holds it,
-    and nothing is taken; ("unknown", []) when the log cannot be read or written; ("off", []) with no fleet log."""
+    """The edit hook's claim. ("held", []) once this seat holds `path`; ("busy", holders) when another seat held it
+    first, and nothing is taken; ("unknown", []) when the log cannot be read or written; ("off", []) with no fleet log."""
     from .leases import LeaseStore
 
     if not os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")):
         return "off", []
-    held = hook_holders(fleet, [path], home=home, session=session, cwd=cwd, agent=agent)
+    held = hook_holders(fleet, [path], home=home, session=session, cwd=cwd, agent=agent, ahead=True)
     if held is None:
         return "unknown", []
     if held and all(_same_session(fleet, session, h["seat"]) for h in held):
@@ -840,10 +852,12 @@ def hook_claim(fleet: str, path: str, *, home: str | None = None, session: str |
         return "busy", held
     seat = (_agent_name(agent) if agent else None) or session_seat(fleet, session, home)
     try:
-        res = LeaseStore(fleet, home=home, timeout=0.5).acquire(seat, harness_pid(), [path], "edit", cwd or os.getcwd(), soft=True, ttl=CLAIM_TTL)
+        res = LeaseStore(fleet, home=home, timeout=0.5).acquire(seat, harness_pid(), [path], "edit", cwd or os.getcwd(), soft=True, ttl=CLAIM_TTL, solo=True)
     except Exception:
         return "unknown", []
     if not res.get("ok"):  # another seat took it in the gap
+        if _same_session(fleet, session, str(res.get("holder"))):
+            return "held", []
         return "busy", [{"seat": str(res.get("holder") or "another seat"), "path": path, "intent": str(res.get("intent") or ""), "exclusive": True}]
     return "held", []
 

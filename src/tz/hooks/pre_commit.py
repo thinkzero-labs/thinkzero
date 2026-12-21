@@ -69,7 +69,7 @@ def remove(directory: str) -> str | None:
 
 
 def run(fleet: str | None, home: str | None = None, repo: str | None = None) -> int:
-    """`tz hook --git-pre-commit`: exit 1 naming each holder when a staged file is held by another seat, else 0.
+    """`tz hook --git-pre-commit`: exit 1 naming each holder when another seat held a staged file first, else 0.
     Any failure to read git or the fleet lets the commit through."""
     try:
         root = _git(repo or os.getcwd(), "rev-parse", "--show-toplevel").strip()
@@ -82,7 +82,7 @@ def run(fleet: str | None, home: str | None = None, repo: str | None = None) -> 
 
     try:
         name = resolve_repo_fleet(root, fleet=fleet)[0]
-        held = hook_holders(name, staged, home=home, cwd=root, agent=os.environ.get("TZ_AGENT") or None)
+        held = hook_holders(name, staged, home=home, cwd=root, agent=os.environ.get("TZ_AGENT") or None, ahead=True)
     except Exception:
         return 0
     if not held:

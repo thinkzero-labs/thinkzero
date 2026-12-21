@@ -307,11 +307,14 @@ def _argv(pid: int) -> list[str]:
 
 
 def one_shot(environ: Mapping[str, str] | None = None, argv: Callable[[int], list[str]] = _argv) -> bool:
-    """Whether the Claude Code session above this hook is a `claude -p` that answers and exits. It has no next turn to
+    """Whether no idle Claude Code session is above this hook, so waiting for mail would only hold something open. Another
+    harness that reads Claude Code's settings runs this hook too, and it may wait for it to end. A `claude -p` answers and exits: it has no next turn to
     wake, and it holds its answer back until every Stop hook ends. A stream-json session (the Agent SDK, the desktop app)
     stays up for more turns, so it still waits. A `claude -p` started inside another session inherits
     CLAUDE_CODE_ENTRYPOINT from it, so the arguments are read too."""
     env = os.environ if environ is None else environ
+    if not any(env.get(k) for k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID")):
+        return True  # Claude Code sets these for every hook
     if env.get("CLAUDE_CODE_SESSION_ATTENDED") == "1":
         return False
     pid = env.get("CLAUDE_PID") or ""
@@ -325,7 +328,7 @@ def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeo
     """`tz hook --wake`, which `tz init` wires to Claude Code's Stop event with asyncRewake: wait for mail in the background
     and exit 2 with it, which starts the idle session's next turn. Each turn end starts a new waiter. A waiter that sees a
     newer one for its session, whose session has exited, or whose seat closed, exits 0 quietly and reads nothing.
-    In a `claude -p` that exits after its answer it does not wait at all."""
+    In a `claude -p` that exits after its answer, or under another harness, it does not wait at all."""
     from ..daemon.paths import fleet_dir
 
     if one_shot():

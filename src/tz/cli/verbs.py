@@ -806,7 +806,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
     try:
         name = auto_join(fleet, home, cwd)
         agent = _held_agent(name, home)
-        if solo and (held := hook_holders(name, targets, home=home, cwd=work, agent=agent)) and not any(h["exclusive"] for h in held):  # an exclusive hold refuses below, in its own words
+        if solo and (held := hook_holders(name, targets, home=home, cwd=work, agent=agent, ahead=True)) and not any(h["exclusive"] for h in held):  # an exclusive hold refuses below, in its own words
             h = held[0]
             note = f" ({_clean(h['intent'], 80)})" if h.get("intent") else ""
             return fail("claim", f"{labels.get(h['path'], h['path'])} held by {h['seat']}{note}, so --solo took nothing",
@@ -818,7 +818,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
             intent or "claim",
             work,
             ttl=None if ttl is None else max(1.0, min(float(ttl), 86_400.0)), mode=mode,  # no --ttl: the scope's policy sets it
-            labels=labels or None, depends_on=deps, observe_files=files, capacity=capacity, request_id=request_id,
+            labels=labels or None, depends_on=deps, observe_files=files, capacity=capacity, request_id=request_id, solo=solo,
         )
         __import__("tz.cli.cards", fromlist=["touch"]).touch(name, home, agent, work)  # keep the seat card's worktree and branch current
     except OldDaemonError as err:

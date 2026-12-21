@@ -67,7 +67,8 @@ def _plain(path: str) -> str:
     return ("." if parts in ([], ["*"]) and head.strip("/ ") else "/".join(parts)) + sep + sym  # ".", "./" and "./*" are the whole tree
 
 
-def overlap_scope(a: str, b: str) -> bool:
+def overlap_scope(a: str, b: str, *, tails: bool = True) -> bool:
+    """`tails`: `src/a.py` also meets `v2/src/a.py`, for callers that do not know the root of each path. Two paths from one root are two files."""
     a, b = a.strip(), b.strip()
     if "://" in a or "://" in b:
         if not ("://" in a and "://" in b):
@@ -80,7 +81,7 @@ def overlap_scope(a: str, b: str) -> bool:
         if not pa or not pb:
             return True
         a, b = pa, pb
-    rooted = a.startswith("/") or b.startswith("/")  # an absolute path names one file: it is nobody's path tail
+    rooted = not tails or a.startswith("/") or b.startswith("/")  # an absolute path names one file: it is nobody's path tail
     a, b = _plain(a), _plain(b)
     if not a or not b or a == b:
         return bool(a and b and a == b)

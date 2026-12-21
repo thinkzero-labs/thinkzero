@@ -131,6 +131,12 @@ def _alive(grant: dict[str, Any], now_ms: int) -> bool:
     return grant["released_seq"] is None and grant["expires_ms"] > now_ms and (pid is None or _pid_alive(pid))
 
 
+def _first(grant: dict[str, Any]) -> int:
+    """The log line this seat's hold began on. A claim that replaced an earlier one keeps its place."""
+    first = (grant.get("meta") or {}).get("first")
+    return first if type(first) is int else grant["fence"]
+
+
 def lease_rows(grants: Any, now: float | None = None) -> dict[str, dict[str, Any]]:
     """Open grants as lease records, one per grant. `live` holds the path now; `stale` lapsed and was never closed."""
     clock = time.time() if now is None else now
@@ -149,6 +155,7 @@ def lease_rows(grants: Any, now: float | None = None) -> dict[str, dict[str, Any
             "file_hashes": {scope: meta["sha"]} if isinstance(meta.get("sha"), str) else {},
             "status": "live" if _alive(g, int(clock * 1000)) else "stale",
             "mode": g["mode"],
+            "first": _first(g),
         }
         if isinstance(meta.get("root"), str):
             rec["root"], rec["cwd"] = meta["root"], meta.get("cwd") or meta["root"]
@@ -184,6 +191,13 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
     sub = req.get("sub") if isinstance(req.get("sub"), str) and req.get("sub") else None  # TZ_HOLDER: one editor under this seat
     mine = {g["scope"]: g for g in rs.active(now_ms=now) if g["holder"] == seat and g.get("sub") == sub and (g["meta"].get("root") == root)}
     space = repo_space(repo or root)
+    for path in paths if req.get("solo") else ():  # checked under the log's lock, so of two seats that both found a file free, one gets it
+        held = rs.active(path, now_ms=now, space=space)
+        since = min((_first(g) for g in held if g["holder"] == seat), default=None)
+        ahead = next((g for g in held if g["holder"] != seat and (since is None or _first(g) < since)), None)
+        if ahead is not None:
+            shown = {**_span(ahead), "intent": ahead.get("note") or ""} if ahead["board"] is None else {}  # a board's note stays on the board
+            return {"ok": False, "holder": ahead["holder"], "paths": [labels.get(path, path)], "outcome": "busy", "reason": "claimed first", **shown}
     made: list[str] = []
     grants: list[dict[str, Any]] = []
     stale_inputs: list[dict[str, Any]] = []
@@ -192,7 +206,7 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
     lapsed: list[Any] = []
     for path in paths:
         old = mine.get(path)
-        others = [g for g in rs.active(path, now_ms=now) if (g["holder"], g.get("sub")) != (seat, sub)]
+        others = [g for g in rs.active(path, now_ms=now, space=space) if (g["holder"], g.get("sub")) != (seat, sub)]
         if old is not None and mode in (None, old["mode"]) and not deps and (soft or not intent or intent == old["note"]):
             keep = max(ttl_ms or 0, old["ttl_ms"])  # a hook's 120 s must not cut a longer claim short
             moved = {"sha": hashes[path]} if hashes.get(path) and hashes[path] != old["meta"].get("sha") else None  # the holder's own edit is the new baseline
@@ -200,7 +214,8 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
                 old = fl.renew_resource(old["id"], ttl_ms=keep, now_ms=now, meta=moved, _caller=who)
             grants.append(old)
         else:
-            meta = {"root": root, "repo": repo, "cwd": req.get("cwd") if req.get("cwd") != root else None, "pid": req.get("pid"), "sha": hashes.get(path), "label": labels.get(path)}
+            meta = {"root": root, "repo": repo, "cwd": req.get("cwd") if req.get("cwd") != root else None, "pid": req.get("pid"), "sha": hashes.get(path), "label": labels.get(path),
+                    "first": None if old is None else _first(old)}  # a new intent does not lose the seat its place
             rid = req.get("request_id")
             keep_mode = mode or (old["mode"] if old is not None else None)  # a new intent on a held path keeps its mode unless one is named
             try:
@@ -243,7 +258,7 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
             if g["released_seq"] is not None or g["meta"].get("root") != root or not isinstance(was, str):
                 continue  # another worktree's hash is from its own checkout, so it says nothing about drift here
             own = g["holder"] == seat and not live
-            if (g["scope"] == path or _hits(g["scope"], path)) and g["id"] not in made:
+            if (g["scope"] == path or _hits(g["scope"], path, tails=root is None)) and g["id"] not in made:
                 if was != now_hash:
                     drift.append({"kind": "drift", "path": labels.get(path, path), "was": was, "now": now_hash, "seat": g["holder"], "intent": g.get("note") or "", "stale": not live, **({"own": True} if own else {})})
                 if own:
@@ -581,10 +596,12 @@ class LeaseStore:
         ticket: str | None = None,
         capacity: int | None = None,
         request_id: str | None = None,
+        solo: bool = False,
     ) -> dict[str, Any]:
         """Hold `paths` for `seat`. `mode` None follows the fleet's policy for the scope, else advisory.
 
         `observe_files` False names no checkout (a worker or a URI scope). `soft` is the hook: it renews quietly.
+        `solo` takes nothing while another seat held a path first.
         """
         clean = list(dict.fromkeys(paths))
         if not clean or len(clean) > _LEASE_PATHS or not all(isinstance(p, str) and p.strip() and len(p) <= 512 for p in clean):
@@ -592,7 +609,7 @@ class LeaseStore:
         if mode is not None and mode not in MODES:
             raise ValueError(f"mode must be one of {', '.join(MODES)}")
         req: dict[str, Any] = {"op": "acquire", "seat": seat, "pid": pid, "paths": clean, "intent": (intent or "")[:200], "ttl": None if ttl is None else float(ttl),
-                               "mode": "exclusive" if exclusive else mode, "soft": soft, "ticket": ticket, "capacity": capacity, "request_id": request_id,
+                               "mode": "exclusive" if exclusive else mode, "soft": soft, "ticket": ticket, "capacity": capacity, "request_id": request_id, "solo": solo,
                                "labels": {k: v for k, v in (labels or {}).items() if isinstance(k, str) and isinstance(v, str) and v and v != k},
                                "depends_on": dict(depends_on or {}), **({"sub": os.environ["TZ_HOLDER"]} if os.environ.get("TZ_HOLDER") else {})}
         if observe_files:
