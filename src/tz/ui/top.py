@@ -20,6 +20,7 @@ from typing import Any, TextIO
 from ..core.types import SYSTEM_NAMES, head_line, overlap_scope
 
 ACTIVE_S = 120.0  # a seat is active if it wrote or held a live lease this recently
+SETTLED_S = 48 * 3600.0  # a lapsed claim or a settled handoff older than this is history, not work: no one has to sweep it
 _QUIET = frozenset({"call", "usage", "transcript", "rules", "landed", "msg.read", "msg.cancel", "task.ready", "worker.lost"})
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", re.I)
 BOLD, DIM, RED, RST = "\033[1m", "\033[2m", "\033[31m", "\033[0m"
@@ -217,6 +218,7 @@ def build(fleet: str, events: list[dict], leases: dict[str, dict], now: float, *
             snap.log.append((words, when))
     # leases say which claims are live and when the seat last renewed them
     renewed: dict[tuple[str, str], float] = {}
+    touched: dict[tuple[str, str], float] = {}  # the last renewal of each claim, live or not
     for rec in leases.values():
         if not isinstance(rec, dict):
             continue
@@ -229,13 +231,17 @@ def build(fleet: str, events: list[dict], leases: dict[str, dict], now: float, *
             disp = rec_labels.get(path) if isinstance(rec_labels.get(path), str) and rec_labels.get(path) else path
             if (seat, disp) not in claims and (seat, path) in claims:
                 disp = path
+            touched[(seat, disp)] = max(touched.get((seat, disp), 0.0), updated)
             if live:
                 renewed[(seat, disp)] = max(renewed.get((seat, disp), 0.0), updated)
                 seen[seat] = max(seen.get(seat, 0.0), updated)
             claims.setdefault((seat, disp), (head_line(rec.get("intent") or "", 120), updated))
     for (seat, target), (intent, ts) in claims.items():
         live = (seat, target) in renewed
-        snap.work.append(Work(short(seat), target, intent, renewed.get((seat, target), ts), live))
+        last = renewed[(seat, target)] if live else max(ts, touched.get((seat, target), 0.0))
+        if not live and now - last > SETTLED_S:
+            continue  # its seat left it days ago: listing it as LAPSED forever only buries the live rows
+        snap.work.append(Work(short(seat), target, intent, last, live))
     for row in snap.work:
         row.overlaps = sorted({o.seat for o in snap.work if o.live and row.live and o.seat != row.seat and overlap_scope(o.target, row.target)})
     snap.work.sort(key=lambda w: (not w.live, -w.ts))
