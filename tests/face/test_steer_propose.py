@@ -141,7 +141,9 @@ class FleetTest(unittest.TestCase):
         self.assertEqual([(p["seat"], p["text"]) for p in doc["steer_proposals"]], [("ann", "Ship it faster")])
         self.assertEqual(self.tz("lead", "steer", "text", "--accept", "ann").returncode, 2)  # text and --accept do not mix
         self.assertEqual(self.tz("lead", "steer", "--accept", "kim").returncode, 2)  # no proposal from kim
-        self.assertEqual(self.tz("ann", "steer", "--accept", "ann").returncode, 2)  # she may not steer
+        mine_too = self.tz("ann", "steer", "--accept", "ann")  # she may not steer: say who may, not tz put's words
+        self.assertEqual((mine_too.returncode, mine_too.stdout), (2, ""))
+        self.assertEqual(mine_too.stderr, "tz steer: only a captain (lead) can accept, and this seat is ann. Try: run it from a captain's seat: TZ_AGENT=lead tz steer --accept ann\n")
         self.tz("ann", "steer", "Ship something else")  # she swaps it after the captain read it
         swapped = self.tz("lead", "steer", "--accept", hint)
         self.assertEqual((swapped.returncode, swapped.stdout), (2, ""))
