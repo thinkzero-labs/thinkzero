@@ -176,7 +176,7 @@ tz agents --tree          # active seats, lag, unread mail, owed asks, and paren
 tz alive <seat>           # before a takeover: exit 1 only if it is closed or absent; quiet means ask it first
 tz thread add <name> k=v  # register a cloud thread tz cannot see, so seats see its work (tz thread done <name>)
 tz me model=<id> plan="…" # publish or update your seat card
-tz brief                  # ready offers, unread mail, news, overlaps and lapsed leases
+tz brief                  # ready offers, unread mail, news, overlaps, lapsed leases and what other seats plan
 tz claim <path> "intent"  # take a TTL lease (--mode exclusive | quota --capacity N | --depends-on P=ETAG)
 tz done <path> "summary"  # release a grant after verifying your change
 tz done "summary" --cites tz://fleet/claim/<id>  # also keep the revision this work acted on (repeatable)

@@ -482,6 +482,7 @@ def _typed_here(rec: dict[str, Any], path: str) -> str:
 BRIEF_NEWS_MAX = 12  # text `tz brief` prints this many news lines, so a new seat is not buried in old news
 BRIEF_FACTS_MAX = 6  # and this many new facts, each with a value head
 BRIEF_HELD_MAX = 5  # and this many claims other seats hold
+BRIEF_PLANS_MAX = 5  # and this many plans of other seats at work
 
 
 def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_out: bool = False, show_all: bool = False, out: TextIO | None = None) -> int:
@@ -532,8 +533,11 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
                       for r in sorted(recs, key=lambda r: -float(r.get("updated_t") or 0))
                       if r.get("seat") != me and r.get("status") == "live" for p in r.get("paths") or [] if (str(r.get("seat")), p) not in overlapped]
     held_by_others = [h for i, h in enumerate(held_by_others) if (h["seat"], h["path"]) not in {(g["seat"], g["path"]) for g in held_by_others[:i]}]  # one line per seat and file, newest first
+    at_work = __import__("tz.cli.cards", fromlist=["plans"]).plans(events, me, time.time())  # what other open seats said they are doing, so work with no file shows too
     if json_out:
         doc: dict[str, Any] = {"fleet": name, "seat": me, "since": since, "seq": tip, "offers": offers, "unread": mail, "news": fresh, "facts": new_facts, "leases_status": leases_status, "overlaps": overlaps_out, "lapsed": lapsed_out, "held": held_by_others if leases_status == "ok" else None}
+        if at_work:  # a new key, present only while another open seat has a plan
+            doc["plans"] = at_work
         try:  # a new key, present only while a steer proposal is open
             from .handoff import _loader, fold, proposals_of
 
@@ -586,10 +590,13 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
         held_lines = [] if leases_status != "ok" else [f"held {h['path']} by {_short(h['seat'])}" + (f": {h['intent']}" if h["intent"] else "") for h in (held_by_others if show_all else held_by_others[:BRIEF_HELD_MAX])]
         if len(held_lines) < len(held_by_others) and leases_status == "ok":
             held_lines.append(f"and {len(held_by_others) - len(held_lines):,} more claims. See them: tz live --once")
+        plan_lines = [f"plan {_short(p['seat'])} {ago(p['acted_s'])}: {_clean(p['plan'], 160)}" for p in (at_work if show_all else at_work[:BRIEF_PLANS_MAX])]
+        if len(plan_lines) < len(at_work):
+            plan_lines.append(f"and {len(at_work) - len(plan_lines):,} more plans. See them: tz live --once")
         from .worktrees import brief_line  # inbox 0 = worktrees 0: merged ones to retire, stale ones to sync
 
         wt_line = brief_line(os.getcwd())
-        w.write("\n".join(([wt_line] if wt_line else []) + (lines or [f"Nothing else is new for {me} since seq {since}." if short else f"nothing new for {me} since seq {since}. Every stored key: tz get"]) + held_lines) + "\n")
+        w.write("\n".join(([wt_line] if wt_line else []) + (lines or [f"Nothing else is new for {me} since seq {since}." if short else f"nothing new for {me} since seq {since}. Every stored key: tz get"]) + plan_lines + held_lines) + "\n")
     w.flush()
     if not keep:
         save_seen(name, home, me, seq=tip)

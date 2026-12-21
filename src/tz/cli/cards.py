@@ -12,12 +12,14 @@ import json
 import os
 import re
 import sys
+from datetime import datetime
 from typing import Any, Mapping, TextIO
 
 PREFIX = "seat/"
 FIRST = ("harness", "harness_version", "model", "parent", "worktree", "branch", "plan", "touches")  # printed in this order; other keys follow in the order written
 KEY_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 MAX_VALUE = 240
+PLAN_WINDOW_S = 3600.0  # another seat's plan shows in a brief while that seat made a tz call this recently
 
 
 def parse(text: object) -> dict[str, str]:
@@ -70,6 +72,32 @@ def cards_from(events: list[dict[str, Any]], squatted: set[str] | None = None) -
         else:
             out[name] = parse(text)
     return out
+
+
+def plans(events: list[dict[str, Any]], me: str, now: float) -> list[dict[str, Any]]:
+    """Pure. What each other open seat says it is doing, from its card's `plan`, the most recent first. A seat that
+    closed, or made no tz call in PLAN_WINDOW_S, is left out, since its plan may be done. `acted_s` is seconds since its
+    last call. A plan is not a claim: work with no file, like a release, still takes a topic claim."""
+    last: dict[str, float] = {}
+    closed: dict[str, bool] = {}
+    for ev in events:
+        who, kind = ev.get("agent"), ev.get("kind")
+        body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
+        if kind == "seat.join":
+            closed[str(body.get("agent") or who)] = False
+        elif kind == "seat.gone":
+            if body.get("closed"):
+                closed[str(body.get("agent") or who)] = True
+            continue  # a close is not the seat acting: a captain or the daemon may write it
+        if isinstance(who, str):
+            try:
+                last[who] = datetime.fromisoformat(str(ev.get("t"))).timestamp()
+            except ValueError:
+                pass
+    rows = [{"seat": seat, "plan": card["plan"], "acted_s": max(0, round(now - last[seat]))}
+            for seat, card in cards_from(events).items()
+            if seat != me and card.get("plan") and not closed.get(seat) and seat in last and now - last[seat] <= PLAN_WINDOW_S]
+    return sorted(rows, key=lambda r: (r["acted_s"], r["seat"]))
 
 
 def _git_where(cwd: str) -> dict[str, str]:

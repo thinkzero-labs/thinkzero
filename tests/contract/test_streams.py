@@ -218,7 +218,7 @@ class Brief(Seats):
         self.assertEqual(r.rc, 0)
         self.assertEqual(r.err, "next: tz recv\n")
         doc = r.json()
-        self.assertEqual(sorted(doc), BRIEF_KEYS)  # plus "steer_proposals", present only while one is open
+        self.assertEqual(sorted(doc), BRIEF_KEYS)  # plus "steer_proposals" and "plans", each present only while there is one
         self.assertEqual((doc["fleet"], doc["seat"], doc["leases_status"]), ("fx", b, "ok"))
         self.assertTrue(all(isinstance(doc[f], int) for f in ("since", "seq")))
         self.assertEqual(sorted(doc["news"][0]), ["agent", "head", "key", "seq", "t"])  # harbor_prime_adapter reads news[].key
