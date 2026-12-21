@@ -849,12 +849,13 @@ def hook_claim(fleet: str, path: str, *, home: str | None = None, session: str |
     if held:
         return "busy", held
     seat = (_agent_name(agent) if agent else None) or session_seat(fleet, session, home)
-    for left in range(9, -1, -1):
+    until = time.monotonic() + 3.0
+    while True:
         try:
             res = LeaseStore(fleet, home=home, timeout=0.5).acquire(seat, harness_pid(), [path], "edit", cwd or os.getcwd(), soft=True, ttl=CLAIM_TTL, solo=True)
             break
         except LogBusyError:  # no daemon, and another call has the log: it may be claiming this very file, so wait for it
-            if not left:
+            if time.monotonic() > until:
                 return "unknown", []
             time.sleep(0.05)
         except Exception:

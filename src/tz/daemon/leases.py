@@ -139,7 +139,8 @@ def _first(grant: dict[str, Any]) -> int:
 
 def _inside(scope: str, folder: str) -> bool:
     """Whether `scope` is something under `folder`. Holding one file of a folder gives no place in line for the rest."""
-    return scope != folder and "://" not in scope and (folder.rstrip("/") == "." or scope.startswith(folder.rstrip("/") + "/"))
+    scope, folder = (p.removesuffix("/*").rstrip("/") for p in (scope, folder))  # `src/*` is `src`
+    return scope != folder and "://" not in scope and (folder == "." or scope.startswith(folder + "/"))
 
 
 def _since(held: list[dict[str, Any]], seat: str, path: str) -> int | None:

@@ -103,9 +103,10 @@ class InitHooksTest(unittest.TestCase):
         os.makedirs(os.path.join(self.repo, "src"), exist_ok=True)
         self.assertEqual(self.tz("alice", "claim", "src/x.py", "mine").returncode, 0)
         self.assertEqual(self.tz("bob", "claim", "src/y.py", "his").returncode, 0)
-        solo = self.tz("alice", "claim", "--solo", "src/", "all of it")
-        self.assertEqual(solo.returncode, 3)
-        self.assertIn("held by bob", solo.stderr)
+        for folder in ("src/", "src/*"):
+            solo = self.tz("alice", "claim", "--solo", folder, "all of it")
+            self.assertEqual(solo.returncode, 3, solo.stdout)
+            self.assertIn("held by bob", solo.stderr)
         self.assertEqual(self.edit("bob", "src/y.py").returncode, 0)
         shared = self.tz("alice", "claim", "src/", "all of it")
         self.assertEqual(shared.returncode, 3)
