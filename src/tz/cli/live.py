@@ -301,7 +301,9 @@ def load_world(fleet: str, home: str | None, now: float, events: list[dict], me:
 
         mood = _calm().Calm(fleet, me, now, snap.daemon)
         mood.direction, mood.mine, mood.others = _calm().decisions(handoff.fold(events, handoff._loader(fleet_dir(fleet, home))), me)
-    return World(snap, seat_rows(snap, core, now, cards_from(events)), trends(events, now), log_rows(events, now), damaged, mood)
+    from .threads import threads_from
+
+    return World(snap, seat_rows(snap, core, now, cards_from(events), threads_from(events)), trends(events, now), log_rows(events, now), damaged, mood)
 
 
 # --- the terminal ---------------------------------------------------------

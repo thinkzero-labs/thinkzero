@@ -28,7 +28,7 @@ MINIMAL_ARGV = {
     "offer": ["goal"], "take": [], "note": ["t"], "finish": ["result"], "tasks": [], "cancel": ["m1"],
     "publish": ["--key", "k/x", "body"], "hook": [], "peek": [], "head": [], "verify": [], "relay": [], "git-hook": [],
     "link": ["--host", "h", "--remote-dir", "/r"], "check-agent": ["--list", "l", "--ticket-file", "t", "--socket", "s", "--repo", "r"],
-    "wake-driver": [], "gym": [], "bench": ["t"], "audit-tasks": ["p"], "status": [], "dogfood": [],
+    "wake-driver": [], "alive": ["b"], "thread": [], "gym": [], "bench": ["t"], "audit-tasks": ["p"], "status": [], "dogfood": [],
 }
 
 # Flags something outside tz passes today: the Pi extension, Claude hooks, Codex, harbor, skills and prompts.
@@ -97,9 +97,9 @@ class Surface(unittest.TestCase):
         self.assertEqual(self.now["help"], self.want["help"], "tz help changed: file change/<branch> --notify, then TZ_REGEN_CONTRACT=1")
         self.assertEqual(self.now["help_all"], self.want["help_all"], "tz help --all changed")
 
-    def test_the_first_screen_has_29_verbs_and_help_all_61(self) -> None:
+    def test_the_first_screen_has_29_verbs_and_help_all_63(self) -> None:
         self.assertEqual(sum(len(v) for _g, v in self.want["help"]), 29)
-        self.assertEqual(sum(len(v) for _g, v in self.want["help_all"]), 61)
+        self.assertEqual(sum(len(v) for _g, v in self.want["help_all"]), 63)
 
     def test_every_verbs_flags_and_positionals(self) -> None:
         for verb in sorted(set(self.now["verbs"]) | set(self.want["verbs"])):

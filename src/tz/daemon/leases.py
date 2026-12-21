@@ -386,7 +386,7 @@ def _span(g: dict[str, Any]) -> dict[str, float]:
 
 
 def sweep(fl: Any, now: int) -> dict[str, list[str]]:
-    """Release claims lapsed over 10 min and close session seats quiet for 1 h with no live claim. Run under the fleet's lock.
+    """Release claims lapsed over 10 min, close session seats quiet for 1 h with no live claim, and close asks the log shows are moot. Run under the fleet's lock.
 
     A named seat, a captain, a seat with rights of its own or one holding a task is never closed, only shown stale.
     Closing returns the asks it owes to their senders, and its next call opens it again.
@@ -406,7 +406,8 @@ def sweep(fl: Any, now: int) -> dict[str, list[str]]:
             closed.append(name)
         except (Refused, ValueError):
             pass  # a name that never took a seat has nothing to close
-    return {"released": released, "closed": closed}
+    from .asks import expire
+    return {"released": released, "closed": closed, "asks": expire(fl, now)}
 
 
 def apply(fl: Any, req: dict[str, Any], *, key: bytes | None = None) -> Any:
