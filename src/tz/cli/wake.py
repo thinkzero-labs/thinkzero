@@ -41,6 +41,26 @@ def _text(body: object) -> str:
     return str(body or "")
 
 
+ACTIVE_S = 120.0  # a tz call this recent means someone is running the seat now
+
+
+def seat_state(row: object, now: float, heard: float | None = None) -> str:
+    """One seat's state, from its `tz agents --all` row (`heard`: when the log last heard from it, for rows without
+    `idle`). Pure.
+
+    closed  left on purpose (tz leave, tz close, an exit hook such as Claude Code's SessionEnd, the idle close), or never
+            joined. Nobody runs it: a driver may start a fresh worker as it.
+    active  a tz call in the last ACTIVE_S.
+    quiet   open, with no recent call. It may still be running (a session that sits in `tz wait --mail` makes no call),
+            so show it, and offer a person `tz close`, but never start a second worker as it.
+    """
+    if not isinstance(row, dict) or row.get("closed"):
+        return "closed"
+    idle = row.get("idle")
+    since = float(idle) if isinstance(idle, (int, float)) else (now - heard if heard is not None else None)
+    return "active" if since is not None and since <= ACTIVE_S else "quiet"
+
+
 class Mail:
     """One seat's mail, folded from the log file: read it all once, then only what was added."""
 
@@ -50,8 +70,9 @@ class Mail:
         self.seats: dict[str, tuple[str, bool]] = {}  # connection id -> (agent, gone)
 
     def left(self) -> list[str]:
-        """The other agents, once every one that joined has left (tz leave, tz close or a lost connection), so none of
-        them can write or send again until it comes back. Empty while any is still here, or when no other ever joined."""
+        """The other agents, once every one that joined has left on purpose (tz leave, tz close, a harness's exit hook), so
+        none of them can write or send again until it comes back. Empty while any is still here, or when no other ever
+        joined. A connection the daemon lost (a restart, a dropped socket) is not a leave: that seat may still be running."""
         here: set[str] = set()
         gone: set[str] = set()
         for agent, out in self.seats.values():
@@ -71,7 +92,7 @@ class Mail:
             sid = str(body.get("seat") or "")
             if ev.get("kind") == "seat.join" and isinstance(body.get("agent"), str):
                 self.seats[sid] = (body["agent"], False)
-            elif ev.get("kind") == "seat.gone" and sid in self.seats:
+            elif ev.get("kind") == "seat.gone" and body.get("closed") and sid in self.seats:
                 self.seats[sid] = (self.seats[sid][0], True)
         elif '"kind":"msg' in line:
             ev = json.loads(line)
