@@ -1,4 +1,4 @@
-"""tz alive says whether a seat is still working before anyone takes over its work. tz thread registers a thread tz cannot see."""
+"""tz alive says whether a seat may still be running before anyone takes over its work. tz thread registers a thread tz cannot see."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from tz.cli.agents import ALIVE_S, alive, role_holders, seat_rows
+from tz.cli.agents import alive, seat_rows
 from tz.cli.threads import threads_from
 from tz.ui.top import Snap
 
@@ -21,28 +21,27 @@ def _note(agent: str, key: str, body: str | None, t: str = "2026-12-21T03:00:00Z
 
 
 class Pure(unittest.TestCase):
-    def test_a_seat_that_acted_recently_or_holds_a_claim_is_working(self) -> None:
+    def test_only_a_closed_seat_is_free_to_take_over(self) -> None:
         row = {"seat": "ada", "joined": True, "acted_s": 30, "holds": 0, "closed": None}
-        self.assertEqual(alive(row, "ada")[0], True)
-        self.assertIn("Do not take over: tz ask ada", alive(row, "ada")[1])
-        self.assertTrue(alive({**row, "acted_s": ALIVE_S * 4, "holds": 2}, "ada")[0])  # quiet, but a live claim says it is mid-edit
-        quiet = alive({**row, "acted_s": ALIVE_S + 60}, "ada")
-        self.assertEqual(quiet[0], False)
-        self.assertIn("Safe to take over", quiet[1])
+        ok, state, line = alive(row, "ada", 1000.0)
+        self.assertEqual((ok, state), (True, "active"))
+        self.assertIn("Do not take over: tz ask ada", line)
+        ok, state, line = alive({**row, "acted_s": 3 * 3600}, "ada", 20000.0)  # quiet is unknown: it may sit in tz wait --mail
+        self.assertEqual((ok, state), (True, "quiet"))
+        self.assertIn("no reply yet", line)
+        self.assertIn("tz ask ada first", line)
+        self.assertNotIn("Safe", line)
+        ok, state, line = alive({**row, "closed": "left: done"}, "ada", 1000.0)
+        self.assertEqual((ok, state), (False, "closed"))
+        self.assertIn("free to take", line)
 
-    def test_a_closed_or_unknown_seat_is_not_working(self) -> None:
-        self.assertFalse(alive({"seat": "ada", "joined": True, "acted_s": 5, "holds": 0, "closed": "left: done"}, "ada")[0])
-        self.assertFalse(alive(None, "nobody")[0])
+    def test_a_seat_not_in_the_fleet_is_absent(self) -> None:
+        self.assertEqual(alive(None, "nobody", 0.0)[:2], (False, "absent"))
 
     def test_a_registered_thread_may_be_working(self) -> None:
-        ok, line = alive({"seat": "homepage", "thread": True, "harness": "cloud", "parent": "meloj"}, "homepage")
-        self.assertTrue(ok)
+        ok, state, line = alive({"seat": "homepage", "thread": True, "harness": "cloud", "parent": "meloj"}, "homepage", 0.0)
+        self.assertEqual((ok, state), (True, "thread"))
         self.assertIn("ask meloj", line)
-
-    def test_role_holders_reads_the_latest_role_note(self) -> None:
-        evs = [_note("x", "role/evals", "claude-3"), _note("y", "role/evals", "claude-3, gepun  pair")]
-        self.assertEqual(role_holders(evs, "evals"), ["claude-3", "gepun", "pair"])
-        self.assertEqual(role_holders(evs, "eng"), [])
 
     def test_threads_from_keeps_the_latest_and_drops_a_removed_one(self) -> None:
         evs = [_note("meloj", "thread/homepage", "title: Homepage\nbranch: home"), _note("meloj", "thread/kit", "title: Setup kit"),
@@ -78,7 +77,7 @@ class Cli(unittest.TestCase):
         self.assertEqual(self.tz("ada", "claim", "a.py", "edit").returncode, 0)
         got = self.tz("bob", "alive", "ada", "nobody")
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
-        self.assertIn("ada: working", got.stdout)
+        self.assertIn("ada: active", got.stdout)
         self.assertIn("nobody: not in this fleet", got.stdout)
         self.assertEqual(self.tz("bob", "alive", "nobody").returncode, 1)
         added = self.tz("bob", "thread", "add", "homepage", 'title=Rewrite the homepage', "touches=site/")

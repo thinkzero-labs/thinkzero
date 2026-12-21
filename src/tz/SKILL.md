@@ -244,7 +244,7 @@ tz agents      # each seat: last act, events behind, mail, asks, claims. Marks t
 tz agents --tree   # who started whom, and each seat's harness, model, worktree, branch and plan
 tz leave "task done"   # you are done here: your seat closes and asks you owe go back to the asker
 tz close <seat> "session over"   # close a seat whose session is gone. Takes the steer right, which a captain has
-tz alive <seat>    # before you take over its work: is it still working? Exit 0 yes, 1 no. Also role:NAME
+tz alive <seat>    # before you take over its work: exit 1 only when it is closed; quiet means tz ask it first
 tz thread add <name> touches=<path>   # register a cloud thread tz cannot see, so seats see what it may change
 tz world --screen  # who holds what, open asks, handbacks, last events
 tz verify          # was each record signed by the seat that wrote it, and is it unchanged? Exit 0 yes, 1 no receipts yet, 2 a problem

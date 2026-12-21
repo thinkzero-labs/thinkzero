@@ -209,54 +209,42 @@ def run_agents(fleet: str | None, home: str | None, *, every: bool = False, json
     return 0
 
 
-ALIVE_S = 15 * 60  # acted this recently, or holds a live claim: still working, so nobody takes its work over
+def alive(row: dict[str, Any] | None, name: str, now: float) -> tuple[bool, str, str]:
+    """Pure. Whether another seat may still be running (so nobody takes its work over), its state, and one line that says
+    so and what to do. The state is wake.seat_state's, so tz has one rule: only a closed seat is free to take over. A quiet
+    open seat is unknown, since a session that sits in `tz wait --mail` makes no call."""
+    from .wake import seat_state
 
-
-def role_holders(events: list[dict[str, Any]], role: str) -> list[str]:
-    """Pure. The seats the note `role/<role>` names, in order, split on spaces or commas."""
-    text = None
-    for ev in events:
-        body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
-        if ev.get("kind") == "claim" and body.get("key") == f"role/{role}" and body.get("board") is None:
-            text = body.get("body")
-    return [n for n in str(text or "").replace(",", " ").split() if n]
-
-
-def alive(row: dict[str, Any] | None, name: str) -> tuple[bool, str]:
-    """Pure. Whether a seat is still working, and one line that says so and what to do."""
     if row is not None and row.get("thread"):  # tz cannot see it run, so it may well be working
-        return True, f"{name}: a {row.get('harness') or 'cloud'} thread registered by {row.get('parent') or '?'}, which tz cannot see run. Do not take over: ask {row.get('parent') or 'its coordinator'}"
+        return True, "thread", f"{name}: a {row.get('harness') or 'cloud'} thread registered by {row.get('parent') or '?'}, which tz cannot see run. Do not take over: ask {row.get('parent') or 'its coordinator'}"
     if row is None or not row.get("joined"):
-        return False, f"{name}: not in this fleet. Nothing to take over"
+        return False, "absent", f"{name}: not in this fleet. Nothing to take over"
     acted, holds = row.get("acted_s"), int(row.get("holds") or 0)
     when = "never acted" if acted is None else f"last acted {age(acted)} ago"
-    if row.get("closed"):
-        return False, f"{name}: closed ({_clip(str(row['closed']), 60)}), {when}. Safe to take over"
-    if acted is not None and (acted <= ALIVE_S or holds):
-        return True, f"{name}: working, {when}, holds {holds}. Do not take over: tz ask {name}"
-    return False, f"{name}: quiet, {when}, holds {holds}. Safe to take over"
+    state = seat_state(row, now, None if acted is None else now - acted)
+    if state == "closed":
+        return False, state, f"{name}: closed ({_clip(str(row['closed']), 60)}), {when}. Nobody runs it, so its work is free to take"
+    if state == "active":
+        return True, state, f"{name}: active, {when}, holds {holds}. Do not take over: tz ask {name}"
+    return True, state, f"{name}: no reply yet, {when}, holds {holds}. It may still be running: tz ask {name} first"
 
 
 def run_alive(fleet: str | None, home: str | None, names: list[str], *, json_out: bool = False) -> int:
-    """Exit 0 when a named seat (or a holder of a named role:NAME) is still working, 1 when none is."""
+    """Exit 0 when a named seat may still be running (active, quiet or a cloud thread), 1 when every one is closed or absent."""
     got = _load_rows(fleet, home, "alive")
     if got is None:
         return 1
-    _name, _snap, rows, events, _now = got
+    _name, _snap, rows, _events, now = got
     by = {r["seat"]: r for r in rows}
     out, any_alive = [], False
-    for asked in names:
-        seats = role_holders(events, asked[5:]) if asked.startswith("role:") else [asked]
-        if asked.startswith("role:") and not seats:
-            out.append({"name": asked, "alive": False, "line": f"{asked}: no role/{asked[5:]} note names a holder"})
-        for seat in seats:
-            ok, line = alive(by.get(seat), seat)
-            any_alive |= ok
-            out.append({"name": seat, "alive": ok, "line": (f"{asked} -> " if seat != asked else "") + line, **({"role": asked[5:]} if seat != asked else {})})
+    for seat in names:
+        ok, state, line = alive(by.get(seat), seat, now)
+        any_alive |= ok
+        out.append({"name": seat, "alive": ok, "state": state, "says": line})
     if json_out:
-        print(json.dumps({"alive": any_alive, "seats": [{k: v for k, v in o.items() if k != "line"} | {"says": o["line"]} for o in out]}, ensure_ascii=False))
+        print(json.dumps({"alive": any_alive, "seats": out}, ensure_ascii=False))
     else:
-        print("\n".join(o["line"] for o in out))
+        print("\n".join(o["says"] for o in out))
     return 0 if any_alive else 1
 
 
