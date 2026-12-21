@@ -9,11 +9,11 @@ from ..mcp.session import encode_message
 from ..mcp.worker_stdio import local_transport, rpc
 
 
-def run_child(cmd, offer, beat):
+def run_child(cmd, offer, beat, env=None):
     """Run the resume command with the offer on stdin and return its exit code. `beat` runs every 5 s while it does."""
     try:
         # Its own session and process group, so a stop reaches what the command started too. Ctrl-C still reaches the driver.
-        child = subprocess.Popen(cmd, stdin=subprocess.PIPE, start_new_session=True)
+        child = subprocess.Popen(cmd, stdin=subprocess.PIPE, start_new_session=True, env=env)
     except OSError as err:
         print(f"tz wake-driver: {err}", file=sys.stderr)
         return 127  # the command cannot start: a failed resume like any other
@@ -36,6 +36,11 @@ def run_child(cmd, offer, beat):
 
 
 def run_driver(args):
+    if args.fresh:
+        from .fresh_driver import run_fresh_driver
+        return run_fresh_driver(args)
+    if args.cap is not None:
+        raise ValueError("--cap goes with --fresh: tz wake-driver --fresh SEAT --cap N -- <command>")
     transport = local_transport(args.fleet, args.home)
     if args.release:
         # The last driver died before it confirmed its offer. Say the mail was not received, so it is offered again.

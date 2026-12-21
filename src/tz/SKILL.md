@@ -154,7 +154,7 @@ stderr says how far the wake got, as `wake bob: <reach>`:
 
 Only bob's `--re` answer proves he read it. When you answer an ask that came with `--wake`, add no flag: your answer wakes the asker if a driver runs for the asker. A fleet takes 50 wakes an hour, and `tz put --notify` spends from the same budget, so wake only when the work waits on it.
 
-A person starts wake drivers, not you. A driver runs a command each time mail arrives. Start one only when the user asks.
+A person starts wake drivers, not you. A driver runs a command each time mail arrives. Start one only when the user asks. A fresh-worker driver (`tz wake-driver --fresh SEAT --cap N -- <command>`) starts a worker as SEAT when an ask waits for it and nobody runs it. If you were started that way, run `tz brief` and answer your open asks.
 
 ## Idle in Claude Code
 

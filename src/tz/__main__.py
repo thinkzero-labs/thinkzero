@@ -1079,6 +1079,8 @@ def build_parser() -> argparse.ArgumentParser:
     driver.add_argument("--home")
     driver.add_argument("--once", action="store_true")
     driver.add_argument("--release", action="store_true", help="Close an offer left open by a driver that died, so its mail is offered again")
+    driver.add_argument("--fresh", metavar="SEAT", help="Start a fresh worker as SEAT when an ask waits for it and nobody runs SEAT")
+    driver.add_argument("--cap", type=int, help="With --fresh: most worker starts a day (default 3)")
     driver.add_argument("command", nargs=argparse.REMAINDER)
     driver.set_defaults(fn=lambda a: __import__("tz.runner.worker_driver", fromlist=["run_driver"]).run_driver(a))
 
