@@ -91,6 +91,8 @@ The command exits `3`. Do not edit that file. Pick one:
 
 If you no longer need the file, `tz done src/auth/jwt.py` drops your shared claim. You can claim it again later.
 
+`note: bob claimed src/auth/jwt.py after you, so you keep it` is not an overlap: you were first, so carry on.
+
 ## Worker MCP
 
 With `tz relay --profile worker`, claim a relative path or `scheme://` scope using `tz_claim` (optional `mode`, `capacity`, `depends_on`, `ttl_ms`) and finish it using `tz_done` (optional `etag`, `produces`). Use `tz_post(to="key:contract/header", text="…")` for a fact or `to="ask:bea"` for an addressed question. Check `tz_sync(selector="inbox")` to read an ask. A following `tz_sync(ack=true)` acknowledges the last delivered window. Ordinary tool replies carry compact changes.

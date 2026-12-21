@@ -84,6 +84,34 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual(other.returncode, 2)
         self.assertIn("a.py is held by sub", other.stderr)
 
+    def test_a_later_claim_does_not_stop_a_subagent_that_was_first(self) -> None:
+        def main_edit() -> subprocess.CompletedProcess[str]:
+            return self.hook("main", {"session_id": "s-main", "hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": os.path.join(self.repo, "a.py")}}, "--claim")
+
+        sub = {"TZ_SEAT_FILE": "", "TZ_SESSION": "s-main"}
+        self.assertEqual(self.tz("sub", "claim", "a.py", "subagent work", **sub).returncode, 0)
+        self.assertEqual(self.tz("bob", "claim", "a.py", "later").returncode, 3)
+        for _ in range(2):  # then again after the subagent claims with a new intent, which keeps its place
+            mine = main_edit()
+            self.assertEqual((mine.returncode, mine.stderr), (0, ""))
+            self.assertIn("a.py is held by sub", self.edit("bob", "a.py").stderr)
+            self.assertEqual(self.tz("sub", "claim", "a.py", "subagent work, more", **sub).returncode, 0)
+        self.assertEqual(self.tz("sub", "done", "a.py", **sub).returncode, 0)
+        self.assertIn("a.py is held by bob", main_edit().stderr)
+
+    def test_one_file_of_a_folder_gives_no_place_in_line_for_the_rest(self) -> None:
+        os.makedirs(os.path.join(self.repo, "src"), exist_ok=True)
+        self.assertEqual(self.tz("alice", "claim", "src/x.py", "mine").returncode, 0)
+        self.assertEqual(self.tz("bob", "claim", "src/y.py", "his").returncode, 0)
+        solo = self.tz("alice", "claim", "--solo", "src/", "all of it")
+        self.assertEqual(solo.returncode, 3)
+        self.assertIn("held by bob", solo.stderr)
+        self.assertEqual(self.edit("bob", "src/y.py").returncode, 0)
+        shared = self.tz("alice", "claim", "src/", "all of it")
+        self.assertEqual(shared.returncode, 3)
+        self.assertIn("not exclusive: bob holds src/y.py", shared.stdout)
+        self.assertEqual(self.edit("bob", "src/y.py").returncode, 0)
+
     def test_claim_solo_takes_nothing_while_another_seat_holds(self) -> None:
         self.assertEqual(self.tz("alice", "claim", "a.py", "rename the field").returncode, 0)
         solo = self.tz("bob", "claim", "--solo", "a.py", "pi: fix")
@@ -132,7 +160,11 @@ class InitHooksTest(unittest.TestCase):
             self.assertEqual((self.edit("alice", "a.py").returncode, self.commit("alice", "a.py").returncode), (0, 0))
             self.assertIn("a.py is held by alice", self.edit("bob", "a.py").stderr)
             self.assertIn("a.py is held by alice", self.commit("bob", "a.py").stderr)
-            self.tz("alice", "claim", "a.py", "first, more")
+            for solo in ([], ["--solo"]):  # she is told about bob, and not told to wait for him
+                again = self.tz("alice", "claim", *solo, "a.py", "first, more")
+                self.assertEqual(again.returncode, 0, again.stdout + again.stderr)
+                self.assertIn("note: bob claimed a.py after you, so you keep it", again.stdout)
+                self.assertNotIn("not exclusive", again.stdout)
         self.assertEqual(self.tz("bob", "claim", "--solo", "a.py", "x").returncode, 3)
         self.tz("alice", "done", "a.py")
         self.assertEqual((self.edit("bob", "a.py").returncode, self.commit("bob", "a.py").returncode), (0, 0))

@@ -834,11 +834,16 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
     lease = acquired["lease"]
     over = acquired.get("overlaps") or []
     stale_in = acquired.get("stale_inputs") or []
-    others = sorted({"your other editor" if isinstance(item.get("sibling"), str) else str(item.get("seat")) for item in over if item.get("kind") != "drift" and item.get("seat")})
     in_quota = lease.get("mode") == "quota"  # a quota is meant to be shared up to its size, so the other holders are not a warning
+    after = [] if in_quota else [item for item in over if item.get("later")]  # seats that claimed after this one: they wait, it does not
+    over = [item for item in over if item not in after]
+    others = sorted({"your other editor" if isinstance(item.get("sibling"), str) else str(item.get("seat")) for item in over if item.get("kind") != "drift" and item.get("seat")})
     for item in over:  # the warning comes first: a reader who stops at line one must not think the file is theirs alone
         if item.get("kind") == "drift" or not in_quota:
             print(drift_line(item, git=git_top(os.path.join(work, str(item.get("path") or "."))) is not None) if item.get("kind") == "drift" else overlap_line(item), file=w)
+    for item in after:
+        what = ", ".join(_clean(p, 120) for p in ([item["within"]] if item.get("within") else item["paths"])[:4])
+        print(f"note: {_clean(item['seat'], 40)} claimed {what} after you, so you keep it", file=w)
     for item in stale_in:
         print(f"stale input: {item['scope']} is now {item['current']} (by {item['by']}), you built on {item['expected']}", file=w)
     held = (f"{lease['mode']} " if lease.get("mode") in ("exclusive", "quota") else "") + f"agent={agent} lease={lease['lease_id']} ttl={float(lease['ttl']):g}s"
@@ -850,7 +855,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
         calls = [("publish", {"claim": {"kind": "evidence", "priority": "low", "body": intent or "claim"},
                               "key": f"claim/{agent}/{labels.get(t, t)}", "about": _about(t, labels.get(t, t), work) if files else [t]}) for t in targets]
         warnings = [{"seat": item["seat"], "paths": item["paths"]}
-                    for item in acquired.get("overlaps", []) if item.get("kind") != "drift"]
+                    for item in over if item.get("kind") != "drift"]
         if warnings and not in_quota:
             calls.append(("publish", {"claim": {"kind": "evidence", "priority": "low",
                                                 "body": {"observation": "claim.overlap", "warnings": warnings}}}))
@@ -882,7 +887,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
     if files:  # a seat that released its claim may still have this file changed on a branch that has not merged
         from .unmerged import print_lines
         print_lines(agent, work, targets, lambda t: _find(name, home, {"about": t, "limit": 20}), lambda rows: _read_bodies(name, home, rows, full=True), w)
-    if not in_quota and any(item.get("kind") != "drift" for item in acquired.get("overlaps") or []):
+    if not in_quota and any(item.get("kind") != "drift" for item in over):
         return EXIT_OVERLAP
     if stale_in:
         next_step(f"read {stale_in[0]['scope']} again, then tz claim {shown} --depends-on {stale_in[0]['scope']}={stale_in[0]['current']}")

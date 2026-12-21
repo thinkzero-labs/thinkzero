@@ -775,7 +775,7 @@ def hook_holders(fleet: str, paths: list[str], *, home: str | None = None, sessi
     """Other seats' live leases on `paths`, read from the lease log: `{seat, path, intent, exclusive}` rows. Takes
     nothing and writes nothing. [] when clear or there is no fleet, None when the log cannot be read. `ahead`: only seats
     that held a path before this one did. A later shared claim must not stop the first holder, or each waits for the other."""
-    from .leases import LeaseStore, repo_id
+    from .leases import LeaseStore, _inside, repo_id
 
     if not os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")):
         return []
@@ -799,13 +799,13 @@ def hook_holders(fleet: str, paths: list[str], *, home: str | None = None, sessi
         since = first if type(first := rec.get("first")) is int else at  # an older daemon sends no `first`, but its rows come in order
         held = [p for p in rec["paths"] if isinstance(p, str)]
         tails = not (mine and root)
-        if rec.get("seat") == me:
+        if rec.get("seat") == me or (ahead and _same_session(fleet, session, str(rec.get("seat")))):  # a subagent's place in line is its session's
             own.append((since, held, tails))
         else:
             theirs.append((since, held, tails, rec))
     out: list[dict[str, Any]] = []
     for since, held, tails, rec in theirs:
-        left = [p for p in paths if not any(s < since and _paths_hit([p], h, tails=t) for s, h, t in own)] if ahead else paths
+        left = [p for p in paths if not any(s < since and _paths_hit([p], [x for x in h if not _inside(x, p)], tails=t) for s, h, t in own)] if ahead else paths
         if not (hit := _paths_hit(left, held, tails=tails)):
             continue
         out.append({"seat": str(rec.get("seat")), "path": hit[0], "intent": str(rec.get("intent") or ""),
@@ -846,8 +846,6 @@ def hook_claim(fleet: str, path: str, *, home: str | None = None, session: str |
     held = hook_holders(fleet, [path], home=home, session=session, cwd=cwd, agent=agent, ahead=True)
     if held is None:
         return "unknown", []
-    if held and all(_same_session(fleet, session, h["seat"]) for h in held):
-        return "held", []  # a subagent of this session claimed it under its own TZ_AGENT name: the edit is its own
     if held:
         return "busy", held
     seat = (_agent_name(agent) if agent else None) or session_seat(fleet, session, home)
@@ -861,9 +859,10 @@ def hook_claim(fleet: str, path: str, *, home: str | None = None, session: str |
             time.sleep(0.05)
         except Exception:
             return "unknown", []
-    if not res.get("ok"):  # another seat took it in the gap
+    if not res.get("ok"):
         if _same_session(fleet, session, str(res.get("holder"))):
-            return "held", []
+            return "held", []  # a subagent of this session claimed it under its own TZ_AGENT name: the edit is its own
+        # another seat took it in the gap
         return "busy", [{"seat": str(res.get("holder") or "another seat"), "path": path, "intent": str(res.get("intent") or ""), "exclusive": True}]
     return "held", []
 

@@ -35,7 +35,7 @@ $ echo $?
 3
 ```
 
-The default claim is advisory. Exit 3 can mean Bob received a shared grant and a warning. Pause before editing. For an exclusive grant, have Alice use `--mode exclusive` on the initial claim. A conflicting request is then refused. With the hooks from `tz init`, the seat that claimed a file first goes on editing and committing it. A later seat's edits and commits are stopped until the first runs `tz done` or its claim lapses. Programs that bypass the integration can still write the file.
+The default claim is advisory. Exit 3 can mean Bob received a shared grant and a warning. Pause before editing. For an exclusive grant, have Alice use `--mode exclusive` on the initial claim. A conflicting request is then refused. With the hooks from `tz init`, the seat that claimed a file first goes on editing and committing it. A later seat's edits and commits are stopped until the first runs `tz done` or its claim lapses. If the first seat claims the file again, it gets `note: bob claimed src/auth/jwt.py after you, so you keep it` and exit 0. A claim on one file gives no place in line for the rest of its folder. Programs that bypass the integration can still write the file.
 
 Alice finishes with `tz done src/auth/jwt.py "issuer ready"`. Bob can inspect the contract, wait or ask a question. Release any advisory grant with `tz done src/auth/jwt.py "reviewed"` when finished.
 

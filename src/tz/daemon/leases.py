@@ -137,6 +137,16 @@ def _first(grant: dict[str, Any]) -> int:
     return first if type(first) is int else grant["fence"]
 
 
+def _inside(scope: str, folder: str) -> bool:
+    """Whether `scope` is something under `folder`. Holding one file of a folder gives no place in line for the rest."""
+    return scope != folder and "://" not in scope and (folder.rstrip("/") == "." or scope.startswith(folder.rstrip("/") + "/"))
+
+
+def _since(held: list[dict[str, Any]], seat: str, path: str) -> int | None:
+    """The log line since which `seat` has held all of `path`, None when it does not."""
+    return min((_first(g) for g in held if g["holder"] == seat and not _inside(g["scope"], path)), default=None)
+
+
 def lease_rows(grants: Any, now: float | None = None) -> dict[str, dict[str, Any]]:
     """Open grants as lease records, one per grant. `live` holds the path now; `stale` lapsed and was never closed."""
     clock = time.time() if now is None else now
@@ -193,8 +203,8 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
     space = repo_space(repo or root)
     for path in paths if req.get("solo") else ():  # checked under the log's lock, so of two seats that both found a file free, one gets it
         held = rs.active(path, now_ms=now, space=space)
-        since = min((_first(g) for g in held if g["holder"] == seat), default=None)
-        ahead = next((g for g in held if g["holder"] != seat and (since is None or _first(g) < since)), None)
+        since = _since(held, seat, path)
+        ahead = min((g for g in held if g["holder"] != seat and (since is None or _first(g) < since)), key=_first, default=None)
         if ahead is not None:
             shown = {**_span(ahead), "intent": ahead.get("note") or ""} if ahead["board"] is None else {}  # a board's note stays on the board
             return {"ok": False, "holder": ahead["holder"], "paths": [labels.get(path, path)], "outcome": "busy", "reason": "claimed first", **shown}
@@ -236,6 +246,7 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
             stale_inputs.extend(res.get("stale_inputs") or [])
             if old is not None and old["id"] != res["grant"]["id"]:
                 fl.release_resource(old["id"], _caller=who)  # the new grant replaces it
+        since = _since(rs.active(path, now_ms=now, space=space), seat, path)
         for other in others:
             om = other["meta"]
             if root is not None and om.get("root") is not None and (om.get("repo") or om["root"]) != (repo or root):
@@ -249,6 +260,7 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
             row = by_holder.setdefault((other["holder"], other.get("sub"), om.get("root"), above), {"seat": other["holder"], **({"sibling": other.get("sub") or ""} if other["holder"] == seat else {}), "pid": om.get("pid"), "paths": [], "intent": "" if off_board else other.get("note") or "", "root": om.get("root"), "elsewhere": om.get("root") != root, "updated_t": (other["expires_ms"] - other["ttl_ms"]) / 1000, **_span(other)})
             if above is not None:
                 row["within"] = above
+            row["later"] = row.get("later", True) and other["holder"] != seat and since is not None and since < _first(other)  # it came after this seat on every path: told, but not a reason to wait
             if label not in row["paths"]:
                 row["paths"].append(label)
         now_hash = hashes.get(path)
