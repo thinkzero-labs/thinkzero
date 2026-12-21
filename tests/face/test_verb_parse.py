@@ -77,9 +77,16 @@ class WaitTimeout(unittest.TestCase):
         from unittest.mock import patch
         from tz.cli.verbs import run_wait
 
+        clock = [0.0]
+
+        def slept(_transport, _method, params, timeout=None):  # the daemon holds each call for its full timeout
+            clock[0] += params["timeout_ms"] / 1000
+            return {"status": "timeout"}
+
         err = io.StringIO()
         with contextlib.redirect_stderr(err), patch("tz.mcp.worker_stdio.local_transport"), \
-                patch("tz.mcp.worker_stdio.rpc", return_value={"status": "timeout"}) as rpc:
+                patch("tz.cli.verbs.time.monotonic", new=lambda: clock[0]), \
+                patch("tz.mcp.worker_stdio.rpc", side_effect=slept) as rpc:
             code = run_wait("example", None, "a b", timeout=seconds, kind=kind)
         return code, err.getvalue(), rpc
 
@@ -97,7 +104,10 @@ class WaitTimeout(unittest.TestCase):
         for seconds, retry in ((0, 60), (30, 120), (151, 600), (600, 600)):
             code, err, rpc = self.wait(seconds, "changed")
             self.assertEqual(code, 1)
-            self.assertEqual(rpc.call_args.args[2]["timeout_ms"], seconds * 1000)
+            # The wait is asked in slices of at most ALONE_S, so it can stop once every other seat has left.
+            slices = [c.args[2]["timeout_ms"] for c in rpc.call_args_list]
+            self.assertEqual(sum(slices), seconds * 1000)
+            self.assertLessEqual(max(slices), 5000)
             self.assertIn(f"tz wait --key 'a b' --timeout {retry}", err)
 
 
