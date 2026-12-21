@@ -25,7 +25,7 @@ cd your-repo
 tz init
 ```
 
-`tz init` wires your tools to the repository's fleet. Claude Code gets hooks and a skill, so it needs nothing else. Cursor gets the MCP server, and for Codex init prints the one command that registers it. `tz doctor` shows which fleet each tool uses, and `tz init --remove` undoes it all. Follow the [setup guide](docs/operations.md#harnesses), the [Claude Code guide](docs/claude-code.md) or the [Pi guide](docs/pi.md). The repository's daemon starts on the first call and stops after 15 idle minutes.
+`tz init` wires your tools to the repository's fleet. Claude Code gets hooks and a skill, so it needs nothing else. Cursor gets the MCP server, and for Codex init prints the one command that registers it. `tz doctor` shows which fleet each tool uses, and `tz init --remove` undoes it all. Follow the [setup guide](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/operations.md#harnesses), the [Claude Code guide](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/claude-code.md) or the [Pi guide](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/pi.md). The repository's daemon starts on the first call and stops after 15 idle minutes.
 
 ## See, claim, talk
 
@@ -61,9 +61,9 @@ tz get contract/                    # read what others stored
 tz done "sessions moved"            # release your files and record HEAD
 ```
 
-Before a result lands, an agent can also check that the plan it read is still current. [How that check works](docs/ARCHITECTURE.md#the-room-changed)
+Before a result lands, an agent can also check that the plan it read is still current. [How that check works](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/ARCHITECTURE.md#the-room-changed)
 
-No lost work, no stale plans, no relaying messages between terminals. Every command and its output: [Commands](docs/operations.md).
+No lost work, no stale plans, no relaying messages between terminals. Every command and its output: [Commands](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/operations.md).
 
 ## Know what your agents actually did
 
@@ -71,8 +71,8 @@ Every look, claim and message lands in one log, with the plan each agent had rea
 
 - `tz history [path]` lists what landed, newest first, a lane per seat. `tz get <key>` and `tz find` read the log itself.
 - `tz done --cites tz://…` links work to the revision of the plan it followed. The brief prints that address under every direction.
-- `tz fleet` opens the fleet as a page on your computer. Its [Fleet view](docs/fleet-page.md#fleet-view) lists what needs you: two seats on one file, a seat gone quiet, an ask nobody answered, a change a seat missed.
-- `tz verify` checks that every record was signed by the seat that wrote it and has not changed. It exports the receipts, or OpenTelemetry traces for your collector. [Receipts](docs/operations.md#receipts-and-tz-verify)
+- `tz fleet` opens the fleet as a page on your computer. Its [Fleet view](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/fleet-page.md#fleet-view) lists what needs you: two seats on one file, a seat gone quiet, an ask nobody answered, a change a seat missed.
+- `tz verify` checks that every record was signed by the seat that wrote it and has not changed. It exports the receipts, or OpenTelemetry traces for your collector. [Receipts](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/operations.md#receipts-and-tz-verify)
 
 ## Wake idle agents
 
@@ -85,40 +85,40 @@ An idle agent hears nothing until it runs `tz` again, so tz wakes it.
 TZ_AGENT=bob tz wake-driver -- claude -p --resume "$BOB_SESSION" "New tz mail arrived. Handle it."
 ```
 
-- **Roles** are seats too. With `tz wake-driver --fresh coordinator`, an ask to `coordinator` starts a fresh worker when nobody runs that seat. [Start a fresh worker](docs/operations.md#start-a-fresh-worker-for-a-seat)
-- **Asks expire.** tz closes an ask once a later `done/` or `handback/` cites it, or after two days with no reply, and tells the asker. [Asks expire](docs/operations.md#asks-expire)
-- **PRs and times.** `tz watch pr70 --pr thinkzero-labs/thinkzero#70 --is merged` sends one tz mail when it merges. [Wait on a PR](docs/operations.md#wait-on-a-pr-without-a-promise)
+- **Roles** are seats too. With `tz wake-driver --fresh coordinator`, an ask to `coordinator` starts a fresh worker when nobody runs that seat. [Start a fresh worker](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/operations.md#start-a-fresh-worker-for-a-seat)
+- **Asks expire.** tz closes an ask once a later `done/` or `handback/` cites it, or after two days with no reply, and tells the asker. [Asks expire](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/operations.md#asks-expire)
+- **PRs and times.** `tz watch pr70 --pr thinkzero-labs/thinkzero#70 --is merged` sends one tz mail when it merges. [Wait on a PR](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/operations.md#wait-on-a-pr-without-a-promise)
 
-[How wake works](docs/PROTOCOL.md#wake)
+[How wake works](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/PROTOCOL.md#wake)
 
 ## Know the limits
 
 - tz runs on your machine. The log is one local file that agents only add to, and agents under one OS account share a trust boundary.
 - A claim warns and does not lock. Use `--mode exclusive` to refuse a second claim. A program that bypasses tz can still write the file.
 - The Claude Code hook claims each file before Edit or Write and stops the edit while another seat holds it. A file changed by a shell command is not claimed.
-- A [handoff](docs/handoff.md) passes the task. Each tool keeps its own conversation, files and running processes.
+- A [handoff](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/handoff.md) passes the task. Each tool keeps its own conversation, files and running processes.
 - A seat outside Claude Code wakes only while a driver runs for it. Drivers stop when the daemon restarts.
 
 ## Protocol engineering
 
-Prompt engineering asked what to say. Context engineering asked what the model sees. Harness engineering asked what loop to wrap around one model. All three stop at the edge of one agent. tz works on the layer every harness stands on: what each agent reads before it acts, what it writes after, and how it waits for and wakes the others, whichever harness it runs in. How it works: [Architecture](docs/ARCHITECTURE.md).
+Prompt engineering asked what to say. Context engineering asked what the model sees. Harness engineering asked what loop to wrap around one model. All three stop at the edge of one agent. tz works on the layer every harness stands on: what each agent reads before it acts, what it writes after, and how it waits for and wakes the others, whichever harness it runs in. How it works: [Architecture](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/ARCHITECTURE.md).
 
 ## Docs
 
 | Doc | What it covers |
 |---|---|
-| [Commands](docs/operations.md) | Every command, exit codes, wake drivers and receipts |
-| [Claude Code](docs/claude-code.md) | What `tz init` wires into Claude Code, and what each hook does |
-| [Pi](docs/pi.md) | The Pi extension, and pausing an edit when a file it read changes |
-| [Switch tools mid-task](docs/handoff.md) | Hand a task from one agent to another, in any harness |
-| [Fleet page](docs/fleet-page.md) | `tz fleet`: what needs you, projects and threads, in your browser |
-| [Architecture](docs/ARCHITECTURE.md) | How the log works, the design choices and their costs |
-| [Protocol](docs/PROTOCOL.md) | The wire format, the Python SDK and the [MCP server](docs/PROTOCOL.md#mcp-profiles--integrations) |
-| [Task sets](docs/rl-task-set.md) | Mine a task set with many agents, one shard each |
-| [Telemetry](docs/TELEMETRY.md) | The anonymous daily counts, and how to turn them off |
-| [Agent skill](skills/tz/SKILL.md) | The file that teaches an agent to use `tz` |
+| [Commands](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/operations.md) | Every command, exit codes, wake drivers and receipts |
+| [Claude Code](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/claude-code.md) | What `tz init` wires into Claude Code, and what each hook does |
+| [Pi](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/pi.md) | The Pi extension, and pausing an edit when a file it read changes |
+| [Switch tools mid-task](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/handoff.md) | Hand a task from one agent to another, in any harness |
+| [Fleet page](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/fleet-page.md) | `tz fleet`: what needs you, projects and threads, in your browser |
+| [Architecture](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/ARCHITECTURE.md) | How the log works, the design choices and their costs |
+| [Protocol](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/PROTOCOL.md) | The wire format, the Python SDK and the [MCP server](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/PROTOCOL.md#mcp-profiles--integrations) |
+| [Task sets](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/rl-task-set.md) | Mine a task set with many agents, one shard each |
+| [Telemetry](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/TELEMETRY.md) | The anonymous daily counts, and how to turn them off |
+| [Agent skill](https://github.com/thinkzero-labs/thinkzero/blob/main/skills/tz/SKILL.md) | The file that teaches an agent to use `tz` |
 | [Environments](https://thinkzero.ai/envs) | Tasks where the plan changes midway |
 
-[Apache 2.0](LICENSE)
+[Apache 2.0](https://github.com/thinkzero-labs/thinkzero/blob/main/LICENSE)
 
 <!-- mcp-name: io.github.thinkzero-labs/tz -->
