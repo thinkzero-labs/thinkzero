@@ -55,6 +55,19 @@ LOCAL_NAMES = frozenset(t["name"] for t in PRE_JOIN_TOOLS) | {INVITE_TOOL["name"
 # What a local relay lists. `core` is the default: the five verbs the skill teaches, about a fifth of the
 # schema text of `full`. The other tools still answer when called by name, so scripts keep working.
 PROFILE_TOOLS = {"core": DAY0_TOOLS, "full": PRE_JOIN_TOOLS}
+# The ai.thinkzero/workspace extension (docs/spec/workspace.md), advertised in the initialize result.
+# Each operation maps to the tool that serves it here; `offer` is served by `spawn`. Every mapped tool
+# answers by name in both profiles, and `finish` checks attempts and pins, so enforcement is "workspace".
+_WORKSPACE_OPS = {
+    "brief": "brief", "claim": "claim", "put": "put", "get": "get", "done": "done",
+    "offer": "spawn", "take": "take", "note": "note", "finish": "finish", "handoff": "handoff",
+}
+WORKSPACE_EXTENSION = {
+    "revision": "0",
+    "tools": {op: tool for op, tool in _WORKSPACE_OPS.items() if tool in LOCAL_NAMES},
+    "enforcement": "workspace",
+}
+CAPABILITIES = {"tools": {}, "extensions": {"ai.thinkzero/workspace": WORKSPACE_EXTENSION}}
 
 
 def _arg_str(args: dict, key: str, *, need: bool = False) -> str:
@@ -706,7 +719,7 @@ def run_join_relay(
         if method == "initialize":
             info = msg.get("params", {}).get("clientInfo") if isinstance(msg.get("params"), dict) else None
             client_name = info.get("name") if isinstance(info, dict) else None
-            io_bus.write_json(jsonrpc_result(req_id, {"protocolVersion": PROTOCOL_VERSION, "capabilities": {"tools": {}}, "serverInfo": SERVER_INFO}))
+            io_bus.write_json(jsonrpc_result(req_id, {"protocolVersion": PROTOCOL_VERSION, "capabilities": CAPABILITIES, "serverInfo": SERVER_INFO}))
             return
         if method == "ping":
             io_bus.write_json(jsonrpc_result(req_id, {}))

@@ -267,7 +267,10 @@ class Relay(Seats):
         p = self._open(self.seat())
         r = self._init(p)["result"]
         self.assertEqual(r["serverInfo"]["name"], "tz")
-        self.assertEqual(r["capabilities"], {"tools": {}})
+        self.assertEqual(set(r["capabilities"]), {"tools", "extensions"})
+        self.assertEqual(r["capabilities"]["tools"], {})
+        ext = r["capabilities"]["extensions"]["ai.thinkzero/workspace"]
+        self.assertEqual((ext["revision"], ext["enforcement"]), ("0", "workspace"))
         self.assertRegex(r["serverInfo"]["version"], r"^\d+\.\d+\.\d+")
 
     def test_tool_names_and_input_schemas_are_exactly_these_five(self) -> None:

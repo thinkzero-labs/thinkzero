@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 from tz import Fleet
-from tz.mcp.stdio import DAY0_NAMES, PRE_JOIN_TOOLS, day0_call, run_join_relay
+from tz.mcp.stdio import DAY0_NAMES, LOCAL_NAMES, PRE_JOIN_TOOLS, day0_call, run_join_relay
 
 from .test_face import RelayHarness
 
@@ -83,6 +83,24 @@ class TestMcpContextEfficiency(unittest.TestCase):
         full = listed(profile="full")
         self.assertEqual(full[0], "join")
         self.assertIn("acquire_resource", full)
+
+    def test_initialize_advertises_workspace_extension(self) -> None:
+        for profile in ("core", "full"):
+            h = RelayHarness(run_join_relay, "eff", home=self.tmp, profile=profile)
+            try:
+                caps = h.rpc(1, "initialize", {"protocolVersion": "2025-06-18"})["result"]["capabilities"]
+            finally:
+                h.close()
+            self.assertEqual(caps["tools"], {})
+            ext = caps["extensions"]["ai.thinkzero/workspace"]
+            self.assertEqual(ext["revision"], "0")
+            self.assertEqual(ext["enforcement"], "workspace")
+            self.assertEqual(ext["tools"], {
+                "brief": "brief", "claim": "claim", "put": "put", "get": "get", "done": "done",
+                "offer": "spawn", "take": "take", "note": "note", "finish": "finish", "handoff": "handoff",
+            })
+            # Every mapped tool is one this relay really answers.
+            self.assertLessEqual(set(ext["tools"].values()), LOCAL_NAMES)
 
     def test_mcp_brief_tool_listed_and_handles_empty_without_error(self) -> None:
         self.assertIn("brief", DAY0_NAMES)
