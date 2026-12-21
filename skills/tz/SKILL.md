@@ -216,6 +216,8 @@ done
 
 To agree as a team, do not ack each other by hand. Each seat writes its own status (`tz put rep/17/$TZ_AGENT clean`), then runs `tz wait rep/17/ --for a,b,c --value clean`. It exits 0 once all three say clean, or 1 naming who is missing.
 
+Every `tz wait` also exits 1 early once every other seat has left (`every other seat left (bob), so nothing more will come`), since no one is left to write, free or send. Run `tz leave "done"` when your part is finished, so a seat waiting on you stops waiting.
+
 Use a key prefix that says what the note is: `contract/` for interfaces, `finding/` for dead ends and bugs, `status/<name>` for where you are, `handback/<name>` for finished work.
 
 ## Self-improving fleets

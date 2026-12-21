@@ -18,11 +18,13 @@ import sys
 import time
 from typing import Any, Callable, TextIO
 
+from ..core.types import SYSTEM_NAMES
 from .broadcast import MARK
 from .output import EXIT_MISS, fail, next_step
 
 WATCH_SEAT = "watch"
 POLL_S = 2.0
+ALONE_S = 5.0  # a key wait asks the daemon in slices this long, and between them checks whether anyone else is left
 HOURS = 12  # a Claude Code background command should not run for days
 WAKE_S = HOURS * 3600.0 - 120  # the wake hook ends before the hook timeout `tz init` sets, so the app never kills it
 CAP = 4000
@@ -45,13 +47,33 @@ class Mail:
     def __init__(self, seat: str, path: str) -> None:
         self.seat, self.path, self.events, self.bodies, self.offset, self.ino, self.seq, self.rest = seat, path, [], {}, 0, None, 0, b""
         self.expires, self.read = {}, set()
+        self.seats: dict[str, tuple[str, bool]] = {}  # connection id -> (agent, gone)
+
+    def left(self) -> list[str]:
+        """The other agents, once every one that joined has left (tz leave, tz close or a lost connection), so none of
+        them can write or send again until it comes back. Empty while any is still here, or when no other ever joined."""
+        here: set[str] = set()
+        gone: set[str] = set()
+        for agent, out in self.seats.values():
+            if agent != self.seat and agent not in SYSTEM_NAMES:
+                (gone if out else here).add(agent)
+        return [] if here else sorted(gone)
 
     def feed(self, line: str) -> None:
-        """Keep a line only if it is mail to this seat, a cancelled message, or this seat's own receipt of mail."""
+        """Keep a line only if it is mail to this seat, a cancelled message, this seat's own receipt of mail, or a seat
+        joining or leaving."""
         head = line[:40].split('"seq":', 1)
         if len(head) == 2 and (digits := head[1].split(",", 1)[0]).isdigit():
             self.seq = int(digits)
-        if '"kind":"msg' in line:
+        if '"kind":"seat.join"' in line or '"kind":"seat.gone"' in line:
+            ev = json.loads(line)
+            body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
+            sid = str(body.get("seat") or "")
+            if ev.get("kind") == "seat.join" and isinstance(body.get("agent"), str):
+                self.seats[sid] = (body["agent"], False)
+            elif ev.get("kind") == "seat.gone" and sid in self.seats:
+                self.seats[sid] = (self.seats[sid][0], True)
+        elif '"kind":"msg' in line:
             ev = json.loads(line)
             body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
             if ev.get("kind") == "msg" and body.get("target_kind") == "agent" and body.get("target") == self.seat:
@@ -74,7 +96,7 @@ class Mail:
             st = os.stat(self.path)
             if st.st_ino != self.ino or st.st_size < self.offset:
                 self.events, self.bodies, self.offset, self.ino, self.rest = [], {}, 0, st.st_ino, b""
-                self.expires, self.read = {}, set()
+                self.expires, self.read, self.seats = {}, set(), {}
             if st.st_size == self.offset:
                 return
             with open(self.path, "rb") as fh:
@@ -142,9 +164,26 @@ def _receive(fleet: str, home: str | None, seat: str, rows: list[dict[str, Any]]
             os.environ["TZ_AGENT"] = before
 
 
+def roster(name: str, home: str | None) -> Mail:
+    """This seat's view of who joined and who left, read from the log file. Call `.refresh()` then `.left()`."""
+    from ..daemon.paths import fleet_log_path
+    from .verbs import _held_agent
+
+    return Mail(_held_agent(name, home), fleet_log_path(name, home))
+
+
+def everyone_left(names: list[str]) -> str:
+    """The reason a wait ends early: no other seat is left to write or send."""
+    shown = ", ".join(names[:3]) + (f" +{len(names) - 3}" if len(names) > 3 else "")
+    return f"every other seat left ({shown}), so nothing more will come"
+
+
 def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = False, timeout: float = HOURS * 3600.0, poll: float = POLL_S,
-              stop: Callable[[], bool] | None = None) -> tuple[list[dict[str, Any]], bool] | None:
-    """Block until `seat` has mail worth waking for: (rows, marked read). None on timeout or once `stop()` says so."""
+              stop: Callable[[], bool] | None = None, alone: list[str] | None = None) -> tuple[list[dict[str, Any]], bool] | None:
+    """Block until `seat` has mail worth waking for: (rows, marked read). None on timeout or once `stop()` says so.
+
+    Given a list as `alone`, it also ends once every other seat has left, with their names put in that list. The wake
+    hook passes none: a seat that comes back later may still send mail, and the idle session should wake for it."""
     from ..daemon.paths import fleet_log_path
 
     mail = Mail(seat, fleet_log_path(name, home))
@@ -163,6 +202,9 @@ def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = Fals
                 rows = [r for r in rows if r["seq"] > start]
             if got != [] and (got is not None or rows):  # [] means another call of this seat read it first
                 return (got, True) if got is not None else ([{**r, "body": mail.bodies.get(r["id"], r["head"])} for r in rows], False)
+        if alone is not None and (gone := mail.left()):
+            alone.extend(gone)
+            return None
         if time.monotonic() >= end:
             return None
         time.sleep(poll)
@@ -180,8 +222,11 @@ def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = Fal
         seat = _held_agent(name, home)
     except Exception as err:
         return fail("wait", err, "tz doctor")
-    got = wait_rows(name, home, seat, everything=everything, timeout=timeout, poll=poll)
+    alone: list[str] = []
+    got = wait_rows(name, home, seat, everything=everything, timeout=timeout, poll=poll, alone=alone)
     if got is None:
+        if alone:
+            return fail("wait", f"no mail for {seat}: {everyone_left(alone)}", "tz brief", code=EXIT_MISS)
         return fail("wait", f"no mail for {seat} in {timeout:g}s", "tz wait --mail", code=EXIT_MISS)
     _show(seat, got[0], got[1], out)
     next_step("act on it, then run tz wait --mail in the background again before you end your turn")
