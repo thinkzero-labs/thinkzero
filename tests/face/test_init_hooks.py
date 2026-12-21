@@ -156,6 +156,21 @@ class InitHooksTest(unittest.TestCase):
         self.assertTrue(kind("claude -p say ok --output-format stream-json", CLAUDE_CODE_ENTRYPOINT="sdk-cli"))
         self.assertTrue(any("python" in a.lower() for a in _argv(os.getpid())))
 
+    def test_plugin_hooks_step_aside_where_init_wired_the_repo(self) -> None:
+        self.tz("alice", "put", "contract/api", "v2")
+        payload = json.dumps({"session_id": "s-bob", "cwd": self.repo, "hook_event_name": "SessionStart", "source": "startup"})
+
+        def plugin(project: str) -> str:
+            env = self.env("bob", CLAUDE_PLUGIN_ROOT="/plugins/tz", CLAUDE_PROJECT_DIR=project)
+            return subprocess.run([sys.executable, "-m", "tz", "hook"], input=payload, cwd=self.repo, env=env, capture_output=True, text=True, timeout=60).stdout
+
+        wired = os.path.join(self.tmp, "wired")
+        os.makedirs(os.path.join(wired, ".claude"))
+        with open(os.path.join(wired, ".claude", "settings.local.json"), "w") as f:
+            json.dump({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "tz hook --fleet ih"}]}]}}, f)
+        self.assertEqual(plugin(wired), "")
+        self.assertIn("contract/api", plugin(os.path.join(self.tmp, "plain")))
+
     def test_wake_hook_waits_for_mail_and_one_waiter_per_session(self) -> None:
         import time
 

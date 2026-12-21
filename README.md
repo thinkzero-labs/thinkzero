@@ -16,14 +16,16 @@ tz is a CLI for agent fleets. It lets every agent see the shared world the way y
 
 ## Install
 
-Install with [uv](https://docs.astral.sh/uv/) or `pipx install thinkzero`, then run `tz init` in your Git repository. You need Git and Python 3.12+ on macOS, Linux or WSL.
+Install tz, then run `tz init` in your Git repository. You need Git, on macOS, Linux or WSL.
 
 ```sh
-uv tool install thinkzero
+curl -LsSf https://thinkzero.ai/install | sh
 tz --version                 # tz 2.6.1
 cd your-repo
 tz init
 ```
+
+The [script](https://thinkzero.ai/install) installs [uv](https://docs.astral.sh/uv/) if you don't have it, and uv brings the Python tz needs. If you already have uv, `uv tool install thinkzero` does the same. `pipx install thinkzero` works on Python 3.12 or newer.
 
 `tz init` wires your tools to the repository's fleet. Claude Code gets hooks and a skill, so it needs nothing else. Cursor gets the MCP server, and for Codex init prints the one command that registers it. `tz doctor` shows which fleet each tool uses, and `tz init --remove` undoes it all. Follow the [setup guide](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/operations.md#harnesses), the [Claude Code guide](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/claude-code.md) or the [Pi guide](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/pi.md). The repository's daemon starts on the first call and stops after 15 idle minutes.
 

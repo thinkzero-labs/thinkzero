@@ -15,7 +15,7 @@ import stat
 import sys
 import time
 import unicodedata
-from typing import Any, Callable, TextIO
+from typing import Any, Callable, Mapping, TextIO
 
 from .. import __version__
 from ..core.types import head_line, overlap_scope, valid_name
@@ -987,6 +987,18 @@ def _session_end(fleet: str, home: str | os.PathLike[str] | None, payload: dict[
     return 0
 
 
+def _init_wired(project: str) -> bool:
+    """Whether this project's own Claude settings already run tz hooks, as `tz init` writes them."""
+    for name in ("settings.local.json", "settings.json"):
+        try:
+            hooks = _load_json_dict(os.path.join(project, ".claude", name)).get("hooks")
+        except (OSError, ValueError):
+            continue
+        if isinstance(hooks, dict) and any(_is_tz_hook_entry(e) for entries in hooks.values() if isinstance(entries, list) for e in entries):
+            return True
+    return False
+
+
 def run_hook(
     fleet_name: str | None,
     *,
@@ -1006,6 +1018,10 @@ def run_hook(
     SessionStart prints the brief and Stop asks once for an unread question, whatever the flags. With `claim`
     (what `tz init` writes), a PreToolUse write claims its file and is refused only while another seat holds it."""
     try:
+        # Claude Code sets CLAUDE_PLUGIN_ROOT for a plugin's hooks. With the plugin and `tz init` both in place each event
+        # comes twice, and the second brief would find its news already read. The hooks init wrote name the fleet, so they stay.
+        if os.environ.get("CLAUDE_PLUGIN_ROOT") and _init_wired(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()):
+            return 0
         payload = _parse_hook_stdin(stdin)
         tool_low = str(payload.get("tool_name") or "").lower()
         tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
@@ -1763,6 +1779,49 @@ def _glyphs(stream: TextIO) -> dict[str, str]:
     return marks
 
 
+def harness_rows(fleet: str, spec: dict[str, Any], env_rows: list[dict[str, Any]], *, directory: str = ".",
+                 environ: Mapping[str, str] | None = None, home_dir: str | None = None) -> list[tuple[str, str, str]]:
+    """Codex and Pi keep tz in their own config, which init never writes: read whether the person has added it.
+    One (mark, harness, detail) per installed one: ok, or todo with the command to run. Reads only the tz entry."""
+    env = os.environ if environ is None else environ
+    user_home = os.path.abspath(os.path.expanduser(home_dir or env.get("HOME") or "~"))
+    installed = {r["name"] for r in env_rows if r.get("installed")}
+    rows: list[tuple[str, str, str]] = []
+    if "codex" in installed:
+        import tomllib
+
+        path = os.path.join(os.path.abspath(os.path.expanduser(env.get("CODEX_HOME") or os.path.join(user_home, ".codex"))), "config.toml")
+        try:
+            with open(path, "rb") as f:
+                servers = tomllib.load(f).get("mcp_servers")
+        except (OSError, ValueError):
+            servers = None
+        server = servers.get("tz") if isinstance(servers, dict) else None
+        add = "codex mcp add tz -- " + shlex.join([spec["command"], *spec["args"]])
+        args = server.get("args") if isinstance(server, dict) and isinstance(server.get("args"), list) else []
+        bound = str(args[args.index("--fleet") + 1]) if "--fleet" in args[:-1] else fleet
+        if not _is_tz_server(server) or server.get("enabled") is False:
+            rows.append(("todo", "codex", "run: " + add))
+        elif bound != fleet:  # Codex has one config for every repo, and `codex mcp add` replaces the entry
+            rows.append(("todo", "codex", f"its MCP server is set to fleet {bound}. To move it to this repo, run: {add}"))
+        else:
+            rows.append(("ok", "codex", f"MCP server ({path})"))
+    if "pi" in installed:
+        pi_dir = os.path.abspath(os.path.expanduser(env.get("PI_CODING_AGENT_DIR") or os.path.join(user_home, ".pi", "agent")))
+        for path in (os.path.join(pi_dir, "settings.json"), os.path.join(directory, ".pi", "settings.json")):
+            try:
+                packages = _load_json_dict(path).get("packages")
+            except (OSError, ValueError):
+                packages = None
+            names = [str(p.get("source") if isinstance(p, dict) else p) for p in packages] if isinstance(packages, list) else []
+            if any("@thinkzero/pi" in n or n.rstrip("/").endswith("packages/pi-extension") for n in names):
+                rows.append(("ok", "pi", f"extension ({path})"))
+                break
+        else:
+            rows.append(("todo", "pi", "run: pi install npm:@thinkzero/pi, so each Pi edit claims its file and one another seat holds is refused"))
+    return rows
+
+
 def verify_init(
     directory: str,
     *,
@@ -1773,6 +1832,8 @@ def verify_init(
     hook_cmd: str,
     spec: dict[str, Any],
     which_fn: Callable[[str], str | None] | None = None,
+    environ: Mapping[str, str] | None = None,
+    home_dir: str | None = None,
 ) -> list[tuple[str, str, str]]:
     """Read back what `tz init` wrote: one (mark, harness, detail) per harness. mark is ok, fail (detail ends in a
     fix) or todo (a step init leaves to the person, such as Codex's own config). The same reads `tz doctor` makes."""
@@ -1801,11 +1862,9 @@ def verify_init(
             rows.append(("ok", "cursor", f"MCP server ({CURSOR_MCP}), approve once: cursor-agent mcp enable tz, or switch tz on in Cursor Settings, MCP"))  # Cursor loads a project MCP server only after the user approves it
         else:
             rows.append(("fail", "cursor", f"no tz server in {CURSOR_MCP}. fix: tz init -v, then tz doctor"))
-    installed = {r["name"] for r in env_rows if r.get("installed")}
-    if "codex" in installed:  # init never writes Codex's own config, the user runs this
-        rows.append(("todo", "codex", "run: codex mcp add tz -- " + shlex.join([spec["command"], *spec["args"]])))
-    if "pi" in installed:
-        rows.append(("todo", "pi", "run: pi install npm:@thinkzero/pi, so each Pi edit claims its file and one another seat holds is refused"))
+    spec_args = spec["args"]
+    fleet = spec_args[spec_args.index("--fleet") + 1] if "--fleet" in spec_args[:-1] else ""
+    rows += harness_rows(fleet, spec, env_rows, directory=directory, environ=environ, home_dir=home_dir)
     if pre_commit == "wrote":
         rows.append(("ok", "git", "pre-commit claim check, for Codex, Pi and a shell"))
     elif pre_commit == "kept":
@@ -1946,7 +2005,7 @@ def run_init(
     except OSError:
         excluded = None
     checks = verify_init(abs_dir, env_rows=env_rows, cursor=bool(cursor_path), skill=skill_written, pre_commit=pre_commit, hook_cmd=hook_cmd,
-                         spec=_mcp_server_spec(fleet, home, which_fn=which_fn), which_fn=which_fn)
+                         spec=_mcp_server_spec(fleet, home, which_fn=which_fn), which_fn=which_fn, environ=environ, home_dir=home_dir)
     glyph = _glyphs(out)
     left_row = None if plugin_written else ("left", ".claude-plugin/plugin.json is not thinkzero's, so init did not touch it")
     first = [("next", 'tz steer "what to build", then tz brief. When you stop: tz handoff "where you got to"'), ("watch", "tz world")]

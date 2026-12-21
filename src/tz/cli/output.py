@@ -333,7 +333,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
         except (OSError, ValueError):
             return {}
 
-    from ..hooks.install import _is_tz_hook_entry
+    from ..hooks.install import _is_tz_hook_entry, _mcp_server_spec, harness_rows, inspect_environment
 
     for door, rel in (("hook", ".claude/settings.local.json"), ("plugin", ".claude-plugin/plugin.json")):
         entries = (load(rel).get("hooks") or {}).get("PreToolUse") or []
@@ -353,6 +353,8 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
             rows.append((door, "", "not wired"))
     for door, name, how in rows:
         print(f"{door:<8} {name or '-':<20} {how}", file=w)
+    for mark, name, detail in harness_rows(cli, _mcp_server_spec(cli, home), inspect_environment(), directory=root):
+        print(f"{name:<8} {'ok: ' if mark == 'ok' else ''}{detail}", file=w)
     status = daemon_status(cli, home=home)
     prog = recorded_program(fleet_dir(cli, home))
     try:

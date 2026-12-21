@@ -158,7 +158,7 @@ tz wake-driver --fresh coordinator --cap 3 -- claude -p "You are the coordinator
 
 - **Claude Code:** `tz init` writes `.mcp.json`, `.claude/skills/tz/SKILL.md`, `.claude-plugin/plugin.json` (or install via `claude plugin marketplace add thinkzero-labs/thinkzero && claude plugin install tz@thinkzero`), and hooks in `.claude/settings.local.json`: the brief at `SessionStart`, a claim before each Edit or Write (`PreToolUse`), a question check and a background mail wait at `Stop`, and `tz leave` at `SessionEnd`.
 - **Cursor:** When Cursor is installed or `.cursor/` exists, `tz init` writes `.cursor/mcp.json` and `.cursor/rules/tz.mdc`, and prints the one-time approval command (`cursor-agent mcp enable tz`).
-- **Codex:** `tz init` prints the exact command to register the MCP server (`codex mcp add tz -- <path-to-tz> relay --fleet <fleet>`).
+- **Codex:** `tz init` prints the exact command to register the MCP server (`codex mcp add tz -- <path-to-tz> relay --fleet <fleet>`). Once you have run it, `tz init` and `tz doctor` show it as done. Codex keeps one entry for every repo, so both also say when it is set to another repo's fleet.
 - **Pi (`@thinkzero/pi`):** Follow the [Pi guide](pi.md) to install the extension and check the connection.
 
 `tz relay` advertises the [`ai.thinkzero/workspace`](spec/workspace.md) extension in its `initialize` result, under `capabilities.extensions`: revision `"0"`, enforcement `"workspace"`, and a map from each workspace operation to the tool that serves it (`offer` is `spawn`; the rest keep their names). Every mapped tool answers by name in both profiles, even where `tools/list` shows only the five verbs.

@@ -10,7 +10,7 @@ description: Install and use thinkzero (`tz`), a CLI that keeps agent fleets in 
 ## Install
 
 ```sh
-uv tool install thinkzero    # or: pipx install thinkzero
+uv tool install thinkzero    # no uv: curl -LsSf https://thinkzero.ai/install | sh
 tz --version
 ```
 

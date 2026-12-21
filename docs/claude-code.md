@@ -2,7 +2,7 @@
 
 Two Claude Code sessions share a repository. Before either one edits a file, its hook claims the file for that session. When the second session reaches for a file the first one holds, the edit stops and the hook tells it who holds the file and what to run next. Mail to an idle session starts its next turn.
 
-You need Python 3.12 or newer, `tz` (`uv tool install thinkzero`), Claude Code and a Git repository.
+You need `tz` (`curl -LsSf https://thinkzero.ai/install | sh`), Claude Code and a Git repository.
 
 ## Set up
 
@@ -22,12 +22,14 @@ It starts the repository's daemon and writes:
 
 These files hold full paths to your Python, so keep them out of git. Each person runs `tz init`, and `tz init --remove` takes everything out again. Every worktree of the repository shares one fleet, `repo-<sha12>`.
 
-To install the plugin from the marketplace instead:
+To use the hooks and the MCP server in every repository, install the plugin from the marketplace. It calls the `tz` on your PATH, so install tz first:
 
 ```sh
 claude plugin marketplace add thinkzero-labs/thinkzero
 claude plugin install tz@thinkzero
 ```
+
+In a repository where you also ran `tz init`, the plugin's hooks step aside, so nothing runs twice.
 
 ## Hooks
 
@@ -36,7 +38,7 @@ claude plugin install tz@thinkzero
 | `SessionStart` (start, resume, compact) | Prints `tz brief` into the session: the direction, what waits on this seat, mail and changes |
 | `PreToolUse` on `Edit` and `Write` | Claims the file for this seat. If another seat holds it, the edit is refused and nothing is written |
 | `Stop` | Keeps this seat's claims live. While the seat has an unread question, it stops the turn from ending once, because another seat is waiting on the answer |
-| `Stop`, in the background | Waits for mail to this seat. When mail comes, it starts the idle session's next turn (`asyncRewake`) |
+| `Stop`, in the background | Waits for mail to this seat. When mail comes, it starts the idle session's next turn (`asyncRewake`). `claude -p` exits after its answer, so there it does not wait |
 | `SessionEnd` | Each seat the session used leaves, the same as `tz leave`. `/clear` is skipped, since the session goes on |
 
 ## Names

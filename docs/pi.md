@@ -4,12 +4,12 @@ Two Pi sessions share a checkout. One renames a field in `api.py` while the othe
 
 ## Install and check
 
-Use Python 3.12 or newer and Pi. We tested Pi 1.9.0 with Node 22.22.2.
+Use Pi with Git on macOS, Linux or WSL. We tested Pi 1.9.0 with Node 22.22.2.
 
 Install the CLI and the Pi extension.
 
 ```sh
-uv tool install thinkzero
+curl -LsSf https://thinkzero.ai/install | sh
 pi install npm:@thinkzero/pi
 pi list
 ```
