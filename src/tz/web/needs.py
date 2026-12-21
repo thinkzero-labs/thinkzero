@@ -14,13 +14,13 @@ import json
 import re
 from typing import Any, Callable
 
+from tz.cli.wake import ACTIVE_S, seat_state
 from tz.core.types import SYSTEM_NAMES
 from tz.ui.top import _ts
 
 from .reader import DAY, KEY, safe
 
-ACTIVE_S = 120  # a call this recent is "active", the rule wake.seat_state uses
-QUIET_S = 15 * 60  # quiet this long while holding work: a row asks the person what to do
+QUIET_S = 15 * 60  # a seat's state is wake.seat_state's. This only says when a quiet seat holding work becomes a row for the person
 SPAN_S = 2 * 3600  # how far back the agent timeline goes
 COORDINATOR = "coordinator"  # the fixed seat that takes work a quiet seat may have dropped
 PREFIX = "fleet:"
@@ -116,9 +116,7 @@ class Fleet:
         """closed, active or quiet, as wake.seat_state says; absent when it never joined. Quiet is unknown, not gone."""
         if seat not in self.agents:
             return "absent"
-        if self.closed(seat):
-            return "closed"
-        return "active" if self.now - self.heard(seat) <= ACTIVE_S else "quiet"
+        return seat_state(dict(closed=self.agents[seat].get("closed")), self.now, self.heard(seat) or None)
 
     def target(self, seat: str) -> dict[str, Any]:
         st = self.state(seat)
