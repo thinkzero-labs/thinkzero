@@ -98,7 +98,8 @@ class Mail:
     def feed(self, line: str) -> None:
         """Keep a line only if it is mail to this seat, a cancelled message, this seat's own receipt of mail, or a seat
         joining or leaving. A close of this seat counts when someone chose it: its own tz leave (Claude Code's SessionEnd
-        hook runs one) or a person's tz close. The daemon's idle close is a guess that the session is gone, so it does not."""
+        hook runs one) or another seat's tz close. The daemon's idle close is a guess that the session is gone, so it does
+        not. Once this seat joins again it is open, and the close no longer counts."""
         head = line[:40].split('"seq":', 1)
         if len(head) == 2 and (digits := head[1].split(",", 1)[0]).isdigit():
             self.seq = int(digits)
@@ -108,6 +109,8 @@ class Mail:
             sid = str(body.get("seat") or "")
             if ev.get("kind") == "seat.join" and isinstance(body.get("agent"), str):
                 self.seats[sid] = (body["agent"], False)
+                if body["agent"] == self.seat:
+                    self.closed = None
             elif ev.get("kind") == "seat.gone" and body.get("closed"):
                 if sid in self.seats:
                     self.seats[sid] = (self.seats[sid][0], True)
@@ -227,8 +230,8 @@ def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = Fals
     hook passes none: a seat that comes back later may still send mail, and the idle session should wake for it.
 
     It also ends, reading nothing, once the log shows `seat` closed by choice at or after `since` (default: when it
-    began), with why put in `closed` if given. Receiving would open the seat again for nobody and mark its mail read. It
-    stays ended if the seat comes back: a resumed session or a fresh worker runs its own wait."""
+    began) and not joined again since, with why put in `closed` if given. Receiving would open the seat again for nobody
+    and mark its mail read."""
     from ..daemon.paths import fleet_log_path
 
     since = time.time() if since is None else since
@@ -277,7 +280,9 @@ def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = Fal
     got = wait_rows(name, home, seat, everything=everything, timeout=timeout, poll=poll, alone=alone, closed=closed)
     if got is None:
         if closed:
-            return fail("wait", f"no mail for {seat}: {seat} is closed ({closed[0]}), so its mail stays unread", "tz recv", code=EXIT_MISS)
+            # no command in the hint: any tz call opens the seat again, which is what this exit avoids
+            return fail("wait", f"no mail for {seat}: {seat} is closed ({closed[0]}), so its mail stays unread",
+                        f"stop here if you are done, since any tz call opens {seat} again", code=EXIT_MISS)
         if alone:
             return fail("wait", f"no mail for {seat}: {everyone_left(alone)}", "tz brief", code=EXIT_MISS)
         return fail("wait", f"no mail for {seat} in {timeout:g}s", "tz wait --mail", code=EXIT_MISS)

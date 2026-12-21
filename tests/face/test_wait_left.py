@@ -41,6 +41,7 @@ class WaitLeft(unittest.TestCase):
         self.assertEqual(self.mail(join, left).closed, (when, "left: session ended (other)"))
         shut = line(2, "seat.gone", seat="c1", agent="alice", why="closed by lead: stuck", closed=True, by="lead")
         self.assertEqual(self.mail(join, shut).closed, (when, "closed by lead: stuck"))
+        self.assertIsNone(self.mail(join, left, line(3, "seat.join", seat="c2", agent="alice", reopen=True)).closed)  # back: open again
 
 
 class SeatState(unittest.TestCase):

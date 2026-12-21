@@ -310,7 +310,16 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual(waiter.communicate(timeout=20), ("", ""))
         self.assertEqual(waiter.returncode, 0)
         self.assertEqual(len(self.seat_events("seat.join", "bob")), 2)
-        self.assertIn("second note", self.session_shell("s-bob", "bob", "recv").stdout)
+        self.assertIn("second note", self.session_shell("s-bob", "bob", "recv").stdout)  # back again
+
+        self.assertEqual(self.session_shell("s-bob", "bob", "leave", "done").returncode, 0)
+        self.assertEqual(self.session_shell("s-bob", "bob", "recv").returncode, 0)  # back within seconds: the seat is open
+        waiter = self.waiter("bob", 3, hook_env)  # so the close just before this waiter began does not count
+        up(waiter)
+        self.assertEqual(self.tz("alice", "send", "bob", "third note").returncode, 0)
+        err = waiter.communicate(timeout=20)[1]
+        self.assertEqual(waiter.returncode, 2, err)  # it wakes the session
+        self.assertIn("from alice: third note", err)
 
     def test_session_end_ends_a_peers_wait(self) -> None:
         # The reason for the hook: a seat in tz wait learns that the only other seat's session is over.
@@ -341,7 +350,8 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual(self.tz("alice", "leave", "done").returncode, 0)
         self.assertEqual(self.tz("bob", "send", "alice", "late note").returncode, 0)
         out, err = waiting.communicate(timeout=30)
-        self.assertEqual((waiting.returncode, out, err), (1, "", "tz wait: no mail for alice: alice is closed (left: done), so its mail stays unread. Try: tz recv\n"))
+        self.assertEqual((waiting.returncode, out, err), (1, "", "tz wait: no mail for alice: alice is closed (left: done), so its mail stays unread. "
+                         "Try: stop here if you are done, since any tz call opens alice again\n"))
         self.assertEqual(len(self.seat_events("seat.join", "alice")), 1)  # the wait did not open the seat again
         self.assertIn("late note", self.tz("alice", "recv").stdout)
 
