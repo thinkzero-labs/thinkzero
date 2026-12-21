@@ -53,3 +53,26 @@ class BriefShowsTeammatesFacts(base.WorldTest):
         doc = json.loads(self._tz(repo, home, "bob", "brief", "--json").stdout)
         self.assertEqual(len(doc["facts"]), 9)
         self.assertEqual(doc["held"], [{"seat": "ann", "path": "a.txt", "intent": "reprice the night shift"}])
+
+    def test_a_brief_shows_what_other_open_seats_say_they_are_doing(self) -> None:
+        """Two seats nearly cut one release: the plan was on the release seat's card, and only tz live showed it."""
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+        self.assertEqual(self._tz(repo, home, "ann", "me", "plan=cut the 2.6.0 release").returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        self.assertEqual(self._tz(repo, home, "bob", "me", "plan=review docs").returncode, 0)
+        plan_lines = lambda r: [line for line in r.stdout.splitlines() if line.startswith("plan ")]  # noqa: E731
+
+        seen = self._tz(repo, home, "bob", "brief")
+        self.assertEqual(seen.stderr, "")
+        self.assertRegex("\n".join(plan_lines(seen)), r"\Aplan ann \d+s: cut the 2\.6\.0 release\Z")  # bob's own plan is not shown to bob
+        quiet = self._tz(repo, home, "bob", "brief")
+        self.assertEqual((quiet.returncode, len(plan_lines(quiet))), (1, 1), quiet.stdout)  # a plan is not news: it shows, and the exit stays 1
+        doc = json.loads(self._tz(repo, home, "bob", "brief", "--json").stdout)
+        self.assertEqual([(p["seat"], p["plan"]) for p in doc["plans"]], [("ann", "cut the 2.6.0 release")])
+
+        self.assertEqual(self._tz(repo, home, "ann", "leave").returncode, 0)
+        after = self._tz(repo, home, "bob", "brief", "--keep")
+        self.assertEqual(plan_lines(after), [], after.stdout)  # a seat that left is not working on it
+        self.assertNotIn("plans", json.loads(self._tz(repo, home, "bob", "brief", "--json").stdout))

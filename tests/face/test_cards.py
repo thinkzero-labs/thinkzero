@@ -5,9 +5,10 @@ from __future__ import annotations
 import os
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 from tz.cli.agents import render_tree, tree
-from tz.cli.cards import cards_from, detect, dump, parent_of, parse
+from tz.cli.cards import PLAN_WINDOW_S, cards_from, detect, dump, parent_of, parse, plans
 from tz.daemon.autostart import _five, assigned_name
 
 
@@ -51,6 +52,30 @@ class CardText(unittest.TestCase):
             self.assertEqual(hints, {"model": "m-2", "parent": "lead"})
             self.assertEqual(detect({"CODEX_HOME": "/x", "TZ_HARNESS": "pi"}, tmp), ({"harness": "pi"}, {}))  # a config folder is not a running Codex
             self.assertEqual(detect({}, tmp), ({}, {}))
+
+    def test_plans_are_other_open_seats_that_acted_lately_newest_first(self) -> None:
+        def at(ev: dict, t: float) -> dict:
+            return {**ev, "t": datetime.fromtimestamp(t, timezone.utc).isoformat()}
+
+        now = 1_800_000_000.0
+        events = [
+            at(_card("fakeb", "seat/fakeb", "plan: cut 2.6.0"), now - 600),
+            at(_card("kikev", "seat/kikev", "plan: tiered CI"), now - 60),
+            at(_card("me", "seat/me", "plan: mine"), now - 5),  # a seat's own plan is not news to it
+            at(_card("old", "seat/old", "plan: done long ago"), now - PLAN_WINDOW_S - 1),  # no call in the window
+            at(_card("gone", "seat/gone", "plan: left"), now - 30),
+            at({"kind": "seat.gone", "agent": "gone", "body": {"agent": "gone", "closed": True}}, now - 20),
+            at(_card("nap", "seat/nap", "plan: back again"), now - 50),
+            at({"kind": "seat.gone", "agent": "nap", "body": {"agent": "nap", "closed": True}}, now - 40),
+            at({"kind": "seat.join", "agent": "nap", "body": {"agent": "nap"}}, now - 10),  # a join opens the seat again
+            at({"kind": "seat.gone", "agent": "kikev", "body": {"agent": "kikev", "by": "lead"}}, now - 1),  # a lost connection, not a close, and not kikev acting
+            at(_card("model", "seat/model", "model: m-1"), now - 5),  # no plan, no line
+        ]
+        self.assertEqual(plans(events, "me", now), [
+            {"seat": "nap", "plan": "back again", "acted_s": 10},
+            {"seat": "kikev", "plan": "tiered CI", "acted_s": 60},
+            {"seat": "fakeb", "plan": "cut 2.6.0", "acted_s": 600},
+        ])
 
 
 class Names(unittest.TestCase):
