@@ -247,11 +247,14 @@ class InitHooksTest(unittest.TestCase):
 
         self.assertTrue(kind("claude -p say ok", CLAUDE_CODE_ENTRYPOINT="sdk-cli", CLAUDE_CODE_SESSION_ATTENDED="0"))
         self.assertTrue(kind("claude --print say ok", CLAUDE_CODE_ENTRYPOINT="claude-desktop"))  # started inside a desktop session
+        for entry in ("claude-desktop", "cli"):  # and one that somebody is at
+            self.assertTrue(kind("claude -p say ok", CLAUDE_CODE_ENTRYPOINT=entry, CLAUDE_CODE_SESSION_ATTENDED="1"))
         self.assertTrue(kind("", CLAUDE_CODE_ENTRYPOINT="sdk-cli"))  # ps said nothing
+        self.assertFalse(kind("", CLAUDE_CODE_ENTRYPOINT="claude-desktop", CLAUDE_CODE_SESSION_ATTENDED="1"))
         self.assertFalse(kind("claude", CLAUDE_CODE_ENTRYPOINT="cli"))
         self.assertTrue(one_shot({}, lambda pid: ["copilot"]))  # another harness reading Claude Code's settings
         self.assertFalse(one_shot({"CLAUDECODE": "1"}, lambda pid: ["claude"]))
-        self.assertFalse(kind("claude what does -p do", CLAUDE_CODE_ENTRYPOINT="cli", CLAUDE_CODE_SESSION_ATTENDED="1"))
+        self.assertFalse(kind("claude fix the parser", CLAUDE_CODE_ENTRYPOINT="cli", CLAUDE_CODE_SESSION_ATTENDED="1"))
         for fmt in ("--input-format stream-json", "--input-format=stream-json"):  # the Agent SDK keeps the session up
             self.assertFalse(kind(f"claude -p {fmt} --output-format stream-json", CLAUDE_CODE_ENTRYPOINT="sdk-cli"))
         self.assertTrue(kind("claude -p say ok --output-format stream-json", CLAUDE_CODE_ENTRYPOINT="sdk-cli"))

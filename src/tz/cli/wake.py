@@ -310,18 +310,19 @@ def one_shot(environ: Mapping[str, str] | None = None, argv: Callable[[int], lis
     """Whether no idle Claude Code session is above this hook, so waiting for mail would only hold something open. Another
     harness that reads Claude Code's settings runs this hook too, and it may wait for it to end. A `claude -p` answers and exits: it has no next turn to
     wake, and it holds its answer back until every Stop hook ends. A stream-json session (the Agent SDK, the desktop app)
-    stays up for more turns, so it still waits. A `claude -p` started inside another session inherits
-    CLAUDE_CODE_ENTRYPOINT from it, so the arguments are read too."""
+    stays up for more turns, so it still waits. A `claude -p` started inside another session inherits that session's
+    environment, so the arguments decide first. `ps` drops the quotes, so a prompt with a bare -p in it reads as one too:
+    that session is not woken, which is better than one that never ends."""
     env = os.environ if environ is None else environ
     if not any(env.get(k) for k in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_PID")):
         return True  # Claude Code sets these for every hook
-    if env.get("CLAUDE_CODE_SESSION_ATTENDED") == "1":
-        return False
     pid = env.get("CLAUDE_PID") or ""
     args = argv(int(pid) if pid.isdigit() else os.getppid())
     if "--input-format=stream-json" in args or ("--input-format", "stream-json") in zip(args, args[1:]):
         return False
-    return env.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli" or "-p" in args or "--print" in args
+    if "-p" in args or "--print" in args:
+        return True
+    return env.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli" and env.get("CLAUDE_CODE_SESSION_ATTENDED") != "1"
 
 
 def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeout: float = WAKE_S, poll: float = POLL_S, out: TextIO | None = None) -> int:

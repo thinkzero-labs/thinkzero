@@ -207,7 +207,7 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
         ahead = min((g for g in held if g["holder"] != seat and (since is None or _first(g) < since)), key=_first, default=None)
         if ahead is not None:
             shown = {**_span(ahead), "intent": ahead.get("note") or ""} if ahead["board"] is None else {}  # a board's note stays on the board
-            return {"ok": False, "holder": ahead["holder"], "paths": [labels.get(path, path)], "outcome": "busy", "reason": "claimed first", **shown}
+            return {"ok": False, "holder": ahead["holder"], "paths": [labels.get(path, path)], "outcome": "busy", "reason": "exclusive conflict" if ahead["mode"] == "exclusive" else "claimed first", **shown}
     made: list[str] = []
     grants: list[dict[str, Any]] = []
     stale_inputs: list[dict[str, Any]] = []
