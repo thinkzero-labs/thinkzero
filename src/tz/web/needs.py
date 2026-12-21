@@ -311,7 +311,7 @@ class Fleet:
             state = self.state(seat)
             ticks = [dict(at=int(t), mark=k) for t, k in self.p.ticks.get(seat, ()) if self.now - t <= SPAN_S]
             out.append(dict(seat=seat, state=state, acted=int(heard), plan=self.plan_of(seat),
-                            files=self.grants.get(seat, [])[:8], clash=seat in clash, harness=info.get("harness") or "", ticks=ticks,
+                            files=self.grants.get(seat, [])[:8], clash=seat in clash, harness=self.s.seats.seats.get(info.get("seat") or "", {}).get("harness") or "", ticks=ticks,
                             row=self.agent_row(seat, state)))
         out.sort(key=lambda a: (a["state"] != "active", a["state"] == "closed", -a["acted"]))
         return out
