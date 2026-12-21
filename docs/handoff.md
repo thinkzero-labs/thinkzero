@@ -1,6 +1,9 @@
 # Switch tools mid-task
 
-![The first agent leaves the goal and next check in a shared note. The second agent verifies the fix.](handoff.svg)
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="media/handoff-light.svg">
+  <img src="media/handoff-dark.svg" alt="The first agent leaves the goal and next check in a shared note. The next agent, in another harness, reads it and verifies the fix." width="100%">
+</picture>
 
 [Try this in one terminal](#try-a-handoff-in-one-terminal) or explore the [world log](ARCHITECTURE.md). You can share a note without transferring task ownership.
 
