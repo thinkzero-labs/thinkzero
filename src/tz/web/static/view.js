@@ -19,7 +19,7 @@ const KIND = { clash: 'Same file', handoff: 'Quiet', answer: 'Asked you', sync: 
 const STATE = { active: 'Active', quiet: 'Quiet · unknown', closed: 'Closed', absent: 'Not here' };
 const RANK = { active: 0, quiet: 1, closed: 2, absent: 3 };
 // Agents have colors by harness, as the design system's agent tokens. Unknown harness: plain ink.
-const tint = a => { const m = /claude|codex|cursor|\bpi\b|shell/i.exec(a.harness || ''); return m ? '--a:var(--agent-' + m[0].toLowerCase() + ')' : null; };
+const tint = a => { const m = /claude|codex|cursor|\bpi\b|shell/i.exec(a.harness || ''); return m ? 'var(--agent-' + m[0].toLowerCase() + ')' : null; };
 const TABS = ['now', 'agents', 'activity'];
 let V = null, sel = null, picks = {}, drafts = {}, busy = false, lastSent = null, failed = 0, all = false, tab = 'now';
 try { all = localStorage.getItem('tz-view-all') === '1'; } catch { }
@@ -149,8 +149,10 @@ function opts(row) {
 }
 function icon(kind) { return h('span', { class: 'ic ' + kind, 'aria-hidden': 'true' }); }
 function pickable(s, cls, ...kids) {
-  const style = s.list === 'agent' ? tint(V.agents.find(a => a.seat === s.id) || {}) : null;
-  return h('li', { class: same(s, sel) ? 'on' : '' }, h('div', { class: 'row ' + cls, style, role: 'button', tabindex: '0', onclick: () => choose(s), onkeydown: e => { if (e.key === ' ') { e.preventDefault(); choose(s); } } }, ...kids));
+  const tone = s.list === 'agent' ? tint(V.agents.find(a => a.seat === s.id) || {}) : null;
+  const row = h('div', { class: 'row ' + cls, role: 'button', tabindex: '0', onclick: () => choose(s), onkeydown: e => { if (e.key === ' ') { e.preventDefault(); choose(s); } } }, ...kids);
+  if (tone) row.style.setProperty('--a', tone);   // CSSOM, which the page's CSP allows; a style attribute it drops
+  return h('li', { class: same(s, sel) ? 'on' : '' }, row);
 }
 function needRow(r) {
   return pickable({ list: 'need', id: r.id }, 'need' + (r.kind === 'clash' ? ' clash' : ''), icon(r.kind === 'clash' ? 'hot' : 'ring'),

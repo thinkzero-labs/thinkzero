@@ -87,8 +87,8 @@ li.on>.row{background:var(--raise)}
 .sub{color:var(--mid);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kind{font:500 10.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin-right:8px}
 .kind.clash{color:var(--hot-text)}
-.row.need.clash,.row.work.clash{background:var(--hot-tint)}
-.row.need.clash .sub,.row.work.clash .sub{color:var(--hot-text)}
+.row.need.clash{background:var(--hot-tint)}
+.row.need.clash .sub{color:var(--hot-text)}
 .opts{display:flex;gap:6px}
 .opt{border:1px solid var(--edge2);border-radius:10px;height:30px;padding:0 10px;font-size:12.5px;white-space:nowrap;display:flex;gap:7px;align-items:center}
 .opt:hover{border-color:var(--fg)}
