@@ -184,6 +184,8 @@ class Http(unittest.TestCase):
                 status, body = call("/view.json")
                 v = json.loads(body)
                 self.assertEqual((status, v["mode"], v["me"]), (200, "demo", "ada"))
+                harness = {a["seat"]: a["harness"] for a in v["agents"]}
+                self.assertEqual((harness["nova"], harness["reed"]), ("codex", "claude"))  # the seat record's harness, which colors each agent
                 rid = v["needs"][0]["id"]
                 send = dict(op="send", id=rid, option=v["needs"][0]["options"][0]["id"])
                 hdr = {"Origin": origin, "Content-Type": "application/json", "X-Fleet-Action": "view"}
