@@ -186,6 +186,24 @@ class TestPackagingAndManifests(unittest.TestCase):
         for rel in ("index.js", "index.d.ts", "bin/install.js", "README.md"):
             self.assertTrue(os.path.isfile(os.path.join(PI_DIR, rel)), f"missing packages/pi-extension/{rel}")
 
+    def test_package_readmes_use_absolute_links(self) -> None:
+        # PyPI and npm show these READMEs away from the repo, where a relative link or image is a dead route.
+        blob = "https://github.com/thinkzero-labs/thinkzero/blob/main/"
+        raw = "https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/"
+        targets = re.compile(r'\]\(\s*<?([^)\s>]+)|(?:src|href|srcset)\s*=\s*"([^"]+)"|^\s*\[[^\]]+\]:\s*(\S+)', re.M)
+        for readme in (os.path.join(REPO_ROOT, "README.md"), os.path.join(PI_DIR, "README.md")):
+            with open(readme, encoding="utf-8") as fh:
+                text = fh.read()
+            urls = [u.strip().split()[0] for m in targets.finditer(text) for g in m.groups() if g for u in g.split(",") if u.strip()]
+            self.assertTrue(urls or readme.startswith(PI_DIR), readme)
+            for url in urls:
+                with self.subTest(readme=os.path.relpath(readme, REPO_ROOT), url=url):
+                    self.assertRegex(url, r"^(https?:|mailto:|#)", "use an absolute URL: PyPI and npm cannot follow a relative one")
+                    for prefix in (blob, raw):
+                        if url.startswith(prefix):
+                            path = url[len(prefix):].split("#")[0]
+                            self.assertTrue(os.path.exists(os.path.join(REPO_ROOT, path)), f"{url} names no file in the repo")
+
 
 class TestPiExtensionRuntime(unittest.TestCase):
     """The extension under node, against a real daemon in a scratch home. Node plays Pi: it fires Pi's events in Pi's order."""
