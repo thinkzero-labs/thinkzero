@@ -201,6 +201,116 @@ class InitHooksTest(unittest.TestCase):
         self.assertIn("ok wait mail: 1 for ui", err)
         self.assertIn("from alice: for ui", err)
 
+    def session_shell(self, session: str, agent: str | None, *args: str) -> subprocess.CompletedProcess[str]:
+        """A tz call from a harness session's shell: no seat file named, so the seat file is the session's own."""
+        env = {k: v for k, v in self.env("x", TZ_SESSION=session).items() if k not in ("TZ_SEAT_FILE", "TZ_AGENT")}
+        return subprocess.run([sys.executable, "-m", "tz", *args], cwd=self.repo, env=env | ({"TZ_AGENT": agent} if agent else {}),
+                              capture_output=True, text=True, timeout=60)
+
+    def session_end(self, session: str, reason: str) -> tuple[subprocess.CompletedProcess[str], float]:
+        """Claude Code's SessionEnd hook as it runs: no TZ_AGENT, no seat file, only the payload. Returns it and its seconds."""
+        import time
+
+        env = {k: v for k, v in self.env("x").items() if k not in ("TZ_SEAT_FILE", "TZ_AGENT")}
+        payload = {"session_id": session, "cwd": self.repo, "hook_event_name": "SessionEnd", "reason": reason}
+        t0 = time.monotonic()
+        got = subprocess.run([sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih"], input=json.dumps(payload), cwd=self.repo,
+                             env=env, capture_output=True, text=True, timeout=60)
+        return got, time.monotonic() - t0
+
+    def seat_events(self, kind: str, agent: str) -> list[dict]:
+        from tz.core.log import read_log
+        from tz.daemon.paths import fleet_log_path
+
+        return [ev for ev in read_log(fleet_log_path("ih", self.home))[0] if ev.get("kind") == kind and (ev.get("body") or {}).get("agent") == agent]
+
+    def test_session_end_closes_the_seat_and_clear_does_not(self) -> None:
+        import time
+
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        self.assertEqual(self.session_shell("s-bob", "bob", "recv").returncode, 0)  # bob joins from his session's shell
+        self.assertEqual(self.session_shell("s-cat", None, "recv").returncode, 0)  # a bare call: the session's auto seat
+        self.assertEqual(self.session_shell("s-cat", "sub", "recv").returncode, 0)  # and its subagent's own named seat
+        self.assertEqual(len(self.seat_events("seat.join", "bob")), 1)
+        self.assertEqual(self.session_shell("s-bob", "bob", "claim", "a.py", "rename the field").returncode, 0)
+        self.assertEqual(self.tz("alice", "ask", "bob", "which port?").returncode, 0)
+        self.assertIn("which port?", self.session_shell("s-bob", "bob", "recv").stdout)  # read, not answered: bob owes it
+        cleared, _ = self.session_end("s-bob", "clear")  # /clear fires SessionEnd and the session goes on
+        self.assertEqual((cleared.returncode, cleared.stdout, cleared.stderr), (0, "", ""))
+        self.assertEqual(self.seat_events("seat.gone", "bob"), [])
+        self.assertEqual(self.tz("alice", "claim", "--solo", "a.py", "mine now").returncode, 3)  # bob still holds it
+        hook_env = {k: v for k, v in self.env("x").items() if k not in ("TZ_SEAT_FILE", "TZ_AGENT")}
+        waiter = self.waiter("bob", 1, hook_env)  # the Stop hook's background mail wait, still running when the session ends
+        from tz.daemon.paths import fleet_dir
+
+        mark, t0 = os.path.join(fleet_dir("ih", self.home), "wake", "s-bob"), time.monotonic()
+        while not (os.path.isfile(mark) and os.path.getsize(mark)) and time.monotonic() - t0 < 20:
+            time.sleep(0.05)  # the waiter is up and has written its mark
+        ended, _ = self.session_end("s-bob", "prompt_input_exit")
+        self.assertEqual((ended.returncode, ended.stdout, ended.stderr), (0, "", ""))  # silent
+        self.assertEqual(waiter.communicate(timeout=20), ("", ""))  # it steps aside, quietly
+        self.assertEqual(waiter.returncode, 0)
+        gone = self.seat_events("seat.gone", "bob")
+        self.assertEqual(len(gone), 1, gone)
+        self.assertEqual(gone[0]["body"]["why"], "left: session ended (prompt_input_exit)")
+        self.assertTrue(gone[0]["body"]["closed"])  # closed on purpose, so bob's next tz call opens the seat again
+        self.assertEqual(self.tz("alice", "claim", "--solo", "a.py", "mine now").returncode, 0)  # the same as tz leave: bob's claim is released
+        self.assertIn("bob is closed (left: session ended (prompt_input_exit))", self.tz("alice", "recv").stdout)  # and the ask he owed came back
+        from tz.core.log import read_log
+        from tz.daemon.paths import fleet_log_path
+
+        joined = {(ev.get("body") or {}).get("agent") for ev in read_log(fleet_log_path("ih", self.home))[0] if ev.get("kind") == "seat.join"}
+        cat = (joined - {"alice", "bob", "sub"}).pop()  # the auto seat's name
+        other, _ = self.session_end("s-cat", "other")
+        self.assertEqual((other.returncode, other.stdout, other.stderr), (0, "", ""))
+        for seat in (cat, "sub"):  # every seat of the session leaves, the subagent's too
+            self.assertEqual([ev["body"]["why"] for ev in self.seat_events("seat.gone", seat)], ["left: session ended (other)"])
+        back = self.session_shell("s-bob", "bob", "recv")
+        self.assertEqual(back.returncode, 0, back.stderr)  # a resumed session comes back as the same seat
+
+    def test_session_end_ends_a_peers_wait(self) -> None:
+        # The reason for the hook: a seat in tz wait learns that the only other seat's session is over.
+        import time
+
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        self.assertEqual(self.session_shell("s-bob", "bob", "recv").returncode, 0)
+        waiting = subprocess.Popen([sys.executable, "-m", "tz", "wait", "--mail", "--timeout", "60"], cwd=self.repo, env=self.env("alice"),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: waiting.poll() is None and (waiting.kill(), waiting.communicate()))
+        time.sleep(1.5)
+        self.assertIsNone(waiting.poll())  # bob is still here: alice waits
+        ended, _ = self.session_end("s-bob", "prompt_input_exit")
+        self.assertEqual((ended.returncode, ended.stdout, ended.stderr), (0, "", ""))
+        out, err = waiting.communicate(timeout=30)
+        self.assertEqual((waiting.returncode, out, err), (1, "", "tz wait: no mail for alice: every other seat left (bob), so nothing more will come. Try: tz brief\n"))
+
+    def test_session_end_after_tz_leave_does_not_open_the_seat_again(self) -> None:
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        self.assertEqual(self.session_shell("s-dan", "dan", "recv").returncode, 0)
+        self.assertEqual(self.session_shell("s-dan", "dan", "leave", "done for today").returncode, 0)  # what the skill asks for
+        ended, _ = self.session_end("s-dan", "prompt_input_exit")
+        self.assertEqual((ended.returncode, ended.stdout, ended.stderr), (0, "", ""))
+        self.assertEqual(len(self.seat_events("seat.join", "dan")), 1)  # not opened again only to close it
+        self.assertEqual([ev["body"]["why"] for ev in self.seat_events("seat.gone", "dan")], ["left: done for today"])
+
+    def test_session_end_never_joins_or_starts_a_daemon(self) -> None:
+        from tz.daemon.lifecycle import daemon_status
+
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        self.assertEqual(self.session_shell("s-bob", "bob", "recv").returncode, 0)
+        before = self.seat_events("seat.join", "alice") + self.seat_events("seat.join", "bob")
+        never, _ = self.session_end("s-new", "prompt_input_exit")  # a session that never called tz has no seat to close
+        self.assertEqual((never.returncode, never.stdout, never.stderr), (0, "", ""))
+        from tz.core.log import read_log
+        from tz.daemon.paths import fleet_log_path
+
+        self.assertEqual(len([ev for ev in read_log(fleet_log_path("ih", self.home))[0] if ev.get("kind") == "seat.join"]), len(before))
+        stand_stop("ih", home=self.home, wait=10)
+        down, seconds = self.session_end("s-bob", "logout")
+        self.assertEqual((down.returncode, down.stdout, down.stderr), (0, "", ""))  # the daemon is down: still silent, still 0
+        self.assertLess(seconds, 10)
+        self.assertFalse(daemon_status("ih", home=self.home).get("running"))  # and it did not start one
+
     def test_wake_hook_ignores_other_events(self) -> None:
         got = self.hook("bob", {"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": os.path.join(self.repo, "a.py")}}, "--wake")
         self.assertEqual((got.returncode, got.stdout, got.stderr), (0, "", ""))

@@ -170,7 +170,7 @@ class Hooks(Seats):
 
 
 class InitHooks(Seats):
-    """The Claude Code hooks `tz init` writes: SessionStart, PreToolUse on Edit|Write with --claim, Stop, and a git pre-commit check."""
+    """The Claude Code hooks `tz init` writes: SessionStart, PreToolUse on Edit|Write with --claim, Stop, SessionEnd, and a git pre-commit check."""
 
     def _event(self, seat: str, payload: dict, *flags: str):
         return self.tz(seat, "hook", "--fleet", FLEET, *flags, stdin=json.dumps({"session_id": f"s-{seat}", "cwd": self.repo, **payload}))
@@ -421,7 +421,8 @@ class Init(Scratch):
         wired = {event: [(h.get("matcher"), [c["command"] for c in h["hooks"]]) for h in rows] for event, rows in hooks.items()}
         self.assertEqual(wired, {"SessionStart": [("startup|resume|compact", [f"{tz_cmd} hook --fleet {FLEET}"])],
                                  "PreToolUse": [("Edit|Write", [f"{tz_cmd} hook --fleet {FLEET} --claim"])],
-                                 "Stop": [(None, [f"{tz_cmd} hook --fleet {FLEET}"]), (None, [f"{tz_cmd} hook --fleet {FLEET} --wake"])]})
+                                 "Stop": [(None, [f"{tz_cmd} hook --fleet {FLEET}"]), (None, [f"{tz_cmd} hook --fleet {FLEET} --wake"])],
+                                 "SessionEnd": [(None, [f"{tz_cmd} hook --fleet {FLEET}"])]})  # the seat leaves when the session ends; the hook skips /clear
         wake = hooks["Stop"][1]["hooks"][0]  # waits in the background after the turn; exit 2 with mail starts the next turn
         self.assertEqual((wake.get("asyncRewake"), wake.get("timeout")), (True, 43200))
         with open(os.path.join(work, ".git", "hooks", "pre-commit"), encoding="utf-8") as fh:
