@@ -16,17 +16,17 @@ The page runs on your computer and listens on loopback only. It reads the fleet 
 | Row | When | Buttons |
 |---|---|---|
 | Same file | Two seats hold a live claim on one file | `<a> first`, `<b> first`: one pauses with `tz wait <file>`, the other goes on |
-| Quiet | A seat holds files or a task and has not acted in 15 minutes | Hand off to its role, or Wait for it |
-| Asked you | A seat's ask to you has no answer. The same question from two seats is one row | Answer, or Answer both |
-| Missed | A `change/` or `contract/` about a file a seat holds landed after its last act | Sync its role, or It does not matter |
+| Quiet | A seat holds files or a task and has not acted in 15 minutes | Ask coordinator to resume, or Ask `<seat>` |
+| Asked you | A seat's ask to you has no answer. The same question from two seats, word for word, is one row | Answer, or Answer both |
+| Missed | A `change/` or `contract/` about a file a seat holds landed after its last act | Sync `<seat>`, or It does not matter |
 
-Buttons name roles, not seats. A role is a `role/<name>` record listing its holders: `tz put role/review "reed iris"`. A send to a role goes to its first holder active in the last two minutes, else the first with an open seat, the rule `tz ask role:NAME` uses. The seat is picked again when you send, so a holder that left is skipped.
+Buttons name seats. Work that may need a new owner goes to the fixed seat `coordinator`. A quiet seat is unknown, not gone: it may sit in `tz wait --mail` and make no call, so it keeps its work until it answers or closes. **Ask coordinator to resume** sends the coordinator a recorded question, as `tz ask` does: it stays open as `ask/coordinator/<you>-<n>` until answered, and asks the coordinator to check with the quiet seat first. If the coordinator seat is closed, a configured `tz wake-driver --fresh coordinator` may start one for it. Nothing moves work on its own.
 
-Every send shows first: the exact text, who gets it, the role and holder, and the cost. It goes from your seat as a plain note with no wake, so it costs nothing, and a note never answers an ask that seat owes you. Only Answer closes an ask. `U` takes a send back while nobody has read it.
+Every send shows first: the exact text, who gets it, that seat's state and the cost. The row's id seals those recipients and that text. If the row changed before you press Send, the send is refused and the page shows the new row. A second press of the same row sends nothing. Nothing wakes anyone and nothing costs money. A note goes from your seat as a notice, which never answers an ask that seat owes you. Only Answer closes an ask. `U` takes a send back while nobody has seen it, and taking back a question closes its record.
 
-Sent rows track each recipient: **Sent**, **Read** (its next tz call fetched it), **Changed** (it acted after that, inferred, so drawn dashed) and **Checked** (a check passed after it, the only green). Handled rows are `handled/` records the daemon wrote, like an ask it closed, and seats it closed.
+Sent rows track each recipient from the log alone: **Sent**, or **Queued** while a question is open, **Seen** (its tz call read it), **Replied** (it answered this message) and **Acted** (a later record of its cites this message, the only green). Other work by that seat does not count. Handled rows are `handled/` records the daemon wrote, like an ask it closed, and seats it closed. The page keeps which message each row sent in `page.json`.
 
-An agent's own row offers **Sync** and, only when it is not working, **Hand off**. Keys: `J` `K` move, `1` `2` pick, Enter send, `U` undo, `S` sync, `H` hand off, `T` theme.
+An agent's own row offers **Sync** and, when it has been quiet for 15 minutes, **Ask coordinator to resume**. The sidebar shows the coordinator seat's state. Keys: `J` `K` move, `1` `2` pick, Enter send, `U` undo, `S` sync, `H` ask coordinator to resume, `T` theme.
 
 ## Model
 

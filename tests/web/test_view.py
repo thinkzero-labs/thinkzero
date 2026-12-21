@@ -39,23 +39,24 @@ class View(unittest.TestCase):
     def act(self, **data: str) -> dict:
         return needs.act(data, self.f(), self.d.say, self.w.set_aside)
 
-    def test_each_kind_of_need_shows_with_buttons_that_name_roles(self) -> None:
+    def test_each_kind_of_need_shows_with_buttons_that_name_seats(self) -> None:
         f = self.f()
         self.assertEqual({r["kind"] for r in f.needs()}, {"clash", "handoff", "answer", "sync"})
         clash = self.row("clash")
-        self.assertEqual([o["label"] for o in clash["options"]], ["builder role first", "review role first"])
+        self.assertEqual([o["label"] for o in clash["options"]], ["claude first", "reed first"])
         self.assertEqual(clash["files"], ["src/ledger/export.py"])
         handoff = self.row("handoff", "kai")
+        self.assertEqual([o["label"] for o in handoff["options"]], ["Ask coordinator to resume", "Ask kai"])
         msg = handoff["options"][0]["messages"][0]
-        self.assertEqual((msg["to"]["label"], msg["to"]["seat"]), ("builder role", "claude"))  # the other holder of kai's role
-        self.assertIn("tz alive kai", msg["text"])
+        self.assertEqual((msg["to"]["seat"], msg["to"]["state"], msg["ask"]), ("coordinator", "active", True))
+        self.assertIn("tz ask kai", msg["text"])
+        self.assertIn("keeps the work", handoff["sub"])  # a quiet seat is unknown: it keeps its work
         both = next(r for r in f.needs() if r["kind"] == "answer" and len(r["seats"]) == 2)
         self.assertEqual((both["seats"], both["options"][0]["label"]), (["nova", "claude"], "Answer both"))
-        roles = {r["name"]: r["holders"] for r in f.view()["roles"]}
-        self.assertEqual(roles, {"builder": ["claude", "kai"], "coordinator": ["nova"], "review": ["reed"]})
+        self.assertEqual(f.view()["coordinator"]["seat"], "coordinator")
         self.assertEqual(len(f.handled()), 3)  # two closed asks and one seat tz closed
 
-    def test_a_send_moves_the_row_to_sent_and_the_tracker_follows_the_log(self) -> None:
+    def test_a_send_moves_the_row_to_sent_and_only_its_own_replies_count(self) -> None:
         clash = self.row("clash")
         got = self.act(op="send", id=clash["id"], option=clash["options"][0]["id"])
         self.assertEqual(len(got["sent"]), 2)
@@ -63,16 +64,55 @@ class View(unittest.TestCase):
         self.assertNotIn(clash["id"], [r["id"] for r in f.needs()])
         t = f.tracker()[0]
         reed = next(p for p in t["people"] if p["seat"] == "reed")
-        self.assertEqual((reed["read"], reed["changed"], reed["checked"], t["undo"]), (False, False, False, True))
+        self.assertEqual((reed["seen"], reed["replied"], reed["acted"], t["undo"]), (False, False, False, True))
         self.d.read("reed", reed["mid"])
-        self.d.note("reed", "status/reed", "Waiting on src/ledger/export.py. Demo record.", 0)
+        self.d.note("reed", "status/reed", "Fixing unrelated docs. Demo record.", 0)  # other work is not progress
         self.d.ev("check.run", dict(commit="c0ffee", check="unit", ok=True, passed=3, failed_ids=[], seconds=1.0), "reed")
         reed = next(p for p in self.f().tracker()[0]["people"] if p["seat"] == "reed")
-        self.assertEqual((reed["read"], reed["changed"], reed["checked"]), (True, True, True))
+        self.assertEqual((reed["seen"], reed["replied"], reed["acted"]), (True, False, False))
+        address = f"tz://demo/msg/{reed['mid']}"
+        self.d.msg("reed", "ada", "Paused.", re=reed["mid"])
+        self.d.ev("claim", dict(kind="question", id=str(self.d.n + 1), priority="low", body="Waiting on claude. Demo record.", key="status/reed", cites=[address]), "reed")
+        reed = next(p for p in self.f().tracker()[0]["people"] if p["seat"] == "reed")
+        self.assertEqual((reed["replied"], reed["acted"]), (True, True))
         self.assertFalse(self.f().tracker()[0]["undo"])
         with self.assertRaises(Refused) as e:
             self.act(op="undo", id=clash["id"])
         self.assertEqual(e.exception.code, "read")
+
+    def test_ask_coordinator_to_resume_records_an_ask_and_kai_keeps_its_work(self) -> None:
+        handoff = self.row("handoff", "kai")
+        got = self.act(op="send", id=handoff["id"], option="handoff")
+        self.assertEqual(len(got["sent"]), 1)
+        f = self.f()
+        rec = [r for r in f.s.claims.claims.values() if r["active"] and str(r["key"]).startswith("ask/coordinator/ada-")]
+        self.assertEqual(len(rec), 1)
+        person = f.tracker()[0]["people"][0]
+        self.assertEqual((person["seat"], person["queued"], person["replied"]), ("coordinator", True, False))
+        self.assertIn("tests/ledger/test_export.py", f.grants["kai"])  # nothing moved: kai still holds its file
+        n = self.d.n
+        with self.assertRaises(Refused):
+            self.act(op="send", id=handoff["id"], option="handoff")  # a second click writes nothing
+        self.assertEqual(self.d.n, n)
+        self.act(op="undo", id=handoff["id"])  # taking it back closes the ask record too
+        self.assertFalse([r for r in self.f().s.claims.claims.values() if r["active"] and str(r["key"]).startswith("ask/coordinator/ada-")])
+
+    def test_a_preview_binds_its_recipient_and_text(self) -> None:
+        handoff = self.row("handoff", "kai")
+        self.d.note("nova", "role/builder", "reed kai", 0)  # old role notes change nothing: buttons name seats
+        self.assertEqual(self.row("handoff", "kai")["id"], handoff["id"])
+        self.d.note("kai", "status/kai", "Back on it.", 0)  # the seat acted, so the row is gone and the old preview is refused
+        with self.assertRaises(Refused) as e:
+            self.act(op="send", id=handoff["id"], option="handoff")
+        self.assertEqual(e.exception.code, "moved")
+
+    def test_only_identical_questions_share_an_answer(self) -> None:
+        for seat, sha in [("reed", "ab593dd"), ("kai", "f9545aa")]:
+            self.d.msg(seat, "ada", f"Push the billing branch at {sha} and open a pull request?", ask=True)
+        for r in self.f().needs():
+            if r["kind"] == "answer":
+                self.assertFalse({"reed", "kai"} <= set(r["seats"]))
+        self.assertTrue(needs.same_question("Ship it behind a flag?", "  ship it behind a  FLAG"))
 
     def test_a_note_to_a_seat_does_not_answer_its_ask(self) -> None:
         clash = self.row("clash")
@@ -107,7 +147,7 @@ class View(unittest.TestCase):
             with self.assertRaises(Refused):
                 needs.act(bad, self.f(), self.d.say, self.w.set_aside)
 
-    def test_a_working_agent_offers_sync_but_no_hand_off(self) -> None:
+    def test_an_active_agent_offers_sync_and_a_quiet_one_also_resume(self) -> None:
         agents = {a["seat"]: a for a in self.f().seats()}
         self.assertEqual([o["id"] for o in agents["claude"]["row"]["options"]], ["sync"])
         self.assertEqual([o["id"] for o in agents["kai"]["row"]["options"]], ["sync", "handoff"])
@@ -150,7 +190,7 @@ class Http(unittest.TestCase):
                 self.assertEqual(call("/view", hdr | {"X-Fleet-Action": "send"}, "POST", json.dumps(send))[0], 403)
                 self.assertEqual(call("/view", hdr | {"Origin": "http://wrong.invalid"}, "POST", json.dumps(send))[0], 403)
                 status, body = call("/view", hdr, "POST", json.dumps(send))
-                self.assertEqual((status, len(json.loads(body)["sent"])), (200, 2))
+                self.assertEqual((status, len(json.loads(body)["sent"])), (200, len(v["needs"][0]["options"][0]["messages"])))
                 status, body = call("/view", hdr, "POST", json.dumps(send))
                 self.assertEqual((status, json.loads(body)), (409, {"error": "moved"}))
                 self.assertEqual(call("/view", hdr, "POST", json.dumps(dict(op="undo", id=rid)))[0], 200)
@@ -160,7 +200,7 @@ class Http(unittest.TestCase):
 
 
 class RealDaemon(unittest.TestCase):
-    """The page's own send path against a real daemon: a notice from the person's seat, then a cancel."""
+    """The page's own send path against a real daemon: a notice from the person's seat, a recorded ask, then cancels."""
 
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp(prefix="tz-vw-", dir="/tmp")
@@ -190,6 +230,18 @@ class RealDaemon(unittest.TestCase):
             self.assertNotIn("refused", say([("cancel", dict(item=mid))])[0])
         st = State.from_log("vw", fleet_log_path("vw", os.path.join(self.tmp, "home")))
         self.assertTrue(st.messages.messages[mid.rsplit("/", 1)[-1]]["cancelled"])
+
+    def test_resume_is_a_recorded_ask_a_driver_can_see_even_when_the_coordinator_is_closed(self) -> None:
+        self.assertEqual(self.tz("coordinator", "leave").returncode, 0)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            say = wire_say("vw", os.path.join(self.tmp, "home"), "ada")
+            got = say([("send", dict(to="coordinator", body="kai is quiet. Ask it first.", ask=True, record_ask=True))])[0]["ok"]
+            self.assertEqual(got["key"], "ask/coordinator/ada-1")
+            st = State.from_log("vw", fleet_log_path("vw", os.path.join(self.tmp, "home")))
+            self.assertTrue(any(r["active"] and r["key"] == "ask/coordinator/ada-1" for r in st.claims.claims.values()))
+            say([("cancel", dict(item=got["message"]))])
+        st = State.from_log("vw", fleet_log_path("vw", os.path.join(self.tmp, "home")))
+        self.assertFalse(any(r["active"] and r["key"] == "ask/coordinator/ada-1" for r in st.claims.claims.values()))
 
 
 if __name__ == "__main__":

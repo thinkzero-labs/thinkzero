@@ -31,8 +31,8 @@ main:focus{outline:0}
 .nav{display:flex;align-items:center;gap:8px;padding:6px 10px;border-radius:7px;color:var(--mid);min-height:32px}
 .nav:hover{background:var(--edge);color:var(--fg)}
 .n{font:500 12px var(--mono);color:var(--mid)}
-#roles li{padding:5px 10px;display:grid;grid-template-columns:auto 1fr;column-gap:8px;align-items:baseline}
-#roles .holder{grid-column:2;font-size:12.5px;color:var(--mid)}
+#coord li{padding:5px 10px;display:grid;grid-template-columns:auto 1fr;column-gap:8px;align-items:baseline}
+#coord .holder{grid-column:2;font-size:12.5px;color:var(--mid)}
 #keys{display:grid;grid-template-columns:1fr 1fr;gap:3px 10px;padding:14px 10px;border-top:1px solid var(--edge)}
 #keys div{display:flex;gap:6px;font-size:12px;color:var(--mid)}
 #keys dt{font:500 11px var(--mono);color:var(--fg);min-width:26px}
@@ -108,5 +108,5 @@ dl.facts dd{color:var(--mid)}
 .proof li.guess{border-left-style:dashed;border-left-color:var(--mid)}
 #toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:8px 14px;border-radius:8px;font-size:13.5px}
 
-@media(max-width:1100px){#app{grid-template-columns:200px minmax(0,1fr)}#peek{position:static;height:auto;grid-column:1/-1;border-left:0;border-top:1px solid var(--edge)}}
+@media(max-width:1100px){#app{grid-template-columns:200px minmax(0,1fr)}#side{grid-row:1/span 2}#peek{position:static;height:auto;grid-column:2;border-left:0;border-top:1px solid var(--edge)}}
 @media(max-width:720px){#app{display:block}#side{position:static;height:auto}.row{grid-template-columns:1fr}.opts,.sub,.steps{grid-column:1;grid-row:auto}#main{padding:20px 14px}}

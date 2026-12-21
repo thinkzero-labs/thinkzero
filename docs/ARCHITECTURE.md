@@ -574,7 +574,7 @@ What a shell agent can read and fake is in [Shell limits](PROTOCOL.md#shell-limi
 | `src/tz/cli/live.py` | `tz live`. Pure parts fold trends and a filterable log; `run_live` owns the terminal. It reloads when the log moved, at most every 2 s, and every 10 s so ages stay right. A key only redraws |
 | `src/tz/web/reader.py` | Folds the log into what a person needs: agents, open asks, recent reports. Redacts secrets. Reads only |
 | `src/tz/web/page.py` | `tz fleet`. Threads from keyed asks and their `--re` replies, wake lines from `worker.*` records, the loopback server, and the one send. `Demo` is a made-up fleet. See [Fleet page](fleet-page.md) |
-| `src/tz/web/needs.py` | The Fleet view at `/view`: same-file, quiet, asked-you and missed-change rows with role targets, the sent tracker and the handled list. Pure, from one folded State |
+| `src/tz/web/needs.py` | The Fleet view at `/view`: same-file, quiet, asked-you and missed-change rows whose ids seal what they send, the sent tracker and the handled list. Pure, from one folded State |
 | `src/tz/web/static/` | The page itself: one HTML file, one script, one stylesheet. No build step, no outside requests |
 | `src/tz/cli/history.py` | `tz history`. `rows` picks the events, `lanes` places the seats. Reads only |
 | `src/tz/cli/agents.py` | `tz agents`, and `tree` for `--tree`. Replays the log, so it needs no daemon |

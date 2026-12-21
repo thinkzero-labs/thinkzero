@@ -762,12 +762,13 @@ class Demo:
                                     expires_ms=exp, ttl_ms=3_600_000), holder, ago)
 
     def crew(self, H: float) -> None:
-        """What the Fleet view shows: roles, two seats on one file, a quiet seat with work, one question asked twice, a missed change."""
+        """What the Fleet view shows: the coordinator seat, two seats on one file, a quiet seat with work, one question asked twice, a missed change."""
         self.gid = 0
+        self.asked: dict[str, str] = {}  # message address -> its ask record's address
+        self.asks: dict[str, str] = {}  # ask record key -> its address
         self.join("kai", "codex")
-        self.note("nova", "role/coordinator", "nova", 6 * H)
-        self.note("nova", "role/builder", "claude kai", 6 * H)
-        self.note("nova", "role/review", "reed", 6 * H)
+        self.join("coordinator", "claude")
+        self.note("coordinator", "status/coordinator", "Watching the Ledger work. Demo record.", .02 * H)
         self.grant("kai", "tests/ledger/test_export.py", .9 * H)
         self.note("kai", "status/kai", "Writing export tests for the ledger page. Demo record.", .85 * H)
         self.task("task.add", "t6", "nova", .9 * H, objective="Cover the CSV export with tests")
@@ -779,7 +780,7 @@ class Demo:
         self.note("claude", "status/claude", "Adding the CSV export button. Demo record.", .03 * H)
         self.ev("check.run", dict(commit="b41f0a", check="unit", ok=True, passed=48, failed_ids=[], seconds=21.0), "claude", .01 * H)
         self.msg("nova", self.ME, "Ship the CSV export behind a flag, or to everyone at once?", ask=True, ago=.15 * H)
-        self.msg("claude", self.ME, "Ship the CSV export to everyone at once, or behind a flag?", ask=True, ago=.1 * H)
+        self.msg("claude", self.ME, "Ship the CSV export behind a flag, or to everyone at once?", ask=True, ago=.1 * H)
         self.note("_tz", "handled/ask/iris/nova-9", "Closed ask ask/iris/nova-9 from nova to iris: no reply in 2 days. Demo record.", 1.1 * H)
         self.note("_tz", "handled/ask/reed/claude-3", "Closed ask ask/reed/claude-3 from claude to reed: answered in done/reed. Demo record.", .6 * H)
 
@@ -793,7 +794,21 @@ class Demo:
             if op == "cancel":
                 mid = p["item"].rsplit("/", 1)[-1]
                 self.ev("msg.cancel", dict(id=mid), self.ME)
+                if claim := self.asked.pop(p["item"], None):  # no reply will come, so its ask record closes, as core does
+                    key = next(k for k, v in self.asks.items() if v == claim)
+                    self.ev("claim", dict(kind="question", id=str(self.n + 1), priority="high", body=None, key=key, replaces=claim), self.ME)
                 out.append(dict(ok=f"tz://{self.FLEET}/msg/{mid}"))
+            elif p.get("record_ask"):  # a recorded ask, as core writes it: a message, then ask/<to>/<me>-<n> citing it
+                mid = self.msg(self.ME, p["to"], p["body"], ask=True, notice=True)
+                addr = f"tz://{self.FLEET}/msg/{mid}"
+                n = 1
+                while f"ask/{p['to']}/{self.ME}-{n}" in self.asks:
+                    n += 1
+                key = f"ask/{p['to']}/{self.ME}-{n}"
+                cid = str(self.n + 1)
+                self.ev("claim", dict(kind="question", id=cid, priority="high", body=p["body"], key=key, cites=[addr]), self.ME)
+                self.asks[key] = self.asked[addr] = f"tz://{self.FLEET}/claim/{cid}"
+                out.append(dict(ok=dict(key=key, message=addr, claim=self.asks[key])))
             else:
                 re_id = p["re"].rsplit("/", 1)[-1] if p.get("re") else None
                 mid = self.msg(self.ME, p["to"], p["body"], re=re_id, key=p["key"], plain=True, notice=bool(p.get("notice")))

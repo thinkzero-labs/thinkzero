@@ -16,6 +16,7 @@ function h(tag, props, ...kids) {
   return e;
 }
 const KIND = { clash: 'Same file', handoff: 'Quiet', answer: 'Asked you', sync: 'Missed', agent: 'Agent' };
+const STATE = { active: 'Active', quiet: 'Quiet · unknown', closed: 'Closed', absent: 'Not here' };
 let V = null, sel = null, picks = {}, drafts = {}, busy = false, lastSent = null, failed = 0;
 const ago = t => { const s = Math.max(0, Math.round(V.time - t)); return s < 60 ? s + 's ago' : s < 3600 ? Math.round(s / 60) + ' min ago' : s < 86400 ? Math.round(s / 3600) + 'h ago' : Math.round(s / 86400) + 'd ago'; };
 function toast(text) { const t = $('toast'); t.textContent = text; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, 3600); }
@@ -61,10 +62,8 @@ function render() {
   $('navNeeds').textContent = V.needs.length || ''; $('needsN').textContent = V.needs.length;
   $('navSent').textContent = V.tracker.length || ''; $('navHandled').textContent = V.handled.length || '';
   $('handledN').textContent = V.handled.length; $('navAgents').textContent = V.agents.length || '';
-  $('roles').replaceChildren(...(V.roles.length ? V.roles.map(r => h('li', {},
-    h('span', { class: 'dot ' + (r.why === 'active now' ? 'on' : r.why === 'idle, seat open' ? 'idle' : '') }),
-    h('span', { text: r.name }), h('span', { class: 'holder', text: r.live ? r.live + ' · ' + r.why : 'no holder' }))) :
-    [h('li', { class: 'holder', text: 'None yet. tz put role/<name> <seats>' })]));
+  const c = V.coordinator;
+  $('coord').replaceChildren(h('li', {}, h('span', { class: 'dot ' + dot(c.state) }), h('span', { text: c.seat }), h('span', { class: 'holder', text: c.why })));
   $('needList').replaceChildren(...(V.needs.length ? V.needs.map(needRow) : [h('li', { class: 'empty', text: 'Nothing needs you.' })]));
   $('sentList').replaceChildren(...(V.tracker.length ? V.tracker.map(sentRow) : [h('li', { class: 'empty', text: 'Nothing sent from here today.' })]));
   $('handledList').replaceChildren(...(V.handled.length ? V.handled.map(x => h('li', {}, h('div', { class: 'row' },
@@ -83,22 +82,23 @@ function needRow(r) {
   return h('li', { class: same(s, sel) ? 'on' : '' }, h('div', { class: 'row', role: 'button', tabindex: '0', onclick: () => choose(s), onkeydown: e => { if (e.key === ' ') { e.preventDefault(); choose(s); } } },
     h('span', { class: 'kind ' + r.kind, text: KIND[r.kind] || r.kind }), h('span', { class: 'title', text: r.title }), opts(r), h('span', { class: 'sub', text: r.sub })));
 }
+function dot(state) { return state === 'active' ? 'on' : state === 'quiet' ? 'idle' : ''; }
 function steps(p) {
-  return [h('span', { class: 'step done', text: 'Sent' }), h('span', { class: 'step' + (p.read ? ' done' : ''), text: 'Read' }),
-    h('span', { class: 'step guess' + (p.changed ? ' done' : ''), text: 'Changed' }), h('span', { class: 'step' + (p.checked ? ' ok' : ''), text: 'Checked' })];
+  return [h('span', { class: 'step done', text: p.queued ? 'Queued' : 'Sent' }), h('span', { class: 'step' + (p.seen ? ' done' : ''), text: 'Seen' }),
+    p.answer ? null : h('span', { class: 'step' + (p.replied ? ' done' : ''), text: 'Replied' }), h('span', { class: 'step' + (p.acted ? ' ok' : ''), text: 'Acted' })].filter(Boolean);
 }
 function sentRow(t) {
   const s = { list: 'sent', id: t.id };
   return h('li', { class: same(s, sel) ? 'on' : '' }, h('div', { class: 'row', role: 'button', tabindex: '0', onclick: () => choose(s) },
     h('span', { class: 'when', text: ago(t.at) }), h('span', { class: 'title', text: t.title }),
     t.undo ? h('button', { type: 'button', class: 'undo', onclick: e => { e.stopPropagation(); undo(t.id); }, text: 'Undo' }) : h('span'),
-    h('div', { class: 'steps' }, t.people.map(p => h('div', { class: 'steps' }, h('span', { class: 'who', text: (p.role ? p.role + ' · ' : '') + p.seat }), steps(p))))));
+    h('div', { class: 'steps' }, t.people.map(p => h('div', { class: 'steps' }, h('span', { class: 'who', text: p.seat }), steps(p))))));
 }
 function agentRow(a) {
   const s = { list: 'agent', id: a.seat }, span = V.span_s;
   return h('li', { class: same(s, sel) ? 'on' : '' }, h('div', { class: 'row agent' + (a.clash ? ' clash' : ''), role: 'button', tabindex: '0', onclick: () => choose(s) },
-    h('div', {}, h('div', { class: 'name' }, h('span', { class: 'dot ' + (a.state === 'working' ? 'on' : a.state === 'idle' ? 'idle' : '') }), a.seat),
-      h('div', { class: 'role', text: a.role ? a.role + ' role' : a.state })),
+    h('div', {}, h('div', { class: 'name' }, h('span', { class: 'dot ' + dot(a.state) }), a.seat),
+      h('div', { class: 'role', text: STATE[a.state] || a.state })),
     h('div', {}, h('div', { class: 'title', text: a.plan || 'No plan said' }),
       h('div', { class: 'line', 'aria-hidden': 'true' }, a.ticks.map(t => { const i = h('i', { class: t.mark === 'check' ? 'check' : '' }); i.style.left = Math.max(0, 100 - (V.time - t.at) / span * 100) + '%'; return i; })),
       a.files.length ? h('div', { class: 'files', text: a.files.join('  ') }) : null),
@@ -109,15 +109,14 @@ function cards(row, o) {
   if (!o) return [h('p', { class: 'note', text: 'Pick an option to see what tz will send.' })];
   if (!o.messages.length) return [h('p', { class: 'note', text: 'Nothing is sent. The row goes aside on this machine.' })];
   const text = drafts[row.id] || '';
-  return o.messages.map(m => h('div', { class: 'card' }, h('div', { class: 'to', text: 'To ' + m.to.label + (m.to.role ? ' · ' + m.to.seat : '') }),
+  return o.messages.map(m => h('div', { class: 'card' }, h('div', { class: 'to', text: 'To ' + m.to.seat + (m.ask ? ' · as a question' : '') }),
     h('p', { text: row.answer ? (text.trim() || 'Your answer goes here.') : m.text })));
 }
 function facts(o) {
-  const out = [];
-  for (const m of o ? o.messages : []) if (m.to.role && !out.some(x => x[0] === m.to.role)) out.push([m.to.role, m.to.seat, m.to.why]);
+  const ms = o ? o.messages : [], asked = ms.some(m => m.ask);
   return h('dl', { class: 'facts' },
-    out.map(([r, seat, why]) => [h('dt', { text: 'Role' }), h('dd', { text: `${r} · held by ${seat}` + (why ? ` (${why})` : '') })]),
-    h('dt', { text: 'If none awake' }), h('dd', { text: 'It reads this on its next tz call' }),
+    ms.map(m => [h('dt', { text: m.to.seat }), h('dd', { text: m.to.why })]),
+    h('dt', { text: 'If not running' }), h('dd', { text: asked ? 'The question stays open until answered. A configured driver may start a closed seat for it' : 'It reads this on its next tz call' }),
     h('dt', { text: 'Also hears it' }), h('dd', { text: 'Nobody else' }),
     h('dt', { text: 'Cost' }), h('dd', { text: 'No wake · $0' }));
 }
@@ -135,19 +134,19 @@ function renderPeek() {
   if (!sel) { p.replaceChildren(h('p', { class: 'note', text: 'Nothing to look at. tz handles the rest.' })); return; }
   if (sel.list === 'sent') {
     const t = V.tracker.find(x => x.id === sel.id);
-    p.replaceChildren(h('div', { class: 'label', text: 'Sent · did their next step change?' }), h('h3', { text: t.title }),
-      t.people.map(q => h('div', { class: 'card' }, h('div', { class: 'to', text: (q.role ? q.role + ' role · ' : '') + q.seat }), h('div', { class: 'steps' }, steps(q)))),
-      h('p', { class: 'note', text: 'Read: its next tz call saw it. Changed: it acted after that, inferred. Checked: a check passed after.' }),
-      t.undo ? h('button', { type: 'button', class: 'send', onclick: () => undo(t.id) }, h('span', { text: 'Undo' }), h('kbd', { text: 'U' })) : h('p', { class: 'note', text: 'Read, so it cannot be taken back. Send a correction instead.' }));
+    p.replaceChildren(h('div', { class: 'label', text: 'Sent · how it landed' }), h('h3', { text: t.title }),
+      ...t.people.map(q => h('div', { class: 'card' }, h('div', { class: 'to', text: q.seat }), h('div', { class: 'steps' }, steps(q)))),
+      h('p', { class: 'note', text: 'Queued: a question still open. Seen: its tz call read it. Replied: it answered this message. Acted: a later record of its cites this message. Other work does not count.' }),
+      t.undo ? h('button', { type: 'button', class: 'send', onclick: () => undo(t.id) }, h('span', { text: 'Undo' }), h('kbd', { text: 'U' })) : h('p', { class: 'note', text: 'Seen, so it cannot be taken back. Send a correction instead.' }));
     return;
   }
   const row = rowOf(sel);
   if (sel.list === 'agent') {
     const a = V.agents.find(x => x.seat === sel.id);
-    const head = [h('div', { class: 'label', text: (a.role ? a.role + ' role · ' : '') + a.state }), h('h3', { text: a.seat }),
+    const head = [h('div', { class: 'label', text: STATE[a.state] || a.state }), h('h3', { text: a.seat }),
       h('ul', { class: 'proof' }, h('li', { class: 'guess', text: 'It says: ' + (a.plan || 'nothing yet') }),
         h('li', { text: 'Last acted ' + ago(a.acted) }), a.files.length ? h('li', { text: 'Holds ' + a.files.join(', ') }) : null,
-        a.state === 'working' ? h('li', { text: 'Working, so no hand off. tz alive ' + a.seat + ' says the same.' }) : null),
+        a.state === 'quiet' ? h('li', { class: 'guess', text: 'Quiet means unknown: it may sit in tz wait. It keeps its work until it answers or closes.' }) : null),
       h('p', { class: 'note', text: 'Solid line: recorded. Dashed: inferred.' })];
     p.replaceChildren(...rowPeek(row, head).flat().filter(Boolean));
     return;
@@ -156,7 +155,7 @@ function renderPeek() {
   p.replaceChildren(...rowPeek(row, head).flat().filter(Boolean));
 }
 
-const ERR = { moved: 'That changed. Look again.', read: 'Already read. Send a correction instead.', empty: 'Write an answer first.', invalid: 'Not sent.', unconfirmed: 'Not confirmed. Check Sent before trying again.' };
+const ERR = { moved: 'That changed. Look again.', read: 'Already seen. Send a correction instead.', empty: 'Write an answer first.', invalid: 'Not sent.', unconfirmed: 'Not confirmed. Check Sent before trying again.' };
 async function send() {
   const row = sel && sel.list !== 'sent' && rowOf(sel), oid = row && picks[row.id];
   if (!row || !oid || busy) return;
@@ -165,7 +164,7 @@ async function send() {
   busy = false;
   if (!r.ok) { toast(ERR[r.error] || ERR.unconfirmed); return load(); }
   delete drafts[row.id]; delete picks[row.id];
-  if (r.sent.length) { lastSent = row.id; toast('Sent. U takes it back until they read it.'); sel = { list: 'sent', id: row.id }; } else toast('Set aside.');
+  if (r.sent.length) { lastSent = row.id; toast('Sent. U takes it back until they see it.'); sel = { list: 'sent', id: row.id }; } else toast('Set aside.');
   document.activeElement?.blur();
   load();
 }
@@ -173,14 +172,14 @@ async function undo(id) {
   id = id || (sel && sel.list === 'sent' ? sel.id : lastSent);
   if (!id) return;
   const r = await post({ op: 'undo', id });
-  toast(r.ok ? 'Taken back. Nobody had read it.' : ERR[r.error] || ERR.unconfirmed);
+  toast(r.ok ? 'Taken back. Nobody had seen it.' : ERR[r.error] || ERR.unconfirmed);
   if (r.ok && lastSent === id) lastSent = null;
   load();
 }
 function agentKey(oid) {
   if (!sel || sel.list !== 'agent') return;
   const row = rowOf(sel), o = row && row.options.find(x => x.id === oid);
-  if (o) pick(row, o.id); else toast(oid === 'handoff' ? 'It is working. No hand off.' : 'Not offered here.');
+  if (o) pick(row, o.id); else toast(oid === 'handoff' ? 'It is active. Ask it, or wait.' : 'Not offered here.');
 }
 function theme() {
   const root = document.documentElement, dark = matchMedia('(prefers-color-scheme: dark)').matches;

@@ -290,8 +290,8 @@ class Roles(Base):
     def test_nothing_in_the_view_names_a_seat_the_fleet_does_not_have(self):
         v = self.w.view()
         self.assertEqual((v["fleet"], v["human"], list(v["senders"])), ("demo", "ada", ["nova", "claude"]))
-        self.assertEqual(set(v["targets"]), {"nova", "claude", "iris", "reed", "kai"})
-        self.assertEqual({s["seat"] for s in v["seats"]}, {"nova", "claude", "iris", "reed", "kai", "ada"})
+        self.assertEqual(set(v["targets"]), {"nova", "claude", "iris", "reed", "kai", "coordinator"})
+        self.assertEqual({s["seat"] for s in v["seats"]}, {"nova", "claude", "iris", "reed", "kai", "coordinator", "ada"})
 
 
 class Owner(Base):
