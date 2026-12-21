@@ -20,7 +20,7 @@ Install with [uv](https://docs.astral.sh/uv/) or `pipx install thinkzero`, then 
 
 ```sh
 uv tool install thinkzero
-tz --version                 # tz 2.6.0
+tz --version                 # tz 2.6.1
 cd your-repo
 tz init
 ```
