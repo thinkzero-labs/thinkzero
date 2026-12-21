@@ -148,6 +148,24 @@ class InitHooksTest(unittest.TestCase):
         self.assertIn("src/b.py is held by bob", self.edit("alice", "src/b.py").stderr)  # bob had this one first
         self.assertEqual(self.edit("bob", "src/b.py").returncode, 0)
 
+    def test_an_edit_hook_waits_for_a_busy_log_with_no_daemon(self) -> None:
+        from tz.daemon.autostart import hook_claim
+        from tz.daemon.leases import LeaseStore, LogBusyError
+
+        self.tz("alice", "put", "plan", "start")
+        real, calls = LeaseStore.acquire, []
+
+        def busy_first(store, seat, *args, **kw):
+            calls.append(seat)
+            if len(calls) == 1:  # alice has the log for her own claim while bob asks
+                real(store, "alice", None, ["a.py"], "edit", self.repo, soft=True, solo=True)
+                raise LogBusyError("the log is busy")
+            return real(store, seat, *args, **kw)
+
+        with mock.patch.object(LeaseStore, "acquire", busy_first):
+            state, held = hook_claim("ih", "a.py", home=self.home, session="s-bob", cwd=self.repo, agent="bob")
+        self.assertEqual((state, [h["seat"] for h in held], calls), ("busy", ["alice"], ["bob", "bob"]))
+
     def test_two_seats_that_both_found_a_file_free_do_not_both_get_it(self) -> None:
         from tz.daemon.leases import LeaseStore
 

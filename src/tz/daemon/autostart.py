@@ -839,7 +839,7 @@ def _same_session(fleet: str, session: str | None, seat: str) -> bool:
 def hook_claim(fleet: str, path: str, *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None) -> tuple[str, list[dict[str, Any]]]:
     """The edit hook's claim. ("held", []) once this seat holds `path`; ("busy", holders) when another seat held it
     first, and nothing is taken; ("unknown", []) when the log cannot be read or written; ("off", []) with no fleet log."""
-    from .leases import LeaseStore
+    from .leases import LeaseStore, LogBusyError
 
     if not os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")):
         return "off", []
@@ -851,10 +851,16 @@ def hook_claim(fleet: str, path: str, *, home: str | None = None, session: str |
     if held:
         return "busy", held
     seat = (_agent_name(agent) if agent else None) or session_seat(fleet, session, home)
-    try:
-        res = LeaseStore(fleet, home=home, timeout=0.5).acquire(seat, harness_pid(), [path], "edit", cwd or os.getcwd(), soft=True, ttl=CLAIM_TTL, solo=True)
-    except Exception:
-        return "unknown", []
+    for left in range(9, -1, -1):
+        try:
+            res = LeaseStore(fleet, home=home, timeout=0.5).acquire(seat, harness_pid(), [path], "edit", cwd or os.getcwd(), soft=True, ttl=CLAIM_TTL, solo=True)
+            break
+        except LogBusyError:  # no daemon, and another call has the log: it may be claiming this very file, so wait for it
+            if not left:
+                return "unknown", []
+            time.sleep(0.05)
+        except Exception:
+            return "unknown", []
     if not res.get("ok"):  # another seat took it in the gap
         if _same_session(fleet, session, str(res.get("holder"))):
             return "held", []
