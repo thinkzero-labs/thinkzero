@@ -38,6 +38,9 @@ MAX_TAIL = 4 * 1024 * 1024  # more new log than this since the last hook call: a
 
 HOOK_MATCHER = "Edit|Write"  # `tz init` gates edits only: a claim before each write, nothing on reads or shell calls
 WAKE_TIMEOUT = 12 * 3600  # seconds Claude Code lets the Stop wake hook wait; it ends itself two minutes sooner
+END_TIMEOUT = 1.0  # seconds each SessionEnd socket step may take: Claude Code gives all its SessionEnd hooks 1.5 s
+END_SEATS = 8  # the most named seats one session's end closes
+END_TAIL = 4 * 1024 * 1024  # bytes of log the SessionEnd hook reads to see which seats left already
 SESSION_MATCHER = "startup|resume|compact"  # when the brief is printed into the session
 LEGACY_HOOK_MATCHER = "Edit|Write|MultiEdit|Read|Bash|apply_patch"  # the radar hook before 2.4, still served for old installs
 POST_HOOK_MATCHER = "Edit|Write|MultiEdit|Read"
@@ -898,6 +901,92 @@ def _session_event(event, fleet, home, payload, session, who, stream):
     return 0
 
 
+def _end_seats(fleet: str, session: str, me: str) -> list[dict[str, Any]]:
+    """Every seat this session saved, `me` first: the CLI's files for its named seats (a subagent's `TZ_AGENT` among
+    them), its own file, and the MCP relay's. They all end with the session. A seat file named by `$TZ_SEAT_FILE` may
+    serve other sessions, so it counts only as `me`, and the person's own seat never counts."""
+    import glob
+
+    from ..cli.client import agent_seat_path, session_seat_path
+    from ..daemon.autostart import saved_seat_ok
+
+    pinned = os.path.abspath(env) if (env := os.environ.get("TZ_SEAT_FILE")) else None
+    named = sorted(glob.glob(agent_seat_path(fleet, session, "*")))[:END_SEATS]
+    found: dict[str, dict[str, Any]] = {}
+    for path in dict.fromkeys([*([pinned] if pinned else []), agent_seat_path(fleet, session, me), *named, session_seat_path(fleet, session), _mcp_ticket_path(fleet, session)]):
+        saved = _load_cli_seat(path)
+        agent = saved.get("agent")
+        if (saved.get("fleet") == fleet and isinstance(agent, str) and agent and agent not in found and isinstance(saved.get("ticket"), str)
+                and (path != pinned or agent == me) and saved_seat_ok(agent)):
+            found[agent] = saved
+    return sorted(found.values(), key=lambda saved: saved["agent"] != me)
+
+
+def _left_already(fleet: str, home: str | None, agents: set[str]) -> set[str]:
+    """The agents whose last seat record in the log's tail is a close (`tz leave`, `tz close`). A call as one of them
+    would open its seat again only to close it. Reads at most `END_TAIL` bytes, never the whole log."""
+    from ..daemon.paths import fleet_log_path
+
+    try:
+        with open(fleet_log_path(fleet, home), "rb") as fh:
+            fh.seek(max(0, fh.seek(0, os.SEEK_END) - END_TAIL))
+            tail = fh.read(END_TAIL)
+    except OSError:
+        return set()
+    shut: dict[str, bool] = {}
+    for line in tail.split(b"\n"):
+        if b'"kind":"seat.join"' not in line and b'"kind":"seat.gone"' not in line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue  # the first line of the tail may be cut
+        body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
+        if body.get("agent") in agents:
+            shut[body["agent"]] = ev.get("kind") == "seat.gone" and bool(body.get("closed"))
+    return {agent for agent, closed in shut.items() if closed}
+
+
+def _session_end(fleet: str, home: str | os.PathLike[str] | None, payload: dict[str, Any], session: str | None, who: str | None) -> int:
+    """SessionEnd: the session is over, so each of its seats leaves, the same as `tz leave`, and a seat waiting on one
+    in `tz wait` stops waiting. `/clear` fires SessionEnd too and the session goes on, so it is skipped. Claude Code
+    gives SessionEnd hooks 1.5 s in all, so this reads the session's seat files and the log's tail and makes one call
+    per seat. It never starts a daemon or joins a seat, prints nothing, and exits 0 whatever happens."""
+    reason = payload.get("reason") if isinstance(payload.get("reason"), str) and payload.get("reason") else "other"
+    if reason == "clear" or not session:
+        return 0
+    from ..cli.client import _rpc_once
+    from ..daemon.autostart import session_seat
+    from ..daemon.paths import fleet_dir
+
+    h = os.fspath(home) if home is not None else None
+    try:
+        me = who or session_seat(fleet, session, h)
+        mark = os.path.join(fleet_dir(fleet, h), "wake", "".join(c if c.isalnum() or c in "-_" else "_" for c in session)[:96] or "session")  # as run_wake_hook names it
+        if os.path.isfile(mark):  # the Stop hook's background mail wait sees its mark change and steps aside first, so it cannot read mail as a seat that left
+            with open(mark, "w", encoding="utf-8") as fh:
+                fh.write("ended")
+        seats = _end_seats(fleet, session, me)
+        if not seats:
+            return 0  # this session never joined the daemon: nothing to close
+        gone = _left_already(fleet, h, {saved["agent"] for saved in seats})
+        sock = _face_sock(find_fleet_dir(fleet, home=h, prefer=("sock", "joins")))
+    except Exception:
+        return 0
+    why = f"session ended ({_clean(reason, 40)})"
+    for saved in seats:
+        if saved["agent"] in gone:
+            continue
+        # The saved connection only, from memory: no seat file is written, and a connection that was replaced or reaped
+        # is refused rather than joined again, so an agent now working in another session is not closed.
+        hello = {"tz": 2, "ticket": saved["ticket"], **({"seat": saved["seat"]} if isinstance(saved.get("seat"), str) else {"keep": True})}
+        try:
+            _rpc_once(sock, hello, [("leave", {"why": why})], timeout=END_TIMEOUT)
+        except Exception:
+            pass
+    return 0
+
+
 def run_hook(
     fleet_name: str | None,
     *,
@@ -965,6 +1054,8 @@ def run_hook(
 
             h = os.fspath(home) if home is not None else None
             return run_wake_hook(fleet_name, h, who or session_seat(fleet_name, session_id, h), session_id)
+        if event_low == "sessionend":
+            return _session_end(fleet_name, home, payload, session_id, who)
         if event_low in ("sessionstart", "stop"):
             return _session_event(event_low, fleet_name, home, payload, session_id, who, stream)
         if claim and not block and event_low == "pretooluse":
@@ -1609,12 +1700,14 @@ def _merge_hook_list(hooks: dict[str, Any], event: str, matcher: str | None, hoo
 
 def claude_hooks(hooks: dict[str, Any], hook_cmd: str) -> dict[str, Any]:
     """The hooks `tz init` wires into Claude Code, merged into `hooks` in place: the brief at SessionStart, a claim
-    before each Edit or Write, a question check at Stop, and at Stop a background wait that wakes the idle session
-    when mail comes (asyncRewake), so no seat runs `tz wait --mail` by hand. tz's old PostToolUse radar entry is taken out."""
+    before each Edit or Write, a question check at Stop, at Stop a background wait that wakes the idle session
+    when mail comes (asyncRewake), so no seat runs `tz wait --mail` by hand, and a leave at SessionEnd, so a seat
+    waiting on this one learns it is gone. tz's old PostToolUse radar entry is taken out."""
     _merge_hook_list(hooks, "SessionStart", SESSION_MATCHER, hook_cmd)
     _merge_hook_list(hooks, "PreToolUse", HOOK_MATCHER, hook_cmd + " --claim")
     _merge_hook_list(hooks, "Stop", None, hook_cmd)
     _merge_hook_list(hooks, "Stop", None, hook_cmd + " --wake", wake=True)
+    _merge_hook_list(hooks, "SessionEnd", None, hook_cmd)  # every reason: the hook itself skips /clear, after which the session goes on
     if isinstance(hooks.get("PostToolUse"), list):
         post = {"PostToolUse": hooks.pop("PostToolUse")}
         _strip_tz_hooks(post)

@@ -251,7 +251,7 @@ tz help --all      # every verb. tz --help lists the ones you use daily
 
 Before you split work or build on someone's result, read who they are. The tree shows what each seat runs on, where it works and what it plans. Two seats in two worktrees can plan the same change in different files, and only the plans show it. A card is what a seat says about itself: weigh it, and check the work of a seat whose model or record you do not trust.
 
-A closed seat is off `tz agents` unless it still holds a claim. `tz send`, `tz ask` and `tz offer --to` to it are stored with a one-line note, and it reads them on its next `tz brief` after its next `tz` call brings it back. Only `--wake` to a closed seat is refused (exit `2`), since a wake would restart a seat closed on purpose. Asks it sent are cancelled, so nobody owes it an answer. Run `tz leave` as your last command when your session ends.
+A closed seat is off `tz agents` unless it still holds a claim. `tz send`, `tz ask` and `tz offer --to` to it are stored with a one-line note, and it reads them on its next `tz brief` after its next `tz` call brings it back. Only `--wake` to a closed seat is refused (exit `2`), since a wake would restart a seat closed on purpose. Asks it sent are cancelled, so nobody owes it an answer. Run `tz leave` as your last command when your session ends. In Claude Code, `tz init` wires a SessionEnd hook that runs it for you on every exit except `/clear`. A session you resume gets its seat back on its next `tz` call, but not its explicit claims or held tasks: claim and take them again.
 
 ```sh
 tz agents --json                # every card, every field

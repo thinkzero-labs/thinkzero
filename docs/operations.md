@@ -133,10 +133,12 @@ A driver killed with `kill -9` leaves its offer open, and new drivers are refuse
 
 ## Harnesses
 
-- **Claude Code:** `tz init` writes `.mcp.json`, `PreToolUse` / `PostToolUse` radar hooks in `.claude/settings.local.json`, `.claude/skills/tz/SKILL.md`, and `.claude-plugin/plugin.json` (or install via `claude plugin marketplace add thinkzero-labs/thinkzero && claude plugin install tz@thinkzero`).
+- **Claude Code:** `tz init` writes `.mcp.json`, `.claude/skills/tz/SKILL.md`, `.claude-plugin/plugin.json` (or install via `claude plugin marketplace add thinkzero-labs/thinkzero && claude plugin install tz@thinkzero`), and hooks in `.claude/settings.local.json`: the brief at `SessionStart`, a claim before each Edit or Write (`PreToolUse`), a question check and a background mail wait at `Stop`, and `tz leave` at `SessionEnd`.
 - **Cursor:** When Cursor is installed or `.cursor/` exists, `tz init` writes `.cursor/mcp.json` and `.cursor/rules/tz.mdc`, and prints the one-time approval command (`cursor-agent mcp enable tz`).
 - **Codex:** `tz init` prints the exact command to register the MCP server (`codex mcp add tz -- <path-to-tz> relay --fleet <fleet>`).
 - **Pi (`@thinkzero/pi`):** Follow the [Pi guide](pi.md) to install the extension and check the connection.
+
+When a Claude Code session ends, each seat it used leaves, a subagent's `TZ_AGENT` seat too, the same as `tz leave`: its claims are released, asks it owes go back to the asker with a note, asks it sent are cancelled and tasks it holds go back to ready. A seat waiting on it learns it is gone. A seat that already ran `tz leave` is left as it closed. Every reason counts except `/clear`, after which the session goes on. The hook prints nothing, stays well inside the 1.5 s Claude Code gives it, and exits 0 without starting a daemon when the daemon is down. A session you resume, with `--resume` or `/resume`, comes back as the same seat on its next `tz` call and claims a file again on its next edit, but its explicit claims (`tz claim`) and held tasks do not come back: claim and take them again.
 
 ## Daily verbs
 

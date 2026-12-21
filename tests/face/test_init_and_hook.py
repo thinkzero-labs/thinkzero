@@ -310,6 +310,10 @@ class TestTzInit(InitHookTestBase):
             self.assertEqual(len(stop), 2)  # the question check, and the background wait that wakes an idle session on mail
             self.assertTrue(stop[1]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {home} --wake"))
             self.assertEqual((stop[1]["hooks"][0]["asyncRewake"], stop[1]["hooks"][0]["timeout"]), (True, 12 * 3600))
+            end = settings["hooks"]["SessionEnd"]  # the seat leaves when the session ends. No matcher: the hook skips /clear itself
+            self.assertEqual(len(end), 1)
+            self.assertNotIn("matcher", end[0])
+            self.assertTrue(end[0]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {home}"))
 
             # 4. Verify .claude-plugin/plugin.json manifest
             plugin_path = os.path.join(work, ".claude-plugin", "plugin.json")
@@ -319,7 +323,7 @@ class TestTzInit(InitHookTestBase):
             self.assertEqual(plugin["name"], "thinkzero")
             self.assertIn("tz", plugin["mcpServers"])
             self.assertEqual(plugin["hooks"]["PreToolUse"][0]["matcher"], HOOK_MATCHER)
-            self.assertEqual(sorted(plugin["hooks"]), ["PreToolUse", "SessionStart", "Stop"])
+            self.assertEqual(sorted(plugin["hooks"]), ["PreToolUse", "SessionEnd", "SessionStart", "Stop"])
 
             # 5. Verify daemon started, socket healthy <50ms, and lead invite code minted
             self.assertTrue(res["daemon"]["started"])

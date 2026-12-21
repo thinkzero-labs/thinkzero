@@ -1093,7 +1093,7 @@ def build_parser() -> argparse.ArgumentParser:
     pk.add_argument("--claude-hook", action="store_true", help="Emit Claude Code PreToolUse JSON")
     pk.set_defaults(fn=_cmd_peek)
 
-    hk = sub.add_parser("hook", help="Harness hooks: brief at SessionStart, a claim before each edit, a question check at Stop")
+    hk = sub.add_parser("hook", help="Harness hooks: brief at SessionStart, a claim before each edit, a question check at Stop, a leave at SessionEnd")
     hk.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
     hk.add_argument("--home", help="Base fleets state directory")
     hk.add_argument("--repo", help="Repository root for normalizing file paths")
