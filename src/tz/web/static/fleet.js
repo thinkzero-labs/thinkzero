@@ -312,7 +312,8 @@ function renderSide() {
     topics.length ? [h('div', { class: 'label', text: 'Topics', title: 'Reports matched by keyword. No threads yet.' }), topics.map(p => link('#/p/' + p.name, p.name, here(p.name), hot(p.name)))] : null,
     link('#/new', 'New project', route.view === 'fresh', null, h('span', { class: 'plus', 'aria-hidden': 'true', text: '+' })),
     h('div', { class: 'label', text: 'Fleet' }),
-    link('#/agents', 'Agents', route.view === 'agents' || route.view === 'agent', h('small', { text: open + ' open' }))].flat(Infinity).filter(Boolean));
+    link('#/agents', 'Agents', route.view === 'agents' || route.view === 'agent', h('small', { text: open + ' open' })),
+    link('/view', 'Fleet view', false, h('small', { text: 'roles, files, sends' }))].flat(Infinity).filter(Boolean));
 }
 
 // ---------- today

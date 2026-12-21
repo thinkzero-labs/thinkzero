@@ -9,6 +9,25 @@ tz fleet            # your fleet
 
 The page runs on your computer and listens on loopback only. It reads the fleet log. It sends one thing: a request you reviewed and clicked send on.
 
+## Fleet view
+
+`/view` on the same page, linked as **Fleet view**, is for running the fleet rather than one project. It lists what needs you, what you sent and how it landed, what tz handled without you, and every agent on a two-hour line.
+
+| Row | When | Buttons |
+|---|---|---|
+| Same file | Two seats hold a live claim on one file | `<a> first`, `<b> first`: one pauses with `tz wait <file>`, the other goes on |
+| Quiet | A seat holds files or a task and has not acted in 15 minutes | Ask coordinator to resume, or Ask `<seat>` |
+| Asked you | A seat's ask to you has no answer. The same question from two seats, word for word, is one row | Answer, or Answer both |
+| Missed | A `change/` or `contract/` about a file a seat holds landed after its last act | Sync `<seat>`, or It does not matter |
+
+Buttons name seats. Work that may need a new owner goes to the fixed seat `coordinator`. A quiet seat is unknown, not gone: it may sit in `tz wait --mail` and make no call, so it keeps its work until it answers or closes. **Ask coordinator to resume** sends the coordinator a recorded question, as `tz ask` does: it stays open as `ask/coordinator/<you>-<n>` until answered, and asks the coordinator to check with the quiet seat first. If the coordinator seat is closed, a configured `tz wake-driver --fresh coordinator` may start one for it. Nothing moves work on its own.
+
+Every send shows first: the exact text, who gets it, that seat's state and the cost. The row's id seals those recipients and that text. If the row changed before you press Send, the send is refused and the page shows the new row. A second press of the same row sends nothing. Nothing wakes anyone and nothing costs money. A note goes from your seat as a notice, which never answers an ask that seat owes you. Only Answer closes an ask. `U` takes a send back while nobody has seen it, and taking back a question closes its record.
+
+Sent rows track each recipient from the log alone: **Sent**, or **Queued** while a question is open, **Seen** (its tz call read it), **Replied** (it answered this message) and **Acted** (a later record of its cites this message, the only green). Other work by that seat does not count. Handled rows are `handled/` records the daemon wrote, like an ask it closed, and seats it closed. The page keeps which message each row sent in `page.json`.
+
+An agent's own row offers **Sync** and, when it has been quiet for 15 minutes, **Ask coordinator to resume**. The sidebar shows the coordinator seat's state. Keys: `J` `K` move, `1` `2` pick, Enter send, `U` undo, `S` sync, `H` ask coordinator to resume, `T` theme.
+
 ## Model
 
 ```
