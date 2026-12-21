@@ -447,7 +447,11 @@ def _invoke_job(run_fn: Callable[..., Any], fleet: Any) -> None:
 
 def _default_fleet(name: str, home: str, **kw: Any) -> Any:
     from ..core.fleet import Fleet  # type: ignore[import-not-found]
-    return Fleet(name, home=home, **kw)
+    from ..proof.receipts import attach
+
+    fleet = Fleet(name, home=home, **kw)
+    attach(fleet)  # a signed receipt per record, by the seat that wrote it (tz verify)
+    return fleet
 
 
 def _default_serve(fleet: Any, sock: str) -> Any:

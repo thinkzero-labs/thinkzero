@@ -243,6 +243,7 @@ tz agents --tree   # who started whom, and each seat's harness, model, worktree,
 tz leave "task done"   # you are done here: your seat closes and asks you owe go back to the asker
 tz close <seat> "session over"   # close a seat whose session is gone. Takes the steer right, which a captain has
 tz world --screen  # who holds what, open asks, handbacks, last events
+tz verify          # was each record signed by the seat that wrote it, and is it unchanged? Exit 0 yes, 1 no receipts yet, 2 a problem
 tz help --all      # every verb. tz --help lists the ones you use daily
 ```
 
