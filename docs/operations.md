@@ -159,6 +159,8 @@ tz wake-driver --fresh coordinator --cap 3 -- claude -p "You are the coordinator
 - **Codex:** `tz init` prints the exact command to register the MCP server (`codex mcp add tz -- <path-to-tz> relay --fleet <fleet>`).
 - **Pi (`@thinkzero/pi`):** Follow the [Pi guide](pi.md) to install the extension and check the connection.
 
+`tz relay` advertises the [`ai.thinkzero/workspace`](spec/workspace.md) extension in its `initialize` result, under `capabilities.extensions`: revision `"0"`, enforcement `"workspace"`, and a map from each workspace operation to the tool that serves it (`offer` is `spawn`; the rest keep their names). Every mapped tool answers by name in both profiles, even where `tools/list` shows only the five verbs.
+
 When a Claude Code session ends, each seat it used leaves, a subagent's `TZ_AGENT` seat too, the same as `tz leave`: its claims are released, asks it owes go back to the asker with a note, asks it sent are cancelled and tasks it holds go back to ready. A seat waiting on it learns it is gone. A seat that already ran `tz leave` is left as it closed. Every reason counts except `/clear`, after which the session goes on. The hook prints nothing, stays well inside the 1.5 s Claude Code gives it, and exits 0 without starting a daemon when the daemon is down. A session you resume, with `--resume` or `/resume`, comes back as the same seat on its next `tz` call and claims a file again on its next edit, but its explicit claims (`tz claim`) and held tasks do not come back: claim and take them again.
 
 ## Daily verbs
