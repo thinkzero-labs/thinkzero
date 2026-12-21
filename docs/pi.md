@@ -4,7 +4,7 @@ Two Pi sessions share a checkout. One renames a field in `api.py` while the othe
 
 ## Install and check
 
-Use Python 3.12 or newer and Pi. We tested Pi 1.9.0 with Node 22.22.2. For a quick demo without Pi or a model, install Thinkzero and run `tz try`.
+Use Python 3.12 or newer and Pi. We tested Pi 1.9.0 with Node 22.22.2.
 
 Install the CLI and the Pi extension.
 
