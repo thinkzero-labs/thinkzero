@@ -449,6 +449,22 @@ class InitHooksTest(unittest.TestCase):
         self.assertIn("tz put tool (key: reply/<their seat>", argv[4])  # Codex's sandbox blocks tz send in its shell
         self.assertNotIn("rebase on main", self.tz("bob", "recv").stdout)  # taken by Codex, so read once
 
+    def test_a_seat_that_only_claimed_says_its_harness(self) -> None:
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        payload = {"hook_event_name": "PreToolUse", "cwd": self.repo, "tool_name": "Edit"}
+        for stop, agent, path, extra, env, label in ((True, "bob", "a.py", {}, {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s-bob"}, "claude"),  # no daemon: straight to the log
+                                                     (False, "carol", "b.py", {"turn_id": "t"}, {}, "codex")):
+            if stop:
+                stand_stop("ih", home=self.home, wait=10)
+            else:
+                self.assertEqual(self.tz("alice", "put", "plan", "go on").returncode, 0)  # the daemon is back
+            said = {**payload, "session_id": f"s-{agent}", "tool_input": {"file_path": os.path.join(self.repo, path)}, **extra}
+            got = subprocess.run([sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih", "--claim"], input=json.dumps(said), cwd=self.repo, env=self.env(agent, **env),
+                                 capture_output=True, text=True, timeout=30)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            rows = {r["seat"]: r for r in json.loads(self.tz("alice", "agents", "--json").stdout)["agents"]}
+            self.assertEqual((rows[agent]["harness"], rows[agent]["joined"]), (label, False))
+
     def test_a_codex_session_start_says_its_seat_runs_in_codex(self) -> None:
         self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
         for agent, env in (("bob", {}), ("carol", {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "outer"})):  # the second from a Claude Code shell

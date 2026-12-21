@@ -46,7 +46,7 @@ def seat_rows(snap: Snap, core: list[dict[str, Any]], now: float, cards: dict[st
         }
         row["card"] = dict((cards or {}).get(name, {}))
         row["parent"] = parent_of(name, row["card"], names)
-        row["harness"] = row["card"].get("harness") or (c.get("harness") if c.get("harness") != "unknown" else None)  # a seat with no card still said its harness when it joined
+        row["harness"] = row["card"].get("harness") or (c.get("harness") if c.get("harness") != "unknown" else None) or snap.harness.get(name)  # a seat with no card still said its harness when it joined, or when its hook claimed a file
         row["joined"] = name in by_core  # false: the name wrote to the log (a resource lock, say) but never took a seat
         row["closed"] = c.get("closed") or None  # closed on purpose with tz leave or tz close: nothing waits on it
         row["stale"] = not row["closed"] and bool(row["holds"] or row["owes"] or row["unread"]) and (row["acted_s"] is None or row["acted_s"] > STALE_S)

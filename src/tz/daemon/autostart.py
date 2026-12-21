@@ -839,6 +839,7 @@ def _same_session(fleet: str, session: str | None, seat: str) -> bool:
 def hook_claim(fleet: str, paths: list[str], *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None) -> tuple[str, list[dict[str, Any]]]:
     """The edit hook's claim. ("held", []) once this seat holds every path; ("busy", holders) when another seat held
     one first, and nothing is taken; ("unknown", []) when the log cannot be read or written; ("off", []) with no fleet log."""
+    from ..mcp.detect_harness import detect_harness
     from .leases import LeaseStore, LogBusyError
 
     if not os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")):
@@ -854,10 +855,11 @@ def hook_claim(fleet: str, paths: list[str], *, home: str | None = None, session
         if not paths:
             return "held", []
     seat = (_agent_name(agent) if agent else None) or session_seat(fleet, session, home)
+    harness = detect_harness()  # a session whose only tz call is this claim never joins, so the claim says it
     until = time.monotonic() + 3.0
     while True:
         try:
-            res = LeaseStore(fleet, home=home, timeout=0.5).acquire(seat, harness_pid(), paths, "edit", cwd or os.getcwd(), soft=True, ttl=CLAIM_TTL, solo=True)
+            res = LeaseStore(fleet, home=home, timeout=0.5).acquire(seat, harness_pid(), paths, "edit", cwd or os.getcwd(), soft=True, ttl=CLAIM_TTL, solo=True, harness=harness)
             break
         except LogBusyError:  # no daemon, and another call has the log: it may be claiming this very file, so wait for it
             if time.monotonic() > until:
