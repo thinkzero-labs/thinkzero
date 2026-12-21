@@ -131,6 +131,23 @@ Stop a driver with Ctrl-C or `kill`. It stops the command and everything the com
 
 A driver killed with `kill -9` leaves its offer open, and new drivers are refused. Run `tz doctor` as that seat to see the offer. Wait 15 seconds, then run `tz wake-driver --release` as that seat. Drivers do not survive a daemon restart, so start them again. [All the rules](PROTOCOL.md#wake)
 
+### Start a fresh worker for a seat
+
+A role is a seat name: whoever coordinates runs as `TZ_AGENT=coordinator`, in any harness, and asks to `coordinator` wait in that seat's inbox. When nobody runs that seat, a fresh-worker driver starts one. Run it from your own seat:
+
+```sh
+tz wake-driver --fresh coordinator --cap 3 -- claude -p "You are the coordinator seat on this tz fleet. Run tz brief, then answer your open asks."
+```
+
+- It watches `ask/<seat>/`. When the seat has an open ask and nobody runs it, it runs the command once as that seat (`TZ_AGENT=<seat>`). The offer `{seat, asks, start, cap}` is on stdin.
+- It starts a worker only when the seat is closed: left on purpose (`tz leave`, a session end hook, the idle close) or never joined. An open but quiet seat may still be running, so nothing starts and the ask waits. A worker should leave when it is done (the Claude Code SessionEnd hook does this), so the next ask can start one.
+- An ask is given to one start only. If the worker exits 0 without answering, the ask waits for the seat.
+- If the worker exits non-zero, its asks are marked retriable on `driver/<seat>` and no second start is spent on them. `tz put retry/<seat> "<ask key> ..."` (or `all`) retries them, within the cap.
+- `--cap` is the most starts a day (default 3). At the cap the ask waits and the driver says so once on `driver/<seat>`. The count is kept in the fleet folder, so a restarted driver keeps it.
+- One driver runs per seat on a fleet. A second one exits `2`, so each ask is taken by one runner. A driver that runs as the seat it starts is refused.
+- `--once` stops after the first worker exits 0. Three starts in a row that exit non-zero stop the driver with exit `2`.
+- Only the command on the driver's command line runs, as the seat named there. The log only says when.
+
 ## Harnesses
 
 - **Claude Code:** `tz init` writes `.mcp.json`, `.claude/skills/tz/SKILL.md`, `.claude-plugin/plugin.json` (or install via `claude plugin marketplace add thinkzero-labs/thinkzero && claude plugin install tz@thinkzero`), and hooks in `.claude/settings.local.json`: the brief at `SessionStart`, a claim before each Edit or Write (`PreToolUse`), a question check and a background mail wait at `Stop`, and `tz leave` at `SessionEnd`.
