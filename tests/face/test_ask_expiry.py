@@ -64,6 +64,13 @@ class AskExpiry(unittest.TestCase):
             fl.publish({"kind": "evidence", "body": "done", "cites": [got[10]["message"]]}, key="done/sam", _caller=Caller("sam"))
             self.assertEqual(sweep(fl, _now())["asks"], [got[10]["key"]])
 
+    def test_a_handback_that_cites_the_key_closes_it(self) -> None:
+        with Fleet("ax9", home=self.tmp.name) as fl:
+            fl.join("ada"), fl.join("sam")
+            key = self._ask(fl, "ada", "sam", "rerun?")
+            fl.publish({"kind": "evidence", "body": "reran", "cites": [key]}, key="handback/sam-rerun", _caller=Caller("sam"))
+            self.assertEqual(sweep(fl, _now())["asks"], [key])
+
     def test_a_done_from_someone_else_does_not_close_it(self) -> None:
         with Fleet("ax3", home=self.tmp.name) as fl:
             fl.join("ada"), fl.join("sam"), fl.join("cy")

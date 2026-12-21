@@ -3,7 +3,7 @@
 An open ask record `ask/<target>/<asker>-<n>` closes on the daemon's sweep when one of these holds:
 
 - answered: a later done or handback record, written by the asker or the asked seat, cites the ask (its record or its
-  message address, as `tz done --cites` writes). Only a cite counts: text that mentions the key may say it still waits.
+  message address or its key, as `--cites` writes). Only a cite counts: text that mentions the key may say it still waits.
 - stale: nobody replied for two days. The same age at which the brief stops showing a settled handoff.
 
 An asker that left is not a reason: `tz leave` already returns its asks, and a lost connection may still be running.
@@ -43,7 +43,7 @@ def moot(state: Any, now_ms: int) -> list[tuple[dict[str, Any], str]]:
         if not c["active"] or c["kind"] != "question" or c["board"] is not None or not (ends := parts(str(c["key"] or ""))):
             continue
         target, asker = ends
-        mine = {c["address"], *c["cites"]}
+        mine = {c["address"], c["key"], *c["cites"]}  # its record, its key, or its message
         hit = next((s for s in settles if s["seq"] > c["seq"] and s["agent"] in (asker, target) and mine & set(s["cites"])), None)
         if hit:
             out.append((c, f"answered in {hit['key']}"))
