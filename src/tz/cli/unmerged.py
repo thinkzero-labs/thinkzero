@@ -11,6 +11,7 @@ Whether a sha is merged is asked of git in the claimer's checkout, so a fetch th
 from __future__ import annotations
 
 import json
+import subprocess
 import time
 from datetime import datetime
 from typing import Any, TextIO
@@ -69,7 +70,29 @@ def merged(work: str, sha: str, ref: str) -> bool | None:
     if git_text(work, ["merge-base", sha, ref]).strip() == sha:
         return True
     tree = git_text(work, ["merge-tree", "--write-tree", ref, sha]).splitlines()  # squash merged: merging it again changes nothing
-    return bool(tree) and tree[0] == git_text(work, ["rev-parse", f"{ref}^{{tree}}"]).strip()
+    if tree and tree[0] == git_text(work, ["rev-parse", f"{ref}^{{tree}}"]).strip():
+        return True
+    return _squashed(work, sha, ref)
+
+
+def _squashed(work: str, sha: str, ref: str) -> bool:
+    """The branch's whole change is one commit on `ref` since they split: squash merged, even after `ref` edited the same
+    lines again, which makes merging it again conflict. Patch ids ignore line numbers, so a squash onto a later main still matches."""
+    base = git_text(work, ["merge-base", sha, ref]).strip()
+    if not base or not (mine := _patch_ids(work, git_text(work, ["diff", base, sha]))):
+        return False
+    landed = git_text(work, ["log", "-p", "--no-merges", "--format=commit %H", "-n", "300", f"{base}..{ref}"], timeout=5.0)
+    return bool(mine & _patch_ids(work, landed))
+
+
+def _patch_ids(work: str, diff: str) -> set[str]:
+    if not diff:
+        return set()
+    try:
+        proc = subprocess.run(["git", "-C", work, "patch-id", "--stable"], input=diff, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5.0)
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    return {line.split()[0] for line in proc.stdout.splitlines() if line.strip()}
 
 
 def _here(work: str) -> str:
