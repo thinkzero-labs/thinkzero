@@ -75,11 +75,12 @@ def hero(t: dict[str, str]) -> str:
     body = "\n".join([
         dots(t, 9, 58, 52, 4.6, 1.5),
         '<text x="112" y="82" font-size="36" font-weight="300" letter-spacing="-1.4">thinkzero</text>',
-        '<text x="56" y="236" font-size="70" font-weight="500" letter-spacing="-3.4">Real-time coordination</text>',
-        '<text x="56" y="310" font-size="70" font-weight="500" letter-spacing="-3.4">for agent fleets<tspan class="hot">.</tspan></text>',
+        '<text class="mono mid" x="58" y="158" font-size="17" letter-spacing="2.4">A CLI FOR AGENT FLEETS</text>',
+        '<text x="56" y="236" font-size="70" font-weight="500" letter-spacing="-3.4">Keep your agents</text>',
+        '<text x="56" y="310" font-size="70" font-weight="500" letter-spacing="-3.4">in sync<tspan class="hot">.</tspan></text>',
         dots(t, 34, 902, 62, 7.2, 1.9, fade=True),
     ])
-    return svg(1200, 360, "ThinkZero. Real-time coordination for agent fleets.", sheet(t, css), body)
+    return svg(1200, 360, "thinkzero. A CLI for agent fleets. Keep your agents in sync.", sheet(t, css), body)
 
 
 # The fleet picture. Each row: step, seat, kind, text. A log row and a terminal line may share a step.
@@ -146,8 +147,8 @@ def fleet(t: dict[str, str]) -> str:
 
 def shift(t: dict[str, str]) -> str:
     out = ['<rect class="card" x="40" y="40" width="440" height="380" rx="16"/>',
-           '<text class="mono dim" x="64" y="80" font-size="12" letter-spacing="2">TODAY</text>',
-           '<text x="64" y="112" font-size="21" font-weight="500" letter-spacing="-.4">Each agent keeps its own picture</text>']
+           '<text class="mono dim" x="64" y="80" font-size="12" letter-spacing="2">ALONE</text>',
+           '<text x="64" y="112" font-size="21" font-weight="500" letter-spacing="-.4">Each agent sees only its own context</text>']
     for k in range(3):
         x = 64 + k * 134
         out.append(f'<rect class="dash" x="{x}" y="158" width="124" height="156" rx="12"/><line class="wire" x1="{x + 62}" y1="214" x2="{x + 62}" y2="258"/>')
@@ -155,7 +156,7 @@ def shift(t: dict[str, str]) -> str:
         out.append(f'<rect class="box" x="{x + 12}" y="258" width="100" height="44" rx="9"/><text x="{x + 62}" y="285" font-size="14" font-weight="500" text-anchor="middle">Agent</text>')
     out.append('<text class="mid" x="64" y="372" font-size="14.5">Three partial copies of the work.</text><text class="mid" x="64" y="393" font-size="14.5">Each copy goes stale on its own.</text>')
     out += ['<rect class="card" x="504" y="40" width="656" height="380" rx="16"/>',
-            '<text class="mono hot2" x="528" y="80" font-size="12" letter-spacing="2">WITH THINKZERO</text>',
+            '<text class="mono hot2" x="528" y="80" font-size="12" letter-spacing="2">WITH TZ</text>',
             '<text x="528" y="112" font-size="21" font-weight="500" letter-spacing="-.4">Agents share one live log</text>']
     for k, (name, feed) in enumerate(zip(("Claude Code", "Codex", "Cursor", "Pi"), ("Claims", "Changes", "Decisions", "Handoffs"))):
         x, mid = 528 + k * 156, 528 + k * 156 + 70
@@ -164,9 +165,9 @@ def shift(t: dict[str, str]) -> str:
         out.append(f'<line class="wire" x1="{mid}" y1="301" x2="{mid}" y2="321"/><rect class="soft" x="{x}" y="322" width="140" height="40" rx="9"/>'
                    f'<text class="mid" x="{mid}" y="347" font-size="14" text-anchor="middle">{feed}</text>')
     out.append('<rect class="layer" x="528" y="216" width="608" height="84" rx="12"/><text x="832" y="252" font-size="22" font-weight="500" letter-spacing="-.4" text-anchor="middle">Shared log</text>')
-    out.append('<text class="mid" x="832" y="278" font-size="14.5" text-anchor="middle">Who holds what · What changed · What was decided</text>')
+    out.append('<text class="mid" x="832" y="278" font-size="14.5" text-anchor="middle">Who holds what · What changed · What is free</text>')
     out.append('<text class="mid" x="528" y="393" font-size="14.5">The record outlives any one session. Each agent reads it when it needs to.</text>')
-    label = "Today each agent keeps its own context. With ThinkZero, Claude Code, Codex, Cursor and Pi read and write one shared log of claims, changes, decisions and handoffs."
+    label = "Alone, each agent sees only its own context. With tz, Claude Code, Codex, Cursor and Pi read and write one shared log of claims, changes, decisions and handoffs."
     return svg(1200, 460, label, sheet(t), "\n".join(out))
 
 

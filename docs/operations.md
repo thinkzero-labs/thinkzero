@@ -46,7 +46,7 @@ tz recv --wait 60                       # read incoming mail and answers
 tz wait rep/17/ --for a,b,c --value clean  # a team barrier: until rep/17/a, b and c all say clean
 ```
 
-Exit codes: `0` ok, `1` nothing found or timed out, `2` refused or failed, `3` overlap, exclusive/quota conflict, or stale input.
+Exit codes: `0` ok, `1` nothing found or timed out, `2` refused or failed, `3` overlap, an exclusive or quota conflict, or a stale input on `tz claim --depends-on`. One exception: a refused `tz finish` exits `1`, whether a pinned input is missing (`input_missing`), one moved (`input_changed`) or another take replaced the attempt (`you do not hold <task>`).
 
 A `tz wait` also ends early, with exit `1`, once every other seat that joined the fleet has left with `tz leave` or `tz close`: no one is left to write the key, free the file or send mail. It says so, `tz wait: no change on handoff/next: every other seat left (bob), so nothing more will come. Try: tz get handoff/next`, and `--mail` and the `--for` barrier end the same way. A wait that is already met still returns `0`, so a file the last seat freed when it left reads as free. The wait runs the whole time again once any seat is back. The Stop hook's wait does not end this way, since a seat that comes back later may still send mail. So run `tz leave` when your part is done: a seat waiting on you stops waiting. A `--mail` wait also ends, with exit `1` and its mail left unread, once its own seat is closed while it waits, by its own `tz leave`, its session's end or another seat's `tz close`: `tz wait: no mail for bob: bob is closed (left: done), so its mail stays unread. Try: stop here if you are done, since any tz call opens bob again`. The Stop hook's wait ends the same way, quietly, so mail that comes after a session ended does not open its seat again, unless the close lands in the few milliseconds the wait takes to receive mail already there. The daemon's idle close ends neither, and a seat that joined again since its close is open, so its waits go on.
 
@@ -66,9 +66,11 @@ Both sessions can edit after an unrelated change. After a field rename, the ungu
 
 ## Hand work to another session
 
+The walkthrough, with a demo you can run in one terminal, is [Switch tools mid-task](handoff.md). This section is the reference.
+
 Run `tz launch` for a read-only check before starting another worker. It shows recent open seats, older open seats with unanswered asks or active path claims, and public plans. A local process with the recorded PID may be unrelated. An unknown PID may belong to a working session. Verify the holder and inspect `tz tasks` before acting. This command starts nothing.
 
-`tz live --focus` is the operator view in ThinkZero 2.2. Use a matching daemon and separate seat names in one fleet. Check `tz agents --tree` for names and worktrees. Offers in this view go to the named agent, not to other agents sharing a role. The normal `tz live` screen stays read-only.
+`tz live --focus` is the operator view. Use a matching daemon and separate seat names in one fleet. Check `tz agents --tree` for names and worktrees. Offers in this view go to the named agent, not to other agents sharing a role. The normal `tz live` screen stays read-only.
 
 1. In the operator terminal, open `tz live --focus`. Type `offer ben Check the client against the renamed field` and confirm with `yes`. Note the task ID (for example `t1`). **OFFER** means assigned, not accepted. No agent is started.
 2. In Ben’s session, open the same view and type `take t1`. Confirm. Press Enter in the operator view: **TAKEN** means Ben accepted, not that his process is still alive.
@@ -81,7 +83,7 @@ Run `tz launch` for a read-only check before starting another worker. It shows r
 
 **If a session ends mid-task**, `LOST` means its connection ended, not that the worker stopped. Check the old process, pending writes and claims first. Once all sessions for that holder have ended, an operator with steer rights can confirm `recover t1 ada`. Ada must still take the offer. Silence alone never enables recovery.
 
-**Inputs carry over.** A task keeps every input key an attempt pinned with `--input`. After a handoff, a closed seat or a recovery, the next `tz take` pins those keys again at their current revisions and prints them under `pins:`. The new holder checks them itself and names them at finish: `tz finish "result" --attempt N --input KEY=REV`. A finish without them is refused with `input_missing`, and one after a key moved with `input_changed`. Tasks with no inputs work as before. A bare `tz done` cannot pass the attempt, so on a pinned or protected task it releases your files, leaves the task with you and exits `2` with the `tz finish` to run.
+**Inputs carry over.** A task keeps every input key an attempt pinned with `--input`. After a handoff, a closed seat or a recovery, the next `tz take` pins those keys again at their current revisions and prints them under `pins:`. The new holder checks them itself and names them at finish: `tz finish "result" --attempt N --input KEY=REV`. A finish without them is refused with `input_missing`, and one after a key moved with `input_changed`. Both exit `1`. Tasks with no inputs work as before. A bare `tz done` cannot pass the attempt, so on a pinned or protected task it releases your files, leaves the task with you and exits `2` with the `tz finish` to run.
 
 **Find one decision.** Type `/seat=ben` or `/t1` (exact ID, not `t10`), or search the whole item with `/client`. A match keeps the task, next step, latest evidence and holder context together. `/` clears the filter, Enter refreshes, `q` quits. Clear the filter before acting on a hidden task. `tz live --focus --once --filter seat=ben` and piped output never prompt or act.
 
@@ -168,7 +170,7 @@ When a Claude Code session ends, each seat it used leaves, a subagent's `TZ_AGEN
 ```sh
 tz                        # terminal: banner + fleet screen; piped: <150-token JSON snapshot
 tz live                   # real-time fleet monitor: seat tree, 60m trends, holds, asks, filterable log
-tz fleet                  # the fleet as a browser page on this computer: what needs you, projects, threads. --demo to look around
+tz fleet                  # the fleet as a browser page on this computer: what needs you, projects, threads. /view: the Fleet view. --demo to look around
 tz history [path]         # git-log-style lane view of landed work, claims, and commits
 tz agents --tree          # active seats, lag, unread mail, owed asks, and parent/worktree/model cards
 tz alive <seat>           # before a takeover: exit 1 only if it is closed or absent; quiet means ask it first
@@ -193,11 +195,15 @@ tz leave "task done"      # close your seat and return any unanswered asks
 
 A `--notify` message and the brief's Direction section end with `If you act on it, cite it: tz done --cites tz://…`. The address names the revision that was shown. `tz done --cites` keeps it on `done/<seat>`, with HEAD and the files, so the log tells work that followed that revision from a reply. The MCP `done` tool takes `cites` too. `tz done <key> --cites` exits `2`: closing a key is not work to cite on.
 
-**Asks expire.** The daemon's once-a-minute sweep closes an open ask `ask/<target>/<asker>-<n>` the log shows nobody needs answered: a later `done/` or `handback/` record from the asker or the asked seat cites the ask (`answered in done/ada`), or nobody replied for two days (`no reply in 2 days`). Only a cite counts, so a handback that says "still waiting on ask/sam/ada-1" leaves it open. It cancels the ask's message, so the asked seat owes nothing, writes `handled/<ask key>` with one line on why, and sends each asker one message per sweep: `tz closed your ask <key> to <target>: <why>. Ask again if you still need it: tz ask`, or `tz closed N of your asks: ...` for several. To close an ask as answered, cite its address or key: `tz done "reran the seeds" --cites ask/sam/ada-2` while you hold work, or `tz put handback/<name> "reran the seeds" --cites ask/sam/ada-2` when you hold nothing. A seat that loses its connection keeps its asks. `tz leave` returns them. `tz get handled/` lists what tz closed.
+For a planned path, use `tz get --about newdir/file` to include whole-repo holders. In `tz get newdir/file`, if `newdir` doesn't exist and no narrower grant matches, a grant on `.` alone won't turn a missing key into a hit.
+
+### Asks expire
+
+The daemon's once-a-minute sweep closes an open ask `ask/<target>/<asker>-<n>` the log shows nobody needs answered: a later `done/` or `handback/` record from the asker or the asked seat cites the ask (`answered in done/ada`), or nobody replied for two days (`no reply in 2 days`). Only a cite counts, so a handback that says "still waiting on ask/sam/ada-1" leaves it open. It cancels the ask's message, so the asked seat owes nothing, writes `handled/<ask key>` with one line on why, and sends each asker one message per sweep: `tz closed your ask <key> to <target>: <why>. Ask again if you still need it: tz ask`, or `tz closed N of your asks: ...` for several. To close an ask as answered, cite its address or key: `tz done "reran the seeds" --cites ask/sam/ada-2` while you hold work, or `tz put handback/<name> "reran the seeds" --cites ask/sam/ada-2` when you hold nothing. A seat that loses its connection keeps its asks. `tz leave` returns them. `tz get handled/` lists what tz closed.
+
+### Old records age out
 
 Old work leaves the views by itself, so no one has to sweep it. The brief prints a handoff in full while it is current. One that a newer direction replaced, that waits on no one and that is older than two days joins the last line, `N older handoffs: tz get handoff/`, in the brief and in `.tz/brief.md`; `.tz/brief.json` marks it `"settled": true`. A handoff whose question is still open stays, however old. The fleet screen drops a claim whose lease lapsed more than two days ago, counting from its last renewal, and shows a lapsed claim's age from that renewal. The stored keys stay: `tz get handoff/` lists them and `tz done <key>` still closes one.
-
-For a planned path, use `tz get --about newdir/file` to include whole-repo holders. In `tz get newdir/file`, if `newdir` doesn't exist and no narrower grant matches, a grant on `.` alone won't turn a missing key into a hit.
 
 ## Receipts and tz verify
 
@@ -229,10 +235,10 @@ tz sends anonymous usage counts once a day. What is sent and how to turn it off:
 
 ## Verification
 
-From the repository root with Python 3.12 or newer, run the suite and replay the scripted scenarios.
+From the repository root with Python 3.12 or newer, run the suite in a scratch home and replay the scripted scenarios. The tests start real daemons, and the scratch home keeps them off any fleet you run. The suite takes about 5 minutes, and some tests need Node 22.
 
 ```sh
-PYTHONPATH=src python3 -W error -m unittest discover -s tests -t . -q
+PYTHONPATH=src python3 -m tz scratch -- python3 -W error -m unittest discover -s tests -t . -q
 PYTHONPATH=src python3 -W error -m tz.gym.replay
 ```
 

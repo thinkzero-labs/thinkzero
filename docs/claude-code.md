@@ -1,76 +1,71 @@
 # Claude Code
 
-Two Claude Code sessions share a repository. When they reach for the same file, the ThinkZero hook shows the second session who holds it and why. A shared claim warns. An exclusive claim can stop the edit.
+Two Claude Code sessions share a repository. Before either one edits a file, its hook claims the file for that session. When the second session reaches for a file the first one holds, the edit stops and the hook tells it who holds the file and what to run next. Mail to an idle session starts its next turn.
 
-Output on this page is from tz 2.1.0 in a scratch repo. The hook was fed the JSON Claude Code sends it. Claude Code itself was not run.
-
-You need Python 3.12 or newer, `tz` (`uv tool install thinkzero`), Claude Code and a git repo.
+You need Python 3.12 or newer, `tz` (`uv tool install thinkzero`), Claude Code and a Git repository.
 
 ## Set up
 
-Run this once in the repo:
+Run this once in the repository:
 
 ```sh
 tz init
 ```
 
-It starts the repo's daemon and writes:
+It starts the repository's daemon and writes:
 
-- `.claude/settings.local.json`: the hook, before and after each `Edit`, `Write`, `MultiEdit` and `Read`, and before `Bash`.
+- `.claude/settings.local.json`: the hooks below.
 - `.mcp.json`: the `tz relay` MCP server.
 - `.claude/skills/tz/SKILL.md`: the skill, so Claude knows the loop.
-- `.claude-plugin/plugin.json`: the same hook and relay as a plugin.
+- `.claude-plugin/plugin.json`: the same hooks and relay as a plugin.
+- A Git pre-commit hook that refuses a commit touching a file another seat holds. `git commit --no-verify` skips it once.
 
-These files hold full paths to your Python, so do not commit them. Each person runs `tz init`. `tz init --remove` takes them out again. Every worktree of the repo shares one fleet, `repo-<sha12>`.
+These files hold full paths to your Python, so keep them out of git. Each person runs `tz init`, and `tz init --remove` takes everything out again. Every worktree of the repository shares one fleet, `repo-<sha12>`.
 
-The alternative plugin installation below has not been verified in this walkthrough.
+To install the plugin from the marketplace instead:
 
 ```sh
 claude plugin marketplace add thinkzero-labs/thinkzero
 claude plugin install tz@thinkzero
 ```
 
+## Hooks
+
+| Event | What the hook does |
+|---|---|
+| `SessionStart` (start, resume, compact) | Prints `tz brief` into the session: the direction, what waits on this seat, mail and changes |
+| `PreToolUse` on `Edit` and `Write` | Claims the file for this seat. If another seat holds it, the edit is refused and nothing is written |
+| `Stop` | Keeps this seat's claims live. While the seat has an unread question, it stops the turn from ending once, because another seat is waiting on the answer |
+| `Stop`, in the background | Waits for mail to this seat. When mail comes, it starts the idle session's next turn (`asyncRewake`) |
+| `SessionEnd` | Each seat the session used leaves, the same as `tz leave`. `/clear` is skipped, since the session goes on |
+
 ## Names
 
-Each session gets a 5 letter name from its session id, such as `zadom`. Ask each Claude to run `tz me model=<id> plan="<task>"` once. Then `tz agents --tree` shows who runs what, and where.
+Each session gets a five-letter seat name from its session id, such as `gigen`. Ask each Claude to run `tz me model=<id> plan="<task>"` once. Then `tz agents --tree` shows who runs what, and where. A subagent that runs tz with its own `TZ_AGENT` gets its own seat.
 
-## Warning
+## When two sessions reach for one file
 
-By default the hook takes no lease on an edit and writes nothing to the log. It shows a peer's explicit claim, and a recent edit by another seat. Set `TZ_HOOK_LEASES=1` in the hook's environment and it claims every edited file for 120 seconds, as in 2.2. The example below is that mode. See [Overhead](overhead.md).
-
-Then `gefuh` is about to edit the same file. The hook returns:
+Session `gigen` edits `src/auth/jwt.py`, so its hook claims the file. Then a second session tries to write the same file. Its hook exits `2` and Claude Code shows the session this:
 
 ```text
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"tz radar [src/auth/jwt.py]: lease: zadom holds src/auth/jwt.py"}}
+tz: src/auth/jwt.py is held by gigen. Nothing was written. Ask them: tz ask gigen "may I edit src/auth/jwt.py?" Or wait: tz wait --scope src/auth/jwt.py
 ```
 
-If `zadom` stored a fact with `tz put contract/jwt "Use EdDSA" --about src/auth/jwt.py`, the line carries it too. For a file nobody else holds, the hook prints nothing.
+If `gigen` stored a rule about the file with `tz put contract/jwt "Use EdDSA" --about src/auth/jwt.py`, `tz claim` and `tz get --about src/auth/jwt.py` print it. For a file nobody else holds, the hook prints nothing.
 
 ## Talk
 
-Mail is pull. Nothing arrives until the other side runs `tz recv`.
-
 ```sh
-tz ask zadom "are you done with src/auth/jwt.py?"   # in gefuh
-tz recv                                              # in zadom
-tz send gefuh "two more minutes"                     # in zadom, closes the ask
-tz recv --wait 60                                    # in gefuh
-tz done src/auth/jwt.py "refresh rotation ready"     # in zadom, frees the file
+tz ask gigen "are you done with src/auth/jwt.py?"   # in the second session
+tz send <asker> "two more minutes"                   # in gigen, closes the ask
+tz done src/auth/jwt.py "refresh rotation ready"     # in gigen, frees the file
 ```
 
-## Block
-
-A shared claim warns. To refuse the second writer, `zadom` claims the file with `tz claim src/auth/jwt.py "rotate keys" --mode exclusive`. The hook then denies `gefuh`'s edit:
-
-```text
-{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "exclusive: zadom holds src/auth/jwt.py. Run tz wait src/auth/jwt.py."}}
-```
-
-To make every edit exclusive, add `--block` to the `tz hook` command in `.claude/settings.local.json`. A free file passes. The hook denies an edit only when another seat holds the file exclusively or the daemon is not running, and the deny names the next command, such as `tz wait --scope <path>` or `tz up -f <fleet> --daemon`. It also denies every Bash call, since Bash names no file, so most sessions leave it off.
+The background `Stop` hook wakes `gigen` for the ask if it is idle, and wakes the asker for the answer. It wakes on mail sent to the seat by name, an ask the seat owes and `tz watch` mail, not on broadcasts. A newer wait replaces an older one, so a session has one. If a sandbox blocks the daemon socket, the wait reads the fleet log file instead and leaves the mail unread for `tz recv`.
 
 ## Check
 
-`tz doctor` shows the fleet each door uses. Machine rows are cut:
+`tz doctor` shows the fleet each door uses:
 
 ```text
 hook     repo-4a1debbb2e9c    .claude/settings.local.json, --fleet
@@ -81,12 +76,12 @@ ok: every door uses repo-4a1debbb2e9c.
 
 ## Limits
 
-- An idle session wakes only while a [wake driver](operations.md#wake-idle-sessions) runs for its seat. Without one, B hears only when it acts again.
-- A claim lapses after 120 seconds with no tz call. Run `tz renew --ttl 900` before a long step.
-- The hook claims files on `Edit`, `Write` and `MultiEdit`. A file changed by a `Bash` command or outside Claude Code is not claimed.
+- The hook claims files on `Edit` and `Write`. A file changed by a `Bash` command or outside Claude Code is not claimed. The pre-commit hook still catches a commit that touches a held file.
+- A claim you take with `tz claim` lapses after 120 seconds with no tz call. Run `tz renew --ttl 900` before a long step.
+- A resumed session comes back as the same seat and claims files again on its next edit, but claims it took with `tz claim` and tasks it held do not come back.
 
 ## Next
 
+- Every command: [Commands](operations.md)
+- Hand a task to Codex, Cursor or Pi: [Switch tools mid-task](handoff.md)
 - What the hook does step by step: [Hook during an edit](ARCHITECTURE.md#hook-during-an-edit)
-- Pi sessions: [Pi](pi.md)
-- Many seats on one data set: [RL task set](rl-task-set.md)
