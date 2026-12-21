@@ -21,3 +21,12 @@
 - Agents have discrete, partial views of the continuous world, and are fundamentally bottlenecked by their control loop frequency to act in the environment
 - Multi-agent coordination will likely evolve in tandem with the super intelligence exponential (i.e. problem space continuously evolves)
 - Optimal coordination and communication looks different across the vast domains and use cases
+
+### Pre-push check
+Pull requests run only a Linux smoke in CI (one job, Python 3.12). The full matrix, with macOS, Arm, Python 3.13 and 3.14 and the C locale, runs on main, on tags, and on a PR labelled `full-ci`. Cover your own OS before you push:
+
+```sh
+git config core.hooksPath tools/githooks
+```
+
+The hook runs the fast test dirs plus the replay in about a minute. `TZ_PREPUSH=full` runs the whole suite, and `TZ_PREPUSH=0` or `git push --no-verify` skips it.

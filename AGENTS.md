@@ -15,7 +15,7 @@ PYTHONPATH=src python3 -W error -m tz.gym.replay
 
 The suite takes about 5 minutes. Some tests also need Node 22. For one module, run `PYTHONPATH=src python3 -W error -m unittest tests.core.test_core -q`.
 
-Before a release change, also run `uv build --wheel --sdist --out-dir dist .` and `bash tools/gate_smoke.sh`. CI runs all of this on Linux and macOS with Python 3.12 to 3.14, plus a C-locale run.
+Before a release change, also run `uv build --wheel --sdist --out-dir dist .` and `bash tools/gate_smoke.sh`. CI runs all of this on main on Linux and macOS with Python 3.12 to 3.14, plus a C-locale run. A pull request runs only a Linux smoke (Python 3.12) unless it has the `full-ci` label, so run `tools/githooks/pre-push` before you push (see CONTRIBUTING.md).
 
 ## Rules
 

@@ -1,0 +1,63 @@
+#!/bin/sh
+# Pre-push check for tz. Pull requests run only a Linux smoke in CI, so this
+# covers your own OS (usually macOS) before you push.
+#   install:            git config core.hooksPath tools/githooks
+#   default:            the fast test dirs plus the replay, about a minute
+#   TZ_PREPUSH=full     the whole suite plus the replay
+#   TZ_PREPUSH=0        skip (or git push --no-verify)
+#   TZ_PREPUSH_PYTHON   the Python to use (3.12 or newer)
+# tests/face, tests/contract and tests/docs are left out of the default; CI runs them on every PR.
+set -u
+mode=${TZ_PREPUSH:-fast}
+[ "$mode" = 0 ] && exit 0
+cd "$(git rev-parse --show-toplevel)" || exit 1
+
+py=${TZ_PREPUSH_PYTHON:-}
+if [ -z "$py" ]; then
+  for c in python3 python3.14 python3.13 python3.12; do
+    if command -v "$c" >/dev/null 2>&1 &&
+       "$c" -c 'import sys; sys.exit(sys.version_info < (3, 12))' 2>/dev/null; then
+      py=$c; break
+    fi
+  done
+fi
+if [ -z "$py" ]; then
+  echo "pre-push: no Python 3.12 or newer found; set TZ_PREPUSH_PYTHON, or TZ_PREPUSH=0 to skip" >&2
+  exit 1
+fi
+
+# Tests start real daemons: tz scratch gives them their own HOME, TMPDIR and TZ_HOME,
+# so they never touch a fleet you run yourself.
+PYTHONPATH="$PWD/src"; export PYTHONPATH
+run="$py -m tz scratch --"
+start=$(date +%s)
+log=$(mktemp "${TMPDIR:-/tmp}/tz-prepush.XXXXXX")
+if [ "$mode" = full ]; then
+  what="full suite + replay"
+  $run "$py" -W error -m unittest discover -s tests -t . >"$log" 2>&1
+else
+  what="core gym integrations proof runner stand web + top-level tests + replay"
+  $run "$py" -W error -c '
+import sys, unittest
+loader = unittest.TestLoader()
+suite = unittest.TestSuite()
+for d in ("core", "gym", "integrations", "proof", "runner", "stand", "web"):
+    suite.addTests(loader.discover("tests/" + d, top_level_dir="."))
+for m in ("tests.test_e2e", "tests.test_old_paths", "tests.test_trial_fixes"):
+    suite.addTests(loader.loadTestsFromName(m))
+sys.exit(not unittest.TextTestRunner().run(suite).wasSuccessful())
+' >"$log" 2>&1
+fi
+rc=$?
+if [ $rc -eq 0 ]; then
+  $run "$py" -W error -m tz.gym.replay >>"$log" 2>&1
+  rc=$?
+fi
+secs=$(( $(date +%s) - start ))
+if [ $rc -ne 0 ]; then
+  tail -40 "$log" >&2
+  echo "pre-push: FAILED ($what, ${secs}s, $("$py" -V 2>&1)). Full log: $log. Skip with TZ_PREPUSH=0." >&2
+  exit 1
+fi
+rm -f "$log" 2>/dev/null
+echo "pre-push: ok, ran $what in ${secs}s ($("$py" -V 2>&1))"
