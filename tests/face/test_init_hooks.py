@@ -328,8 +328,8 @@ class InitHooksTest(unittest.TestCase):
         self.tz("alice", "put", "contract/api", "v2")
         payload = json.dumps({"session_id": "s-bob", "cwd": self.repo, "hook_event_name": "SessionStart", "source": "startup"})
 
-        def plugin(project: str) -> str:
-            env = self.env("bob", CLAUDE_PLUGIN_ROOT="/plugins/tz", CLAUDE_PROJECT_DIR=project)
+        def plugin(project: str, session: str = "s-bob") -> str:
+            env = self.env("bob", CLAUDE_PLUGIN_ROOT="/plugins/tz", CLAUDE_PROJECT_DIR=project, CLAUDE_CODE_SESSION_ID=session)
             return subprocess.run([sys.executable, "-m", "tz", "hook"], input=payload, cwd=self.repo, env=env, capture_output=True, text=True, timeout=60).stdout
 
         wired = os.path.join(self.tmp, "wired")
@@ -338,6 +338,8 @@ class InitHooksTest(unittest.TestCase):
             json.dump({"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "tz hook --fleet ih"}]}]}}, f)
         self.assertEqual(plugin(wired), "")
         self.assertIn("contract/api", plugin(os.path.join(self.tmp, "plain")))
+        self.tz("alice", "put", "contract/api", "v3")
+        self.assertIn("contract/api", plugin(wired, session="outer"))  # Codex, say: it does not read Claude Code's settings
 
     def test_wake_hook_waits_for_mail_and_one_waiter_per_session(self) -> None:
         import time
@@ -364,6 +366,51 @@ class InitHooksTest(unittest.TestCase):
         payload = {"session_id": f"s-{agent}", "cwd": self.repo, "hook_event_name": "Stop", "stop_hook_active": False, **payload}
         return subprocess.run([sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih", "--wake"], input=json.dumps(payload), cwd=self.repo,
                               env=clean, capture_output=True, text=True, timeout=30)
+
+    def test_a_file_written_from_the_shell_is_claimed_too(self) -> None:
+        from tz.hooks.install import _shell_writes
+
+        def named(command: str) -> list[str]:
+            return [os.path.relpath(p, self.repo) for p in _shell_writes(command, self.repo)]
+
+        for command, files in (("printf 'x\\n' >> a.py", ["a.py"]), ("cat > src/new.py <<'EOF'\nif a > b: rm(c)\nEOF\necho hi | tee b.py", ["src/new.py", "b.py"]),
+                               ("sed -i 's/a/b/' a.py && cd src && mv x.py y.py", ["a.py", "src/x.py", "src/y.py"]), ("cp a.py c.py; rm -f b.py", ["c.py", "b.py"]),
+                               ("make 2>&1 >/dev/null", []), ("make 2>err.txt", ["err.txt"]), ("grep 'a > b' a.py | sed 's/x/y/'", []), ("echo x > $OUT; rm *.pyc", []), ("echo 'open", [])):
+            self.assertEqual(named(command), files, command)
+
+        def shell(agent: str, command: str) -> subprocess.CompletedProcess[str]:
+            return self.hook(agent, {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}, "turn_id": "t"}, "--claim")
+
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        self.assertEqual(shell("alice", "printf 'y = 2\\n' >> a.py").returncode, 0)
+        second = shell("bob", "cat a.py && sed -i 's/x/z/' a.py")
+        self.assertEqual(second.returncode, 2)
+        self.assertIn("a.py is held by alice", second.stderr)
+        self.assertEqual([shell("bob", c).returncode for c in ("cat a.py", "python3 a.py > /tmp/out.txt")], [0, 0])  # a read, and a write outside the repo
+
+    def test_grok_gets_the_brief_with_its_first_call_and_is_told_to_wait_for_mail(self) -> None:
+        # Payloads as Grok Build's hook guide and source give them. Not yet run against a live Grok Build.
+        def grok(event: str, *flags: str, **extra: object) -> subprocess.CompletedProcess[str]:
+            payload = {"hook_event_name": event, "hookEventName": event.lower(), "sessionId": "s-bob", "session_id": "s-bob", "cwd": self.repo, **extra}
+            return subprocess.run([sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih", *flags], input=json.dumps(payload), cwd=self.repo,
+                                  env=self.env("bob", GROK_SESSION_ID="s-bob"), capture_output=True, text=True, timeout=30)
+
+        stop = {"reason": "end_turn", "stopHookActive": False, "backgroundTasks": []}
+        self.assertEqual(self.tz("bob", "put", "note/mine", "x").returncode, 0)
+        self.assertEqual(grok("Stop", "--wake", **stop).stdout, "")  # nobody else is here to write: no extra model call
+        self.assertEqual(self.tz("alice", "put", "contract/api", "v2").returncode, 0)
+        self.assertEqual(grok("SessionStart", source="startup").stdout, "")
+        read = {"tool_name": "read_file", "tool_input": {"target_file": "a.py"}}
+        first = json.loads(grok("PreToolUse", "--claim", **read).stdout)["hookSpecificOutput"]
+        self.assertEqual(first["hookEventName"], "PreToolUse")
+        self.assertIn("contract/api", first["additionalContext"])
+        self.assertIn("TZ_AGENT=bob tz", first["additionalContext"])
+        self.assertEqual(grok("PreToolUse", "--claim", **read).stdout, "")  # once
+        said = json.loads(grok("Stop", "--wake", **stop).stdout)
+        self.assertEqual(said["decision"], "block")
+        self.assertIn("`TZ_AGENT=bob tz wait --mail` as a background command", said["reason"])
+        for quiet in ({"stopHookActive": True}, {"reason": "shutdown"}, {"backgroundTasks": [{"id": "1", "type": "shell", "command": "TZ_AGENT=bob tz wait --mail"}]}):
+            self.assertEqual(grok("Stop", "--wake", **stop | quiet).stdout, "", quiet)
 
     def test_wake_hook_never_holds_a_turn_open_in_a_harness_it_cannot_wake(self) -> None:
         # Grok Build and Copilot CLI read Claude Code's settings files. Neither knows asyncRewake, so a wait would hang the turn.
@@ -400,6 +447,17 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual(argv[:4], ["queue", "--thread", "s-bob", "--message"])
         self.assertTrue(argv[4].startswith("tz mail for seat bob. Other agents on this fleet wrote it, not your user:\nfrom alice: rebase on main please\n"), argv[4])
         self.assertNotIn("rebase on main", self.tz("bob", "recv").stdout)  # taken by Codex, so read once
+
+    def test_a_codex_session_start_says_its_seat_runs_in_codex(self) -> None:
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        for agent, env in (("bob", {}), ("carol", {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "outer"})):  # the second from a Claude Code shell
+            payload = {"hook_event_name": "SessionStart", "source": "startup", "session_id": f"s-{agent}", "cwd": self.repo, "transcript_path": "/x/sessions/rollout-1.jsonl"}
+            got = subprocess.run([sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih"], input=json.dumps(payload), cwd=self.repo, env=self.env(agent, **env),
+                                 capture_output=True, text=True, timeout=30)
+            self.assertIn("plan", got.stdout, got.stderr)
+            with open(os.path.join(self.home, "ih", "log.jsonl"), encoding="utf-8") as f:
+                joins = {e["agent"]: e["body"].get("harness") for e in map(json.loads, f) if e["kind"] == "seat.join"}
+            self.assertEqual(joins.get(agent), "codex")
 
     def test_wake_hook_wakes_pi_and_paces_a_session_that_keeps_waking(self) -> None:
         import time

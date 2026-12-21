@@ -339,6 +339,32 @@ def one_shot(environ: Mapping[str, str] | None = None, argv: Callable[[int], lis
     return env.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli" and env.get("CLAUDE_CODE_SESSION_ATTENDED") != "1"
 
 
+def grok_wait(name: str, home: str | None, seat: str, payload: dict[str, Any], *, argv: Callable[[int], list[str]] = _argv) -> str | None:
+    """What to tell a Grok Build session at its turn end so that mail can wake it, or None for nothing.
+
+    Grok has no hook that starts a turn, but a background command that ends does. So the agent starts the wait itself, which
+    costs one short model call each time: only while another seat is here to write, and never in `grok -p`, which exits."""
+    from ..daemon.paths import fleet_log_path
+
+    running = payload.get("backgroundTasks") if isinstance(payload.get("backgroundTasks"), list) else []
+    if payload.get("stopHookActive") or payload.get("subagentType") or payload.get("reason") not in (None, "end_turn"):
+        return None
+    if any("tz wait" in str(t.get("command") or t.get("description") or "") for t in running if isinstance(t, dict)):
+        return None
+    args = argv(os.getppid())
+    if any(a in ("-p", "--single", "--prompt-json", "--prompt-file") or a.startswith(("--single=", "--prompt-json=", "--prompt-file=")) for a in args):
+        return None
+    path = fleet_log_path(name, home)
+    if not os.path.isfile(path):
+        return None
+    mail = Mail(seat, path)
+    mail.refresh()
+    if not any(agent != seat and agent not in SYSTEM_NAMES and not gone for agent, gone in mail.seats.values()):
+        return None
+    return (f"tz: other agents work here, and their mail cannot wake this session yet. Run `TZ_AGENT={seat} tz wait --mail` as a background "
+            "command, then end your turn without a word about it. It ends when mail comes: act on that mail then.")
+
+
 def queue_codex(seat: str, session: str, rows: list[dict[str, Any]]) -> bool:
     """Put the mail in an idle Codex session with `codex queue`, which starts its next turn. True once Codex took it.
     Codex shows a queued message as the user's own, so the first line says that other agents wrote it."""
@@ -376,9 +402,9 @@ def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeo
     those has aged out, and its mail stays unread meanwhile. Each turn end starts a new waiter. A waiter that sees a newer
     one for its session, whose session has exited, or whose seat closed, exits 0 quietly and reads nothing.
     In a `claude -p` that exits after its answer it does not wait at all."""
-    from ..daemon.paths import fleet_dir
+    from ..daemon.paths import fleet_dir, fleet_log_path
 
-    if not paced and one_shot():
+    if (not paced and one_shot()) or not os.path.isfile(fleet_log_path(name, home)):  # no log: nobody uses tz here, so leave no trace of a fleet
         return 0
     out = out or sys.stderr  # an asyncRewake hook shows the session its stderr
     path = os.path.join(fleet_dir(name, home), "wake", "".join(c if c.isalnum() or c in "-_" else "_" for c in session)[:96] or "session")

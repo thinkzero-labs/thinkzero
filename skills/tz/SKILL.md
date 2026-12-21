@@ -23,7 +23,7 @@ Ask the user before running `tz init`. It writes config files into their repo.
 ```sh
 cd the-repo
 tz doctor     # which fleet each door uses, machine checks, what init would change
-tz init       # wires .mcp.json, .claude/ hooks & skill, .claude-plugin/, and .cursor/ if Cursor is here
+tz init       # wires .mcp.json, .claude/ hooks & skill, .claude-plugin/, and .codex/, .grok/, .pi/ or .cursor/ where that tool is here
 ```
 
 `tz init --remove` restores what init changed. The repo's daemon starts on the first call and exits after 15 idle minutes.

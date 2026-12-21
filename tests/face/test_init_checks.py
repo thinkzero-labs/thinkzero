@@ -43,35 +43,59 @@ class InitChecks(unittest.TestCase):
         rows = {ln.split("  ")[0]: ln for ln in text.splitlines()}
         self.assertIn("✓ claude code", rows)
         self.assertIn("(.claude/settings.local.json, .mcp.json)", rows["✓ claude code"])
-        self.assertIn("run: codex mcp add tz -- ", rows["→ codex"])
+        self.assertIn("hooks + MCP server (.codex/hooks.json, .codex/config.toml)", rows["✓ codex"])
         self.assertIn("fix: uv tool update-shell", rows["✗ shell"])  # no tz on PATH in this test
         self.assertEqual([c[1] for c in result["checks"]][:2], ["claude code", "codex"])
 
-    def test_codex_and_pi_read_back_as_done_once_the_person_added_tz(self) -> None:
-        both = lambda n: f"/bin/{n}" if n in ("codex", "pi") else None  # noqa: E731
-        rows = lambda text: {ln.split("  ")[0]: ln for ln in text.splitlines()}  # noqa: E731
+    def test_init_wires_codex_grok_and_pi_in_the_repo_and_remove_takes_it_out(self) -> None:
+        import json
+        import tomllib
 
-        def write(rel: str, text: str) -> None:
-            path = os.path.join(self.tmp, rel)
+        both = lambda n: f"/bin/{n}" if n in ("codex", "pi", "grok") else None  # noqa: E731
+        rows = lambda text: {ln.split("  ")[0]: ln for ln in text.splitlines()}  # noqa: E731
+        at = lambda rel: os.path.join(self.repo, rel)  # noqa: E731
+
+        def write(path: str, text: str) -> None:
             os.makedirs(os.path.dirname(path), exist_ok=True)
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
 
-        before = rows(self._init(which=both)[0])
-        self.assertIn("→ codex", before)
-        self.assertIn("→ pi", before)
-        write(".codex/config.toml", '[mcp_servers.tz]\ncommand = "/bin/tz"\nargs = ["relay", "--fleet", "chk"]\n')
-        write(".pi/agent/settings.json", '{"packages": ["npm:@thinkzero/pi"]}')
-        after = rows(self._init(which=both)[0])
-        self.assertIn("config.toml", after["✓ codex"])
-        self.assertIn("settings.json", after["✓ pi"])
-        write(".codex/config.toml", '[mcp_servers.tz]\ncommand = "/bin/tz"\nargs = ["relay", "--fleet", "other"]\n')
-        moved = rows(self._init(which=both)[0])["→ codex"]
-        self.assertIn("set to fleet other", moved)
-        self.assertIn("run: codex mcp add tz -- ", moved)
-        for broken in ("not toml [", 'mcp_servers = 3\n', '[mcp_servers.tz]\nurl = "https://x"\n'):
-            write(".codex/config.toml", broken)
-            self.assertIn("→ codex", rows(self._init(which=both)[0]))
+        def read(path: str) -> str:
+            with open(path, encoding="utf-8") as f:
+                return f.read()
+
+        write(at(".codex/hooks.json"), '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}')  # the person's own hook stays
+        first = rows(self._init(which=both)[0])
+        self.assertIn("(.codex/hooks.json, .codex/config.toml)", first["✓ codex"])
+        self.assertIn(".pi/extensions/tz.js", first["✓ pi"])
+        self.assertIn("/hooks-trust", first["✓ grok"])
+        self.assertIn("read_file", json.loads(read(at(".grok/hooks/tz.json")))["hooks"]["PreToolUse"][0]["matcher"])
+        hooks = json.loads(read(at(".codex/hooks.json")))["hooks"]
+        self.assertEqual([h["command"] for e in hooks["Stop"] for h in e["hooks"]][0], "mine")
+        self.assertRegex(hooks["PreToolUse"][0]["matcher"], "apply_patch")
+        self.assertTrue(hooks["Stop"][-1]["hooks"][0]["async"])
+        server = tomllib.loads(read(at(".codex/config.toml")))["mcp_servers"]["tz"]
+        self.assertIn("relay", server["args"])
+        self.assertLessEqual({"TZ_HOME", "TZ_TELEMETRY"}, set(server["env_vars"]))  # Codex passes the server only what is named here
+        wired = [read(at(rel)) for rel in (".codex/hooks.json", ".codex/config.toml", ".pi/extensions/tz.js")]
+        self._init(which=both)
+        self.assertEqual([read(at(rel)) for rel in (".codex/hooks.json", ".codex/config.toml", ".pi/extensions/tz.js")], wired)  # a second run changes nothing
+        self.assertEqual(subprocess.run(["git", "-C", self.repo, "status", "--porcelain"], capture_output=True, text=True, check=True).stdout, "")
+        run_init_remove(directory=self.repo, stream=io.StringIO())
+        self.assertEqual(json.loads(read(at(".codex/hooks.json"))), {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}})
+        self.assertEqual([os.path.lexists(at(rel)) for rel in (".codex/config.toml", ".pi", ".grok")], [False] * 3)
+
+        write(at(".codex/config.toml"), 'model = "x"\n')  # the person's own: left alone, and the hooks still work
+        self.assertIn("hooks (.codex/hooks.json).", rows(self._init(which=both)[0])["✓ codex"])
+        self.assertEqual(read(at(".codex/config.toml")), 'model = "x"\n')
+        run_init_remove(directory=self.repo, stream=io.StringIO())
+        os.unlink(at(".codex/hooks.json"))
+        write(os.path.join(self.tmp, ".codex/config.toml"), '[plugins."tz@thinkzero"]\nenabled = true\n')  # tz in their own config: nothing to add here
+        write(os.path.join(self.tmp, ".pi/agent/settings.json"), '{"packages": ["npm:@thinkzero/pi"]}')
+        own = rows(self._init(which=both)[0])
+        self.assertIn("plugin tz@thinkzero", own["✓ codex"])
+        self.assertIn("settings.json", own["✓ pi"])
+        self.assertEqual([os.path.lexists(at(rel)) for rel in (".codex/hooks.json", ".pi")], [False, False])
 
     def test_a_broken_file_reads_back_as_a_fail_row_with_a_fix(self) -> None:
         from tz.hooks.install import verify_init
@@ -79,7 +103,7 @@ class InitChecks(unittest.TestCase):
         self._init()
         with open(os.path.join(self.repo, ".mcp.json"), "w", encoding="utf-8") as f:
             f.write("{}")
-        rows = verify_init(self.repo, env_rows=[], cursor=False, skill=False, pre_commit=None, hook_cmd="tz hook", spec={"command": "tz", "args": []})
+        rows = verify_init(self.repo, env_rows=[], cursor=False, skill=False, pre_commit=None, hook_cmd="tz hook")
         mark, name, detail = rows[0]
         self.assertEqual((mark, name), ("fail", "claude code"))
         self.assertIn("the tz server in .mcp.json", detail)

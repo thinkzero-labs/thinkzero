@@ -441,7 +441,7 @@ flowchart TD
     S1 -- yes --> SX["use it"]
     S1 -- no --> S2{"agent file holds a ticket?"}
     S2 -- yes --> SJ["that agent"]
-    S2 -- no --> S3{"session id: TZ_SESSION, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, TERM_SESSION_ID or CODEX_THREAD_ID"}
+    S2 -- no --> S3{"session id: TZ_SESSION, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, CODEX_THREAD_ID or TERM_SESSION_ID"}
     S3 -- yes --> SS["its 5 letter name"]
     S3 -- no --> SP["sh plus parent pid"]
 ```
@@ -588,7 +588,7 @@ What a shell agent can read and fake is in [Shell limits](PROTOCOL.md#shell-limi
 | `src/tz/daemon/paths.py` | Fleet home and folder paths. `session_id` names the harness session |
 | `src/tz/daemon/checks.py` | Machine checks: state folder writes, file locks, home, git. Run before a daemon starts and by `tz doctor` |
 | `src/tz/daemon/process.py` | Detached spawn and git helpers |
-| `src/tz/hooks/install.py` | `tz init` (writes `.mcp.json`, Claude hooks, plugin manifest, `.cursor/mcp.json` when Cursor is found) and `tz hook` |
+| `src/tz/hooks/install.py` | `tz init` (writes `.mcp.json`, Claude hooks, plugin manifest, `.cursor/`, `.codex/`, `.grok/` and `.pi/` files where that harness is found) and `tz hook` |
 | `src/tz/hooks/urgent.py` | `tz peek`: fast check for urgent asks and collisions |
 | `src/tz/hooks/git_commit.py` | Post-commit hook: spools `head/<branch>` claims for the daemon |
 | `src/tz/mcp/session.py` | JSON-RPC MCP session inside the daemon |
@@ -607,5 +607,6 @@ What a shell agent can read and fake is in [Shell limits](PROTOCOL.md#shell-limi
 | `src/tz/integrations/` | Harbor, `verifiers`, LangChain bridges |
 | `src/tz/gym/` | CoordGym scenarios, `tz bench`, `tz audit-tasks` |
 | `packages/pi-extension/` | Pi: registers `tz relay`, runs `tz brief` before a run, `tz claim` on edits (blocks on an exclusive hold), `tz done` at exit |
-| `.claude-plugin/` | Claude plugin: `tz relay` MCP server, `tz hook` on PreToolUse and PostToolUse |
+| `.claude-plugin/`, `hooks/hooks.json` | One plugin for Claude Code, Codex and Grok Build: `tz relay` MCP server, and the hooks `tz init` writes |
+| `src/tz/pi_extension.js` | A copy of `packages/pi-extension/index.js`, so `tz init` can wire Pi with no download. A test keeps them equal |
 | `tests/` | One folder per package, plus `test_e2e.py` and `test_trial_fixes.py` |

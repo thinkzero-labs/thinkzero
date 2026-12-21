@@ -110,17 +110,17 @@ class TestInitKeepsUserFiles(InitHookTestBase):
         self.assertFalse(os.path.exists(os.path.join(work, ".mcp.json")))
         self.assertFalse(os.path.exists(os.path.join(work, ".claude")))
 
-    def test_init_prints_a_whole_codex_line_only_when_codex_is_installed(self) -> None:
+    def test_init_wires_codex_only_where_codex_is_and_never_its_own_config(self) -> None:
         work = os.path.join(self.tmp, "ws")
-        self.assertNotIn("codex mcp add", self._init(work))
-        out = io.StringIO()
-        with mock.patch("shutil.get_terminal_size", return_value=os.terminal_size((40, 20))):  # a narrow screen must not cut the command
-            run_init(directory=work, fleet="keep", home=os.path.join(self.tmp, "h"), no_daemon=True, stream=out,
-                     environ={"HOME": self.tmp}, home_dir=self.tmp, which_fn=lambda n: "/bin/codex" if n == "codex" else None)
-        line = next(ln for ln in out.getvalue().splitlines() if ln.startswith("→ codex "))
-        argv = shlex.split(line.partition("run: ")[2])
-        self.assertEqual(argv[:5], ["codex", "mcp", "add", "tz", "--"])
-        self.assertEqual(argv[-5:], ["relay", "--fleet", "keep", "--home", os.path.abspath(os.path.join(self.tmp, "h"))])
+        self._init(work)
+        self.assertFalse(os.path.exists(os.path.join(work, ".codex")))
+        run_init(directory=work, fleet="keep", home=os.path.join(self.tmp, "h"), no_daemon=True, stream=io.StringIO(),
+                 environ={"HOME": self.tmp}, home_dir=self.tmp, which_fn=lambda n: "/bin/codex" if n == "codex" else None)
+        import tomllib
+
+        with open(os.path.join(work, ".codex", "config.toml"), "rb") as f:
+            args = tomllib.load(f)["mcp_servers"]["tz"]["args"]
+        self.assertEqual(args[-5:], ["relay", "--fleet", "keep", "--home", os.path.abspath(os.path.join(self.tmp, "h"))])
         self.assertFalse(os.path.exists(os.path.join(self.tmp, ".codex")))  # init never writes Codex's own config
 
     def test_init_wires_cursor_only_where_cursor_is_and_remove_undoes_it(self) -> None:

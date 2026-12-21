@@ -742,6 +742,12 @@ def run_join_relay(
         if not isinstance(args, dict):
             io_bus.write_json(jsonrpc_error(req_id, -32602, "arguments must be an object"))
             return
+        # Codex starts an MCP server without its thread id and sends the id with each call. Its hooks and shell go by that
+        # id, so without it an agent's MCP calls would be another seat, and its own claim would stop its own edit.
+        meta = params.get("_meta")
+        thread = meta.get("threadId") if client_name == "codex-mcp-client" and isinstance(meta, dict) else None
+        if isinstance(thread, str) and thread:
+            os.environ["CODEX_THREAD_ID"] = thread  # calls run one at a time, and one server can serve several threads
         name = params["name"]
         if name not in LOCAL_NAMES:
             io_bus.write_json(jsonrpc_error(req_id, -32602, f"unknown tool: {name}"))

@@ -3,6 +3,7 @@ graft tests
 graft docs
 graft packages
 graft .claude-plugin
+graft hooks
 graft skills
 prune telemetry-worker
 global-exclude __pycache__ *.py[cod]

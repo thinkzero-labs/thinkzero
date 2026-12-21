@@ -171,6 +171,19 @@ def init_plan(directory: str, fleet: str | None, home: str | None) -> list[str]:
                         plan.append(f"change {ih.SKILL_REL}")
             except OSError:
                 pass
+    spec = ih._mcp_server_spec(name if named else None, abs_home)
+    try:
+        extra = ih.harness_files(directory, ih.inspect_environment(), spec, hook_cmd, fleet=name if named else None, home=abs_home)
+    except (OSError, ValueError):
+        extra = {}
+        plan.append(f"refuse {ih.CODEX_HOOKS} (not a JSON object)")
+    for rel, text in extra.items():
+        try:
+            with open(os.path.join(directory, rel), encoding="utf-8") as fh:
+                if fh.read() != text:
+                    plan.append(f"change {rel}")
+        except (OSError, ValueError):
+            plan.append(f"make {rel}")
     if use_cursor:
         crule = os.path.join(directory, ih.CURSOR_RULE)
         if not os.path.exists(crule):
@@ -333,7 +346,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
         except (OSError, ValueError):
             return {}
 
-    from ..hooks.install import _is_tz_hook_entry, _mcp_server_spec, harness_rows, inspect_environment
+    from ..hooks.install import _is_tz_hook_entry, harness_rows, inspect_environment
 
     for door, rel in (("hook", ".claude/settings.local.json"), ("plugin", ".claude-plugin/plugin.json")):
         entries = (load(rel).get("hooks") or {}).get("PreToolUse") or []
@@ -353,7 +366,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
             rows.append((door, "", "not wired"))
     for door, name, how in rows:
         print(f"{door:<8} {name or '-':<20} {how}", file=w)
-    harnesses = harness_rows(cli, _mcp_server_spec(cli, home), inspect_environment(), directory=root)
+    harnesses = harness_rows(inspect_environment(), directory=root)
     for mark, name, detail in harnesses:
         print(f"{name:<8} {'ok: ' if mark == 'ok' else ''}{detail}", file=w)
     status = daemon_status(cli, home=home)
@@ -403,8 +416,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
         print(f"ok: the cli uses {cli}. Some doors are not wired.", file=w)
         next_step("tz init")
     else:
-        away = [name for _mark, name, detail in harnesses if "is set to fleet" in detail]  # one config for every repo, so not an error here
-        print(f"ok: every door uses {cli}" + (f", but {', '.join(away)} is set to another fleet: see its row." if away else "."), file=w)
+        print(f"ok: every door uses {cli}.", file=w)
     return 0
 
 

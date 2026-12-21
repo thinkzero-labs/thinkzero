@@ -1208,7 +1208,7 @@ def run_get_raw(fleet: str | None, home: str | None, key: str | None, *, cwd: st
     return 0
 
 
-TZ_WIRING = (".mcp.json", ".claude/", ".claude-plugin/", ".cursor/mcp.json", ".cursor/rules/tz.mdc")
+TZ_WIRING = (".mcp.json", ".claude/", ".claude-plugin/", ".cursor/mcp.json", ".cursor/rules/tz.mdc", ".codex/hooks.json", ".codex/config.toml", ".grok/hooks/tz.json", ".pi/extensions/tz.js")
 
 
 def agent_dirty(work: str) -> list[str]:
