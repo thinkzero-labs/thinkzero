@@ -9,6 +9,25 @@ tz fleet            # your fleet
 
 The page runs on your computer and listens on loopback only. It reads the fleet log. It sends one thing: a request you reviewed and clicked send on.
 
+## Fleet view
+
+`/view` on the same page, linked as **Fleet view**, is for running the fleet rather than one project. It lists what needs you, what you sent and how it landed, what tz handled without you, and every agent on a two-hour line.
+
+| Row | When | Buttons |
+|---|---|---|
+| Same file | Two seats hold a live claim on one file | `<a> first`, `<b> first`: one pauses with `tz wait <file>`, the other goes on |
+| Quiet | A seat holds files or a task and has not acted in 15 minutes | Hand off to its role, or Wait for it |
+| Asked you | A seat's ask to you has no answer. The same question from two seats is one row | Answer, or Answer both |
+| Missed | A `change/` or `contract/` about a file a seat holds landed after its last act | Sync its role, or It does not matter |
+
+Buttons name roles, not seats. A role is a `role/<name>` record listing its holders: `tz put role/review "reed iris"`. A send to a role goes to its first holder active in the last two minutes, else the first with an open seat, the rule `tz ask role:NAME` uses. The seat is picked again when you send, so a holder that left is skipped.
+
+Every send shows first: the exact text, who gets it, the role and holder, and the cost. It goes from your seat as a plain note with no wake, so it costs nothing, and a note never answers an ask that seat owes you. Only Answer closes an ask. `U` takes a send back while nobody has read it.
+
+Sent rows track each recipient: **Sent**, **Read** (its next tz call fetched it), **Changed** (it acted after that, inferred, so drawn dashed) and **Checked** (a check passed after it, the only green). Handled rows are `handled/` records the daemon wrote, like an ask it closed, and seats it closed.
+
+An agent's own row offers **Sync** and, only when it is not working, **Hand off**. Keys: `J` `K` move, `1` `2` pick, Enter send, `U` undo, `S` sync, `H` hand off, `T` theme.
+
 ## Model
 
 ```

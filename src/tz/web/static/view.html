@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Fleet · ThinkZero</title>
+<link rel="icon" href="/favicon.svg">
+<link rel="stylesheet" href="/view.css">
+</head>
+<body>
+<div id="demo" hidden>Demo fleet. Everything here is made up.</div>
+<div id="app">
+ <nav id="side" aria-label="Fleet">
+  <a class="brand" href="/view" aria-label="thinkzero"><span aria-hidden="true">th<span class="wm-i">ı</span>nkzero</span></a>
+  <div id="nav">
+   <a class="nav" href="#needs"><span class="grow">Needs you</span><span id="navNeeds" class="n"></span></a>
+   <a class="nav" href="#sent"><span class="grow">Sent</span><span id="navSent" class="n"></span></a>
+   <a class="nav" href="#handled"><span class="grow">Handled without you</span><span id="navHandled" class="n"></span></a>
+   <a class="nav" href="#agents"><span class="grow">Agents</span><span id="navAgents" class="n"></span></a>
+   <div class="label">Roles</div>
+   <ul id="roles"></ul>
+  </div>
+  <dl id="keys" aria-label="Keys">
+   <div><dt>J K</dt><dd>move</dd></div><div><dt>1 2</dt><dd>pick</dd></div><div><dt>↵</dt><dd>send</dd></div><div><dt>U</dt><dd>undo</dd></div>
+   <div><dt>S</dt><dd>sync</dd></div><div><dt>H</dt><dd>hand off</dd></div><div><dt>T</dt><dd>theme</dd></div>
+  </dl>
+  <div id="conn"><span id="connDot" class="dot"></span><span id="connText" role="status">Connecting</span><a class="link" href="/">Projects</a></div>
+ </nav>
+ <main id="main" tabindex="-1">
+  <section id="needs" aria-labelledby="needsH"><h2 id="needsH" class="label">Needs you <span id="needsN"></span></h2><ol id="needList" class="rows"></ol></section>
+  <section id="sent" aria-labelledby="sentH"><h2 id="sentH" class="label">Sent</h2><ol id="sentList" class="rows"></ol></section>
+  <section id="handled" aria-labelledby="handledH"><h2 id="handledH" class="label">Handled without you <span id="handledN"></span></h2><ol id="handledList" class="rows"></ol></section>
+  <section id="agents" aria-labelledby="agentsH"><h2 id="agentsH" class="label">Agents</h2>
+   <div id="legend" aria-hidden="true"><span class="lg work">working</span><span class="lg clash">same file</span><span class="lg check">test passed</span><span class="lg span">last 2h</span></div>
+   <ol id="agentList" class="rows"></ol></section>
+ </main>
+ <aside id="peek" aria-label="Before you send" aria-live="polite"></aside>
+</div>
+<div id="toast" role="status" aria-live="polite" hidden></div>
+<script src="/view.js"></script>
+</body></html>

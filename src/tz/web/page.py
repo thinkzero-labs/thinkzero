@@ -24,7 +24,7 @@ from tz.core.log import encode_line, stamp
 from tz.core.types import SYSTEM_NAMES
 from tz.ui.top import _ts
 
-from . import reader
+from . import needs, reader
 from .reader import DAY, safe
 
 HOST, PORT, DEMO_PORT = "127.0.0.1", 8830, 8831
@@ -325,6 +325,22 @@ def wire_tasks(fleet: str, home: str | None, me: str) -> Callable[[list[str], st
     return run
 
 
+SAY = "import json,sys\nfrom tz.cli.verbs import _rpc\nprint(json.dumps(_rpc(sys.argv[1], sys.argv[2] or None, json.load(sys.stdin))))"
+
+
+def wire_say(fleet: str, home: str | None, me: str) -> Callable[[list[tuple[str, dict[str, Any]]]], list[dict[str, Any]]]:
+    """Make daemon calls (send, cancel) as the person's seat, in a child process, so the page holds no seat itself.
+    A send here is a notice: unlike a plain tz send, it answers none of the asks the recipient owes the person."""
+    def say(calls: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+        r = subprocess.run([sys.executable, "-P", "-c", SAY, fleet, home or ""], env=child_env(os.environ, fleet, me), text=True,
+                           input=json.dumps(calls), capture_output=True, timeout=15)
+        out = json.loads(r.stdout) if not r.returncode and r.stdout.strip() else None
+        if not isinstance(out, list) or len(out) != len(calls):
+            raise RuntimeError("Unconfirmed")
+        return out
+    return say
+
+
 def dispatch(data: object, world: "World", send: Send) -> dict[str, Any]:
     fields = ("sender", "seat", "title", "project", "body", "rid", "thread", "after")
     if not isinstance(data, dict) or set(data) != set(fields) or not all(type(v) is str for v in data.values()):
@@ -512,10 +528,12 @@ class World(reader.World):
         super().reset()
         self.wakes: dict[str, list[dict[str, Any]]] = {}
         self.task_log: dict[str, list[dict[str, Any]]] = {}
+        self.pulse = needs.Pulse()
         fold = self.state.fold
 
         def tap(ev: dict[str, Any]) -> None:
             fold(ev)
+            self.pulse.fold(ev)
             # Wake driver records. An offer is not a delivery and landed is not a resume.
             if ev["kind"] in ("worker.offer", "worker.landed", "worker.release", "worker.lost") and isinstance(ev.get("agent"), str) and isinstance(ev.get("body"), dict):
                 through = ev["body"].get("through")
@@ -537,6 +555,14 @@ class World(reader.World):
 
     def label(self, seat: str) -> str:
         return "You" if seat == self.me else super().label(seat)
+
+    def fleet_read(self, now: float | None = None) -> needs.Fleet:
+        """The Fleet view's read: needs, handled, sends and agents, as of now."""
+        self.read()
+        return needs.Fleet(self.state, self.pulse, self.me, time.time() if now is None else now, frozenset(self.local.load()["aside"]))
+
+    def set_aside(self, key: str) -> None:
+        self.local.apply(dict(op="aside", id=key, on=True), self)
 
     def voices(self, past: bool = False) -> dict[str, str]:
         """Open seats that offered to coordinate, oldest offer first. An offer counts only under the seat's own name.
@@ -646,11 +672,13 @@ class Demo:
             f.write(encode_line(dict(v=2, seq=self.n, t=stamp(time.time() - ago), fleet=self.FLEET, kind=kind, task=task, agent=agent, trace=None, body=body)))
         return self.n
 
-    def msg(self, frm: str, to: str, body: str, re: str | None = None, key: str | None = None, ago: float = 0, thread: str | None = None, ask: bool = False) -> str:
+    def msg(self, frm: str, to: str, body: str, re: str | None = None, key: str | None = None, ago: float = 0, thread: str | None = None, ask: bool = False,
+            plain: bool = False, notice: bool = False) -> str:
+        """A message. A key makes it a woken ask, as the page's sends are, unless `plain`: a keyed note with no wake."""
         self.mid += 1
         mid = f"m{self.mid}"
         self.sent[mid] = self.ev("msg", dict(id=mid, to=to, target_kind="agent", target=to, body=body, re=f"tz://{self.FLEET}/msg/{re}" if re else None,
-                                             ask=bool(key) or ask, wake=bool(key), key=key, expires_at=None, **({"thread": thread} if thread else {})), frm, ago)
+                                             ask=(bool(key) or ask) and not plain, wake=bool(key) and not plain, key=key, **({"notice": True} if notice else {}), expires_at=None, **({"thread": thread} if thread else {})), frm, ago)
         return mid
 
     def task(self, kind: str, tid: str, who: str, ago: float, **body: Any) -> int:
@@ -725,6 +753,52 @@ class Demo:
                   dict(text="PR 7 merged", cite="handback/demo-docs-merge")],
             next=[dict(text="Merge PR 50", who="ada", cite="status/claude")])), .7 * H)
         self.requests(H)
+        self.crew(H)
+
+    def grant(self, holder: str, scope: str, ago: float) -> None:
+        self.gid += 1
+        exp = int((time.time() + 3600) * 1000)
+        self.ev("resource.tx", dict(op="acquire", id=f"g{self.gid}", scope=scope, mode="advisory", holder=holder, seat=self.seat.get(holder),
+                                    expires_ms=exp, ttl_ms=3_600_000), holder, ago)
+
+    def crew(self, H: float) -> None:
+        """What the Fleet view shows: roles, two seats on one file, a quiet seat with work, one question asked twice, a missed change."""
+        self.gid = 0
+        self.join("kai", "codex")
+        self.note("nova", "role/coordinator", "nova", 6 * H)
+        self.note("nova", "role/builder", "claude kai", 6 * H)
+        self.note("nova", "role/review", "reed", 6 * H)
+        self.grant("kai", "tests/ledger/test_export.py", .9 * H)
+        self.note("kai", "status/kai", "Writing export tests for the ledger page. Demo record.", .85 * H)
+        self.task("task.add", "t6", "nova", .9 * H, objective="Cover the CSV export with tests")
+        self.task("task.take", "t6", "kai", .88 * H)
+        self.grant("reed", "src/ledger/export.py", .15 * H)
+        self.ev("claim", dict(kind="contract", id=str(self.n + 1), priority="low", body="Ledger rows carry currency now. Exports must write it. Demo record.",
+                              key="contract/demo-ledger-rows", about=["src/ledger/"]), "nova", .12 * H)
+        self.grant("claude", "src/ledger/export.py", .06 * H)
+        self.note("claude", "status/claude", "Adding the CSV export button. Demo record.", .03 * H)
+        self.ev("check.run", dict(commit="b41f0a", check="unit", ok=True, passed=48, failed_ids=[], seconds=21.0), "claude", .01 * H)
+        self.msg("nova", self.ME, "Ship the CSV export behind a flag, or to everyone at once?", ask=True, ago=.15 * H)
+        self.msg("claude", self.ME, "Ship the CSV export to everyone at once, or behind a flag?", ask=True, ago=.1 * H)
+        self.note("_tz", "handled/ask/iris/nova-9", "Closed ask ask/iris/nova-9 from nova to iris: no reply in 2 days. Demo record.", 1.1 * H)
+        self.note("_tz", "handled/ask/reed/claude-3", "Closed ask ask/reed/claude-3 from claude to reed: answered in done/reed. Demo record.", .6 * H)
+
+    def say(self, calls: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+        """The demo's send and cancel, as the person, written straight to the scratch log."""
+        fail, self.fail = self.fail, ""
+        if fail:
+            raise RuntimeError("Unconfirmed")
+        out = []
+        for op, p in calls:
+            if op == "cancel":
+                mid = p["item"].rsplit("/", 1)[-1]
+                self.ev("msg.cancel", dict(id=mid), self.ME)
+                out.append(dict(ok=f"tz://{self.FLEET}/msg/{mid}"))
+            else:
+                re_id = p["re"].rsplit("/", 1)[-1] if p.get("re") else None
+                mid = self.msg(self.ME, p["to"], p["body"], re=re_id, key=p["key"], plain=True, notice=bool(p.get("notice")))
+                out.append(dict(ok=f"tz://{self.FLEET}/msg/{mid}"))
+        return out
 
     def requests(self, H: float) -> None:
         """Request threads: one task each, handed between harnesses, with a question for Ada in one."""
@@ -817,8 +891,9 @@ class Demo:
 
 
 FILES = {"/": ("fleet.html", "text/html"), "/fleet.js": ("fleet.js", "text/javascript"),
+         "/view": ("view.html", "text/html"), "/view.js": ("view.js", "text/javascript"), "/view.css": ("view.css", "text/css"),
          "/fleet.css": ("fleet.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
-ACTIONS = {"/threads": "send", "/local": "local", "/demo": "demo", "/tasks": "task"}
+ACTIONS = {"/threads": "send", "/local": "local", "/demo": "demo", "/tasks": "task", "/view": "view"}
 CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'"
 
 
@@ -868,6 +943,8 @@ class Web(BaseHTTPRequestHandler):
                     result = srv.world.local.apply(data, srv.world)
                 elif action == "task":
                     result = task_act(data, srv.world, srv.run)
+                elif action == "view":
+                    result = needs.act(data, srv.world.fleet_read(), srv.say, srv.world.set_aside)
                 else:
                     result = srv.demo.act(data, srv.world)
                 srv.world.cached = None
@@ -883,16 +960,17 @@ class Web(BaseHTTPRequestHandler):
         h, addr = self.headers, self.server.addr
         if h.get("Host") != addr or h.get("Origin", "http://" + addr) != "http://" + addr or (
                 h.get("Sec-Fetch-Site", "none") not in ("none", "same-origin")
-                and not (self.path == "/" and h.get("Sec-Fetch-Mode") == "navigate")):
+                and not (self.path in ("/", "/view") and h.get("Sec-Fetch-Mode") == "navigate")):
             return self.send_error(403)
         if self.path in FILES:
             name, mime = FILES[self.path]
             return self.out(200, (STATIC / name).read_bytes(), mime)
-        if self.path != "/live.json":
+        if self.path not in ("/live.json", "/view.json"):
             return self.send_error(404)
         try:
             with self.server.lock:
-                payload = self.server.world.snapshot()
+                w = self.server.world
+                payload = w.snapshot() if self.path == "/live.json" else dict(w.fleet_read().view(), mode=w.mode, fleet=w.fleet)
         except Exception:
             return self.out(503, {"error": "Fleet unavailable"})
         self.out(200, payload)
@@ -909,12 +987,12 @@ def make(port: int = PORT, *, demo: bool = False, fleet: str = "tz", home: str |
     if demo:
         server.demo = Demo(tempfile.mkdtemp(prefix="tz-fleet-demo-"))
         server.world = World(server.demo.path, Local(server.demo.folder / "local.json"), Demo.FLEET, Demo.ME, Demo.NAMES, mode="demo")
-        server.send, server.run = server.demo.send, server.demo.run
+        server.send, server.run, server.say = server.demo.send, server.demo.run, server.demo.say
     else:
         log = Path(fleet_log_path(fleet, home))
         server.demo = None
         server.world = World(log, Local(state or log.parent / "page.json"), fleet, me, only=only)
-        server.send, server.run = wire(fleet, home), wire_tasks(fleet, home, me)
+        server.send, server.run, server.say = wire(fleet, home), wire_tasks(fleet, home, me), wire_say(fleet, home, me)
     return server
 
 
