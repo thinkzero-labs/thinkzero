@@ -22,7 +22,7 @@ from tz.daemon.autostart import mark_fleet, resolve_repo_fleet
 from tz.daemon.leases import LeaseStore
 from tz.hooks.install import run_hook
 from tz.cli.output import dead_fleets, prune_fleets
-from tz.cli.verbs import _typed_here, ask_key, format_snapshot, lapsed_claims, perception, reach_note, split_claim_args, token_count
+from tz.cli.verbs import _typed_here, ask_key, format_snapshot, lapsed_claims, perception, pick_holder, reach_note, split_claim_args, token_count
 from tz.daemon.lifecycle import stand_status, stand_stop
 
 SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
@@ -247,6 +247,19 @@ class TestReachNote(unittest.TestCase):
         rows = [dict(r, idle=5.0) for r in self.ROWS]
         self.assertIsNone(reach_note("mac", "me", rows, {}, 3600.0))
         self.assertIn("Active now: mac.", reach_note("lead", "me", rows, {}, 3600.0) or "")
+
+
+class TestPickHolder(unittest.TestCase):
+    ROWS = [{"name": "lead", "phase": "idle"}, {"name": "mac", "phase": "idle"}, {"name": "old", "phase": "idle", "closed": "left: done"}]
+
+    def test_first_active_then_first_open_then_first_named(self) -> None:
+        self.assertEqual(pick_holder(["old", "lead", "mac"], self.ROWS, {"lead": 0.0, "mac": 990.0}, 1000.0), ("mac", "active now"))
+        self.assertEqual(pick_holder(["old", "lead", "mac"], self.ROWS, {"lead": 0.0, "mac": 0.0}, 1000.0), ("lead", "idle, seat open"))
+        self.assertEqual(pick_holder(["old", "nobody"], self.ROWS, {"old": 999.0}, 1000.0), ("old", "no holder live"))
+
+    def test_a_gone_connection_is_not_active(self) -> None:
+        rows = [{"name": "lead", "phase": "gone"}, {"name": "mac", "phase": "idle"}]
+        self.assertEqual(pick_holder(["lead", "mac"], rows, {"lead": 999.0, "mac": 0.0}, 1000.0), ("lead", "idle, seat open"))
 
 
 class TestRepoFleet(WorldTest):

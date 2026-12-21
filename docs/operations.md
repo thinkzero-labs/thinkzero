@@ -158,6 +158,7 @@ tz get [key] [--about P]  # read a key, prefix, or all contracts and active hold
 tz find --about src/ --jsonl | tz read --jsonl
 tz send <seat> "reply"    # direct message (answers and closes an owed ask)
 tz send <seat> "…" --ask --wake  # ask, and resume the seat's session if a wake driver runs for it
+tz ask role:<name> "…"    # ask whoever holds a role: role/<name> lists its seats in order
 tz broadcast "notice"     # send a non-answering notice to all active seats
 tz renew --ttl 900        # extend live leases before a long test run
 tz optimize [--apply]     # fold log friction into dead-seat cleanup, stale-note hygiene, and TTL tuning
@@ -165,6 +166,8 @@ tz head [--at SEQ:HASH]   # print or verify a tamper-evident log hash receipt
 tz verify [--export F]    # check every record's signed receipt; export receipts, checkpoint, keys, aat or otlp
 tz leave "task done"      # close your seat and return any unanswered asks
 ```
+
+`tz ask role:coordinator "…"` asks a role instead of a seat. Name its holders once, in order: `tz put role/coordinator "orchestrator sh42029"` (spaces or commas). The ask goes to the first holder active now (a tz call in the last 2 minutes), else the first whose seat is open, else the first named, and never to you. It prints `ok ask role:coordinator -> orchestrator (active now)` before the usual `ok put ask/...` line. The reason is `active now`, `idle, seat open` or `no holder live`. With `no holder live` the ask is stored for that holder and waits for its next `tz brief`. Exit `1` if `role/<name>` is missing or names only you.
 
 A `--notify` message and the brief's Direction section end with `If you act on it, cite it: tz done --cites tz://…`. The address names the revision that was shown. `tz done --cites` keeps it on `done/<seat>`, with HEAD and the files, so the log tells work that followed that revision from a reply. The MCP `done` tool takes `cites` too. `tz done <key> --cites` exits `2`: closing a key is not work to cite on.
 

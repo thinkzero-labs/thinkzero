@@ -1253,18 +1253,35 @@ def reach_note(target: str, me: str, rows: list, heard: dict[str, float], now: f
     return f"{target} is idle ({when}{left}). Nothing wakes it: it sees this on its next tz call. {now_line}"
 
 
+def pick_holder(holders: list[str], rows: list, heard: dict[str, float], now: float, active_s: float = 120.0) -> tuple[str, str]:
+    """Which holder of a role gets an ask, and why: the first active now, else the first whose seat is open, else the first. Pure."""
+    by = {str(r["name"]): r for r in rows if isinstance(r, dict) and r.get("name")}
+    last = dict(heard)
+    last.update({n: now - float(r["idle"]) for n, r in by.items() if isinstance(r.get("idle"), (int, float))})
+    open_ = [h for h in holders if h in by and not by[h].get("closed")]
+    if active := [h for h in open_ if by[h].get("phase") != "gone" and h in last and now - last[h] <= active_s]:
+        return active[0], "active now"
+    return (open_[0], "idle, seat open") if open_ else (holders[0], "no holder live")
+
+
+def _reach_rows(name: str, home: str | None) -> tuple[list[dict[str, Any]], dict[str, float]]:
+    """Every agent row, closed seats too, and when each was last heard from."""
+    reply = _rpc(name, home, [("agents", {"all": True})])[0]  # a seat whose connection is gone still gets mail, so it must be in the rows
+    if "refused" in reply:  # a daemon from before `all`
+        reply = _rpc(name, home, [("agents", {})])[0]
+    rows = [r for r in _ok(reply) or [] if isinstance(r, dict)]
+    heard: dict[str, float] = {}
+    if not all(isinstance(r.get("idle"), (int, float)) for r in rows):  # rows carry idle only with view rights; else read the log
+        from ..ui.top import load
+
+        heard = load(name, home).heard
+    return rows, heard
+
+
 def warn_reach(name: str, home: str | None, target: str, me: str, verb: str, tail: str = "") -> None:
     """Say on stderr when mail to `target` will sit unread. Never fails the send."""
     try:
-        reply = _rpc(name, home, [("agents", {"all": True})])[0]  # a seat whose connection is gone still gets mail, so it must be in the rows
-        if "refused" in reply:  # a daemon from before `all`
-            reply = _rpc(name, home, [("agents", {})])[0]
-        rows = [r for r in _ok(reply) or [] if isinstance(r, dict)]
-        heard: dict[str, float] = {}
-        if not all(isinstance(r.get("idle"), (int, float)) for r in rows):  # rows carry idle only with view rights; else read the log
-            from ..ui.top import load
-
-            heard = load(name, home).heard
+        rows, heard = _reach_rows(name, home)
         if note := reach_note(target, me, rows, heard, time.time()):
             print(f"warn {verb}: {note}{tail}", file=sys.stderr)
     except Exception:
@@ -1274,6 +1291,24 @@ def warn_reach(name: str, home: str | None, target: str, me: str, verb: str, tai
 def run_ask(fleet: str | None, home: str | None, target: str, question: str, *, cwd: str | None = None, thread: str | None = None) -> int:
     name, _root = resolve_repo_fleet(cwd, fleet=fleet)
     asker = _held_agent(name, home)
+    if target.startswith("role:"):
+        # A role, not a seat: role/NAME lists its holders in order, and the ask goes to one that can answer soonest.
+        role, key = target[len("role:"):], f"role/{target[len('role:'):]}"
+        try:
+            rows = [r for r in _find(name, home, {"key": key, "limit": 20}) if r.get("key") == key] if role else []
+            items = _read_bodies(name, home, sorted(rows, key=lambda r: r.get("seq") or 0)[-1:], full=True)
+            body = items[0].get("body") if items else None
+            named = [h for h in re.split(r"[\s,]+", body) if h] if isinstance(body, str) else []
+            holders = [h for h in named if h != asker]
+            if not holders:
+                why = "you are its only holder" if named else f"{key} is missing or names no seat"
+                return fail("ask", f"no one to ask for role {role or '(none)'}: {why}", f'tz put role/{role or "NAME"} "<seat> [<seat> ...]"', code=EXIT_MISS)
+            agents, heard = _reach_rows(name, home)
+        except Exception as err:
+            return fail("ask", err, _way_out(err, "tz doctor", fleet, home))
+        holder, why = pick_holder(holders, agents, heard, time.time())
+        print(f"ok ask {target} -> {holder} ({why})")
+        return run_ask(fleet, home, holder, question, cwd=cwd, thread=thread)
     if '/' not in target:
         try:
             result = _ok(_rpc(name, home, [('send', {'to': target, 'body': question, 'ask': True, 'record_ask': True, **({'thread': thread} if thread else {})})])[0])

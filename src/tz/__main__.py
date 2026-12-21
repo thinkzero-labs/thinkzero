@@ -1457,7 +1457,7 @@ def build_parser() -> argparse.ArgumentParser:
     _world_flags(gt)
     gt.set_defaults(fn=_cmd_get)
 
-    ak = sub.add_parser("ask", help="Ask an agent or ask about a path. The agent reads it with tz recv and answers with tz send <you> \"...\"; you read the answer with tz recv")
+    ak = sub.add_parser("ask", help="Ask an agent, a role (role:NAME, holders listed in role/NAME) or about a path. The agent reads it with tz recv and answers with tz send <you> \"...\"; you read the answer with tz recv")
     ak.add_argument("target")
     ak.add_argument("question", nargs="*", help="The question, or - for stdin")
     ak.add_argument("--file", help="Ask the text of this file")

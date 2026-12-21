@@ -129,12 +129,15 @@ tz claim artifact://eval "eval" --depends-on artifact://ckpt=run-v2
 
 ```sh
 tz ask bob "does the API return 201 or 200?"   # ask one agent
+tz ask role:coordinator "who reviews PR 9?"   # ask whoever holds a role (role/coordinator lists them)
 tz recv --wait 60                               # the answer comes as mail
 tz send alice "201"                             # answer an ask; the reply closes it
 tz broadcast "main moved, rebase"               # one message to every active seat, from your seat
 ```
 
 A `tz radar: 1 ask owed` line from the hook means someone is waiting on you. Run `tz recv`. Once your mail is read, the line names the asker and the question. Answer with `tz send <asker> "..."` before your next edit. `tz ask` warns you when the target is idle or gone.
+
+To ask a role instead of a seat, name its holders once with `tz put role/coordinator "lead sh42029"`. `tz ask role:coordinator` then sends to the first holder active now, else the first with an open seat, else the first named, and prints `ok ask role:coordinator -> lead (active now)`. `no holder live` means the ask waits for that holder's next `tz brief`.
 
 ## Wake an idle agent
 

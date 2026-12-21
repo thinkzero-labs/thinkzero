@@ -830,6 +830,27 @@ class SteerAskHandoff(Seats):
         self.assertRegex(r.out, rf"^ok put ask/{b}/{a}-1 tz://fx/claim/[0-9a-f]{{16}}\n$")
         self.assertEqual(r.err, "next: tz recv --wait 60 (the answer comes as mail)\n")
 
+    def test_ask_a_role_goes_to_a_holder_who_can_answer(self) -> None:
+        a, b, c = self.seat("asker"), self.seat("bee"), self.seat("cee")  # not s<n>, which a seat id can also be
+        r = self.tz(a, "ask", "role:fx-lead", "q?")
+        self.assertEqual((r.rc, r.out), (1, ""))
+        self.assertIn("no one to ask for role fx-lead: role/fx-lead is missing or names no seat", r.err)
+        self.ok(a, "put", "role/fx-lead", f"{a}, {b} {c}")
+        self.tz(c, "me")
+        r = self.tz(a, "ask", "role:fx-lead", "q?")
+        self.assertEqual(r.rc, 0, self.show(r, "ask"))
+        self.assertRegex(r.out, rf"^ok ask role:fx-lead -> {c} \(active now\)\nok put ask/{c}/{a}-1 tz://fx/claim/[0-9a-f]{{16}}\n$")
+        got = self.tz(c, "recv").json()["ok"]
+        self.assertEqual((got["from"], got["body"], got["ask"]), (a, "q?", True))
+        self.ok(c, "leave", "done")
+        r = self.tz(a, "ask", "role:fx-lead", "q2?")
+        self.assertRegex(r.out, rf"^ok ask role:fx-lead -> {b} \(no holder live\)\n")
+        self.assertIn(f"no agent is named {b}. It is stored, nobody is told", r.err)
+        self.ok(a, "put", "role/fx-lead", a)
+        r = self.tz(a, "ask", "role:fx-lead", "q3?")
+        self.assertEqual(r.rc, 1)
+        self.assertIn("you are its only holder", r.err)
+
     def test_handoff_publishes_without_releasing_claims(self) -> None:
         a, p = self.seat(), self.path()
         self.ok(a, "claim", p, "x")
