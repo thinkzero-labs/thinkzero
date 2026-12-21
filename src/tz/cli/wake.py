@@ -27,6 +27,10 @@ POLL_S = 2.0
 ALONE_S = 5.0  # a key wait asks the daemon in slices this long, and between them checks whether anyone else is left
 HOURS = 12  # a Claude Code background command should not run for days
 WAKE_S = HOURS * 3600.0 - 120  # the wake hook ends before the hook timeout `tz init` sets, so the app never kills it
+# A Stop and a SessionEnd that fire together race: the SessionEnd hook can close the seat before the waiter is far enough
+# along to write its mark. The wake hook counts a close this long before it began as that race. A seat that ran tz leave
+# this close to the end of its turn is not woken for later mail either.
+SAME_INSTANT_S = 3.0
 CAP = 4000
 
 
@@ -39,6 +43,16 @@ def _text(body: object) -> str:
     if isinstance(body, dict):
         body = body.get("value") or body.get("head") or json.dumps(body, ensure_ascii=False)
     return str(body or "")
+
+
+def _when(t: object) -> float:
+    """A log line's time in seconds, or 0.0 when it has none."""
+    from datetime import datetime
+
+    try:
+        return datetime.fromisoformat(str(t).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return 0.0
 
 
 ACTIVE_S = 120.0  # a tz call this recent means someone is running the seat now
@@ -68,6 +82,7 @@ class Mail:
         self.seat, self.path, self.events, self.bodies, self.offset, self.ino, self.seq, self.rest = seat, path, [], {}, 0, None, 0, b""
         self.expires, self.read = {}, set()
         self.seats: dict[str, tuple[str, bool]] = {}  # connection id -> (agent, gone)
+        self.closed: tuple[float, str] | None = None  # when this seat was last closed by choice, and why
 
     def left(self) -> list[str]:
         """The other agents, once every one that joined has left on purpose (tz leave, tz close, a harness's exit hook), so
@@ -82,7 +97,8 @@ class Mail:
 
     def feed(self, line: str) -> None:
         """Keep a line only if it is mail to this seat, a cancelled message, this seat's own receipt of mail, or a seat
-        joining or leaving."""
+        joining or leaving. A close of this seat counts when someone chose it: its own tz leave (Claude Code's SessionEnd
+        hook runs one) or a person's tz close. The daemon's idle close is a guess that the session is gone, so it does not."""
         head = line[:40].split('"seq":', 1)
         if len(head) == 2 and (digits := head[1].split(",", 1)[0]).isdigit():
             self.seq = int(digits)
@@ -92,8 +108,11 @@ class Mail:
             sid = str(body.get("seat") or "")
             if ev.get("kind") == "seat.join" and isinstance(body.get("agent"), str):
                 self.seats[sid] = (body["agent"], False)
-            elif ev.get("kind") == "seat.gone" and body.get("closed") and sid in self.seats:
-                self.seats[sid] = (self.seats[sid][0], True)
+            elif ev.get("kind") == "seat.gone" and body.get("closed"):
+                if sid in self.seats:
+                    self.seats[sid] = (self.seats[sid][0], True)
+                if body.get("agent") == self.seat and body.get("by") not in SYSTEM_NAMES:
+                    self.closed = (_when(ev.get("t")), str(body.get("why") or "closed"))
         elif '"kind":"msg' in line:
             ev = json.loads(line)
             body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
@@ -117,7 +136,7 @@ class Mail:
             st = os.stat(self.path)
             if st.st_ino != self.ino or st.st_size < self.offset:
                 self.events, self.bodies, self.offset, self.ino, self.rest = [], {}, 0, st.st_ino, b""
-                self.expires, self.read, self.seats = {}, set(), {}
+                self.expires, self.read, self.seats, self.closed = {}, set(), {}, None
             if st.st_size == self.offset:
                 return
             with open(self.path, "rb") as fh:
@@ -200,21 +219,31 @@ def everyone_left(names: list[str]) -> str:
 
 
 def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = False, timeout: float = HOURS * 3600.0, poll: float = POLL_S,
-              stop: Callable[[], bool] | None = None, alone: list[str] | None = None) -> tuple[list[dict[str, Any]], bool] | None:
+              stop: Callable[[], bool] | None = None, alone: list[str] | None = None, since: float | None = None,
+              closed: list[str] | None = None) -> tuple[list[dict[str, Any]], bool] | None:
     """Block until `seat` has mail worth waking for: (rows, marked read). None on timeout or once `stop()` says so.
 
     Given a list as `alone`, it also ends once every other seat has left, with their names put in that list. The wake
-    hook passes none: a seat that comes back later may still send mail, and the idle session should wake for it."""
+    hook passes none: a seat that comes back later may still send mail, and the idle session should wake for it.
+
+    It also ends, reading nothing, once the log shows `seat` closed by choice at or after `since` (default: when it
+    began), with why put in `closed` if given. Receiving would open the seat again for nobody and mark its mail read. It
+    stays ended if the seat comes back: a resumed session or a fresh worker runs its own wait."""
     from ..daemon.paths import fleet_log_path
 
+    since = time.time() if since is None else since
     mail = Mail(seat, fleet_log_path(name, home))
     mail.refresh()
     start, end = mail.seq, time.monotonic() + timeout
     while True:
         if stop is not None and stop():  # checked before any mail is received, so a waiter that steps aside reads nothing
             return None
-        mail.refresh()
         up = reachable(name, home)
+        mail.refresh()  # after the socket check, so a close logged meanwhile is seen before the daemon is called
+        if mail.closed is not None and mail.closed[0] >= since:
+            if closed is not None:
+                closed.append(mail.closed[1])
+            return None
         # Mail that was already there waits for the daemon: only the daemon can mark it read, or the next arm would print it again.
         rows = [r for r in mail.pending() if worth(r, everything) and (up or r["seq"] > start)]
         if rows:
@@ -244,8 +273,11 @@ def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = Fal
     except Exception as err:
         return fail("wait", err, "tz doctor")
     alone: list[str] = []
-    got = wait_rows(name, home, seat, everything=everything, timeout=timeout, poll=poll, alone=alone)
+    closed: list[str] = []
+    got = wait_rows(name, home, seat, everything=everything, timeout=timeout, poll=poll, alone=alone, closed=closed)
     if got is None:
+        if closed:
+            return fail("wait", f"no mail for {seat}: {seat} is closed ({closed[0]}), so its mail stays unread", "tz recv", code=EXIT_MISS)
         if alone:
             return fail("wait", f"no mail for {seat}: {everyone_left(alone)}", "tz brief", code=EXIT_MISS)
         return fail("wait", f"no mail for {seat} in {timeout:g}s", "tz wait --mail", code=EXIT_MISS)
@@ -257,12 +289,13 @@ def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = Fal
 def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeout: float = WAKE_S, poll: float = POLL_S, out: TextIO | None = None) -> int:
     """`tz hook --wake`, which `tz init` wires to Claude Code's Stop event with asyncRewake: wait for mail in the background
     and exit 2 with it, which starts the idle session's next turn. Each turn end starts a new waiter. A waiter that sees a
-    newer one for its session, or whose session has exited, exits 0 quietly and reads nothing."""
+    newer one for its session, whose session has exited, or whose seat closed, exits 0 quietly and reads nothing."""
     from ..daemon.paths import fleet_dir
 
     out = out or sys.stderr  # an asyncRewake hook shows the session its stderr
     path = os.path.join(fleet_dir(name, home), "wake", "".join(c if c.isalnum() or c in "-_" else "_" for c in session)[:96] or "session")
-    me = f"{os.getpid()} {time.time()}"
+    began = time.time()
+    me = f"{os.getpid()} {began}"
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "w", encoding="utf-8") as fh:
@@ -281,7 +314,9 @@ def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeo
         except OSError:
             return True
 
-    got = wait_rows(name, home, seat, timeout=timeout, poll=poll, stop=newer)
+    # The SessionEnd hook rewrites the mark only if it is there already, so a waiter that wrote it a moment later learns
+    # of the leave from the log instead.
+    got = wait_rows(name, home, seat, timeout=timeout, poll=poll, stop=newer, since=began - SAME_INSTANT_S)
     if got is None:
         return 0
     _show(seat, got[0], got[1], out)
