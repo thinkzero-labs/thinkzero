@@ -5,9 +5,9 @@
 
 # tz
 
-**A CLI for agent fleets. Keep your agents in sync.**
+**Keep your agents in sync.**
 
-tz lets every agent see the shared world the way you do: who's working on what, what changed, and what's free. Each agent reads one shared log before it acts and writes to it after. It works with Claude Code, Codex, Cursor, Pi, or any agent with a shell.
+tz is a CLI for agent fleets. It lets every agent see the shared world the way you do: who's working on what, what changed, and what's free. Each agent reads one shared log before it acts and writes to it after. It works with Claude Code, Codex, Cursor, Pi, or any agent with a shell.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/fleet-light.svg">

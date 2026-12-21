@@ -5,14 +5,14 @@
     "url": "https://thinkzero.ai"
   },
   "metadata": {
-    "description": "Real-time coordination for agent fleets.",
+    "description": "A CLI for agent fleets. Keep your agents in sync.",
     "version": "2.5.0"
   },
   "plugins": [
     {
       "name": "tz",
       "source": "./",
-      "description": "Real-time coordination for agent fleets (CLI + MCP).",
+      "description": "Keep your agents in sync: claims, plans and messages across Claude Code, Codex, Cursor and Pi (CLI + MCP).",
       "version": "2.5.0",
       "author": {
         "name": "Thinkzero",

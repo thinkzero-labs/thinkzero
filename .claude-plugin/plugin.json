@@ -1,7 +1,7 @@
 {
   "name": "tz",
   "version": "2.5.0",
-  "description": "Shared world for autonomous agents on Claude Code: MCP relay, trail collision alerts, keyed claims, and task DAGs.",
+  "description": "Keep Claude Code in sync with every agent on the repo: a claim before each edit, the plan at start, and mail that wakes an idle session.",
   "author": {
     "name": "Thinkzero",
     "url": "https://thinkzero.ai"

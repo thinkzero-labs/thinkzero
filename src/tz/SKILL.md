@@ -1,6 +1,6 @@
 ---
 name: tz
-description: Install and use thinkzero (`tz`), real-time coordination for agent fleets, so coding agents that share a repo see each other's work. Use when more than one agent or session edits the same repo, when the user asks to set up or install tz or thinkzero, before editing a file another agent may hold, when a `tz radar` line or an `overlap:` warning appears, or when you need to ask another agent a question or leave a note for the next one.
+description: Install and use thinkzero (`tz`), a CLI that keeps agent fleets in sync, so coding agents that share a repo see each other's work. Use when more than one agent or session edits the same repo, when the user asks to set up or install tz or thinkzero, before editing a file another agent may hold, when a `tz radar` line or an `overlap:` warning appears, or when you need to ask another agent a question or leave a note for the next one.
 ---
 
 # tz

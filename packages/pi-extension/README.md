@@ -1,6 +1,6 @@
 # `@thinkzero/pi`
 
-Coordinate Pi sessions in the same repository with [Thinkzero](https://thinkzero.ai). A shared file claim warns the agent. An exclusive claim can block a conflicting edit. With input review enabled, Pi also pauses an edit when a file it depends on has changed.
+Keep Pi sessions in the same repository in sync with [tz](https://github.com/thinkzero-labs/thinkzero), a CLI for agent fleets. A shared file claim warns the agent. An exclusive claim can block a conflicting edit. With input review enabled, Pi also pauses an edit when a file it depends on has changed.
 
 ## Install and check
 
