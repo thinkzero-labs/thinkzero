@@ -18,6 +18,8 @@ function h(tag, props, ...kids) {
 const KIND = { clash: 'Same file', handoff: 'Quiet', answer: 'Asked you', sync: 'Missed', agent: 'Agent' };
 const STATE = { active: 'Active', quiet: 'Quiet · unknown', closed: 'Closed', absent: 'Not here' };
 const RANK = { active: 0, quiet: 1, closed: 2, absent: 3 };
+// Agents have colors by harness, as the design system's agent tokens. Unknown harness: plain ink.
+const tint = a => { const m = /claude|codex|cursor|\bpi\b|shell/i.exec(a.harness || ''); return m ? '--a:var(--agent-' + m[0].toLowerCase() + ')' : null; };
 const TABS = ['now', 'agents', 'activity'];
 let V = null, sel = null, picks = {}, drafts = {}, busy = false, lastSent = null, failed = 0, all = false, tab = 'now';
 try { all = localStorage.getItem('tz-view-all') === '1'; } catch { }
@@ -147,10 +149,11 @@ function opts(row) {
 }
 function icon(kind) { return h('span', { class: 'ic ' + kind, 'aria-hidden': 'true' }); }
 function pickable(s, cls, ...kids) {
-  return h('li', { class: same(s, sel) ? 'on' : '' }, h('div', { class: 'row ' + cls, role: 'button', tabindex: '0', onclick: () => choose(s), onkeydown: e => { if (e.key === ' ') { e.preventDefault(); choose(s); } } }, ...kids));
+  const style = s.list === 'agent' ? tint(V.agents.find(a => a.seat === s.id) || {}) : null;
+  return h('li', { class: same(s, sel) ? 'on' : '' }, h('div', { class: 'row ' + cls, style, role: 'button', tabindex: '0', onclick: () => choose(s), onkeydown: e => { if (e.key === ' ') { e.preventDefault(); choose(s); } } }, ...kids));
 }
 function needRow(r) {
-  return pickable({ list: 'need', id: r.id }, 'need', icon(r.kind === 'clash' ? 'hot' : 'ring'),
+  return pickable({ list: 'need', id: r.id }, 'need' + (r.kind === 'clash' ? ' clash' : ''), icon(r.kind === 'clash' ? 'hot' : 'ring'),
     h('div', { class: 'txt' }, h('div', { class: 'title', text: r.title }), h('div', { class: 'sub' }, h('span', { class: 'kind ' + r.kind, text: KIND[r.kind] || r.kind }), r.sub)), opts(r));
 }
 function handledRow() {
