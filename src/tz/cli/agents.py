@@ -217,7 +217,7 @@ def alive(row: dict[str, Any] | None, name: str, now: float) -> tuple[bool, str,
 
     if row is not None and row.get("thread"):  # tz cannot see it run, so it may well be working
         return True, "thread", f"{name}: a {row.get('harness') or 'cloud'} thread registered by {row.get('parent') or '?'}, which tz cannot see run. Do not take over: ask {row.get('parent') or 'its coordinator'}"
-    if row is None or not row.get("joined"):
+    if row is None:  # a name that wrote to the log without a seat (a lease, say) still has a row, and its state
         return False, "absent", f"{name}: not in this fleet. Nothing to take over"
     acted, holds = row.get("acted_s"), int(row.get("holds") or 0)
     when = "never acted" if acted is None else f"last acted {age(acted)} ago"

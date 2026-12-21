@@ -37,7 +37,7 @@ from ..core.types import SYSTEM_NAMES
 from .top import _ts, age, short
 
 RUNNING_S = 300.0  # a write this recent makes a seat running. Reads do not count
-OLD_ASK_S = 7200.0  # an ask or decision unanswered this long is shown as old. It is never hidden or closed for it
+OLD_ASK_S = 7200.0  # an ask or decision unanswered this long is shown as old. The daemon closes an ask only after 2 days (daemon/asks.py)
 AUTO_CLOSE_PREFIX = "quiet "  # the daemon's own close reason ("quiet 1h with no live claim"): a close nobody chose
 STATES = ("running", "blocked", "assigned", "finished", "has mail", "quiet")  # the order the screens list them in
 _WORK_KINDS = frozenset({"claim", "msg", "task.add", "task.take", "task.end", "task.cancel", "task.note", "commit", "resource.tx"})

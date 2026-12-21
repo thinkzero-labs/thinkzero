@@ -37,6 +37,8 @@ class Pure(unittest.TestCase):
 
     def test_a_seat_not_in_the_fleet_is_absent(self) -> None:
         self.assertEqual(alive(None, "nobody", 0.0)[:2], (False, "absent"))
+        lease = {"seat": "ci", "joined": False, "acted_s": 0, "holds": 1, "closed": None}  # wrote to the log (a lease) without a seat
+        self.assertEqual(alive(lease, "ci", 1000.0)[:2], (True, "active"))
 
     def test_a_registered_thread_may_be_working(self) -> None:
         ok, state, line = alive({"seat": "homepage", "thread": True, "harness": "cloud", "parent": "meloj"}, "homepage", 0.0)

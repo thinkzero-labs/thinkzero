@@ -2,33 +2,27 @@
 
 An open ask record `ask/<target>/<asker>-<n>` closes on the daemon's sweep when one of these holds:
 
-- answered: a later done or handback record, written by the asker or the asked seat, names the ask's key.
-  The work moved on and said so, so the ask is moot.
-- asker gone: every session of the asker ended and it has been quiet for an hour, the idle-close time.
-  Nobody is left to read the answer. A session that only slept a few minutes keeps its asks.
+- answered: a later done or handback record, written by the asker or the asked seat, cites the ask (its record or its
+  message address, as `tz done --cites` writes). Only a cite counts: text that mentions the key may say it still waits.
 - stale: nobody replied for two days. The same age at which the brief stops showing a settled handoff.
 
-Each close writes `handled/<ask key>`, one line on why, so a person sees what tz did without them
-(the fleet page lists these under "Handled without you"), and tells the asker if it is still around.
-The ask's message is cancelled, so the asked seat owes nothing. Run under the fleet's lock.
+An asker that left is not a reason: `tz leave` already returns its asks, and a lost connection may still be running.
+
+Each close writes `handled/<ask key>`, one line on why, so a person can see what tz did without them (`tz get handled/`),
+and the asker gets one message per sweep listing its closed asks. The ask's message is cancelled, so the asked seat owes
+nothing. Run under the fleet's lock.
 """
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 from ..core.resources import _iso_to_ms
 from ..core.types import PROGRAM_CALLER, Refused
 
 STALE_MS = 48 * 3600 * 1000  # same as tz.ui.top.SETTLED_S
-GONE_MS = 3_600_000  # same as the sweep's idle close
 HANDLED = "handled/"
 _SETTLE = ("done/", "handback/")
-
-
-def _text(body: object) -> str:
-    return body if isinstance(body, str) else json.dumps(body, default=str) if body is not None else ""
 
 
 def parts(key: str) -> tuple[str, str] | None:
@@ -49,14 +43,10 @@ def moot(state: Any, now_ms: int) -> list[tuple[dict[str, Any], str]]:
         if not c["active"] or c["kind"] != "question" or c["board"] is not None or not (ends := parts(str(c["key"] or ""))):
             continue
         target, asker = ends
-        hit = next((s for s in settles if s["seq"] > c["seq"] and s["agent"] in (asker, target) and c["key"] in _text(s["body"])), None)
+        mine = {c["address"], *c["cites"]}
+        hit = next((s for s in settles if s["seq"] > c["seq"] and s["agent"] in (asker, target) and mine & set(s["cites"])), None)
         if hit:
             out.append((c, f"answered in {hit['key']}"))
-            continue
-        sessions = [s for s in state.seats.seats.values() if s["agent"] == asker]
-        heard = state.heard.get(asker)
-        if sessions and all(s["phase"] == "gone" for s in sessions) and heard and now_ms - _iso_to_ms(heard) >= GONE_MS:
-            out.append((c, f"{asker} left, so nobody reads the answer"))
             continue
         try:
             age = now_ms - _iso_to_ms(c["t"])
@@ -70,6 +60,7 @@ def moot(state: Any, now_ms: int) -> list[tuple[dict[str, Any], str]]:
 def expire(fl: Any, now_ms: int) -> list[str]:
     """Close every moot ask. Returns the keys it closed."""
     closed: list[str] = []
+    told: dict[str, list[str]] = {}
     msgs = fl.state.messages.messages
     for c, why in moot(fl.state, now_ms):
         key = str(c["key"])
@@ -85,9 +76,12 @@ def expire(fl: Any, now_ms: int) -> list[str]:
         except (Refused, ValueError, KeyError):
             continue
         closed.append(key)
-        if asker in fl.state.seats.agents and not why.startswith(asker + " left"):
-            try:
-                fl.send(asker, f"tz closed your ask {key} to {target}: {why}. Ask again if you still need it: tz ask", _caller=PROGRAM_CALLER)
-            except Refused:
-                pass  # the program's message limit: the handled record still says it
+        if asker in fl.state.seats.agents:
+            told.setdefault(asker, []).append(f"{key} to {target}: {why}")
+    for asker, lines in told.items():  # one message per asker, however many closed
+        head = f"tz closed your ask {lines[0]}." if len(lines) == 1 else f"tz closed {len(lines)} of your asks: " + "; ".join(lines[:5]) + (f"; and {len(lines) - 5} more (tz get handled/)." if len(lines) > 5 else ".")
+        try:
+            fl.send(asker, head + " Ask again if you still need it: tz ask", _caller=PROGRAM_CALLER)
+        except Refused:
+            pass  # the program's message limit: the handled records still say it
     return closed
