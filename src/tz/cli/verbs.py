@@ -1305,7 +1305,8 @@ def run_ask(fleet: str | None, home: str | None, target: str, question: str, *, 
 def _barrier(name: str, home: str | None, prefix: str, names: list[str], value: str | None, timeout: float, since: int | None, retry: str) -> int:
     """`tz wait PREFIX/ --for a,b,c`: block until PREFIX/a, PREFIX/b and PREFIX/c all exist (each equal to `value` when given)."""
     from ..mcp.worker_stdio import local_transport, rpc
-    deadline, cursor = time.monotonic() + timeout, since or 0
+    from .wake import ALONE_S, everyone_left, roster
+    deadline, cursor, seen = time.monotonic() + timeout, since or 0, None
     while True:
         rows = [r for r in _find(name, home, {"key": prefix, "limit": 500}) if isinstance(r.get("seq"), int)]
         cursor = max([cursor, *(r["seq"] for r in rows)])  # a key written after this read has a higher seq, so the wait below misses none
@@ -1323,7 +1324,12 @@ def _barrier(name: str, home: str | None, prefix: str, names: list[str], value: 
         left = deadline - time.monotonic()
         if left <= 0:
             return fail("wait", f"{prefix} still waiting on {', '.join(missing)} after {timeout:g}s", f"{retry} {min(600, max(60, int(timeout) * 4))}", code=EXIT_MISS)
-        result = rpc(local_transport(name, home), "tz/subscribe", {"until": {"changed": prefix}, "since": cursor, "timeout_ms": int(left * 1000)}, timeout=max(5, left + 5))
+        seen = seen or roster(name, home)
+        seen.refresh()
+        if gone := seen.left():  # nobody is left to write the missing keys
+            return fail("wait", f"{prefix} still waiting on {', '.join(missing)}: {everyone_left(gone)}", f"tz get {prefix}", code=EXIT_MISS)
+        piece = min(left, ALONE_S)
+        result = rpc(local_transport(name, home), "tz/subscribe", {"until": {"changed": prefix}, "since": cursor, "timeout_ms": int(piece * 1000)}, timeout=max(5, piece + 5))
         if result.get("status") == "ready" and isinstance(result.get("seq"), int):
             cursor = max(cursor, result["seq"])
 
@@ -1357,12 +1363,28 @@ def run_wait(fleet: str | None, home: str | None, topic: str, timeout: float = 3
         value = topic if "://" in topic else (_under(top, os.path.normpath(os.path.join(work, topic))) or outside) if kind in ("free", "topic") else topic
         if os.path.isabs(value):
             kind = "free"  # a file behind a link is held under its real path, and only a claim has that name
-        params = {"until": {kind: value}, "timeout_ms": int(timeout * 1000)}
+        params: dict[str, Any] = {"until": {kind: value}}
         if kind == "topic":
             params["topic_key"] = topic
         if since is not None:
             params["since"] = since
-        result = rpc(local_transport(name, home), "tz/subscribe", params, timeout=max(5, timeout + 5))
+        from .wake import ALONE_S, everyone_left, roster
+
+        # Ask the daemon in slices: at once first, then ALONE_S at a time. Between slices, end early once every other
+        # seat has left, since no one is left to change the key or free the file. Each slice starts at the seq the last
+        # one ended at, so nothing that lands between them is missed.
+        deadline, piece, seen = time.monotonic() + timeout, 0.0, None
+        while True:
+            result = rpc(local_transport(name, home), "tz/subscribe", {**params, "timeout_ms": int(piece * 1000)}, timeout=max(5, piece + 5))
+            if result.get("status") == "ready" or (left := deadline - time.monotonic()) <= 0:
+                break
+            if kind != "free" and isinstance(result.get("head"), int):
+                params["since"] = result["head"]
+            seen = seen or roster(name, home)
+            seen.refresh()
+            if gone := seen.left():
+                return fail("wait", f"no change on {topic}: {everyone_left(gone)}", f"tz get {shlex.quote(topic)}" if kind != "free" else "tz brief", code=EXIT_MISS)
+            piece = min(left, ALONE_S)
     except Exception as err:
         return fail("wait", err)
     if result.get("status") != "ready":

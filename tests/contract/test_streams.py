@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
+import sys
+import time
 import unittest
 
-from .harness import Seats, addr
+from .harness import BIN, Seats, addr, env_for
 
 LEASE = r"lease=[0-9a-f]{16}"
 AT = r"at: \d+:[0-9a-f]{16}\n"
@@ -422,6 +425,32 @@ class Wait(Seats):
         a = self.seat()
         self.assertRegex(self.ok(a, "send", a, "self").out, r"^ok send tz://fx/msg/m\d+\. 1 unread: tz recv\n$")
         self.assertEqual(self.tz(a, "wait", "--mail", "--timeout", "1").rc, 1)
+
+
+class WaitAlone(Seats):
+    """A wait ends early once every other seat has left: no one is left to send, write or free anything."""
+
+    def test_a_wait_ends_once_every_other_seat_has_left_and_runs_again_when_one_is_back(self) -> None:
+        a, b, p = self.seat(), self.seat(), self.path()
+        self.tz(a, "me")
+        self.ok(b, "claim", p, "x")
+        self.assertEqual(self.tz(a, "wait", "--mail", "--timeout", "1").err, f"tz wait: no mail for {a} in 1s. Try: tz wait --mail\n")  # b is here
+        cmd = [BIN] if BIN else [sys.executable, "-m", "tz"]
+        waiting = subprocess.Popen([*cmd, "wait", "k/never", "--timeout", "60"], cwd=self.repo, env=env_for(self.home, a), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        time.sleep(1)
+        t0 = time.monotonic()
+        self.ok(b, "leave", "done")
+        out, err = waiting.communicate(timeout=30)
+        self.assertLess(time.monotonic() - t0, 15)  # one slice, not the whole minute
+        self.assertEqual((waiting.returncode, out, err), (1, "", f"tz wait: no change on k/never: every other seat left ({b}), so nothing more will come. Try: tz get k/never\n"))
+        r = self.tz(a, "wait", "--mail", "--timeout", "30")
+        self.assertEqual((r.rc, r.out, r.err), (1, "", f"tz wait: no mail for {a}: every other seat left ({b}), so nothing more will come. Try: tz brief\n"))
+        r = self.tz(a, "wait", "rep/1/", "--for", "x,y", "--timeout", "30")
+        self.assertEqual((r.rc, r.out, r.err), (1, "", f"tz wait: rep/1/ still waiting on x, y: every other seat left ({b}), so nothing more will come. Try: tz get rep/1/\n"))
+        free = self.tz(a, "wait", "--scope", p, "--timeout", "30")  # leaving released b's file: free beats alone
+        self.assertEqual((free.rc, free.out), (0, f"ok wait {p} is free\n"))
+        self.ok(b, "put", f"k/{b}", "back")  # b is back, so a waits the whole time again
+        self.assertEqual(self.tz(a, "wait", "--mail", "--timeout", "1").err, f"tz wait: no mail for {a} in 1s. Try: tz wait --mail\n")
 
 
 class PutGet(Seats):

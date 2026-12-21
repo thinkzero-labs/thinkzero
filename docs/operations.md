@@ -48,6 +48,8 @@ tz wait rep/17/ --for a,b,c --value clean  # a team barrier: until rep/17/a, b a
 
 Exit codes: `0` ok, `1` nothing found or timed out, `2` refused or failed, `3` overlap, exclusive/quota conflict, or stale input.
 
+A `tz wait` also ends early, with exit `1`, once every other seat that joined the fleet has left with `tz leave` or `tz close`: no one is left to write the key, free the file or send mail. It says so, `tz wait: no change on handoff/next: every other seat left (bob), so nothing more will come. Try: tz get handoff/next`, and `--mail` and the `--for` barrier end the same way. A wait that is already met still returns `0`, so a file the last seat freed when it left reads as free. The wait runs the whole time again once any seat is back. The Stop hook's wait does not end this way, since a seat that comes back later may still send mail. So run `tz leave` when your part is done: a seat waiting on you stops waiting.
+
 ### Two files, one dependency
 
 In Pi, declare that `client.py` depends on `api.py`. Read the API with Pi’s read tool. If that input changes, the extension pauses the next structured client edit and asks for a fresh read. The check uses local bytes. It cannot observe another checkout or an undeclared dependency.
