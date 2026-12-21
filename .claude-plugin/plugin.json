@@ -1,6 +1,6 @@
 {
   "name": "tz",
-  "version": "2.6.1",
+  "version": "2.6.2",
   "description": "Keep Claude Code in sync with every agent on the repo: a claim before each edit, the plan at start, and mail that wakes an idle session.",
   "author": {
     "name": "Thinkzero",
