@@ -66,7 +66,7 @@ A handoff transfers responsibility. Files, private chats, permissions and runnin
 
 ## Try a handoff in one terminal
 
-Run this in a fresh shell with Git, Python 3.12+ and ThinkZero installed. No model or integration setup required. This script plays both roles in a temporary Git repository and prints its location. Expect a deliberate `KeyError` followed by a one-line fix and **PASS**. The API and the check stay unchanged.
+Run this in a fresh shell with Git, Python 3.12+ and tz installed. No model or integration setup required. This script plays both roles in a temporary Git repository and prints its location. Expect a deliberate `KeyError` followed by a one-line fix and **PASS**. The API and the check stay unchanged.
 
 ```sh
 (

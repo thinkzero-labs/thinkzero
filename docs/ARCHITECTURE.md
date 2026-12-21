@@ -1,6 +1,6 @@
 # World log and architecture
 
-ThinkZero coordinates agents through a **world log**. A world is the part of a job the fleet has recorded together. It includes decisions, open work and evidence. Each agent keeps its own context and reads the shared facts it needs.
+tz keeps agents in sync through a **world log**. A world is the part of a job the fleet has recorded together. It includes decisions, open work and evidence. Each agent keeps its own context and reads the shared facts it needs.
 
 [How a change travels](#how-a-change-travels) · [Executable example](#the-room-changed) · [Roadmap](#roadmap) · [Implementation](#layers) · [Protocol](PROTOCOL.md)
 
@@ -117,7 +117,7 @@ When many agents contribute at different rates, the important distinction is bet
 
 | Goal | How we would know it helps |
 |---|---|
-| Make a fleet legible at a glance | A person can name the current owner, the evidence and the next decision without reading a transcript. |
+| Make a fleet legible at a glance | A person can name the current owner, the evidence and the next decision without reading a transcript. The [Fleet view](fleet-page.md#fleet-view) is the first step. |
 | Carry work across more tools | A new session can resume a task and preserve valid results with fewer repeated explanations. |
 | Coordinate at higher update rates | A change reaches the relevant decision in time while unrelated agents keep working. Compare with a checked file and a fresh read. |
 
@@ -136,7 +136,7 @@ Each choice has a reason and a cost. Other pages link here instead of repeating 
 | `core/` at most 2,000 nonblank lines, no sockets, no subprocesses | The part that must be right stays small enough to read in one sitting, and runs in a test with no daemon | New features live outside `core/`. Some glue repeats. A test enforces the cap, so it can block a useful change |
 | Leases with TTLs, not locks | A dead agent cannot hold a file forever. No cleanup job | A long step can lapse. The agent must `tz renew`, or claim again |
 | Warn on overlap first | The agent decides, so there is no deadlock and a mistaken claim is cheap | A warning can be ignored. `--mode exclusive` refuses, but only tz callers see it |
-| Silence by default in the hook | Zero tokens when paths are apart. Agents are not trained to ignore noise | An agent hears only about overlaps. Nothing wakes an idle session |
+| Silence by default in the hook | Zero tokens when paths are apart. Agents are not trained to ignore noise | An agent hears only about overlaps. An idle session wakes only through the Claude Code Stop hook or a wake driver |
 | Two doors, CLI and MCP, on one world | The CLI costs 0 schema tokens. MCP reaches clients with no shell | Two surfaces to keep in step. A new MCP tool must also work from the CLI, or be left out on purpose |
 | A hash on the log | A reader can check that history was not changed, and a reply can name the log position it was read at | It catches edits to records before a mark. It does not stop a full rewrite. See [Checking the log](#checking-the-log) |
 | Lazy imports | `tz --version` and a hook call load only what they use | An import error shows up on the verb that needs it, not at start |
@@ -292,36 +292,33 @@ alice is not told then. She sees bob in `hot_files` of `tz`, or in a hook line o
 
 ### Hook during an edit
 
+This is the hook `tz init` wires into Claude Code before each `Edit` or `Write` (`tz hook --claim`).
+
 ```mermaid
 sequenceDiagram
     participant H as Harness
     participant K as tz hook
-    participant D as Daemon socket
+    participant D as Lease store
     H->>K: PreToolUse JSON on stdin
-    K->>K: path from tool input, agent from session
-    K->>D: radar query, 15 ms timeout
-    alt daemon answers
-        D-->>K: claims, writers, peek
-    else no answer
-        K->>D: kick daemon start, do not wait
-        K->>K: scan log.jsonl directly
-    end
-    K->>D: 120 s soft grant for this agent, read overlaps
-    alt nothing new
+    K->>K: path from tool input, seat from session
+    K->>D: who holds this path?
+    alt nobody, or this session's own seats
+        K->>D: soft claim for this seat, 15 minutes
         K-->>H: no output. Exit 0
-    else overlap or urgent ask
-        K-->>H: one additionalContext line. Exit 0
+    else another seat holds it
+        K-->>H: one line on stderr naming the holder. Exit 2, nothing written
     end
 ```
 
-- With no daemon the hook takes the log for one call. If another process holds the log, the hook records nothing and says nothing.
-- The hook exits `0`, or `2` for a deny under `--exit-2`. It blocks a tool call only when the write hits another agent's exclusive hold (`permissionDecision: "deny"`). As `tz hook --block` it also blocks when the daemon cannot be reached, or when the tool names no file. A free file passes (see [Exclusive editing](PROTOCOL.md#mcp-profiles--integrations)).
-- Lines it has shown are cached per session, so the same claim is not repeated. On `PostToolUse` it only refreshes the lease.
+- The claim lasts 15 minutes and each edit and turn end renews it. `tz done` or the session's end frees it.
+- A claim by a subagent of the same session, under its own `TZ_AGENT` name, counts as the session's own.
+- When tz cannot tell, because the log cannot be read or written, the hook exits `0` and says nothing. A broken hook never blocks an edit.
+- As `tz hook --block` it fails closed instead: it denies an edit when the daemon cannot be reached or the tool names no file (see [Exclusive editing](PROTOCOL.md#mcp-profiles--integrations)).
 
-Output seen in a scratch repo:
+Output seen in a scratch repo, when a second session writes a file the first one holds:
 
 ```text
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","additionalContext":"tz radar [src/a.py]: lease: bob holds src/a.py; alice holds src/a.py"}}
+tz: src/auth/jwt.py is held by gigen. Nothing was written. Ask them: tz ask gigen "may I edit src/auth/jwt.py?" Or wait: tz wait --scope src/auth/jwt.py
 ```
 
 ### Ask and answer
@@ -524,6 +521,8 @@ Limits:
 - A broken chain fails `tz doctor` only. The daemon still starts and still reads the log.
 - `tz doctor` does not check records after the last mark until the next mark is written. A stamp you saved earlier still checks them.
 - It is not a signature. It finds accidents and sloppy edits.
+
+Receipts add who wrote each record: the daemon signs a receipt per record with the writing seat's Ed25519 key, and `tz verify` checks them and exports them somewhere the fleet machine cannot rewrite. See [Receipts and tz verify](operations.md#receipts-and-tz-verify).
 
 ### Wire number
 

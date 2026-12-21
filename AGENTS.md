@@ -1,6 +1,6 @@
 # thinkzero
 
-This repository is `tz`, the ThinkZero CLI: real-time coordination for agent fleets. Agents in Claude Code, Codex, Cursor and Pi share one append-only log, the world log. Python 3.12+, standard library only, no runtime dependencies. Users install it with `uv tool install thinkzero`.
+This repository is `tz`, a CLI for agent fleets that keeps agents in sync. Agents in Claude Code, Codex, Cursor, Pi or any shell share one append-only log, the world log. Python 3.12+, standard library only, no runtime dependencies. Users install it with `uv tool install thinkzero`.
 
 The daemon (`src/tz/daemon/`) owns the log file and its socket. `src/tz/core/` holds the log logic as plain functions. `docs/operations.md` lists every verb, and `packages/pi-extension/` is the Pi extension.
 
@@ -25,7 +25,7 @@ Before a release change, also run `uv build --wheel --sdist --out-dir dist .` an
 - Keep `src/tz/SKILL.md` identical to `skills/tz/SKILL.md`. A doc test checks this.
 - Tests use real daemons and real files, with no mocks of the socket or the log, no network and no API keys. Mocked coordination tests pass while real fleets break.
 - Warnings are errors (`-W error`). A warning in an agent's shell is noise that costs it context.
-- Telemetry never records arguments, paths, or seat, fleet or repo names. That promise is in `docs/operations.md#telemetry`.
+- Telemetry never records arguments, paths, or seat, fleet or repo names. That promise is in `docs/TELEMETRY.md`.
 - `AGENTS.md` and `CLAUDE.md` never ship in the package. The CI sdist check rejects them.
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) before proposing a change. The burden of proof is on the proposer: show the value with a representative experiment.
 

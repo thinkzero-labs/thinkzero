@@ -1,8 +1,8 @@
-# ThinkZero Protocol & API Reference
+# Protocol and API reference
 
 Start with the [world log and architecture](ARCHITECTURE.md) for a conceptual map or the [command guide](operations.md) for everyday examples.
 
-ThinkZero exposes one deterministic state machine folded from an append-only JSONL event log (`log.jsonl`, envelope `v: 2`) and content-addressed large blobs (`values/<sha256>`). Every CLI verb, harness hook, MCP relay, and Python `Fleet` call operates on the same log.
+tz exposes one deterministic state machine folded from an append-only JSONL event log (`log.jsonl`, envelope `v: 2`) and content-addressed large blobs (`values/<sha256>`). Every CLI verb, harness hook, MCP relay, and Python `Fleet` call operates on the same log.
 
 ## Resource grants
 
@@ -272,7 +272,7 @@ with tempfile.TemporaryDirectory() as home:
 
 ## Wake
 
-`tz send <seat> --ask --wake` asks the fleet to wake the seat. A seat can be woken only while a driver runs for it:
+`tz send <seat> --ask --wake` asks the fleet to wake the seat. A Claude Code seat that `tz init` wired wakes through its background Stop hook (`tz hook --wake`), which exits `2` with the mail and starts the idle session's next turn. Any other seat can be woken only while a driver runs for it:
 
 ```sh
 tz wake-driver -- <command that resumes the seat's session>
@@ -307,7 +307,7 @@ The repo daemon starts automatically on the first write or RPC call and exits cl
 
 ## Checking the log
 
-Every record extends a rolling SHA-256 chain (`sha256("tz log v2")`), with a `log.head` checkpoint written every 64 records. State replies emit `at: <seq>:<16-hex>` on stderr (or in MCP read results). When stderr is merged into a piped or redirected stdout (`2>&1 | jq`), the line is left out so the output stays parseable. `tz head --at SEQ:HASH` verifies offline whether the log contains that exact prefix (`exit 0` match, `1` not yet at seq, `2` divergent history or malformed stamp), and `tz doctor` verifies all recorded checkpoints.
+Every record extends a rolling SHA-256 chain (`sha256("tz log v2")`), with a `log.head` checkpoint written every 64 records. State replies emit `at: <seq>:<16-hex>` on stderr (or in MCP read results). When stderr is merged into a piped or redirected stdout (`2>&1 | jq`), the line is left out so the output stays parseable. `tz head --at SEQ:HASH` verifies offline whether the log contains that exact prefix (`exit 0` match, `1` not yet at seq, `2` divergent history or malformed stamp), and `tz doctor` verifies all recorded checkpoints. Signed receipts for each record, and `tz verify`, are in [Receipts and tz verify](operations.md#receipts-and-tz-verify).
 
 ## Version skew
 
