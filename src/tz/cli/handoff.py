@@ -605,13 +605,18 @@ def run_accept(fleet: str | None, home: str | None, seat: str, *, out=None) -> i
         return fail("steer", f"{seat} has no open steer proposal", "tz brief")
     if seen and int(seen) != prop["seq"]:
         return fail("steer", f"{seat} changed its proposal since you read it", "tz brief")
-    if not seen:
-        w.write(f"Accepting {seat}: {prop['text']}\n")
     target = state["handoffs"].get(prop["answers"] or "")
     answer = prop["answers"] if target and may_answer(target, me) else None  # only if it still settles something this seat may settle
-    code = _put(fleet, home, STEER_KEY, {"v": 1, "text": f"{prop['text']} (proposed by {seat})", "answers": answer}, kind="decision", priority="high")
+    code, why = _put_said(fleet, home, STEER_KEY, {"v": 1, "text": f"{prop['text']} (proposed by {seat})", "answers": answer}, kind="decision", priority="high")
+    if code and REFUSED in why:  # core's words name tz put; say who may accept instead
+        who = state["stewards"]
+        hint = f"run it from a captain's seat: TZ_AGENT={who[0]} tz steer --accept {seat}" if who else "tz brief"
+        return fail("steer", f"only a captain ({', '.join(who) or 'none named'}) can accept, and this seat is {me}", hint, code=code)
     if code:
+        sys.stderr.write(why)
         return code
+    if not seen:
+        w.write(f"Accepting {seat}: {prop['text']}\n")
     try:
         _withdraw(name, home, PROPOSAL_PREFIX + seat)
     except Exception:  # the new direction is newer than the proposal, so the views ignore it either way
