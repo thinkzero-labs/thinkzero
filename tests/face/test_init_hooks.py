@@ -268,6 +268,59 @@ class InitHooksTest(unittest.TestCase):
         back = self.session_shell("s-bob", "bob", "recv")
         self.assertEqual(back.returncode, 0, back.stderr)  # a resumed session comes back as the same seat
 
+    def test_a_wake_waiter_never_opens_its_seat_again_after_it_closed(self) -> None:
+        # The Stop hook's waiter and the SessionEnd hook can start in the same instant. The SessionEnd hook rewrites the
+        # waiter's mark only if it is there already, so a waiter that writes it a moment later keeps running after the leave.
+        # Mail must not open the seat again for nobody, nor be marked read.
+        import time
+        from tz.daemon.paths import fleet_dir
+
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        self.assertEqual(self.session_shell("s-bob", "bob", "recv").returncode, 0)
+        hook_env = {k: v for k, v in self.env("x").items() if k not in ("TZ_SEAT_FILE", "TZ_AGENT")}
+        mark = os.path.join(fleet_dir("ih", self.home), "wake", "s-bob")
+
+        def up(waiter: subprocess.Popen[str]) -> None:  # until the waiter has written its own mark
+            t0 = time.monotonic()
+            while waiter.poll() is None and time.monotonic() - t0 < 20:
+                try:
+                    with open(mark) as f:
+                        if f.read() not in ("", "ended"):
+                            return
+                except OSError:
+                    pass
+                time.sleep(0.05)
+
+        waiter = self.waiter("bob", 1, hook_env)
+        up(waiter)
+        self.assertEqual(self.session_shell("s-bob", "bob", "leave", "done").returncode, 0)  # closed after the wait began, the mark untouched
+        self.assertEqual(self.tz("alice", "send", "bob", "first note").returncode, 0)
+        self.assertEqual(waiter.communicate(timeout=20), ("", ""))  # it ends quietly
+        self.assertEqual(waiter.returncode, 0)
+        self.assertEqual(len(self.seat_events("seat.join", "bob")), 1)  # bob was not joined again
+        back = self.session_shell("s-bob", "bob", "recv")  # the session resumes: bob is back
+        self.assertIn("first note", back.stdout)  # and the mail was left unread for him
+        self.assertEqual(len(self.seat_events("seat.join", "bob")), 2)
+
+        ended, _ = self.session_end("s-bob", "prompt_input_exit")  # the SessionEnd hook is done before the waiter writes its mark
+        self.assertEqual((ended.returncode, ended.stdout, ended.stderr), (0, "", ""))
+        waiter = self.waiter("bob", 2, hook_env)  # its Stop fired with the SessionEnd, so it began after the leave landed
+        up(waiter)
+        self.assertEqual(self.tz("alice", "send", "bob", "second note").returncode, 0)
+        self.assertEqual(waiter.communicate(timeout=20), ("", ""))
+        self.assertEqual(waiter.returncode, 0)
+        self.assertEqual(len(self.seat_events("seat.join", "bob")), 2)
+        self.assertIn("second note", self.session_shell("s-bob", "bob", "recv").stdout)  # back again
+
+        self.assertEqual(self.session_shell("s-bob", "bob", "leave", "done").returncode, 0)
+        self.assertEqual(self.session_shell("s-bob", "bob", "recv").returncode, 0)  # back within seconds: the seat is open
+        waiter = self.waiter("bob", 3, hook_env)  # so the close just before this waiter began does not count
+        up(waiter)
+        self.assertEqual(self.tz("alice", "send", "bob", "third note").returncode, 0)
+        err = waiter.communicate(timeout=20)[1]
+        self.assertEqual(waiter.returncode, 2, err)  # it wakes the session
+        self.assertIn("from alice: third note", err)
+
     def test_session_end_ends_a_peers_wait(self) -> None:
         # The reason for the hook: a seat in tz wait learns that the only other seat's session is over.
         import time
@@ -283,6 +336,24 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual((ended.returncode, ended.stdout, ended.stderr), (0, "", ""))
         out, err = waiting.communicate(timeout=30)
         self.assertEqual((waiting.returncode, out, err), (1, "", "tz wait: no mail for alice: every other seat left (bob), so nothing more will come. Try: tz brief\n"))
+
+    def test_a_mail_wait_ends_when_its_own_seat_leaves(self) -> None:
+        import time
+
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        self.assertEqual(self.tz("bob", "recv").returncode, 0)  # bob stays, so the wait does not end for being alone
+        waiting = subprocess.Popen([sys.executable, "-m", "tz", "wait", "--mail", "--timeout", "60"], cwd=self.repo, env=self.env("alice"),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: waiting.poll() is None and (waiting.kill(), waiting.communicate()))
+        time.sleep(1.5)
+        self.assertIsNone(waiting.poll())
+        self.assertEqual(self.tz("alice", "leave", "done").returncode, 0)
+        self.assertEqual(self.tz("bob", "send", "alice", "late note").returncode, 0)
+        out, err = waiting.communicate(timeout=30)
+        self.assertEqual((waiting.returncode, out, err), (1, "", "tz wait: no mail for alice: alice is closed (left: done), so its mail stays unread. "
+                         "Try: stop here if you are done, since any tz call opens alice again\n"))
+        self.assertEqual(len(self.seat_events("seat.join", "alice")), 1)  # the wait did not open the seat again
+        self.assertIn("late note", self.tz("alice", "recv").stdout)
 
     def test_session_end_after_tz_leave_does_not_open_the_seat_again(self) -> None:
         self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)

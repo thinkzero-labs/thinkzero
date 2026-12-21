@@ -29,6 +29,20 @@ class WaitLeft(unittest.TestCase):
         self.assertEqual(self.mail(*joins, closed).left(), ["bob"])
         self.assertEqual(self.mail(*joins, closed, line(4, "seat.join", seat="c3", agent="bob", reopen=True)).left(), [])
 
+    def test_this_seat_closed_by_choice_not_by_the_idle_close(self) -> None:
+        join = line(1, "seat.join", seat="c1", agent="alice")
+        when = 1797724800.0  # line's time, 2026-12-20T00:00:00Z
+        self.assertIsNone(self.mail(join).closed)
+        self.assertIsNone(self.mail(join, line(2, "seat.gone", seat="c1", agent="alice", why="exit")).closed)  # a lost connection
+        idle = line(2, "seat.gone", seat="c1", agent="alice", why="closed by _tz: quiet 1h with no live claim", closed=True, by="_tz")
+        self.assertIsNone(self.mail(join, idle).closed)  # the daemon's guess: a waiter still running says the session is there
+        self.assertIsNone(self.mail(join, line(2, "seat.gone", seat="c2", agent="bob", why="left: done", closed=True, by="bob")).closed)
+        left = line(2, "seat.gone", seat="c1", agent="alice", why="left: session ended (other)", closed=True, by="alice")
+        self.assertEqual(self.mail(join, left).closed, (when, "left: session ended (other)"))
+        shut = line(2, "seat.gone", seat="c1", agent="alice", why="closed by lead: stuck", closed=True, by="lead")
+        self.assertEqual(self.mail(join, shut).closed, (when, "closed by lead: stuck"))
+        self.assertIsNone(self.mail(join, left, line(3, "seat.join", seat="c2", agent="alice", reopen=True)).closed)  # back: open again
+
 
 class SeatState(unittest.TestCase):
     def test_closed_active_or_quiet(self) -> None:

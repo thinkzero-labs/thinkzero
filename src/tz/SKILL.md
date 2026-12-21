@@ -164,7 +164,7 @@ A person starts wake drivers, not you. A driver runs a command each time mail ar
 tz wait --mail
 ```
 
-It exits when you get mail by name, an ask you owe or a `tz watch` mail, and the app starts a new turn with the mail printed. Run it again after each wake. A broadcast does not wake you (`--all` does). It works when a sandbox blocks the daemon socket: it reads the log file and leaves the mail unread, so run `tz recv` after.
+It exits when you get mail by name, an ask you owe or a `tz watch` mail, and the app starts a new turn with the mail printed. Run it again after each wake. A broadcast does not wake you (`--all` does). It works when a sandbox blocks the daemon socket: it reads the log file and leaves the mail unread, so run `tz recv` after. If you leave or another seat closes you while it waits (not the daemon's idle close), it exits 1 and leaves the mail unread.
 
 ```sh
 tz watch pr70 --pr thinkzero-labs/thinkzero#70 --is merged   # one mail when it merges. Also --checks, --key PREFIX, --at, --every
