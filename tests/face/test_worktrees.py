@@ -55,6 +55,24 @@ class Worktrees(unittest.TestCase):
         self.assertTrue(unmerged.merged(self.wt["done"], "HEAD", "origin/main"))  # squash merged counts, so no stale unmerged: line
         self.assertFalse(unmerged.merged(self.wt["stale"], "HEAD", "origin/main"))
 
+    def test_a_squash_merge_still_counts_after_main_edits_the_same_lines(self):
+        later = os.path.join(self.root, "wt", "later")
+        self.git(self.repo, "worktree", "add", "-q", "-b", "later", later, "origin/main")
+        self.commit(later, "a.txt", "a\nb\n")
+        self.commit(later, "c.txt", "c\n")
+        self.git(self.other, "pull", "-q", "origin", "main")
+        for name, text in (("a.txt", "a\nb\n"), ("c.txt", "c\n")):  # both commits land as one squash
+            with open(os.path.join(self.other, name), "w") as f:
+                f.write(text)
+        self.git(self.other, "add", "a.txt", "c.txt")
+        self.git(self.other, "commit", "-q", "-m", "later (#9)")
+        self.commit(self.other, "a.txt", "a\nB\n")  # then main rewrites the very line the branch added
+        self.git(self.other, "push", "-q", "origin", "main")
+        self.git(self.repo, "fetch", "-q", "origin")
+        self.assertTrue(unmerged.merged(later, "HEAD", "origin/main"))  # no false "unmerged: ... Expect a merge conflict"
+        self.commit(later, "a.txt", "a\nb\nmore\n")  # work on top of what merged is not merged
+        self.assertFalse(unmerged.merged(later, "HEAD", "origin/main"))
+
     def test_sync_brings_everything_to_latest_main(self):
         self.assertEqual(worktrees.run_sync(self.repo, every=True, w=io.StringIO()), 0)
         got = self.actions()
