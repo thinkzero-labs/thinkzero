@@ -22,6 +22,8 @@ import sys
 import time
 from typing import Any, Callable, Iterable
 
+from ..ui.top import SETTLED_S
+
 STEER_KEY = "steer/now"
 REFUSED = "steer right"  # the words core's `require` uses when a seat may not steer. Built in core, which stays as it is: the text is the only signal that reaches the CLI
 PROPOSAL_PREFIX = "proposal/steer-"  # a seat without the steer right stores its idea here; a captain accepts it
@@ -161,13 +163,15 @@ def may_answer(handoff: dict[str, Any], who: str) -> bool:
 
 
 def build(events: list[dict[str, Any]], *, fleet: str, here: str, roots: dict[str, str],
-          sha_of: Callable[[str, str], str | None], load: Callable[[Any], Any] = lambda b: b) -> dict[str, Any]:
+          sha_of: Callable[[str, str], str | None], load: Callable[[Any], Any] = lambda b: b, now: float | None = None) -> dict[str, Any]:
     """The view one workspace sees. `sha_of(root_path, relative_path)` is the file's SHA-256, or None if it cannot be read."""
-    return shape(fold(events, load), int(events[-1]["seq"]) if events else 0, fleet=fleet, here=here, roots=roots, sha_of=sha_of)
+    return shape(fold(events, load), int(events[-1]["seq"]) if events else 0, fleet=fleet, here=here, roots=roots, sha_of=sha_of, now=now)
 
 
 def shape(state: dict[str, Any], tip: int, *, fleet: str, here: str, roots: dict[str, str],
-          sha_of: Callable[[str, str], str | None]) -> dict[str, Any]:
+          sha_of: Callable[[str, str], str | None], now: float | None = None) -> dict[str, Any]:
+    """With a `now`, a handoff a newer direction replaced, that waits on no one and is older than two days, is `settled`:
+    history, not work. The brief folds it into the older-handoffs line, so no one has to sweep it."""
     direction, shown, needs = state["direction"], [], []
 
     def files(items: Any) -> list[dict[str, Any]]:
@@ -188,13 +192,14 @@ def shape(state: dict[str, Any], tip: int, *, fleet: str, here: str, roots: dict
                "next": h["next"], "left": h["left"], "ask": h["ask"], "decider": h["decider"],
                "decision": decision and {"text": decision.get("text"), "by": decision["by"], "seq": decision["seq"]},
                "waiting": waiting, "superseded": superseded,
+               "settled": superseded and not waiting and (_age_s(h.get("t"), now) or 0.0) > SETTLED_S,
                "outputs": files(h["outputs"]), "inputs": files(h["inputs"])}
         shown.append(row)
         if waiting:
             needs.append({"key": key, "from": h["by"], "ask": h["ask"], "decider": h.get("decider"), "seq": h["seq"], "t": h.get("t")})
     view = {"v": 1, "fleet": fleet, "seq": tip, "workspace": roots.get(here) or os.path.basename(here),
             "direction": direction and {k: direction.get(k) for k in ("text", "by", "seq", "t", "answers", "address")},
-            "needs_you": needs, "handoffs": shown, "now": _now(direction, shown, needs)}
+            "needs_you": needs, "handoffs": shown, "now": _now(direction, [h for h in shown if not h["settled"]], needs)}
     if props := proposals_of(state):  # new keys, present only when a proposal is open, so every other view is unchanged
         view |= {"proposals": props, "proposal_deciders": state.get("stewards") or []}
     return view
@@ -229,13 +234,21 @@ def _now(direction: dict | None, handoffs: list[dict], needs: list[dict]) -> str
     return "No direction and no handoff yet."
 
 
+def _age_s(t: str | None, now: float | None) -> float | None:
+    """Seconds since the stamp `t`, or None with no clock or an unreadable stamp."""
+    if now is None:
+        return None
+    try:
+        from datetime import datetime
+        return now - datetime.fromisoformat(str(t).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 def _ago(t: str | None, now: float | None) -> str:
     if now is None:  # a file is read later: give the time, not "2m ago"
         return str(t)[:16].replace("T", " ") + " UTC"
-    try:
-        from datetime import datetime
-        s = now - datetime.fromisoformat(str(t).replace("Z", "+00:00")).timestamp()
-    except ValueError:
+    if (s := _age_s(t, now)) is None:
         return "?"
     for unit, n in (("d", 86400), ("h", 3600), ("m", 60)):
         if s >= n:
@@ -270,7 +283,8 @@ def render(view: dict[str, Any], now: float | None = None, reader: str | None = 
             out += ["", "## Proposed", f"{seats} proposed: {p['text']} (waiting on {', '.join(deciders) or 'a captain'})"]
     if len(view.get("proposals", [])) > 3:
         out.append(f"\n{len(view['proposals']) - 3} more proposals: tz get proposal/steer-")
-    for h in view["handoffs"][:3]:
+    current = [h for h in view["handoffs"] if not h.get("settled")]
+    for h in current[:3]:
         where = f" in {h['workspace']}" if h["workspace"] and h["workspace"] != view["workspace"] else ""
         out += ["", "## Handoff", f"From {h['from']}{where}, {_ago(h['t'], now)} (seq {h['seq']})."]
         if h["superseded"]:
@@ -285,8 +299,9 @@ def render(view: dict[str, Any], now: float | None = None, reader: str | None = 
             if items:
                 out.append(f"{label}: " + ", ".join(
                     f"{f['path']} ({f['state']}{' in ' + f['root'] if f['state'] == 'elsewhere' else ''})" for f in items))
-    if len(view["handoffs"]) > 3:
-        out.append(f"\n{len(view['handoffs']) - 3} older handoffs: tz get handoff/")
+    if len(view["handoffs"]) > len(current[:3]):
+        older = len(view["handoffs"]) - len(current[:3])
+        out.append(f"\n{older} older handoff{'s' if older != 1 else ''}: tz get handoff/")
     return "\n".join(out) + "\n"
 
 
@@ -466,7 +481,7 @@ def write_mirrors(fleet: str, home: str | None, here: str, *, join: bool = True,
     empty = not state["direction"] and not state["handoffs"] and not state["proposals"]
     mine = None
     for root in sorted(set(roots) | {here}):
-        view = shape(state, tip, fleet=fleet, here=root, roots=roots, sha_of=pin_sha)
+        view = shape(state, tip, fleet=fleet, here=root, roots=roots, sha_of=pin_sha, now=time.time())
         if root == here:
             mine = view
         if root in roots and os.path.isdir(root) and not (empty and not (seed and root == here) and not os.path.isdir(os.path.join(root, MIRROR_DIR))):

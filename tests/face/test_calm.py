@@ -366,7 +366,7 @@ class Roster(TtyCase):
         gone = at({"v": 2, "seq": 0, "t": None, "fleet": "f", "kind": "seat.gone", "task": None, "agent": "left", "trace": None, "body": {"seat": "s5", "agent": "left", "why": "done", "closed": True}}, now, 20)
         return [
             join("busy", 2, now, 4000), at(put(0, "busy", "note/x", "hi", 0), now, 90),
-            join("quiet1", 3, now, 200000), at(put(0, "quiet1", "claim/quiet1/wt/old/", "edit", 0), now, 172800),  # its claim lapsed
+            join("quiet1", 3, now, 200000), at(put(0, "quiet1", "claim/quiet1/wt/old/", "edit", 0), now, 86400),  # its claim lapsed a day ago; at two days it leaves the screen
             join("quiet2", 4, now, 300000), at(put(0, "quiet2", "ask/quiet1/quiet2-1", "an old question", 0), now, 3 * 86400),
             join("left", 5, now, 4000), at(put(0, "left", "note/y", "bye", 0), now, 60), gone,
         ]

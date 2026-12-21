@@ -38,6 +38,28 @@ class ViewTest(unittest.TestCase):
         self.assertFalse(older["handoffs"][0]["superseded"])
         self.assertEqual(older["now"], "Continue the handoff from claude: add tests")
 
+    def test_a_settled_handoff_two_days_old_folds_into_the_older_line(self) -> None:
+        from datetime import datetime, timezone
+
+        now = datetime(2026, 12, 19, 12, tzinfo=timezone.utc).timestamp()  # three days after put()'s stamp
+        recent = {"t": "2026-12-19T11:00:00.000Z"}
+        decided = [put(1, "plan-cli", "handoff/plan-cli", {"next": "answer decision 1", "ask": "Who may steer?", "decider": "lead"}),
+                   put(2, "lead", "steer/now", {"text": "Owners may steer.", "answers": "handoff/plan-cli"})]
+        waiting = put(3, "codex", "handoff/codex", {"next": "ship", "ask": "Keep order_id?", "decider": "sam"})
+        direction = put(4, "sam", "steer/now", {"text": "Alignment is P0."})
+        v = build(decided + [waiting, direction, put(5, "claude", "handoff/claude", {"next": "fresh work"}) | recent],
+                  fleet="f", here="/w/api", roots=ROOTS, sha_of=lambda *_: None, now=now)
+        self.assertEqual({h["key"]: h["settled"] for h in v["handoffs"]}, {"handoff/plan-cli": True, "handoff/codex": False, "handoff/claude": False})
+        text = render(v, now=now)
+        self.assertNotIn("From plan-cli", text)  # replaced by a newer direction, decided, three days old
+        self.assertIn("From codex", text)  # still waits on sam, however old
+        self.assertIn("From claude", text)
+        self.assertTrue(text.endswith("\n1 older handoff: tz get handoff/\n"))
+        alone = build(decided + [direction], fleet="f", here="/w/api", roots=ROOTS, sha_of=lambda *_: None, now=now)
+        self.assertEqual(alone["now"], "Follow the direction from sam: Alignment is P0.")  # no "newer than the handoff" for history
+        self.assertNotIn("## Handoff", render(alone, now=now))
+        self.assertIn("From plan-cli", render(view(decided + [direction]), now=now))  # no clock, nothing ages
+
     def test_an_open_decision_stops_work_until_its_decider_answers(self) -> None:
         events = [put(1, "codex", "handoff/codex", {"next": "ship", "ask": "Keep order_id?", "decider": "sam"})]
         self.assertTrue(view(events)["now"].startswith("Stop. sam has not decided: Keep order_id?"))

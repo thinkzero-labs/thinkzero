@@ -52,6 +52,17 @@ class BuildTests(unittest.TestCase):
         self.assertIn("cy released src/b.py", [w for w, _ in snap.log])
         self.assertEqual((snap.seq, snap.active), (11, 3))  # ada, bob, cy wrote in the last 120 s; dan only lapsed
 
+    def test_a_claim_lapsed_two_days_ago_leaves_the_screen(self) -> None:
+        day = 86400
+        events = [ev(1, "ada", "claim/ada/old.py", "left days ago", 3 * day), ev(2, "bob", "claim/bob/kept.py", "renewed until an hour ago", 3 * day),
+                  ev(3, "cy", "claim/cy/new.py", "lapsed an hour ago", 3600)]
+        leases = {"a": lease("ada", ["old.py"], 3 * day), "b": lease("bob", ["kept.py"], 3600), "c": lease("cy", ["new.py"], 3600)}
+        rows = {w.target: w.live for w in build("f", events, leases, NOW).work}
+        self.assertEqual(rows, {"kept.py": False, "new.py": False})  # aged from its last renewal, not from when it was taken
+        work = frame(build("f", events, leases, NOW), 100).split("\n\nLOG")[0]
+        self.assertNotIn("old.py", work)
+        self.assertIn("  bob   kept.py    1h  LAPSED", work)  # its age is since the last renewal too
+
 
 class FrameTests(unittest.TestCase):
     def test_frame_reads_plainly(self) -> None:
