@@ -122,7 +122,8 @@ class TestGrantRules(base.WorldTest):
         self.assertEqual([r["seat"] for r in store.reap()["leases"].values()], ["alice", "alice"])  # bob's first path was rolled back
         self.assertEqual(store.renew("alice"), 0)  # not a quarter TTL old: no log line
         self.assertEqual(store.renew("alice", every=0), 2)
-        self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "solo"))), ["log.jsonl", "log.jsonl.lease"])
+        # receipts sign one-call writes too: keys and receipts sit beside the log
+        self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "solo"))), ["keys", "keys.jsonl", "log.jsonl", "log.jsonl.lease", "receipts.jsonl"])
 
     def test_a_running_daemon_lists_open_leases_and_the_log_is_not_read(self) -> None:
         from tz.daemon.leases import lease_rows

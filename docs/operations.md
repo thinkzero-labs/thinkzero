@@ -160,6 +160,7 @@ tz broadcast "notice"     # send a non-answering notice to all active seats
 tz renew --ttl 900        # extend live leases before a long test run
 tz optimize [--apply]     # fold log friction into dead-seat cleanup, stale-note hygiene, and TTL tuning
 tz head [--at SEQ:HASH]   # print or verify a tamper-evident log hash receipt
+tz verify [--export F]    # check every record's signed receipt; export receipts, checkpoint, keys, aat or otlp
 tz leave "task done"      # close your seat and return any unanswered asks
 ```
 
@@ -168,6 +169,30 @@ A `--notify` message and the brief's Direction section end with `If you act on i
 Old work leaves the views by itself, so no one has to sweep it. The brief prints a handoff in full while it is current. One that a newer direction replaced, that waits on no one and that is older than two days joins the last line, `N older handoffs: tz get handoff/`, in the brief and in `.tz/brief.md`; `.tz/brief.json` marks it `"settled": true`. A handoff whose question is still open stays, however old. The fleet screen drops a claim whose lease lapsed more than two days ago, counting from its last renewal, and shows a lapsed claim's age from that renewal. The stored keys stay: `tz get handoff/` lists them and `tz done <key>` still closes one.
 
 For a planned path, use `tz get --about newdir/file` to include whole-repo holders. In `tz get newdir/file`, if `newdir` doesn't exist and no narrower grant matches, a grant on `.` alone won't turn a missing key into a hit.
+
+## Receipts and tz verify
+
+The log is a hash chain, so `tz head` shows whether its history changed. Receipts add who wrote each record. As the daemon writes a record it signs a receipt for it with the Ed25519 key of the seat that wrote it, one key per seat, and appends it to `receipts.jsonl` beside `log.jsonl`. The fleet's own records are signed with the fleet key, seat `_tz`. Keys live in the fleet folder under `keys/` (mode `0600`), public keys in `keys.jsonl`. tz stays dependency-free: Ed25519 is implemented in the standard library and passes the RFC 8032 test vectors.
+
+`tz verify` reads only the fleet folder, so it needs no daemon and no private key. It checks that each receipt is well formed, links to the one before, matches the log line it names byte for byte, names the seat that wrote that line, and carries a valid signature from that seat's published key. It also names any record after signing began that has no receipt. Exit `0`: every receipt checks out. Exit `1`: no receipts yet. Exit `2`: a problem, listed one per line (`--json` for all of them). `--since SEQ` checks signatures only after that seq; hashes are always checked.
+
+Signing starts with the next record a daemon at this version writes. A log with no receipts and more than 64 records is not signed backwards, so older records stay covered by the hash chain alone. Records written while no signer ran are signed on the next start, unless a `log.head` mark shows the log was changed. `TZ_RECEIPTS=0` turns signing off.
+
+What a receipt proves: the daemon on this machine wrote the record for that seat, and neither the record nor the receipt changed afterwards. It does not prove the seat's own process asked for it, since anyone who can read the key folder can sign as any seat. Export the receipts and a checkpoint to keep that claim somewhere the fleet machine cannot rewrite.
+
+| `--export` | Format |
+|---|---|
+| `receipts` | One `noa.receipt/0.1` per record, JCS (RFC 8785), from the IETF draft [A SCITT Profile for AI-Agent Action Receipts](https://datatracker.ietf.org/doc/draft-noa-scitt-ai-agent-receipt/) (-01). `agent.id` is the seat, `action.paramsHash` the SHA-256 of the log line, `action.canonical` `tz.<kind>`, `scope.chain` `tz:<fleet>`. |
+| `checkpoint` | One `noa.checkpoint/0.1` naming the head receipt, signed by the fleet key. Needs the key folder. |
+| `keys` | The seats' public keys as a JWK Set (RFC 7517, OKP Ed25519). Each `kid` is the key's RFC 7638 thumbprint. |
+| `aat` | Agent Audit Trail JSONL from the IETF draft [draft-sharif-agent-audit-trail](https://datatracker.ietf.org/doc/draft-sharif-agent-audit-trail/) (-12): a session_start record, one `tool_call` per log record, a session_end with `session_hash`. Records are signed Ed25519 by their seat's key when it is on this machine. |
+| `otlp` | OpenTelemetry traces in OTLP/JSON: one INTERNAL span `execute_tool tz.<kind>` per record, with `gen_ai.operation.name`, `gen_ai.tool.name`, `gen_ai.agent.name` and `gen_ai.agent.id` from the GenAI semantic conventions (in development upstream), plus `tz.seq`, `tz.record.sha256` and `tz.receipt.hash`. POST it to a collector's `/v1/traces`. |
+
+```sh
+tz verify                                   # ok tz verify: fleet tz, 412 receipts from seq 114190 ...
+tz verify --export receipts --out receipts.jsonl
+tz verify --export otlp | curl -s -H 'Content-Type: application/json' --data-binary @- http://localhost:4318/v1/traces
+```
 
 ## Telemetry
 

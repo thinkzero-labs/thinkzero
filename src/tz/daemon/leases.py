@@ -546,6 +546,7 @@ class LeaseStore:
             for left in range(tries - 1, -1, -1):
                 try:
                     fl = Fleet(self.fleet, home=os.path.dirname(self.folder))
+                    __import__("tz.proof.receipts", fromlist=["attach"]).attach(fl)
                     break
                 except Busy as err:  # another one-call writer; it is gone in well under a second
                     if not left:
