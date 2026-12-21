@@ -999,6 +999,21 @@ def _init_wired(project: str) -> bool:
     return False
 
 
+def _wake_route(payload: dict[str, Any], session: str) -> str | None:
+    """How a mail wait can wake the session that ran this hook: `claude` (exit 2 from an asyncRewake hook), `codex`
+    (`codex queue`), `pi` (exit 2, read by the tz extension), or None when it cannot, so the hook must not wait.
+
+    Other harnesses read Claude Code's settings files too (Grok Build, Copilot CLI). To one that does not know
+    asyncRewake this is an ordinary Stop hook, and a 12-hour wait would hold its turn open. Claude Code gives a hook its
+    own session id in the environment. A harness started from a Claude Code shell inherits that id, but its own session
+    has another. Only Codex puts a `turn_id` in a Stop payload."""
+    if os.environ.get("CLAUDE_CODE_SESSION_ID") == session:
+        return "claude"
+    if payload.get("harness") == "pi":  # the tz extension writes this payload itself
+        return "pi"
+    return "codex" if payload.get("turn_id") and "hookEventName" not in payload else None
+
+
 def run_hook(
     fleet_name: str | None,
     *,
@@ -1063,13 +1078,13 @@ def run_hook(
             pass  # a repo that moved is not worth losing the write check
         event_low = event_name.replace("_", "").lower()
         if wake:
-            if event_low != "stop" or not session_id:
+            if event_low != "stop" or not session_id or (route := _wake_route(payload, session_id)) is None:
                 return 0
             from ..cli.wake import run_wake_hook
             from ..daemon.autostart import session_seat
 
             h = os.fspath(home) if home is not None else None
-            return run_wake_hook(fleet_name, h, who or session_seat(fleet_name, session_id, h), session_id)
+            return run_wake_hook(fleet_name, h, who or session_seat(fleet_name, session_id, h), session_id, codex=route == "codex", paced=route != "claude")
         if event_low == "sessionend":
             return _session_end(fleet_name, home, payload, session_id, who)
         if event_low in ("sessionstart", "stop"):

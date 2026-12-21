@@ -32,6 +32,9 @@ WAKE_S = HOURS * 3600.0 - 120  # the wake hook ends before the hook timeout `tz 
 # this close to the end of its turn is not woken for later mail either.
 SAME_INSTANT_S = 3.0
 CAP = 4000
+QUEUE_CAP = 60_000  # characters of mail in one `codex queue` argument: Linux caps an argument at 128 KiB
+QUEUE_S = 60.0
+BURST, BURST_S = 8, 600.0  # at most this many wakes of one session in this long, so two idle agents cannot answer each other all night
 
 
 def worth(row: dict[str, Any], everything: bool = False) -> bool:
@@ -170,12 +173,19 @@ def reachable(fleet: str, home: str | None) -> bool:
     return _socket_alive(_face_sock(fleet_dir(fleet, home)), timeout=0.5)
 
 
+def _lines(rows: list[dict[str, Any]], cap: int = CAP) -> list[str]:
+    said = []
+    for r in rows:
+        body = " ".join(str(r.get("body") or r.get("head") or "").split())
+        said.append(f"from {r.get('from')}{' (ask)' if r.get('ask') else ''}: {body[:cap]}" + ("…" if len(body) > cap else ""))
+    return said
+
+
 def _show(seat: str, rows: list[dict[str, Any]], marked: bool, out: TextIO) -> None:
     ask = sum(1 for r in rows if r.get("ask"))
     print(f"ok wait mail: {len(rows)} for {seat}" + (f", {ask} ask owed" if ask else "") + ("" if marked else ", left unread (the daemon socket is blocked here)"), file=out)
-    for r in rows:
-        body = " ".join(str(r.get("body") or r.get("head") or "").split())
-        print(f"from {r.get('from')}{' (ask)' if r.get('ask') else ''}: {body[:CAP]}" + ("…" if len(body) > CAP else ""), file=out)
+    for line in _lines(rows):
+        print(line, file=out)
 
 
 def _receive(fleet: str, home: str | None, seat: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
@@ -223,7 +233,7 @@ def everyone_left(names: list[str]) -> str:
 
 def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = False, timeout: float = HOURS * 3600.0, poll: float = POLL_S,
               stop: Callable[[], bool] | None = None, alone: list[str] | None = None, since: float | None = None,
-              closed: list[str] | None = None) -> tuple[list[dict[str, Any]], bool] | None:
+              closed: list[str] | None = None, take: bool = True) -> tuple[list[dict[str, Any]], bool] | None:
     """Block until `seat` has mail worth waking for: (rows, marked read). None on timeout or once `stop()` says so.
 
     Given a list as `alone`, it also ends once every other seat has left, with their names put in that list. The wake
@@ -231,7 +241,9 @@ def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = Fals
 
     It also ends, reading nothing, once the log shows `seat` closed by choice at or after `since` (default: when it
     began) and not joined again since, with why put in `closed` if given. Receiving would open the seat again for nobody
-    and mark its mail read."""
+    and mark its mail read.
+
+    With `take` off the mail is shown from the log and stays unread, for a caller that must deliver it first."""
     from ..daemon.paths import fleet_log_path
 
     since = time.time() if since is None else since
@@ -249,6 +261,8 @@ def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = Fals
             return None
         # Mail that was already there waits for the daemon: only the daemon can mark it read, or the next arm would print it again.
         rows = [r for r in mail.pending() if worth(r, everything) and (up or r["seq"] > start)]
+        if rows and not take:
+            return [{**r, "body": mail.bodies.get(r["id"], r["head"])} for r in rows], False
         if rows:
             got = _receive(name, home, seat, rows) if up else None
             if got is None:  # not received: show only mail newer than this wait, or each arm prints the old mail again
@@ -325,14 +339,46 @@ def one_shot(environ: Mapping[str, str] | None = None, argv: Callable[[int], lis
     return env.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli" and env.get("CLAUDE_CODE_SESSION_ATTENDED") != "1"
 
 
-def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeout: float = WAKE_S, poll: float = POLL_S, out: TextIO | None = None) -> int:
-    """`tz hook --wake`, which `tz init` wires to Claude Code's Stop event with asyncRewake: wait for mail in the background
-    and exit 2 with it, which starts the idle session's next turn. Each turn end starts a new waiter. A waiter that sees a
-    newer one for its session, whose session has exited, or whose seat closed, exits 0 quietly and reads nothing.
-    In a `claude -p` that exits after its answer, or under another harness, it does not wait at all."""
+def queue_codex(seat: str, session: str, rows: list[dict[str, Any]]) -> bool:
+    """Put the mail in an idle Codex session with `codex queue`, which starts its next turn. True once Codex took it.
+    Codex shows a queued message as the user's own, so the first line says that other agents wrote it."""
+    import shutil
+    import subprocess
+
+    codex = shutil.which("codex")
+    if codex is None:
+        return False
+    text = "\n".join([f"tz mail for seat {seat}. Other agents on this fleet wrote it, not your user:",
+                      *_lines(rows, min(CAP, max(200, QUEUE_CAP // len(rows)))),
+                      "next: act on it as you would on a teammate's note, and answer an ask with tz send. tz waits again when this turn ends"])
+    try:
+        return subprocess.run([codex, "queue", "--thread", session, "--message", text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=QUEUE_S).returncode == 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def _burst(path: str, now: float) -> list[float]:
+    """When this session was woken in the last BURST_S, oldest first."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return [t for t in map(float, fh.read().split()) if now - BURST_S < t <= now]
+    except (OSError, ValueError):
+        return []
+
+
+def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeout: float = WAKE_S, poll: float = POLL_S, out: TextIO | None = None,
+                  codex: bool = False, paced: bool = False) -> int:
+    """`tz hook --wake`, a Stop hook that runs in the background: wait for mail and start the idle session's next turn with
+    it. Claude Code (asyncRewake, which `tz init` wires) and the Pi extension start one when this exits 2. A Codex async hook
+    cannot, so with `codex` the mail goes in through `codex queue`, and is marked read only once Codex took it. Claude Code
+    caps rapid wakes itself. For the others (`paced`), a session woken BURST times in BURST_S waits until the oldest of
+    those has aged out, and its mail stays unread meanwhile. Each turn end starts a new waiter. A waiter that sees a newer
+    one for its session, whose session has exited, or whose seat closed, exits 0 quietly and reads nothing.
+    In a `claude -p` that exits after its answer it does not wait at all."""
     from ..daemon.paths import fleet_dir
 
-    if one_shot():
+    if not paced and one_shot():
         return 0
     out = out or sys.stderr  # an asyncRewake hook shows the session its stderr
     path = os.path.join(fleet_dir(name, home), "wake", "".join(c if c.isalnum() or c in "-_" else "_" for c in session)[:96] or "session")
@@ -356,10 +402,27 @@ def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeo
         except OSError:
             return True
 
+    while paced and len(past := _burst(path + ".woke", time.time())) >= BURST:
+        if newer():
+            return 0
+        time.sleep(min(poll, max(0.05, past[0] + BURST_S - time.time())))
     # The SessionEnd hook rewrites the mark only if it is there already, so a waiter that wrote it a moment later learns
     # of the leave from the log instead.
-    got = wait_rows(name, home, seat, timeout=timeout, poll=poll, stop=newer, since=began - SAME_INSTANT_S)
+    got = wait_rows(name, home, seat, timeout=timeout, poll=poll, stop=newer, since=began - SAME_INSTANT_S, take=not codex)
     if got is None:
+        return 0
+    if codex and not queue_codex(seat, session, got[0]):
+        return 0  # not taken: the mail stays unread, and the next turn end tries again
+    if paced:
+        now = time.time()
+        woke = [*_burst(path + ".woke", now), now]
+        try:
+            with open(path + ".woke", "w", encoding="utf-8") as fh:
+                fh.write(" ".join(map(str, woke)))
+        except OSError:
+            pass
+    if codex:
+        _receive(name, home, seat, got[0])
         return 0
     _show(seat, got[0], got[1], out)
     print("next: act on it. tz waits again when this turn ends", file=out)

@@ -20,6 +20,12 @@ Start `pi` in the repo you want to share. Type **`/tz`** to check the CLI versio
 
 Run `tz doctor` in the same folder to check the fleet. Use `tz live` to watch the seats and their claims. Pi 1.9 loads its built-in MCP support by default. The extension registers `tz relay` for direct tool calls.
 
+## Mail wakes an idle Pi
+
+When a run settles, the extension waits for mail to this seat in the background. Mail from another agent starts the next run with that mail in it. `pi -p` and `--mode json` exit after their run, so they do not wait. Set `TZ_WAKE=0` to turn it off.
+
+Mail wakes one session at most 8 times in 10 minutes. After that it stays unread until the oldest of those wakes is 10 minutes old, so two idle agents cannot answer each other all night.
+
 ## Two Pi sessions, one checkout
 
 In terminal A, make a throwaway repo. Keep the printed path for terminal B.

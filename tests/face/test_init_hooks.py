@@ -224,7 +224,7 @@ class InitHooksTest(unittest.TestCase):
             json.dump({"session_id": f"s-{agent}", "cwd": self.repo, "hook_event_name": "Stop", "stop_hook_active": False}, f)
         with open(payload) as stdin:
             proc = subprocess.Popen([sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih", "--wake"], stdin=stdin, cwd=self.repo,
-                                    env={"CLAUDECODE": "1", **(env or self.env(agent))}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                    env=(env or self.env(agent)) | {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": f"s-{agent}"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
 
         def end() -> None:
             if proc.returncode is None:
@@ -295,6 +295,67 @@ class InitHooksTest(unittest.TestCase):
         self.assertIn("tz waits again when this turn ends", err)
         self.assertNotIn("rebase on main", self.tz("bob", "recv").stdout)  # received once, not again
 
+    def wake(self, agent: str, payload: dict, **env: str) -> subprocess.CompletedProcess[str]:
+        """The wake hook as a harness other than Claude Code runs it: none of Claude Code's variables unless given."""
+        clean = {k: v for k, v in self.env(agent).items() if not k.startswith("CLAUDE")} | env
+        payload = {"session_id": f"s-{agent}", "cwd": self.repo, "hook_event_name": "Stop", "stop_hook_active": False, **payload}
+        return subprocess.run([sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih", "--wake"], input=json.dumps(payload), cwd=self.repo,
+                              env=clean, capture_output=True, text=True, timeout=30)
+
+    def test_wake_hook_never_holds_a_turn_open_in_a_harness_it_cannot_wake(self) -> None:
+        # Grok Build and Copilot CLI read Claude Code's settings files. Neither knows asyncRewake, so a wait would hang the turn.
+        self.assertEqual(self.tz("alice", "send", "bob", "rebase on main please").returncode, 0)
+        grok = {"hookEventName": "stop", "sessionId": "s-bob", "promptId": "p1", "turn_id": "t1"}
+        for payload, env in ((grok, {}), ({"stop_reason": "end_turn"}, {}),
+                             (grok, {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "outer"}),  # started from a Claude Code shell
+                             ({"stop_reason": "end_turn"}, {"CLAUDECODE": "1"})):  # or an IDE terminal, which sets this too
+            got = self.wake("bob", payload, **env)
+            self.assertEqual((got.returncode, got.stdout, got.stderr), (0, "", ""), payload)
+        self.assertIn("rebase on main", self.tz("bob", "recv").stdout)  # and the mail is still unread
+
+    def test_wake_hook_wakes_codex_through_its_queue(self) -> None:
+        tools = os.path.join(self.tmp, "bin")
+        os.makedirs(tools)
+        said, codex = os.path.join(self.tmp, "queued.json"), os.path.join(tools, "codex")
+
+        def install(code: int) -> None:
+            with open(codex, "w", encoding="utf-8") as f:
+                f.write(f"#!{sys.executable}\nimport json, sys\njson.dump(sys.argv[1:], open({said!r}, 'w'))\nsys.exit({code})\n")
+            os.chmod(codex, 0o755)
+
+        self.tz("bob", "recv")  # bob joins
+        self.assertEqual(self.tz("alice", "send", "bob", "rebase on main please").returncode, 0)
+        path = tools + os.pathsep + os.environ["PATH"]
+        install(1)  # Codex did not take it
+        got = self.wake("bob", {"turn_id": "t1"}, PATH=path)
+        self.assertEqual((got.returncode, got.stdout, got.stderr), (0, "", ""))
+        install(0)  # so the mail stayed unread, and the next turn end tries again
+        got = self.wake("bob", {"turn_id": "t2"}, PATH=path)
+        self.assertEqual((got.returncode, got.stdout, got.stderr), (0, "", ""))
+        with open(said, encoding="utf-8") as f:
+            argv = json.load(f)
+        self.assertEqual(argv[:4], ["queue", "--thread", "s-bob", "--message"])
+        self.assertTrue(argv[4].startswith("tz mail for seat bob. Other agents on this fleet wrote it, not your user:\nfrom alice: rebase on main please\n"), argv[4])
+        self.assertNotIn("rebase on main", self.tz("bob", "recv").stdout)  # taken by Codex, so read once
+
+    def test_wake_hook_wakes_pi_and_paces_a_session_that_keeps_waking(self) -> None:
+        import time
+
+        self.tz("bob", "recv")  # bob joins
+        self.assertEqual(self.tz("alice", "send", "bob", "rebase on main please").returncode, 0)
+        woke = os.path.join(self.home, "ih", "wake", "s-bob.woke")
+        os.makedirs(os.path.dirname(woke), exist_ok=True)
+        with open(woke, "w", encoding="utf-8") as f:
+            f.write(" ".join([str(time.time() - 597)] * 8))  # eight wakes, the oldest about to age out
+        began = time.time()
+        got = self.wake("bob", {"harness": "pi"})
+        self.assertGreater(time.time() - began, 1.0)  # it held the ninth back
+        self.assertEqual(got.returncode, 2, got.stderr)  # then woke it, which the extension reads from the exit code
+        self.assertTrue(got.stderr.startswith("ok wait mail: 1 for bob\nfrom alice: rebase on main please\n"), got.stderr)
+        with open(woke, encoding="utf-8") as f:
+            self.assertEqual(len(f.read().split()), 1)  # the aged ones are gone, this one is kept
+        self.assertNotIn("rebase on main", self.tz("bob", "recv").stdout)
+
     def test_wake_hook_receives_as_its_own_seat_not_the_shared_seat_file(self) -> None:
         # A hook has no TZ_AGENT. It names its seat from the session, while the CLI seat file may hold whoever called last.
         self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
@@ -332,7 +393,7 @@ class InitHooksTest(unittest.TestCase):
             json.dump({"session_id": "s-ui", "cwd": self.repo, "hook_event_name": "Stop", "stop_hook_active": False}, f)
         with open(payload) as stdin:
             waiter = subprocess.Popen([sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih", "--wake"], stdin=stdin, cwd=self.repo,
-                                      env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                      env=env | {"CLAUDE_CODE_SESSION_ID": "s-ui"}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             err = waiter.communicate(timeout=20)[1]
         finally:

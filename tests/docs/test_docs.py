@@ -258,7 +258,7 @@ const spec = servers.get("tz");
 assert.equal(spec.command, "/opt/bin/tz");
 assert.deepEqual(spec.args, ["relay", "--fleet", "demo"]);
 assert.deepEqual([spec.exposure, spec.timeout, spec.env.TZ_AGENT], ["direct", 120, "amy"]);
-assert.deepEqual([...hooks.keys()], ["before_agent_start", "tool_call", "tool_result", "session_shutdown"]);
+assert.deepEqual([...hooks.keys()], ["before_agent_start", "agent_settled", "session_shutdown", "tool_call", "tool_result"]);
 
 assert.equal(extractWritePath({{ toolName: "read", input: {{ path: "a.py" }} }}), null);
 assert.equal(extractWritePath({{ toolName: "edit", input: {{ path: "/repo/src/a.py" }} }}, "/repo"), "src/a.py");
