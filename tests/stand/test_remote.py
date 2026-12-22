@@ -62,7 +62,7 @@ if forward:
     threading.Thread(target=serve, args=(srv, far), daemon=True).start()
 env = {{k: v for k, v in os.environ.items() if not k.startswith("TZ_")}}
 env.update(HOME={home!r}, TZ_TELEMETRY="0", SSH_CONNECTION="10.0.0.2 50000 10.0.0.1 22")
-p = subprocess.Popen(["sh", "-c", rest[1]], env=env, cwd={home!r})
+p = subprocess.Popen(["sh", "-c", "exec " + rest[1]], env=env, cwd={home!r})  # exec: dash forks for a nested sh, and a kill would miss the far command
 signal.signal(signal.SIGTERM, lambda *_: (p.terminate(), os._exit(143)))
 sys.exit(p.wait())
 '''
