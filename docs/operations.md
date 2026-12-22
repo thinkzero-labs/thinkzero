@@ -30,7 +30,7 @@ When a second agent claims the same file, it receives the shared lease, stored c
 
 ```text
 $ TZ_AGENT=bob tz claim src/auth/jwt.py "verifier"
-overlap: alice is editing src/auth/jwt.py (refresh rotation), active 0s ago. Wait: tz wait src/auth/jwt.py  Ask: tz ask alice 'are you done with src/auth/jwt.py?'
+overlap: alice is editing src/auth/jwt.py (refresh rotation), active 0s ago, held 0s, lapses in 1m. Wait: tz wait src/auth/jwt.py  Ask: tz ask alice 'are you done with src/auth/jwt.py?'
 not exclusive: alice holds src/auth/jwt.py, which meets your claim. It is shared (agent=bob lease=985cb7320b4c4578 ttl=120s). Do not edit those until they are done or say yes
 contract/jwt: Use EdDSA
 $ echo $?
@@ -54,7 +54,7 @@ tz wait rep/17/ --for a,b,c --value clean  # a team barrier: until rep/17/a, b a
 
 `tz send` and `tz ask` print a `warn` line on stderr when nobody will read the message soon: the seat is idle and nothing on this machine is waiting to wake it, it is closed, or no agent has that name. Both also say when the seat has finished: `warn send: alice ran tz done 4m ago and holds nothing. It is stored, but no reader is confirmed. If it is about a file, that file is free: tz claim <path>.` The message is still sent, and the exit code stays `0`.
 
-Exit codes: `0` ok, `1` nothing found or timed out, `2` refused or failed, `3` overlap, an exclusive or quota conflict, or a stale input on `tz claim --depends-on`. One exception: a refused `tz finish` exits `1`, whether a pinned input is missing (`input_missing`), one moved (`input_changed`) or another take replaced the attempt (`you do not hold <task>`).
+Exit codes: `0` ok, `1` nothing found or timed out, `2` refused or failed, `3` overlap, an exclusive or quota conflict, or a stale input on `tz claim --depends-on`. One exception: a refused `tz finish`, `tz note` or `tz cancel` exits `1`. For `tz finish` that is whether a pinned input is missing (`input_missing`), one moved (`input_changed`) or another take replaced the attempt (`you do not hold <task>`).
 
 A `tz wait` also ends early, with exit `1`, once every other seat that joined the fleet has left with `tz leave` or `tz close`: no one is left to write the key, free the file or send mail. It says so, `tz wait: no change on handoff/next: every other seat left (bob), so nothing more will come. Try: tz get handoff/next`, and `--mail` and the `--for` barrier end the same way. A wait that is already met still returns `0`, so a file the last seat freed when it left reads as free. The wait runs the whole time again once any seat is back. The Stop hook's wait does not end this way, since a seat that comes back later may still send mail. So run `tz leave` when your part is done: a seat waiting on you stops waiting. `tz wait --mail --parent PID` ends the same way once that process is gone, for a plugin whose host may be killed. A `--mail` wait also ends, with exit `1` and its mail left unread, once its own seat is closed while it waits, by its own `tz leave`, its session's end or another seat's `tz close`: `tz wait: no mail for bob: bob is closed (left: done), so its mail stays unread. Try: stop here if you are done, since any tz call opens bob again`. The Stop hook's wait ends the same way, quietly, so mail that comes after a session ended does not open its seat again, unless the close lands in the few milliseconds the wait takes to receive mail already there. The daemon's idle close ends neither, and a seat that joined again since its close is open, so its waits go on.
 

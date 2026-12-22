@@ -20,7 +20,7 @@ The Hermes, OpenCode and OpenClaw plugins set `TZ_TELEMETRY=0` for the tz comman
 
 1. Each tz command adds one to its verb in a small file in tz's state folder. This takes well under a millisecond and never touches the network.
 2. The first command after midnight UTC hands the finished day to a separate process and goes on at once. That process sends one event and exits. It waits at most 5 seconds and prints nothing.
-3. If the send fails, the day waits for one more try on the next day. A newer day replaces it.
+3. If the send fails, it is not tried again that day, and the next finished day replaces it.
 
 So an install sends at most one event a day. No command waits on the network, prints anything about it, or changes its exit code. CI runs send too, with `ci` set to true.
 

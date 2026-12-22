@@ -278,7 +278,7 @@ sequenceDiagram
 What bob saw in a scratch repo:
 
 ```text
-overlap: alice is editing src/a.py (edit a), active 0s ago. Wait: tz wait src/a.py  Ask: tz ask alice 'are you done with src/a.py?'
+overlap: alice is editing src/a.py (edit a), active 0s ago, held 0s, lapses in 1m. Wait: tz wait src/a.py  Ask: tz ask alice 'are you done with src/a.py?'
 not exclusive: alice holds src/a.py, which meets your claim. It is shared (agent=bob lease=33210eebd4a2 ttl=120s). Do not edit those until they are done or say yes
 ```
 
