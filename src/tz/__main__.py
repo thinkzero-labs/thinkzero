@@ -581,16 +581,50 @@ def _task_extras(args: argparse.Namespace, out: dict[str, object]) -> dict[str, 
     return out
 
 
-def _task_said(verb: str, res: dict, jsonl: bool) -> int:
+def _task_cmd(verb: str, text: str | None, attempt: object, inputs: dict[str, object], task: str | None = None) -> str:
+    """The command as a person types it. A long or many-line text is shown as `result`: the seat has it already."""
+    import shlex
+
+    said = [] if text is None else [shlex.quote(text) if len(text) <= 80 and "\n" not in text else "result"]
+    return " ".join(["tz", verb, *said, *(["--task", shlex.quote(task)] if task else []), *([f"--attempt {attempt}"] if attempt is not None else []),
+                     *(f"--input {shlex.quote(f'{k}={v}')}" for k, v in inputs.items())])
+
+
+def _pin_hint(verb: str, reason: str, args: argparse.Namespace) -> str:
+    """What gets a seat past a refusal about pinned inputs. It never looks the attempt up: only the seat that took the
+    task was given it, so a replaced worker cannot copy its successor's from here."""
+    import shlex
+
+    text = getattr(args, "result", None) or getattr(args, "text", None)
+    named: dict[str, object] = dict(_pins(getattr(args, "input", None) or []))
+    task, attempt = getattr(args, "task", None), getattr(args, "attempt", None)
+    if re.search(r" is (protected|pinned to inputs)\. Pass the attempt", reason) or "input_missing: finish must name" in reason:
+        keys = [k for k in reason.split("the pinned inputs ", 1)[1].split(", ") if k] if "the pinned inputs " in reason else ["KEY"] if "pinned to inputs" in reason and not named else []
+        return _task_cmd(verb, text, attempt if attempt is not None else "N", {**named, **({k: "REV" for k in keys} if verb == "finish" else {})}, task) + ", with the numbers tz take printed"
+    if now := re.search(r"^input_changed: (.+) pinned at \d+, now (\d+)\.", reason):
+        moved = [now[1]]
+        named[now[1]] = int(now[2])
+    elif was := re.search(r"^input_changed: (.+) pinned at [\d, ]+\. Check the new revision and pin it", reason):  # finish named a newer one than the task pins
+        moved = [k for k in was[1].split(", ") if k in named]
+    else:
+        return "tz tasks"
+    see = ", ".join(f"tz {'read' if k.startswith('tz://') else 'get'} {shlex.quote(k)}{' --full' if not k.startswith('tz://') else ''}" for k in moved) or "tz tasks"
+    again = _task_cmd(verb, text, attempt, named, task)
+    if verb == "finish" and attempt is not None:  # the task holds the old pin until a note moves it
+        again = _task_cmd("note", f"checked {', '.join(moved)}", attempt, {k: named[k] for k in moved}, task) + " && " + again
+    return f"{see}, and if your result still holds: {again}" if verb == "finish" else f"{see}, then {again}"
+
+
+def _task_said(verb: str, res: dict, args: argparse.Namespace) -> int:
     """take, note and finish: one line for a person, the raw reply with --jsonl, a refusal on stderr."""
     from .cli.client import emit_output
     from .cli.output import fail
 
-    if jsonl:
+    if args.jsonl:
         emit_output(res.get("ok") if verb == "take" and "ok" in res else res, jsonl=True)
         return 0 if "refused" not in res else 1
     if "refused" in res:
-        return fail(verb, str(res["refused"]), "tz tasks", code=1)
+        return fail(verb, str(res["refused"]), _pin_hint(verb, str(res["refused"]), args), code=1)
     ok = res.get("ok")
     if not isinstance(ok, dict):
         print("ok take: nothing to take. Open tasks: tz tasks" if verb == "take" else f"ok {verb}", flush=True)
@@ -604,13 +638,15 @@ def _task_said(verb: str, res: dict, jsonl: bool) -> int:
             v = ok.get(k)
             if v and not (k == "writes" and files):
                 print(f"{k}: " + (v if isinstance(v, str) else " ".join(f"{a}={b}" for a, b in v.items()) if isinstance(v, dict) else ", ".join(map(str, v))), flush=True)
+        if ok.get("pins") or ok.get("protected"):  # the only finish this task accepts
+            print("finish: " + _task_cmd("finish", "result", ok.get("attempt"), ok.get("pins") or {}), flush=True)
     return 0
 
 
 def _cmd_take(args: argparse.Namespace) -> int:
     take = lambda: _cli_call_helper(args, [("take", _task_extras(args, {}))])[0]
     if args.wait is None:
-        return _task_said("take", take(), args.jsonl)
+        return _task_said("take", take(), args)
     from .cli import standby
     from .cli.output import EXIT_MISS, fail
 
@@ -625,7 +661,7 @@ def _cmd_take(args: argparse.Namespace) -> int:
     res = standby.wait_take(take, log_path, args.wait)
     if not standby.got(res):
         return fail("take", f"nothing to take in {args.wait:g}s", f"tz take --wait {args.wait:g}", code=EXIT_MISS)
-    return _task_said("take", res, args.jsonl)
+    return _task_said("take", res, args)
 
 
 def _cmd_offer(args: argparse.Namespace) -> int:
@@ -666,7 +702,7 @@ def _cmd_note(args: argparse.Namespace) -> int:
     if args.sha:
         nargs["sha"] = args.sha
     res = _cli_call_helper(args, [("note", _task_extras(args, nargs))])[0]
-    return _task_said("note", res, args.jsonl)
+    return _task_said("note", res, args)
 
 
 def _cmd_publish(args: argparse.Namespace) -> int:
@@ -903,7 +939,7 @@ def _cmd_finish(args: argparse.Namespace) -> int:
     if args.sha:
         fargs["sha"] = args.sha
     res = _cli_call_helper(args, [("finish", _task_extras(args, fargs))])[0]
-    return _task_said("finish", res, args.jsonl)
+    return _task_said("finish", res, args)
 
 
 def _cmd_tasks(args: argparse.Namespace) -> int:

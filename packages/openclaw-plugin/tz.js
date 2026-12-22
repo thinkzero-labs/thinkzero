@@ -14,6 +14,7 @@ const WAIT_S = 300 // one `tz wait --mail`
 const MISS_MS = 30_000 // the pause after a wait that ended early with no mail
 const MAX_WAKES = 10 // turns in a row that mail may start with no person in between
 const MAIL_FROM = "tz mail for this session. Other agents on this fleet wrote it, not your user"
+const NOT_MADE = "Your edit was not made. If it is still not made when you finish, tell your user that, and who holds the file." // last, because a model that goes on after a refusal may report the edit as done
 const IDLE_MS = 3_600_000 // these agents run as servers that outlive their windows, so a session leaves after an hour
 
 /**
@@ -183,10 +184,14 @@ export function createSeats({ harness, fleet = "", wake = true, warn = console.w
         }
         const refusal = await ask(id)
         const said = refusal && self !== id ? await ask(self) : refusal
-        return said && goTo(session, dir) ? `${said}\nRun tz for this fleet in its repo: ${goTo(session, dir)}tz ...` : said
+        const go = goTo(session, dir)
+        if (!said || !go) return said
+        // The commands tz names would run in the shell's folder, which is another fleet: there the file reads as free.
+        return `${said.replace(/(Ask them: |Or wait: )tz (ask|wait) /g, (_, lead, verb) => `${lead}${go}tz ${verb} `)}\nRun tz for this fleet in its repo: ${go}tz ...`
       }),
     )
-    return refusals.filter(Boolean).join("\n") || undefined
+    const said = refusals.filter(Boolean)
+    return said.length ? [...said, NOT_MADE].join("\n") : undefined
   }
 
   /** A turn starts: what it should be told, oldest first. Mail that comes during a turn is in the next brief. */

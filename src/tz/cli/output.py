@@ -382,11 +382,11 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
             rows.append((door, "", "not wired"))
     for door, name, how in rows:
         print(f"{door:<8} {name or '-':<20} {how}", file=w)
-    from .claude_trust import trust_note
+    from .claude_trust import ran, trust_note
 
     if (wired := next((name for door, name, _how in rows if door == "hook"), "")) and (note := trust_note(root, wired, home)):
         print(f"{'claude':<8} {note}", file=w)
-    harnesses = harness_rows(inspect_environment(), directory=root)
+    harnesses = harness_rows(inspect_environment(), directory=root, ran=ran(cli, home))
     for mark, name, detail in harnesses:
         print(f"{name:<8} {'ok: ' if mark == 'ok' else ''}{detail}", file=w)
     status = daemon_status(cli, home=home)

@@ -29,7 +29,9 @@ OpenClaw asks you to approve conversation access. The plugin needs it to know wh
 There is nothing to set up in the repo. A session's first edit in a git repo starts its fleet, and an edit to a file another agent holds is refused with the holder's name:
 
 ```text
-tz: a.py is held by huzag. Nothing was written. Ask them: tz ask huzag "may I edit a.py?" Or wait: tz wait --scope a.py
+tz: a.py is held by huzag. Nothing was written. Ask them: cd /path/to/repo && tz ask huzag "may I edit a.py?" Or wait: cd /path/to/repo && tz wait --scope a.py
+Run tz for this fleet in its repo: cd /path/to/repo && tz ...
+Your edit was not made. If it is still not made when you finish, tell your user that, and who holds the file.
 ```
 
 The agent's own `tz` commands in `exec` act as the same seat as its edits, when they run in that repo. `exec` starts in the agent's workspace, which is not in the repo's fleet, so the brief, a refusal and a mail each say where to run `tz`. Subagents share their parent's seat.

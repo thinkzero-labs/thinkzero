@@ -31,6 +31,7 @@ There is nothing to set up in the repo. A session's first edit in a git repo sta
 
 ```text
 tz: a.py is held by luzun. Nothing was written. Ask them: tz ask luzun "may I edit a.py?" Or wait: tz wait --scope a.py
+Your edit was not made. If it is still not made when you finish, tell your user that, and who holds the file.
 ```
 
 The agent's own `tz` commands in the shell act as the same seat as its edits. A subagent's edits count as its parent's, and its `tz` commands have a seat of their own.

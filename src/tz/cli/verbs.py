@@ -1866,7 +1866,7 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
         return fail("done", err, _way_out(err, "tz stop" if isinstance(err, OldDaemonError) else "tz doctor", fleet, home), out)
     if kept is not None:
         return fail("done", f"released {len(live)} file{'s' if len(live) != 1 else ''}, but {kept[0]['address']} is {kept[1]}, so done cannot finish it",
-                    f'tz finish "{summary or "result"}" --attempt N, with the attempt tz take printed', out)
+                    f'tz finish "{summary or "result"}" --attempt N' + (" --input KEY=REV" if kept[1] != "protected" else "") + ", with the numbers tz take printed", out)
     sha_part = f" sha={sha}" if sha else ""
     print(f"ok done {agent}{sha_part} released={len(live)} file{'s' if len(live) != 1 else ''}", file=out or sys.stdout, flush=True)
     if lapsed:

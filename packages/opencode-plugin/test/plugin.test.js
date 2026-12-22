@@ -73,7 +73,7 @@ test("a file another session holds is refused by name, until that session is del
   await edit("one", "write", { path: "a.py", content: "x" })
   await edit("one", "edit", { path: "a.py" }) // its own file
   await edit("child", "edit", { path: "a.py" }) // its subagent
-  await assert.rejects(edit("two", "write", { path: "a.py" }), new RegExp(`a.py is held by ${seat("one")}\\. Nothing was written`))
+  await assert.rejects(edit("two", "write", { path: "a.py" }), new RegExp(`a.py is held by ${seat("one")}\\. Nothing was written[^]*\nYour edit was not made\\. If it is still not made when you finish, tell your user that`))
   await edit("two", "read", { path: "a.py" })
   await assert.rejects(edit("two", "patch", { patchText: "*** Begin Patch\n*** Add File: b.py\n+x\n*** Update File: a.py\n@@\n-x\n+y\n*** End Patch" }), /a.py is held/)
   await edit("three", "write", { path: "b.py" }) // the refused patch claimed nothing

@@ -25,7 +25,7 @@ cd your-repo
 tz init
 ```
 
-The [script](https://thinkzero.ai/install) installs [uv](https://docs.astral.sh/uv/) if you don't have it, and uv brings the Python tz needs. If you already have uv, `uv tool install thinkzero` does the same. `pipx install thinkzero` works on Python 3.12 or newer.
+The [script](https://thinkzero.ai/install) installs [uv](https://docs.astral.sh/uv/) if you don't have it, and uv brings the Python tz needs. If you already have uv, `uv tool install thinkzero` does the same. `pipx install thinkzero` works on Python 3.12 or newer. The Python that comes with macOS is older, so its `pip` finds no version of thinkzero. Use the script there.
 
 `tz init` wires your tools to the repository's fleet. Claude Code gets hooks and a skill. Codex, Grok Build and Pi get their own hooks where they are installed, and each asks you once to trust the folder. Cursor gets the MCP server. `tz doctor` shows which fleet each tool uses, and `tz init --remove` undoes it all. Follow the [setup guide](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/operations.md#harnesses), the [Claude Code guide](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/claude-code.md) or the [Pi guide](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/pi.md). The repository's daemon starts on the first call and stops after 15 idle minutes.
 
