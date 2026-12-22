@@ -992,7 +992,20 @@ def _cmd_world(args: argparse.Namespace) -> int:
 def _cmd_claim(args: argparse.Namespace) -> int:
     from .cli.verbs import run_claim_argv
 
-    return run_claim_argv(args.fleet, args.home, [args.target, *args.intent], ttl=args.ttl, exclusive=args.block, mode=args.mode, depends_on=args.depends_on, capacity=args.capacity, request_id=args.request_id, solo=args.solo)
+    code = run_claim_argv(args.fleet, args.home, [args.target, *args.intent], ttl=args.ttl, exclusive=args.block, mode=args.mode, depends_on=args.depends_on, capacity=args.capacity, request_id=args.request_id, solo=args.solo)
+    return _say_mail(args, [args.target, *args.intent], code)
+
+
+def _say_mail(args: argparse.Namespace, words: list[str], code: int) -> int:
+    from .cli.said_mail import after_verb
+
+    said = after_verb(args.fleet, args.home, words, read=False)  # a shell may cut or drop this, so it stays unread
+    try:
+        sys.stdout.write(said)
+        sys.stdout.flush()
+    except BrokenPipeError:  # `tz claim x | head -1`: the claim stands, and so does its exit code
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    return code
 
 
 def _cmd_put(args: argparse.Namespace) -> int:
@@ -1129,7 +1142,8 @@ def _cmd_watch(args: argparse.Namespace) -> int:
 def _cmd_done(args: argparse.Namespace) -> int:
     from .cli.verbs import run_done
 
-    return run_done(args.fleet, args.home, " ".join(args.summary), words=list(args.summary), etag=args.etag, produces=args.produces, cites=args.cites)
+    code = run_done(args.fleet, args.home, " ".join(args.summary), words=list(args.summary), etag=args.etag, produces=args.produces, cites=args.cites)
+    return _say_mail(args, args.summary, code)
 
 
 def _cmd_gym(args: argparse.Namespace) -> int:
