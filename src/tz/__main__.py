@@ -1572,7 +1572,7 @@ def build_parser() -> argparse.ArgumentParser:
     pu.add_argument("key")
     pu.add_argument("fact", nargs="*", help="The text, or - for stdin")
     pu.add_argument("--file", help="Store the text of this file")
-    pu.add_argument("--notify", action="append", help="Message the named agent about it (repeatable, or a comma list). A named agent is woken. handback/ and proposal/ keys tell the fleet captains unasked, as plain mail with no wake; --notify none turns that off")
+    pu.add_argument("--notify", action="append", help="Message the named agent about it (repeatable, or a comma list). It is plain mail, read at their next brief; on a handback/ key the named agents are woken. handback/ and proposal/ keys tell the fleet captains unasked, as plain mail; --notify none turns that off")
     pu.add_argument("--about", action="append")
     pu.add_argument("--if-seq", type=int)
     pu.add_argument("--kind", choices=("evidence", "finding", "row", "decision", "question"))
@@ -1705,7 +1705,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     wt = sub.add_parser("wait", help="Block until a matching key changes seq, any key under a prefix (rules/) changes, or a path lease is released")
     wt.add_argument("topic", nargs="?")
-    wt.add_argument("--mail", action="store_true", help="Block until this seat gets watch mail, an ask it owes, or mail sent to it by name. Run it in the background before you end a turn. Works when the daemon socket is blocked")
+    wt.add_argument("--mail", action="store_true", help="Block until this seat gets watch mail, an ask it owes, a handback that names it, or mail another seat wrote to it by name. Run it in the background before you end a turn. Works when the daemon socket is blocked")
     wt.add_argument("--all", action="store_true", help="With --mail: wake on broadcasts too")
     wt.add_argument("--parent", type=int, default=None, metavar="PID", help="With --mail: stop once this process is gone, and leave the mail unread. For a plugin whose host may be killed")
     kinds = wt.add_mutually_exclusive_group()

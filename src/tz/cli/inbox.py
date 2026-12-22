@@ -68,7 +68,8 @@ def unread(events: list[dict[str, Any]], agent: str) -> list[dict[str, Any]]:
         elif kind == "msg" and ev.get("agent") == agent and isinstance(body.get("re"), str):  # naming it in `re` proves the seat has it
             told.add(body["re"].rsplit("/", 1)[-1])
         elif kind == "msg" and body.get("target_kind") in ("agent", "name") and body.get("target") == agent and ev.get("agent") != agent and body.get("id"):
-            mail[str(body["id"])] = {"id": str(body["id"]), "from": str(ev.get("agent") or "?"), "ask": bool(body.get("ask")), "seq": int(ev.get("seq") or 0), "head": _head(body.get("body"), 90)}
+            mail[str(body["id"])] = {"id": str(body["id"]), "from": str(ev.get("agent") or "?"), "ask": bool(body.get("ask")), "seq": int(ev.get("seq") or 0), "head": _head(body.get("body"), 90),
+                                     **({"quiet": True} if body.get("notice") and not body.get("wake") else {})}  # a notice tz wrote about a record, sent with no wake
         elif kind == "msg.cancel" and body.get("id"):
             mail.pop(str(body["id"]), None)
     return [row for mid, row in mail.items() if mid not in told]

@@ -620,7 +620,7 @@ class TestDay0AndChaos(WorldTest):
         self.assertNotEqual(stale.returncode, 0)
         self.assertRegex(stale.stderr, r"was written at seq (\d+), after your --if-seq 0\. Try: tz read tz://\S+, then tz put contract/api \.\.\. --if-seq \1")
 
-        # mail spends no wake slot: after 60 wake sends, --notify still goes as a wake and says nothing else
+        # mail spends no wake slot: after 60 wake sends, --notify still goes and says nothing else
         self.assertIn("told bob\n", tz("put", "finding/first", "seen", "--notify", "bob").stdout)
         empty = tz("put", "finding/first", "")  # clearing a record is tz done, and the refusal says so
         self.assertIn("To close finding/first instead. Try: tz done finding/first", empty.stderr)

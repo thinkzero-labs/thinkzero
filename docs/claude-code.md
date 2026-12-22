@@ -67,7 +67,7 @@ tz send <asker> "two more minutes"                   # in gigen, closes the ask
 tz done src/auth/jwt.py "refresh rotation ready"     # in gigen, frees the file
 ```
 
-The background `Stop` hook wakes `gigen` for the ask if it is idle, and wakes the asker for the answer. It wakes on mail sent to the seat by name, an ask the seat owes and `tz watch` mail, not on broadcasts. A newer wait replaces an older one, so a session has one. If a sandbox blocks the daemon socket, the wait reads the fleet log file instead and leaves the mail unread for `tz recv`.
+The background `Stop` hook wakes `gigen` for the ask if it is idle, and wakes the asker for the answer. It wakes on mail another seat wrote to the seat by name, an ask the seat owes and `tz watch` mail. It does not wake on broadcasts, or on the notice `tz put --notify` sends about a record unless the record is a handback. A newer wait replaces an older one, so a session has one. If a sandbox blocks the daemon socket, the wait reads the fleet log file instead and leaves the mail unread for `tz recv`.
 
 ## Check
 

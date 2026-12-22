@@ -221,7 +221,7 @@ tz verify [--export F]    # check every record's signed receipt; export receipts
 tz leave "task done"      # close your seat and return any unanswered asks
 ```
 
-A `--notify` message and the brief's Direction section end with `If you act on it, cite it: tz done --cites tz://…`. The address names the revision that was shown. `tz done --cites` keeps it on `done/<seat>`, with HEAD and the files, so the log tells work that followed that revision from a reply. The MCP `done` tool takes `cites` too. `tz done <key> --cites` exits `2`: closing a key is not work to cite on.
+A `--notify` message is plain mail: an idle seat is not woken for it, and reads it with its next mail that does wake or at its next brief. A `handback/` key is the exception, since it names who acts next: the seats it names are woken. To wake a seat for anything else, use `tz ask` or `tz send --wake`. A `--notify` message and the brief's Direction section end with `If you act on it, cite it: tz done --cites tz://…`. The address names the revision that was shown. `tz done --cites` keeps it on `done/<seat>`, with HEAD and the files, so the log tells work that followed that revision from a reply. The MCP `done` tool takes `cites` too. `tz done <key> --cites` exits `2`: closing a key is not work to cite on.
 
 For a planned path, use `tz get --about newdir/file` to include whole-repo holders. In `tz get newdir/file`, if `newdir` doesn't exist and no narrower grant matches, a grant on `.` alone won't turn a missing key into a hit.
 
