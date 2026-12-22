@@ -40,12 +40,12 @@ class WorktreeWiringTest(unittest.TestCase):
                       "GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@x", "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a@x"}
 
     def git(self, *args: str, cwd: str | None = None) -> subprocess.CompletedProcess[str]:
-        out = subprocess.run(["git", *args], cwd=cwd or self.repo, env=self.env(), capture_output=True, text=True, timeout=60)
+        out = subprocess.run(["git", *args], cwd=cwd or self.repo, env=self.env(), capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(out.returncode, 0, out.stderr)
         return out
 
     def tz(self, *args: str, cwd: str | None = None, stdin: str = "") -> subprocess.CompletedProcess[str]:
-        return subprocess.run([sys.executable, "-m", "tz", *args], cwd=cwd or self.repo, env=self.env(), input=stdin, capture_output=True, text=True, timeout=60)
+        return subprocess.run([sys.executable, "-m", "tz", *args], cwd=cwd or self.repo, env=self.env(), input=stdin, capture_output=True, encoding="utf-8", timeout=60)
 
     def init(self, *args: str) -> str:
         out = self.tz("init", *args)
@@ -78,7 +78,7 @@ class WorktreeWiringTest(unittest.TestCase):
         claim = next(h["command"] for e in self.load(top, SETTINGS)["hooks"]["PreToolUse"] for h in e["hooks"])
         self.assertEqual(self.tz("put", "plan", "start").returncode, 0)
         payload = {"session_id": "s1", "cwd": top, "hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": os.path.join(top, "a.py")}}
-        ran = subprocess.run(claim, shell=True, cwd=top, env=self.env(), input=json.dumps(payload), capture_output=True, text=True, timeout=60)
+        ran = subprocess.run(claim, shell=True, cwd=top, env=self.env(), input=json.dumps(payload), capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual((ran.returncode, ran.stderr), (0, ""))
         self.assertIn("a.py", self.tz("live", "--once").stdout)
 

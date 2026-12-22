@@ -9,10 +9,11 @@ import tempfile
 import time
 import unittest
 from typing import Any
+from unittest import mock
 
 from tz.core import Fleet
 from tz.daemon.leases import LeaseStore, apply
-from tz.daemon.remote import name_machine, repo_facts, short_host
+from tz.daemon.remote import name_machine, repo_facts
 from tz.daemon.repos import FACTS, git_facts, origin_url, same_clone, seen_repos, space_name, spell
 
 
@@ -239,10 +240,11 @@ class TestSpelling(Case):
 class TestMachines(Case):
     def test_each_machine_gets_one_name_and_keeps_it(self) -> None:
         a, b = "a" * 16, "b" * 16
-        self.assertEqual(name_machine(self.tmp, a, "mac"), (short_host(), "mac"))
-        self.assertEqual(name_machine(self.tmp, b, "Mac"), (short_host(), "Mac-2"))
-        self.assertEqual(name_machine(self.tmp, a, "renamed"), (short_host(), "mac"))
-        self.assertEqual(name_machine(self.tmp, "c" * 16, short_host())[1], f"{short_host()}-2")
+        with mock.patch("tz.daemon.remote.short_host", return_value="here"):
+            self.assertEqual(name_machine(self.tmp, a, "mac"), ("here", "mac"))
+        self.assertEqual(name_machine(self.tmp, b, "Mac"), ("here", "Mac-2"))
+        self.assertEqual(name_machine(self.tmp, a, "renamed"), ("here", "mac"))
+        self.assertEqual(name_machine(self.tmp, "c" * 16, "here")[1], "here-2")
         self.assertEqual(name_machine(self.tmp, "d" * 16, "a:/b c\n")[1], "abc")
         with open(os.path.join(self.tmp, "machines.json"), encoding="utf-8") as fh:
             self.assertEqual(len(json.load(fh)), 5)

@@ -1606,13 +1606,11 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
             return fail('done', f'no open key or claim {token}; use ./ for a file claim', f'tz get {token}', out)
         question = bool(matches) and token.startswith('ask/')  # a question is never a file claim
         work = os.path.realpath(cwd or os.getcwd())
-        spot = os.path.realpath(os.path.join(work, token))
-        path = token.rstrip("/") or token
-        root = git_top(spot) or worktree_root(work)
-        named = "://" in token  # a named resource is not a file: no folder math on it
-        if named:
-            spot, path = token, token
-        elif spot == root or spot.startswith(root + os.sep):
+        named = question or "://" in token  # neither is a file: no folder math, which an ASCII shell refuses for other names
+        spot = token if named else os.path.realpath(os.path.join(work, token))
+        path = token if named else token.rstrip("/") or token
+        root = (None if named else git_top(spot)) or worktree_root(work)
+        if not named and (spot == root or spot.startswith(root + os.sep)):
             path = "." if spot == root else spell(root, os.path.relpath(spot, root)) + ("/" if token.endswith("/") else "")
             spot = os.path.normpath(os.path.join(root, path))
         disp = token if named or (work != root and not work.startswith(root + os.sep)) else path

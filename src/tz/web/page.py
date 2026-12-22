@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shlex
+import socketserver
 import subprocess
 import sys
 import tempfile
@@ -933,6 +934,13 @@ ACTIONS = {"/threads": "send", "/local": "local", "/demo": "demo", "/tasks": "ta
 CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'"
 
 
+class Server(ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        """The stock one also asks DNS for this machine's full name, which can take longer than setup waits for the page."""
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 class Web(BaseHTTPRequestHandler):
     """Loopback only. A request from another site, or with another Host, is refused before anything is read."""
     server: Any
@@ -1029,7 +1037,7 @@ def make(port: int = PORT, *, demo: bool = False, fleet: str = "tz", home: str |
     from tz.daemon.paths import fleet_log_path
     from tz.daemon.remote import link_of
 
-    server: Any = ThreadingHTTPServer((HOST, port), Web)
+    server: Any = Server((HOST, port), Web)
     server.lock = Lock()
     server.addr = f"{HOST}:{server.server_port}"
     if demo:
