@@ -214,6 +214,10 @@ def _day0_call(name: str, args: dict, fleet_name: str, home: str | None) -> dict
                 buf.truncate()
                 buf.write("note: left out etag and produces, which need the summary to be one claimed path\n")
                 rc = run_done(fleet_name, home, summary, words=words, out=buf, relay=True, cites=cites)
+        if name in ("claim", "done"):
+            from ..cli.said_mail import after_verb
+
+            buf.write(after_verb(fleet_name, home, _arg_str(args, "target" if name == "claim" else "summary").split()))
     except ValueError as err:
         return mcp_tool_reply({"refused": f"invalid arguments for {name}: {err}"}, is_error=True)
     return {"content": [{"type": "text", "text": buf.getvalue().strip() or "ok"}], "isError": rc != 0}

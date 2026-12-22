@@ -657,15 +657,29 @@ def _soft_lease(fleet_name: str, home: str | os.PathLike[str] | None, rel_path: 
         return None
 
 
-def _new_direction(fleet, home, session, me, agent_id=None, stream=None) -> None:
-    """Say a direction that landed since this session last heard one, once, with the edit it is about to make. With no
-    `stream`, only note that the session is up to date: the brief it is about to read shows the direction."""
+def _new_direction(fleet, home, session, me, agent_id=None) -> str | None:
+    """A direction that landed since this session last heard one, to say once with the edit it is about to make. The brief
+    shows it by itself, so before a brief this only notes that the session is up to date."""
     fdir = find_fleet_dir(fleet, home=home, prefer=("sock", "joins"))
     gate = _Gate(fdir, fleet, session, me, agent_id, steer=True)
     gate.commit()
-    if gate.news and stream is not None:
-        stream.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": gate.news}}, ensure_ascii=False, separators=(",", ":")) + "\n")
-        stream.flush()
+    return gate.news
+
+
+def _say_with_edit(fleet, home, session, me, agent_id, label, out) -> None:
+    """With an edit that goes ahead: a new direction, then new mail. One JSON object, since a harness reads no second one.
+    Mail only where the harness is known to show it to the agent, and not to a subagent: saying it marks it read."""
+    said: list[str] = []
+    with contextlib.suppress(Exception):  # the edit goes on whatever happens here, and neither line costs the other
+        said += filter(None, [_new_direction(fleet, home, session, me, agent_id)])
+    if label in ("claude", "codex") and not agent_id:
+        with contextlib.suppress(Exception):
+            from ..cli.said_mail import new_mail
+
+            said += new_mail(fleet, home, me)
+    if said:
+        out.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "\n".join(said)}}, ensure_ascii=False, separators=(",", ":")) + "\n")
+        out.flush()
 
 
 def _post_news(fleet_name, home, socket_path, session_id, who, stream, agent_id=None):
@@ -1408,9 +1422,9 @@ def run_hook(
                 from ..daemon.autostart import session_seat
 
                 h = os.fspath(home) if home is not None else None
-                with contextlib.suppress(Exception):  # the edit goes on whatever happens here
-                    _new_direction(fleet_name, h, session_id, who or session_seat(fleet_name, session_id, h), raw_agent if isinstance(raw_agent, str) and raw_agent else None,
-                                   stream if stream is not None else sys.stdout)
+                claude = "claude" if session_id == os.environ.get("CLAUDE_CODE_SESSION_ID") else None  # it names itself here too
+                _say_with_edit(fleet_name, h, session_id, who or session_seat(fleet_name, session_id, h), raw_agent if isinstance(raw_agent, str) and raw_agent else None,
+                               label or claude, stream if stream is not None else sys.stdout)
             return code
         after = event_low == "posttooluse"
         leases_on = _leases_on()
