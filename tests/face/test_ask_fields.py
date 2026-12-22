@@ -9,7 +9,7 @@ import sys
 import tempfile
 import unittest
 
-from tz.cli.asks import CAP, KINDS, fields, with_fields
+from tz.cli.asks import CAP, FIELDS, KINDS, NEEDED, TITLE_CAP, auto_body, auto_read, covered, fields, with_fields
 from tz.daemon.lifecycle import stand_stop
 
 SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
@@ -44,6 +44,41 @@ class FieldsTest(unittest.TestCase):
         self.assertEqual(with_fields("Ask", undo="revert\nkind: release"), "Ask\n\nundo: revert kind: release")  # one line: a value cannot add a field
         self.assertEqual(KINDS, ("push", "merge", "local", "deploy", "release", "spend", "choice"))
 
+    def test_a_title_and_what_waits_ride_first_and_last(self) -> None:
+        text = with_fields("Branch wake-notice is reviewed. Push it and open the PR?", "push", "Push and open the PR", "delete the branch on origin",
+                           title="Push the wake fix and open its PR?", waits="the 2.6.3 release waits on it")
+        self.assertEqual(text, "Branch wake-notice is reviewed. Push it and open the PR?\n\ntitle: Push the wake fix and open its PR?\nkind: push\n"
+                         "recommend: Push and open the PR\nundo: delete the branch on origin\nwaits: the 2.6.3 release waits on it")
+        self.assertEqual(fields(text)[1], {"title": "Push the wake fix and open its PR?", "kind": "push", "recommend": "Push and open the PR",
+                                           "undo": "delete the branch on origin", "waits": "the 2.6.3 release waits on it"})
+        self.assertEqual(fields(with_fields("Read the spec diff?", title="Read the revised spec", waits="nothing until the hold lifts")),
+                         ("Read the spec diff?", {"title": "Read the revised spec", "waits": "nothing until the hold lifts"}))  # no kind: it only tells the reader
+        self.assertEqual(fields("Done, by ann.\n\ntitle: Open one Codex agent by hand\nwaits: the CLI move")[1],
+                         {"title": "Open one Codex agent by hand", "waits": "the CLI move"})  # a handback ends the same way
+        self.assertEqual((FIELDS, NEEDED), (("title", "kind", "recommend", "undo", "waits"), ("kind", "recommend", "undo")))
+        self.assertEqual(with_fields("Ask\n\ntitle: old\nkind: push", title="new"), "Ask\n\ntitle: new")  # flags replace the typed block
+
+    def test_the_dial_needs_the_same_three_fields_as_before(self) -> None:
+        text = with_fields("Rename the helper in one file?", "local", "Rename it", "git revert", title="Rename one helper?", waits="nothing")
+        self.assertEqual(covered(text, "bob", "ann", "level: review", "bob", 0.0), "review")
+        self.assertEqual(covered(with_fields("Rename it?", "local", "Rename it", "git revert"), "bob", "ann", "level: review", "bob", 0.0), "review")
+        self.assertIsNone(covered(with_fields("Rename it?", title="Rename one helper?", waits="nothing"), "bob", "ann", "level: review", "bob", 0.0))
+        read = auto_read(auto_body(text, "review", "bob")) or {}
+        self.assertEqual((read.get("title"), read.get("waits"), read.get("recommend")), ("Rename one helper?", "nothing", "Rename it"))
+
+    def test_a_title_is_one_short_row(self) -> None:
+        with self.assertRaises(ValueError) as long:
+            with_fields("Ask", title="x" * (TITLE_CAP + 1))
+        self.assertEqual(str(long.exception), f"--title is {TITLE_CAP + 1} characters, the limit is {TITLE_CAP}")
+        self.assertEqual(with_fields("Ask", title="x" * TITLE_CAP), "Ask\n\ntitle: " + "x" * TITLE_CAP)
+        for bad in ({"title": " "}, {"waits": "x" * (CAP + 1)}):
+            with self.assertRaises(ValueError):
+                with_fields("Ask", **bad)
+        for text in ("Ask\n\ntitle: " + "x" * (TITLE_CAP + 1),  # too long for a row, so it is the question
+                     "Ask\n\nkind: push\ntitle: late",  # the title comes first
+                     "Ask\n\nwaits: x\nundo: y"):  # what waits comes last
+            self.assertEqual(fields(text), (text, {}), text)
+
 
 class AskCli(unittest.TestCase):
     def setUp(self) -> None:
@@ -77,6 +112,17 @@ class AskCli(unittest.TestCase):
         plain = self.tz("ann", "ask", "bob", "Is the API 201 or 200?")  # today's ask is unchanged
         self.assertEqual(plain.returncode, 0, plain.stderr)
         self.assertNotIn("kind:", self.tz("bob", "recv").stdout)
+
+    def test_a_title_and_what_waits_reach_the_other_seat(self) -> None:
+        self.tz("bob", "brief", "--keep")
+        asked = self.tz("ann", "ask", "bob", "Branch wake-notice is reviewed. Push it?", "--title", "Push the wake fix?", "--waits", "the release waits on it", "--kind", "push")
+        self.assertEqual(asked.returncode, 0, asked.stderr)
+        got = self.tz("bob", "recv", "--jsonl").stdout
+        body = next(part for part in got.split('"') if part.startswith("Branch wake-notice")).encode().decode("unicode_escape")
+        self.assertEqual(fields(body), ("Branch wake-notice is reviewed. Push it?", {"title": "Push the wake fix?", "kind": "push", "waits": "the release waits on it"}))
+        long = self.tz("ann", "ask", "bob", "Push it?", "--title", "x" * 81)
+        self.assertEqual((long.returncode, long.stdout), (2, ""))
+        self.assertIn("tz ask: --title is 81 characters, the limit is 80", long.stderr)
 
     def test_a_kind_tz_does_not_know_is_refused_before_anything_is_sent(self) -> None:
         self.tz("bob", "brief", "--keep")

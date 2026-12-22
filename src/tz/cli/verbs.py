@@ -1381,6 +1381,8 @@ def warn_reach(name: str, home: str | None, target: str, me: str, verb: str, tai
 def run_ask(fleet: str | None, home: str | None, target: str, question: str, *, cwd: str | None = None, thread: str | None = None) -> int:
     name, _root = resolve_repo_fleet(cwd, fleet=fleet)
     asker = _held_agent(name, home)
+    if '/' not in target and (done := _auto_answer(fleet, name, home, target, asker, question, cwd)) is not None:
+        return done
     if '/' not in target:
         try:
             result = _ok(_rpc(name, home, [('send', {'to': target, 'body': question, 'ask': True, 'record_ask': True, **({'thread': thread} if thread else {})})])[0])
@@ -1407,6 +1409,41 @@ def run_ask(fleet: str | None, home: str | None, target: str, question: str, *, 
     if code == 0:
         next_step(f"tz recv --wait 60 (the answer comes as mail), then close the ask: tz done {key}")
     return code
+
+
+def _auto_answer(fleet: str | None, name: str, home: str | None, target: str, asker: str, question: str, cwd: str | None) -> int | None:
+    """Answer an ask from the dial instead of sending it, when `rule/autonomy` covers its kind. None means: send it.
+
+    Anything that goes wrong here means the ask is sent as usual, so a broken dial never swallows a question.
+    """
+    from ..daemon.autostart import os_user
+    from . import asks
+
+    if any(field not in asks.fields(question)[1] for field in asks.NEEDED):
+        return None  # a plain ask costs no extra call
+    try:
+        rows = [r for r in _find(name, home, {"key": asks.DIAL, "limit": 20}) if r.get("key") == asks.DIAL]
+        dial = (_read_bodies(name, home, sorted(rows, key=lambda r: r.get("seq") or 0)[-1:], full=True) or [None])[0]
+        if not dial or not isinstance(dial.get("body"), str) or not isinstance(dial.get("address"), str):
+            return None
+        now_level = asks.covered(question, target, asker, dial["body"], dial.get("agent"), time.time(), os_user())
+        if not now_level:
+            return None
+        taken = [str(row.get("key") or "") for row in _find(name, home, {"key": f"{asks.AUTO}{asker}-*", "limit": 100})]
+    except Exception:
+        return None
+    key = asks.auto_key(asker, taken)
+    import io
+
+    buf = io.StringIO()
+    code = run_put(fleet, home, key, asks.auto_body(question, now_level, target), about=[], kind="evidence", priority="low", cwd=cwd, hint=False, create_only=True, cites=[dial["address"]], notify=["none"], out=buf)  # no mail to anyone: the away list is where it is read
+    if code:
+        return None
+    got = asks.fields(question)[1]
+    print(buf.getvalue().replace("ok put", "ok auto", 1), end="")
+    print(f"answered by {asks.DIAL} ({now_level}), not sent to {target}: {got['recommend']}")
+    next_step(f"take that option now, no mail will come. Undo: {got['undo']}")
+    return 0
 
 
 def _barrier(name: str, home: str | None, prefix: str, names: list[str], value: str | None, timeout: float, since: int | None, retry: str) -> int:

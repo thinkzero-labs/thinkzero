@@ -149,6 +149,16 @@ tz ask dana "Push wake-notice and open its PR?" --kind push --recommend "Push an
 
 `--kind` is `push`, `merge`, `local`, `deploy`, `release`, `spend` or `choice` (anything else exits `2`). `--recommend` is the option you would take. `--undo` is how the step is undone: leave it out when it cannot be. They arrive as the last lines of your question (`kind: push`, and so on).
 
+When the ask goes to a person, add `--title` and `--waits`. The person reads many of these in a row, with none of your context:
+
+```sh
+tz ask dana "Branch wake-notice is reviewed and its tests pass. Push it and open the PR?" --title "Push the wake fix and open its PR?" --waits "the 2.6.3 release waits on it" --kind push --recommend "Push and open the PR" --undo "delete the branch on origin"
+```
+
+`--title` is the question or action in plain words, at most 80 characters, with no path, commit, record key or seat name. `--waits` is what waits until they answer, in one line. Ask one thing in one ask. A handback that names a person as next ends with the same lines (`title: ...`, `waits: ...`).
+
+The seat you ask may have set a dial, the record `rule/autonomy` (`level: review` or `level: autopilot`). Then an ask to it that carries all three flags can be answered at once: `tz ask` prints `ok auto proposal/auto-<you>-<n> ...` in place of `ok put ask/...`, records the option you recommended and sends no mail. Take that option, and keep the undo. `review` answers `local`. `autopilot` answers `local` and `choice`. `push`, `merge`, `deploy`, `release` and `spend` wait for the person at every level. Never write `rule/autonomy` yourself: only the person sets it.
+
 ## Wake an idle agent
 
 ```sh
