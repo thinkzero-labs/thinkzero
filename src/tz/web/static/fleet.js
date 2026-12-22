@@ -1,5 +1,5 @@
 'use strict';
-// ThinkZero fleet UI. One snapshot (W) from /live.json, one route, one draft.
+// ThinkZero fleet UI. One snapshot (W) from /live.json, one route, one draft. board.js draws Now, Agents and Activity.
 const $ = id => document.getElementById(id);
 const main = $('main'), drawer = $('drawer');
 
@@ -20,7 +20,7 @@ function h(tag, props, ...kids) {
 const btn = (text, cls, onclick, props) => h('button', { type: 'button', class: cls, text, onclick, ...props });
 
 let W = null, RX = {}, IX = new Map(), KEYS = new Map(), BYSEQ = new Map();
-let stale = true, busy = false, again = false, lastOk = 0, lastRender = 0, pending = false, toastTimer;
+let stale = true, busy = null, again = false, asking = false, lastOk = 0, lastTry = 0, took = 0, lastRender = 0, pending = false, toastTimer;
 let route = parse();
 // Looked up by project, seat and record names, so no inherited names like constructor.
 const bare = o => Object.assign(Object.create(null), o);
@@ -70,7 +70,10 @@ function sv(tag, attrs, ...kids) {
   e.append(...kids.flat(Infinity).filter(Boolean));
   return e;
 }
+const entered = e => e.key === 'Enter' && !e.isComposing && e.keyCode !== 229;   // 229: Safari ends a composition with an Enter that means only that
 const cut = (t, n) => t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t;
+// Rows of the one needs list, without plain replies: a reply waits for a check, it does not block anyone.
+const pressing = f => W.needs.filter(r => r.kind !== 'reply' && f(r));
 const sumOf = name => W.summaries[name || ''] || null;
 function openKey(key) {
   const r = KEYS.get(key);
@@ -118,13 +121,13 @@ function timeline(name, needs) {
   if (!done.length && !needs.length && !(s && s.next.length)) return h('p', { class: 'empty', text: 'Nothing recorded yet.' });
   return h('ol', { class: 'tl' },
     sorted.map(x => li('done', x.text, x.cite ? [when(x.at), x.by].filter(Boolean).join(' · ') : h('span', { class: 'tag', text: 'no source' }), x.cite ? () => openKey(x.cite) : null)),
-    needs.map(a => li('need', a.title, 'Needs you · ' + a.meta, a.record ? () => openRecord(a.record) : a.href)),
+    needs.map(a => li('need', a.title, 'Needs you · ' + a.sub, () => openRow(a))),
     (s ? s.next : []).map(x => li('next', x.text, ['Next', x.who].filter(Boolean).join(' · '), x.cite ? () => openKey(x.cite) : null)));
 }
 // The coordinator in the middle, one dot per thread. Ember means it needs the person.
 function fleetMap(project) {
-  const c = coordinatorOf(project.name), mine = workOf(project.name), att = attention().filter(a => !hiddenIds().has(a.id));
-  const tone = t => att.some(q => q.href === '#/t/' + t.id && q.tone !== 'ok') ? 'need' : { verified: 'done', replied: 'ok', undelivered: 'off', unmatched: 'off', cancelled: 'off' }[t.state] || 'wait';
+  const c = coordinatorOf(project.name), mine = workOf(project.name);
+  const tone = t => pressing(q => q.href === '#/t/' + t.id).length ? 'need' : { verified: 'done', replied: 'ok', undelivered: 'off', unmatched: 'off', cancelled: 'off' }[t.state] || 'wait';
   const me = c === W.me, line = lineOf(project.name), you = line ? 'You and ' + nameOf(c) + ', ' + STATE[line.state] : 'Message ' + nameOf(c);
   const shown = mine.slice(0, 6), n = shown.length, cx = 180, cy = 104, lines = [], nodes = [];
   shown.forEach((t, i) => {
@@ -168,8 +171,7 @@ async function copy(text, button) {
 async function post(path, action, data) {
   try {
     const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fleet-Action': action }, body: JSON.stringify(data), signal: AbortSignal.timeout(20000) });
-    let body = {};
-    try { body = await r.json(); } catch { }
+    const body = await r.json().catch(() => { if (r.ok) throw 0; });   // taken, but by whom and how is not known
     return { ok: r.ok, status: r.status, ...body };
   } catch { return { ok: false, status: 0, error: 'unconfirmed' }; }
 }
@@ -184,14 +186,14 @@ async function save(data, done) {
 // ---------- routing
 function parse() {
   let p = [];
-  try { p = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent); } catch { }   // a broken link opens Today
+  try { p = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent); } catch { }   // a broken link opens Now
   if (p[0] === 'p' && p[1]) return { view: p[2] === 'new' || p[2] === 'tell' ? 'compose' : p[2] === 'handoff' ? 'handoff' : 'project', project: p[1], tell: p[2] === 'tell' };
   if (p[0] === 't' && p[1]) return { view: 'thread', thread: p[1], mid: p[2] || '' };
   if (p[0] === 'r' && p[1]) return { view: 'request', thread: p[1] };
   if (p[0] === 'a' && p[1]) return { view: 'agent', seat: p[1] };
   if (p[0] === 'agents') return { view: 'agents' };
   if (p[0] === 'new') return { view: 'fresh' };
-  return { view: 'today' };
+  return { view: p[0] === 'activity' ? 'activity' : 'now' };
 }
 const go = hash => { if (location.hash === hash) { route = parse(); render(true); } else location.hash = hash; };
 window.addEventListener('hashchange', () => { route = parse(); menu(false); ui.verify = ui.goal = ui.switching = null; render(true); });
@@ -204,41 +206,6 @@ $('menu').onclick = () => menu(!document.body.classList.contains('menu'));
 $('scrim').onclick = () => menu(false);
 document.addEventListener('keydown', e => { if (e.key === 'Escape') menu(false); });
 
-// ---------- what needs the person
-function attention() {
-  const out = [], forked = new Set(W.threads.map(t => t.source));
-  for (const t of W.threads) {
-    const n = nameOf(t.seat), q = '“' + t.title + '”', last = t.items.findLast(i => i.kind === 'request');
-    const base = { id: 't:' + t.id + ':' + t.latest, href: '#/t/' + t.id, project: t.project, at: t.items.at(-1).at };
-    if (t.state === 'undelivered' && !forked.has(t.latest)) out.push({ ...base, tone: 'bad', title: n + '’s seat closed before answering ' + q, meta: last.read ? 'Read, then closed' : 'Unread. It waits for the seat' });
-    else if (t.state === 'unmatched') out.push({ ...base, tone: 'bad', title: 'Check ' + n + '’s answer on ' + q, meta: 'A message came back that names no request' });
-    else if (t.wake === 'failed') out.push({ ...base, tone: 'bad', title: n + ' could not be resumed for ' + q, meta: 'Resume failed 3 times. Follow up to try again' });
-    else if (t.wake === 'lost') out.push({ ...base, tone: 'bad', title: n + '’s wake driver was lost on ' + q, meta: (t.state === 'replied' ? 'Acknowledged, no result yet' : 'No answer yet') + '. On that seat: tz wake-driver --release' });
-    else if (t.state === 'replied' && t.wake === 'released' && t.seq > W.local.caught) out.push({ ...base, tone: 'wait', title: n + '’s wake failed after its reply on ' + q, meta: 'Check the reply. A follow-up tries again' });
-    else if (t.stale) out.push({ ...base, tone: 'wait', title: n + ' has not answered ' + q, meta: t.state === 'read' ? 'Read, no answer' : 'Not read', at: last.at });
-    else if (t.state === 'replied' && t.wake !== 'working' && t.seq > W.local.caught) out.push({ ...base, tone: 'ok', title: n + ' replied on ' + q, meta: 'Not verified yet' });
-  }
-  for (const x of W.needs) out.push({ id: 'n:' + x.seq, tone: 'ask', title: owed(x), meta: asked(x), at: x.at, record: x, project: x.channel });
-  return out;
-}
-// Only an ask, task or handoff is addressed to the person. A status that names them is a guess.
-const direct = x => /^(ask|needs|request|task|handoff)\//.test(x.key);
-const owed = x => direct(x) ? x.title : cut(x.body.split(/(?<=[.!?])\s+/).find(p => RX.owed.test(p)) || x.title, 120);
-const asked = x => direct(x) ? 'Asked by ' + x.name : x.name + ' mentions you · inferred';
-const hiddenIds = () => new Set(W.local.aside);
-function attentionRows(items, withProject) {
-  const off = hiddenIds(), shown = items.filter(a => !off.has(a.id)), n = items.length - shown.length;
-  if (!items.length) return [h('p', { class: 'empty', text: 'Nothing needs you.' })];
-  const list = h('ul', { class: 'rows' }, shown.map(a => {
-    const inner = [h('span', { class: 'dot ' + (a.tone === 'ok' ? 'ok' : 'ask') }), h('span', { class: 'grow' }, h('b', { text: a.title }),
-      h('small', { text: [withProject && a.project, a.meta, ago(a.at)].filter(Boolean).join(' · ') }))];
-    const row = a.record ? btn('', 'row', () => openRecord(a.record), { 'data-fid': a.id }) : h('a', { class: 'row', href: a.href, 'data-fid': a.id });
-    row.textContent = ''; row.append(...inner);
-    return h('li', {}, row, btn('Set aside', 'aside', () => save({ op: 'aside', id: a.id, on: true }, 'Set aside here. The fleet is unchanged.')));
-  }));
-  return [shown.length ? list : h('p', { class: 'empty', text: 'Everything here is set aside.' }),
-    n ? btn('Restore ' + n + ' set aside', 'link more', async () => { for (const a of items) if (off.has(a.id)) await save({ op: 'aside', id: a.id, on: false }); }) : null];
-}
 function reportRows(list, key, size, note) {
   const open = ui.open[key], shown = open ? list : list.slice(0, size);
   return [h('ul', { class: 'rows' }, shown.map(x => {
@@ -250,7 +217,7 @@ function reportRows(list, key, size, note) {
 
 // ---------- evidence drawer
 function sheet(...kids) {
-  drawer.replaceChildren(h('div', { class: 'top' }, kids[0], btn('×', 'x', () => drawer.close(), { 'aria-label': 'Close' })), ...kids.slice(1));
+  drawer.replaceChildren(h('div', { class: 'top' }, kids[0], btn('×', 'x', () => drawer.close(), { 'aria-label': 'Close' })), ...kids.slice(1).flat(Infinity).filter(Boolean));
   if (!drawer.open) drawer.showModal();
   drawer.scrollTop = 0;
 }
@@ -258,11 +225,11 @@ drawer.addEventListener('click', e => { if (e.target === drawer) drawer.close();
 drawer.addEventListener('close', () => { ui.shown = null; });
 function openRecord(x, back) {
   ui.shown = x.seq;
-  const need = W.needs.some(n => n.seq === x.seq), off = hiddenIds().has('n:' + x.seq);
+  const need = W.needs.find(n => n.record?.seq === x.seq);
   const links = (x.links || []).map(l => [BYSEQ.get(l.seq), l.reason]).filter(([a]) => a);
   const cmd = 'tz get ' + x.key + ' --full';
   const copyCmd = btn('Copy command', 'btn', () => copy(cmd, copyCmd));
-  sheet(h('div', { class: 'label', text: need ? (direct(x) ? 'Asks you' : 'Mentions you · inferred') : x.kind }),
+  sheet(h('div', { class: 'label', text: need ? KIND[need.kind] + (['record', 'answer'].includes(need.kind) ? '' : ' · read from its words') : x.kind }),
     back ? btn('‹ Back', 'link', back) : null,
     h('h2', { text: x.title }),
     h('p', { class: 'quiet', text: [x.name, when(x.at), 'log #' + x.seq].join(' · ') }),
@@ -273,7 +240,7 @@ function openRecord(x, back) {
     h('p', { class: 'note', text: 'This is the latest revision in the fleet log, with secrets redacted. The command prints the full record.' }),
     h('div', { class: 'actions' }, copyCmd,
       x.channel ? btn('Ask an agent', 'btn', () => { drawer.close(); startDraft({ kind: 'new', project: x.channel, title: '', body: 'Start with ' + x.key + ' (log #' + x.seq + ', ' + x.seat + ').\nCheck what still holds and what changed. Reply with evidence.' }); }) : null,
-      need ? btn(off ? 'Restore' : 'Set aside', 'btn', async () => { await save({ op: 'aside', id: 'n:' + x.seq, on: !off }); drawer.close(); }) : null),
+      need ? btn('Set aside', 'btn', async () => { await save({ op: 'aside', id: 'fleet:' + need.id, on: true }, 'Set aside here. The fleet is unchanged.'); drawer.close(); }) : null),
     x.channel ? h('p', { class: 'note' }, 'Filed under ', h('a', { class: 'ref', href: '#/p/' + x.channel, onclick: () => drawer.close(), text: x.channel }), ' by keyword. That is a guess, not ownership.') : null,
     links.length ? [h('div', { class: 'label', text: 'Linked in the log' }), h('ul', { class: 'rows' }, links.map(([a, reason]) => {
       const b = btn('', 'row', () => openRecord(a, () => openRecord(x, back)));
@@ -299,61 +266,45 @@ function rich(text) {
 
 // ---------- sidebar
 function renderSide() {
-  const att = attention().filter(a => !hiddenIds().has(a.id));
-  const link = (href, label, on, trail, lead) => h('a', { class: 'nav', href, 'aria-current': on ? 'page' : null }, lead, h('span', { class: 'grow', text: label }), trail);
-  const hot = name => att.some(a => a.project === name && a.tone !== 'ok') ? h('span', { class: 'dot ask', title: 'Needs you' }) : null;
-  const here = name => ['project', 'compose', 'handoff'].includes(route.view) && route.project === name || route.view === 'thread' && W.threads.find(t => t.id === route.thread)?.project === name;
-  const real = W.projects.filter(p => p.threads), topics = W.projects.filter(p => !p.threads);
-  const open = W.crew.filter(s => s.state !== 'closed').length;
+  const link = (href, label, on, trail, cls) => h('a', { class: 'nav' + (cls ? ' ' + cls : ''), href, 'aria-current': on ? 'page' : null }, h('span', { class: 'grow', text: label }), trail);
+  const hot = f => pressing(f).length ? h('span', { class: 'dot ask', title: 'Needs you' }) : null;
+  const real = W.projects.filter(p => p.threads || lineOf(p.name)), topics = W.projects.filter(p => !real.includes(p)), n = decisions().length;
+  const project = p => {
+    const work = W.threads.filter(t => t.project === p.name), first = work.slice(0, 5);
+    return [link('#/p/' + p.name, p.name, ['project', 'compose', 'handoff'].includes(route.view) && route.project === p.name, hot(r => r.project === p.name && !r.href)),
+      first.map(t => link('#/t/' + t.id, t.title, route.view === 'thread' && route.thread === t.id, hot(r => r.href === '#/t/' + t.id), 'kid')),
+      work.length > 5 ? link('#/p/' + p.name, work.length - 5 + ' more', false, null, 'kid') : null];
+  };
   $('nav').replaceChildren(...[
-    link('#/', 'Today', route.view === 'today', att.length ? h('span', { class: 'count', text: att.length, title: plural(att.length, 'thing') + ' need you' }) : null),
-    h('div', { class: 'label', text: 'Projects' }),
-    real.map(p => link('#/p/' + p.name, p.name, here(p.name), hot(p.name))),
-    topics.length ? [h('div', { class: 'label', text: 'Topics', title: 'Reports matched by keyword. No threads yet.' }), topics.map(p => link('#/p/' + p.name, p.name, here(p.name), hot(p.name)))] : null,
-    link('#/new', 'New project', route.view === 'fresh', null, h('span', { class: 'plus', 'aria-hidden': 'true', text: '+' })),
+    link('#/', 'Now', route.view === 'now', n ? h('span', { class: 'count', text: n, title: plural(n, 'thing') + (n === 1 ? ' needs you' : ' need you') }) : null),
+    h('div', { class: 'label', text: 'Projects' }), real.map(project),
+    topics.length ? btn((ui.open.topics ? 'Hide ' : '') + plural(topics.length, 'topic'), 'nav', () => { ui.open.topics = !ui.open.topics; render(); }, { title: 'Reports matched by keyword. No threads yet.', 'aria-expanded': String(!!ui.open.topics) }) : null,
+    ui.open.topics ? topics.map(p => link('#/p/' + p.name, p.name, route.project === p.name, hot(r => r.project === p.name), 'kid')) : null,
+    link('#/new', '+ New project', route.view === 'fresh'),
     h('div', { class: 'label', text: 'Fleet' }),
-    link('#/agents', 'Agents', route.view === 'agents' || route.view === 'agent', h('small', { text: open + ' open' })),
-    link('/view', 'Fleet view', false, h('small', { text: 'roles, files, sends' }))].flat(Infinity).filter(Boolean));
+    link('#/agents', 'Agents', route.view === 'agents' || route.view === 'agent', h('small', { text: working().length + ' working' })),
+    link('#/activity', 'Activity', route.view === 'activity')].flat(Infinity).filter(Boolean));
 }
 
-// ---------- today
-function viewToday() {
-  const att = attention(), open = att.filter(a => !hiddenIds().has(a.id));
+// ---------- new reports, for Activity
+function newReports() {
   const since = W.local.caught && !ui.earlier;
   const changes = W.changes.filter(c => since ? c.seq > W.local.caught : c.at >= W.time - 12 * 3600);
   const groups = new Map();
   for (const c of changes) { const k = c.channel || ''; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(c); }
   const order = [...W.projects.map(p => p.name).filter(n => groups.has(n)), ...(groups.has('') ? [''] : [])];
   const sinceText = since ? 'since ' + when(W.local.caught_at) : 'in the last 12 hours';
-  const s = sumOf(''), real = W.projects.filter(p => p.threads);
-  const tied = new Set([...real.map(p => coordinatorOf(p.name)), ...W.threads.map(t => t.seat)]);
-  const loose = W.crew.filter(x => !tied.has(x.seat) && ['running', 'waiting', 'blocked', 'assigned'].includes(x.state)).slice(0, 8);
-  const seats = W.crew.filter(x => x.state !== 'closed'), working = seats.filter(x => x.state === 'running').length;
-  return [
-    h('div', { class: 'eyebrow', text: fmt(W.time, { weekday: 'long', month: 'long', day: 'numeric' }) }),
-    h('h1', { class: 'say', text: s ? s.headline : open.length ? plural(open.length, 'thing') + (open.length === 1 ? ' needs you.' : ' need you.') : 'Nothing needs you.' }),
-    provenance(''),
-    h('section', { 'aria-label': 'Requests' }, requestRows()),
-    h('section', { 'aria-label': 'Fleet' },
-      h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Fleet' }), h('small', { text: plural(seats.length, 'agent') + ' open · ' + (working || 'none') + ' working now' })),
-      real.length ? h('div', { class: 'clusters' }, real.map(p => h('figure', { class: 'cluster' }, fleetMap(p),
-        h('figcaption', {}, h('a', { href: '#/p/' + p.name, text: p.name }), ' · ' + plural(p.threads, 'thread')))))
-        : h('p', { class: 'empty' }, 'No project has a thread yet. ', h('a', { class: 'ref', href: '#/new', text: 'Start a project' })),
-      loose.length ? h('p', { class: 'loose' }, h('span', { text: 'Outside a project' }), loose.map(x => h('a', { href: '#/a/' + x.seat, title: SEAT[x.state] || x.state }, h('span', { class: 'dot ' + x.state }), x.name))) : null,
-      real.length ? legend() : null),
-    h('section', { 'aria-label': 'Needs you' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Needs you' })), attentionRows(att, true)),
-    s ? h('section', { 'aria-label': 'Progress' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Progress' }), h('small', { text: 'from the summary' })), timeline('', [])) : null,
-    h('section', { 'aria-label': 'New reports' },
+  return h('section', { 'aria-label': 'New reports' },
       h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'New reports' }),
         h('span', { class: 'actions' }, h('small', { text: sinceText }),
           W.local.caught ? btn(ui.earlier ? 'Only new' : 'Last 12 hours', 'link', () => { ui.earlier = !ui.earlier; render(); }) : null,
-          btn('Catch up', 'btn', () => { ui.earlier = false; save({ op: 'caught', seq: W.seq }, 'Caught up through log #' + W.seq + '.'); }, { disabled: stale || !changes.length || (W.local.caught && ui.earlier), 'data-fid': 'catch' }))),
+          btn('Catch up', 'btn', async () => { ui.earlier = false; const n = W.needs.length; if (await save({ op: 'caught', seq: W.seq })) toast('Caught up.' + (n > W.needs.length ? ' ' + plural(n - W.needs.length, 'row') + ' read from replies and handbacks left Needs you.' : '')); }, { title: 'Marks reports, replies and handbacks up to now as read. A question sent to you stays until you answer it', disabled: stale || !(changes.length || W.needs.some(r => r.kind === 'turn' || r.kind === 'reply')) || (W.local.caught && ui.earlier), 'data-fid': 'catch' }))),
       changes.length ? h('ul', { class: 'rows' }, order.map(k => {
         const list = groups.get(k), on = !!ui.open['g' + k];
         const b = btn('', 'row', () => { ui.open['g' + k] = !on; render(); }, { 'aria-expanded': String(on), 'data-fid': 'g' + k });
         b.append(h('span', { class: 'grow' }, h('b', { text: k || 'Everything else' }), h('small', { text: (k ? 'by keyword · ' : '') + cut(list[0].title, 90) })), h('span', { class: 'num', text: list.length }));
         return h('li', { class: 'grp' }, b, on ? h('div', { class: 'sub' }, reportRows(list, 'today' + k, 5), k ? h('a', { class: 'link more', href: '#/p/' + k, text: 'Open ' + k }) : null) : null);
-      })) : h('p', { class: 'empty', text: since ? 'You are caught up. New reports show here.' : 'No reports in the last 12 hours.' }))];
+      })) : h('p', { class: 'empty', text: since ? 'You are caught up. New reports show here.' : 'No reports in the last 12 hours.' }));
 }
 
 // ---------- project
@@ -367,8 +318,8 @@ function viewFresh() {
     render();
   };
   const field = (label, key, max, hint) => h('label', { class: 'field' }, h('span', { text: label }),
-    h('input', { type: 'text', maxlength: max, value: d[key], placeholder: hint, 'data-fid': 'fresh' + key, oninput: e => { d[key] = e.target.value; if (d.error) { d.error = ''; render(); } }, onkeydown: e => { if (e.key === 'Enter') make(); } }));
-  return [h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Today' })), h('h1', { text: 'New project' }),
+    h('input', { type: 'text', maxlength: max, value: d[key], placeholder: hint, 'data-fid': 'fresh' + key, oninput: e => { d[key] = e.target.value; if (d.error) { d.error = ''; render(); } }, onkeydown: e => { if (entered(e)) make(); } }));
+  return [h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Now' })), h('h1', { text: 'New project' }),
     h('p', { class: 'lede', text: 'A name, a goal and the threads you start under it. The name and goal stay on this computer. Only a thread you review and send reaches the fleet.' }),
     field('Name', 'name', 24, 'One word'), field('Goal', 'goal', 300, 'What is this project for?'),
     h('p', { class: 'warn', role: 'alert', text: d.error }),
@@ -401,12 +352,12 @@ function viewProject() {
   let goal;
   if (ui.goal != null) {
     const input = h('input', { type: 'text', maxlength: 300, value: ui.goal, 'aria-label': 'Project goal', 'data-fid': 'goal', placeholder: 'What is this project for?', oninput: e => ui.goal = e.target.value,
-      onkeydown: e => { if (e.key === 'Enter') saveGoal(); if (e.key === 'Escape') { ui.goal = null; render(); } } });
+      onkeydown: e => { if (entered(e)) saveGoal(); if (e.key === 'Escape') { ui.goal = null; render(); } } });
     const saveGoal = async () => { if (await save({ op: 'goal', project: name, text: ui.goal.trim() })) { ui.goal = null; render(); } };
     goal = h('div', { class: 'inline' }, input, btn('Save', 'btn primary', saveGoal), btn('Cancel', 'btn', () => { ui.goal = null; render(); }));
   } else goal = p.goal ? h('div', { class: 'fact' }, h('b', { text: p.goal.text }), h('small', {}, 'Written by you, ' + day(p.goal.at) + '. ', btn('Edit', 'link', () => { ui.goal = p.goal.text; render(); }, { 'data-fid': 'goaledit' })))
     : h('div', { class: 'fact' }, h('span', { class: 'quiet', text: 'Not written. ' }), btn('Add a goal', 'link', () => { ui.goal = ''; render(); }, { 'data-fid': 'goaledit' }));
-  const s = sumOf(name), mine = attention().filter(a => a.project === name && a.tone !== 'ok' && !hiddenIds().has(a.id));
+  const s = sumOf(name), mine = pressing(r => r.project === name);
   const say = s ? s.headline : reports.length ? reports[0].title : '';
   return [
     h('div', { class: 'eyebrow' }, p.threads ? 'Project' : 'Topic', p.threads ? null : h('span', { class: 'tag', text: 'no threads yet' })),
@@ -460,7 +411,7 @@ function forkFrom(t, it) {
 function viewThread() {
   const t = W.threads.find(x => x.id === route.thread);
   if (!t && ui.sought !== route.thread) { ui.sought = route.thread; refresh(true); }   // a link can be newer than the last read
-  if (!t) return [h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Today' })), h('h1', { text: 'Thread not found' }), h('p', { class: 'lede', text: 'It is not in the fleet log this page can read.' })];
+  if (!t) return [h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Now' })), h('h1', { text: 'Thread not found' }), h('p', { class: 'lede', text: 'It is not in the fleet log this page can read.' })];
   const last = t.items.findLast(i => i.kind === 'request'), [lead, rest] = explain(t, last);
   const bad = ['undelivered', 'unmatched', 'cancelled'].includes(t.state), step = { queued: 0, read: 1, replied: 2, verified: 3 }[t.state] ?? 0;
   const own = t.sender === W.me, src = t.source && IX.get(t.source), current = currentOf(t);
@@ -474,7 +425,7 @@ function viewThread() {
     let foot = null;
     if (it.kind === 'reply') {
       if (ui.verify === it.mid) {
-        const note = h('input', { type: 'text', maxlength: 200, placeholder: 'What did you check? Optional.', 'aria-label': 'What you checked', 'data-fid': 'vnote', onkeydown: e => { if (e.key === 'Enter') ok.click(); } });
+        const note = h('input', { type: 'text', maxlength: 200, placeholder: 'What did you check? Optional.', 'aria-label': 'What you checked', 'data-fid': 'vnote', onkeydown: e => { if (entered(e)) ok.click(); } });
         const ok = btn('Mark verified', 'btn primary', async () => { if (await save({ op: 'verify', mid: it.mid, note: note.value.trim() }, 'Marked verified. Stored on this computer only.')) { ui.verify = null; render(); } });
         foot = h('div', { class: 'inline actions' }, note, ok, btn('Cancel', 'btn', () => { ui.verify = null; render(); }));
       } else foot = [it.verified ? h('div', { class: 'verified' }, '✓ Verified by you, ' + when(it.verified.at), it.verified.note ? h('span', { text: '“' + it.verified.note + '”' }) : null, btn('Undo', 'link', () => save({ op: 'unverify', mid: it.mid }))) : null,
@@ -504,43 +455,42 @@ function viewThread() {
     composer(t, current)];
 }
 // ---------- requests: one row per task, its linked messages and its result
-const SECTION = { needs: 'Needs you', review: 'Ready to review', progress: 'In progress', available: 'Available' };
+const SECTION = { review: 'Ready to review', progress: 'In progress', available: 'Available' };   // a question in a request is in Needs you
 const TASKSTATE = { ready: 'Available', running: 'In progress', waiting: 'Waiting', blocked: 'Blocked', completed: 'Done', failed: 'Failed', cancelled: 'Cancelled' };
 const reqOf = id => (W.requests || []).find(r => r.id === id);
-function requestRows() {
-  const live = (W.requests || []).filter(r => r.section !== 'history');
-  const head = h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Requests' }),
-    h('span', { class: 'actions' }, h('small', { text: live.length ? plural(live.length, 'open request') : 'none open' }), h('a', { class: 'btn', href: '#/r/new', text: 'New request', 'data-fid': 'newreq' })));
-  if (!live.length) return [head, h('p', { class: 'empty', text: 'No open requests. A new request offers work to any seat, or to one you name.' })];
-  return [head, Object.keys(SECTION).filter(k => live.some(r => r.section === k)).map(k => {
-    const all = live.filter(r => r.section === k), key = 'req' + k, open = ui.open[key];
-    return [h('div', { class: 'label sub', text: SECTION[k] + (all.length > 5 ? ' · ' + all.length : '') }),
-    h('ul', { class: 'rows' }, (open ? all : all.slice(0, 5)).map(r => h('li', {},
-      h('a', { class: 'row', href: '#/r/' + r.id, 'data-fid': 'r' + r.id },
-        h('span', { class: 'dot ' + (k === 'needs' ? 'ask' : k === 'review' ? 'ok' : 'ring') }),
-        h('span', { class: 'grow' }, h('b', { text: r.goal }), h('small', { text: [r.line, r.holder ? nameOf(r.holder) : '', '#' + r.id].filter(Boolean).join(' · ') })),
-        h('span', { class: 'chip ' + (k === 'needs' ? 'wait' : k === 'review' ? 'ok' : ''), text: r.action }))))),
-    all.length > 5 ? btn(open ? 'Show fewer' : (all.length - 5) + ' more', 'link more', () => { ui.open[key] = !open; render(); }, { 'data-fid': key + 'more' }) : null];
-  })];
+function requestLines() {
+  const at = r => r.section !== 'needs' ? r.section : W.needs.some(n => n.href === '#/r/' + r.id) ? '' : 'progress';   // its question is in Needs you, until that is set aside
+  const live = W.requests.filter(r => SECTION[at(r)]);
+  const line = r => h('li', {}, h('a', { class: 'line', href: '#/r/' + r.id, 'data-fid': 'r' + r.id }, icon(at(r) === 'review' ? 'done' : at(r) === 'progress' ? 'active' : 'ring'),
+    txt(r.goal, [r.line, r.holder ? nameOf(r.holder) : '', '#' + r.id].filter(Boolean).join(' · ')), h('span', { class: 'chip ' + (r.section === 'review' ? 'ok' : ''), text: r.action })));
+  return h('section', { 'aria-label': 'Requests' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Requests' }), h('span', { class: 'n', text: live.length || '' }), h('a', { class: 'link', href: '#/r/new', text: 'New request', 'data-fid': 'newreq' })),
+    live.length ? null : h('p', { class: 'none', text: 'No open requests. A new request offers work to any seat, or to one you name.' }),
+    Object.keys(SECTION).map(k => {
+      const group = live.filter(r => at(r) === k), key = 'req' + k, open = ui.open[key];
+      return group.length ? [h('h3', { class: 'group', text: SECTION[k] + ' · ' + group.length }), h('ul', { class: 'lines' }, (open ? group : group.slice(0, 3)).map(line)),
+        group.length > 3 ? btn(open ? 'Show fewer' : group.length - 3 + ' more', 'link rest', () => { ui.open[key] = !open; render(); }, { 'data-fid': key + 'more' }) : null] : null;
+    }));
 }
 function answerBox(r, it) {
   const st = (ui.answer ||= bare())[it.mid] ||= { body: '', sending: false, error: '' };
   const send = async () => {
-    st.sending = true; st.error = ''; render();
+    if (st.sending) return;
+    st.sending = area.readOnly = go.disabled = true; st.error = ''; render();   // render waits while page text is selected
     const res = await post('/tasks', 'task', { op: 'answer', task: r.id, mid: it.mid, body: st.body.trim() });
     st.sending = false;
     if (!res.ok) { st.error = { stale: 'Someone already answered this. Refresh to read it.', secret: 'That looks like a secret. Nothing was sent.' }[res.error] || 'Not confirmed. Check the thread before sending again.'; render(); return; }
     delete ui.answer[it.mid]; toast('Answer sent to ' + nameOf(it.by) + ', linked to this request.'); await refresh(true);
   };
-  return h('div', { class: 'composer' }, h('label', { class: 'field' }, h('span', { text: 'Answer ' + nameOf(it.by) }),
-    h('textarea', { maxlength: 950, placeholder: 'Your answer. It goes to ' + nameOf(it.by) + ' only and stays in this thread.', 'data-fid': 'ans' + it.mid, value: st.body, oninput: e => { st.body = e.target.value; } })),
+  const area = h('textarea', { maxlength: 950, placeholder: 'Your answer. It goes to ' + nameOf(it.by) + ' only and stays in this thread.', 'data-fid': 'ans' + it.mid, value: st.body, readonly: st.sending, oninput: e => { st.body = e.target.value; } });
+  const go = btn(st.sending ? 'Sending…' : 'Send answer', 'btn primary', send, { disabled: st.sending || stale, 'data-fid': 'send' + it.mid });
+  return h('div', { class: 'composer' }, h('label', { class: 'field' }, h('span', { text: 'Answer ' + nameOf(it.by) }), area),
     st.error ? h('p', { class: 'warn', role: 'alert', text: st.error }) : null,
-    h('div', { class: 'actions' }, btn(st.sending ? 'Sending…' : 'Send answer', 'btn primary', send, { disabled: st.sending || stale, 'data-fid': 'send' + it.mid })));
+    h('div', { class: 'actions' }, go));
 }
 function viewRequest() {
   if (route.thread === 'new') return viewNewRequest();
   const r = reqOf(route.thread);
-  const back = h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Today' }));
+  const back = h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Now' }));
   if (!r) return [back, h('h1', { text: 'Request not found' }), h('p', { class: 'lede', text: 'It is not in the fleet log this page can read, or it finished more than a week ago.' })];
   const DID = { add: 'offered it', take: 'took it', note: 'checkpoint', hand: 'handed it off', cancel: 'cancelled it' };
   const item = (it, top) => {
@@ -566,7 +516,7 @@ function viewRequest() {
     h('div', { class: 'actions' }, r.reviewed ? null : btn('Mark #' + r.rev + ' reviewed', 'btn primary', () => save({ op: 'review', task: r.id, rev: r.rev }, 'Reviewed #' + r.rev + '. Stored on this computer only.'), { disabled: stale, 'data-fid': 'review' }),
       btn('Copy link', 'btn', e => copy(r.address + '@' + r.rev, e.currentTarget)))) : null;
   return [
-    h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Today' }), '·', 'Request ' + r.id),
+    h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Now' }), '·', 'Request ' + r.id),
     h('h1', { text: r.goal }),
     h('p', { class: 'lede', text: [TASKSTATE[r.status] || r.status, r.holder ? (r.status === 'running' ? 'held by ' : 'by ') + nameOf(r.holder) + (r.attempt ? ', attempt ' + r.attempt : '') : r.to ? 'for ' + nameOf(r.to) : 'for anyone', r.protected ? 'protected' : ''].filter(Boolean).join(' · ') }),
     r.objective !== r.goal ? h('div', { class: 'msg' }, h('div', { class: 'body' }, rich(r.objective))) : null,
@@ -584,13 +534,13 @@ function viewNewRequest() {
     d.sending = true; d.error = ''; render();
     const res = await post('/tasks', 'task', { op: 'offer', body: d.body.trim(), to: d.to });
     d.sending = false;
-    if (!res.ok) { d.error = res.error === 'secret' ? 'That looks like a secret. Nothing was sent.' : 'Not confirmed. Check Today before sending again.'; render(); return; }
+    if (!res.ok) { d.error = res.error === 'secret' ? 'That looks like a secret. Nothing was sent.' : 'Not confirmed. Check the requests on Now before sending again.'; render(); return; }
     ui.newreq = null; toast('Offered as ' + res.address.split('/').pop() + '.'); await refresh(true); go('#/r/' + res.address.split('/').pop());
   };
   const pick = h('select', { 'aria-label': 'Who takes it', 'data-fid': 'to', onchange: e => { d.to = e.target.value; render(); } },
     h('option', { value: '', text: 'Anyone', selected: !d.to }), Object.keys(W.targets).map(s => h('option', { value: s, text: W.targets[s] + (seatOf(s).closed ? ' (closed, it waits)' : ''), selected: d.to === s })));
   return [
-    h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Today' })),
+    h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Now' })),
     h('h1', { text: 'New request' }),
     h('p', { class: 'lede', text: 'One address from the first question to the result. Any seat on any harness can take it and hand it on.' }),
     h('label', { class: 'field' }, h('span', { text: 'What should be done' }),
@@ -765,7 +715,7 @@ function handoffParts(p) {
     { id: 'coord', label: 'Coordinator so far', items: [c === W.me ? 'The person, ' + c + '. No agent coordinates yet' : nameOf(c) + ' (' + c + ', ' + harnessOf(c) + ')'] },
     { id: 'dec', label: 'Decisions, as recorded', items: W.decisions.filter(d => d.channel === name).slice(0, 5).map(d => d.title + ref(d)) },
     { id: 'own', label: 'Owners and threads', items: threads.map(t => t.title + ': ' + nameOf(t.seat) + ' (' + t.seat + ', ' + harnessOf(t.seat) + '). ' + STATE[t.state] + (t.stale ? ', no answer yet' : '') + ' [' + t.latest + ']') },
-    { id: 'open', label: 'Open questions', items: [...W.needs.filter(n => n.channel === name).map(n => n.title + ref(n)), ...attention().filter(a => a.project === name && a.href && a.tone !== 'ok').map(a => a.title + '. ' + a.meta + '.')] },
+    { id: 'open', label: 'Open questions', items: pressing(r => r.project === name).map(r => r.title + (r.record ? ref(r.record) : '. ' + r.sub + '.')) },
     { id: 'ev', label: 'Evidence', items: W.changes.filter(x => x.channel === name).slice(0, 6).map(x => x.title + ref(x)) },
   ];
 }
@@ -812,6 +762,7 @@ function viewHandoff() {
 }
 
 // ---------- agents
+const factOf = r => { const b = btn('', 'fact', () => openRecord(r)); b.append(h('b', { text: r.title }), h('small', { text: r.key + ' · ' + ago(r.at) })); return b; };
 function viewAgent() {
   const s = seatOf(route.seat), threads = W.threads.filter(t => t.seat === s.seat || t.sender === s.seat), reports = W.changes.filter(c => c.seat === s.seat);
   const first = W.projects.find(p => p.threads) || W.projects[0];
@@ -822,19 +773,11 @@ function viewAgent() {
     h('dl', { class: 'brief' },
       h('dt', { text: 'Seat' }), h('dd', {}, h('b', { text: s.seat }), h('small', { text: (s.harness || 'Harness unknown') + (s.sends ? ' · this page can send as it' : '') + (s.asks ? ' · can be asked from this page' : '') })),
       h('dt', { text: 'State' }), h('dd', {}, h('b', { text: s.closed ? 'Seat closed' : SEAT[s.state] || s.state }), h('small', { text: (s.closed ? s.closed + '. ' : '') + (s.at ? 'Last fleet write ' + since(s.at) + '. ' : '') + 'This comes from fleet writes. A quiet seat may still be working.' })),
-      h('dt', { text: 'Says' }), h('dd', {}, s.report ? (() => { const b = btn('', 'fact', () => openRecord(s.report)); b.append(h('b', { text: s.report.title }), h('small', { text: s.report.key + ' · ' + ago(s.report.at) })); return b; })() : h('span', { class: 'quiet', text: 'No status posted this week.' }))),
+      h('dt', { text: 'Says' }), h('dd', {}, s.report ? factOf(s.report) : h('span', { class: 'quiet', text: 'No status posted this week.' }))),
     h('section', { 'aria-label': 'Threads' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Threads' })),
       threads.length ? h('ul', { class: 'rows' }, threads.map(t => h('li', {}, h('a', { class: 'row', href: '#/t/' + t.id }, h('span', { class: 'grow' }, h('b', { text: t.title }), h('small', { text: [t.project, t.sender === s.seat ? 'asked ' + nameOf(t.seat) : 'asked by ' + nameOf(t.sender), ago(t.items.at(-1).at)].join(' · ') })), chip(t.state))))) : h('p', { class: 'empty', text: 'No threads with this seat.' })),
     h('section', { 'aria-label': 'Reports' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Reports' }), h('small', { text: 'last 7 days' })), reports.length ? reportRows(reports, 'a' + s.seat, 5) : h('p', { class: 'empty', text: 'No reports this week.' }))];
 }
-function viewAgents() {
-  return [h('div', { class: 'eyebrow', text: 'Fleet ' + W.fleet }), h('h1', { text: 'Agents' }),
-    h('p', { class: 'lede', text: 'Every seat that wrote in the last day, or that this page can ask. State comes from fleet writes only.' }),
-    h('section', {}, h('ul', { class: 'rows' }, W.crew.map(s => h('li', {}, h('a', { class: 'row', href: '#/a/' + s.seat }, avatar(s.seat),
-      h('span', { class: 'grow' }, h('b', { text: s.name }), h('small', { text: [s.harness || 'Harness unknown', s.closed ? 'Seat closed' : SEAT[s.state] || s.state, s.at ? 'wrote ' + ago(s.at) : ''].filter(Boolean).join(' · ') })),
-      h('span', { class: 'dot ' + s.state }))))))];
-}
-
 // ---------- render loop
 function render(nav) {
   if (!W) return;
@@ -844,11 +787,14 @@ function render(nav) {
   const y = scrollY;
   $('demo').hidden = W.mode !== 'demo';
   renderSide();
-  const view = { today: viewToday, project: viewProject, thread: viewThread, request: viewRequest, compose: viewCompose, handoff: viewHandoff, agent: viewAgent, agents: viewAgents, fresh: viewFresh }[route.view];
+  if (BOARD.includes(route.view)) settle(nav);
+  const view = { now: viewNow, activity: viewActivity, project: viewProject, thread: viewThread, request: viewRequest, compose: viewCompose, handoff: viewHandoff, agent: viewAgent, agents: viewAgents, fresh: viewFresh }[route.view];
+  document.body.classList.toggle('board', BOARD.includes(route.view));
   main.replaceChildren(...view().flat(Infinity).filter(Boolean));
+  renderPeek();
   const title = main.querySelector('h1')?.textContent || 'ThinkZero';
-  document.title = (route.view === 'today' ? '' : title + ' · ') + 'ThinkZero';
-  $('barTitle').textContent = route.view === 'today' ? 'thinkzero' : title;
+  document.title = (route.view === 'now' ? decisions().length ? '(' + decisions().length + ') ' : '' : title + ' · ') + 'ThinkZero';
+  $('barTitle').textContent = route.view === 'now' ? 'thinkzero' : title;
   if (nav) {
     main.classList.remove('enter'); void main.offsetWidth; main.classList.add('enter');
     const target = route.mid && $('msg-' + route.mid);
@@ -856,7 +802,7 @@ function render(nav) {
     main.focus({ preventScroll: true });
   } else {
     scrollTo(0, y);
-    const again = fid && main.querySelector('[data-fid="' + CSS.escape(fid) + '"]');
+    const again = fid && document.querySelector('[data-fid="' + CSS.escape(fid) + '"]');
     if (again) { again.focus({ preventScroll: true }); if (sel && again.setSelectionRange) try { again.setSelectionRange(...sel); } catch { } }
   }
   if (drawer.open && ui.shown && !BYSEQ.has(ui.shown)) drawer.close();
@@ -871,13 +817,17 @@ function conn() {
   if (stale) n.textContent = W ? 'Cannot reach the local server. Showing the ' + clock(W.time) + ' snapshot. Sending is off until it is back.' : 'Cannot read the fleet. Check that the local server is running.';
 }
 function offline() { const was = stale; stale = true; conn(); if (!was) render(); }
-async function refresh(force) {
-  if (busy) { again ||= !!force; return; }
-  busy = true;
+function refresh(force) {   // one read at a time. Who asks during one waits for the next
+  if (busy) { again ||= !!force; return busy; }
+  lastTry = Date.now();
+  return busy = read(force);
+}
+async function read(force) {
   try {
     const r = await fetch('/live.json', { cache: 'no-store', signal: AbortSignal.timeout(W ? 10000 : 60000) });   // the first read of a long log is slow
     if (!r.ok) throw 0;
     const next = await r.json();
+    took = Date.now() - lastTry;
     if (!next.seq || !next.projects || Math.abs(Date.now() / 1000 - next.time) > 60) throw 0;
     const changed = force || !W || stale || next.seq !== W.seq || Date.now() - lastRender > 60000;
     W = next; stale = false; lastOk = Date.now();
@@ -885,18 +835,34 @@ async function refresh(force) {
     W.me = W.human; W.crew = W.seats.filter(s => s.seat !== W.me);
     const at = 'tz:\\/\\/' + esc(W.fleet) + '\\/msg\\/';
     RX = { regarding: new RegExp('^Regarding ' + at + 'm\\d+(?: —|\\.) '), forked: new RegExp('^Forked from ' + at + 'm\\d+[^\\n]*\\n?'), follows: new RegExp('^Regarding ' + at + '(m\\d+)'),
-      token: new RegExp('(?:handback|finding|run|change|proposal|status|handoff|ask)\\/[\\w./-]*\\w|' + at + 'm\\d+|\\bm\\d{1,7}\\b', 'g'),
-      owed: new RegExp('\\b' + esc(W.me) + "(?:'s|’s)?\\b|\\bwaits? (?:for|on)\\b|\\byour (?:go|word|call|approval|merge)\\b", 'i') };
+      token: new RegExp('(?:handback|finding|run|change|proposal|status|handoff|ask)\\/[\\w./-]*\\w|' + at + 'm\\d+|\\bm\\d{1,7}\\b', 'g') };
     IX = new Map(); KEYS = new Map(); BYSEQ = new Map();
     for (const t of W.threads) for (const i of t.items) IX.set(i.mid, { t, i });
-    for (const x of [...W.needs, ...W.changes, ...W.decisions, ...W.seats.map(s => s.report).filter(Boolean)]) { if (!BYSEQ.has(x.seq)) BYSEQ.set(x.seq, x); if (!KEYS.has(x.key)) KEYS.set(x.key, x); }
+    for (const x of [...W.needs.map(r => r.record).filter(Boolean), ...W.changes, ...W.decisions, ...W.seats.map(s => s.report).filter(Boolean)]) { if (!BYSEQ.has(x.seq)) BYSEQ.set(x.seq, x); if (!KEYS.has(x.key)) KEYS.set(x.key, x); }
     conn();
     if (changed) render(!lastRender);
-  } catch { offline(); } finally { busy = false; }
+    found();
+  } catch { offline(); } finally { busy = null; }
   if (again) { again = false; await refresh(true); }
 }
+$('keysBtn').onclick = keys;
 $('reload').onclick = () => refresh(true);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { if (Date.now() - lastOk > 45000) offline(); refresh(); } });
 window.addEventListener('pageshow', () => refresh());
-setInterval(() => { if (!document.hidden) refresh(); }, 12000);
+// Ask every second whether the log grew, and read the fleet again when it did. After a read it waits ten times what that read took:
+// a new fleet shows an agent within about a second, and a long log does not keep this computer busy.
+// With nothing new it still reads each minute, since an agent turns quiet by the clock.
+async function tick() {
+  const rest = Date.now() - lastTry;
+  if (document.hidden || busy || asking || rest < (stale ? 5000 : Math.min(12000, 10 * took))) return;
+  asking = true;
+  try {
+    if (!stale && rest < 60000) {
+      const r = await fetch('/size', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+      if (r.ok && (await r.json()).size === W.size) { lastOk = Date.now(); return; }
+    }
+    await refresh();   // the log grew, or the server did not answer, which refresh() says
+  } catch { await refresh(); } finally { asking = false; }
+}
+setInterval(tick, 1000);
 refresh();

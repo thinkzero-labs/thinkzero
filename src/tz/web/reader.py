@@ -55,6 +55,18 @@ def safe(value: object, cap: int = 1200) -> str:
     return text[:cap].rstrip() + ("…" if len(text) > cap else "")
 
 
+def clean(value: object, cap: int) -> str:
+    """Redact like reader.safe, but keep line breaks when nothing was redacted."""
+    flat = safe(value, cap)
+    if not isinstance(value, str) or "[redacted]" in flat:
+        return flat
+    lines = [safe(line, cap) for line in value[:12000].splitlines()]
+    text = "\n".join(line for line in lines if line)
+    if "[redacted]" in text:
+        return flat
+    return text[:cap].rstrip() + ("…" if len(text) > cap else "")
+
+
 def secret(value: str) -> bool:
     """True when the page would hide part of this text. A request must read the same sent as shown, so such text is not sent."""
     text = " ".join(value[:12000].split())
@@ -127,18 +139,34 @@ def connect(notes: dict[str, dict[str, Any]], records: dict[str, dict[str, Any]]
 
 
 class World:
-    """One fleet log, folded as it grows. `me` is the person's seat name. `names` are display names, when a caller has them."""
+    """One fleet log, folded as it grows. `me` is the person's seat name. `names` are display names, when a caller has them.
+    `called` is what agents call the person in prose, when that is not their seat name."""
 
-    def __init__(self, path: str | Path, fleet: str = "tz", me: str = "human", names: dict[str, str] | None = None) -> None:
+    def __init__(self, path: str | Path, fleet: str = "tz", me: str = "human", names: dict[str, str] | None = None, called: str = "") -> None:
         self.path, self.fleet, self.me, self.names = Path(path), fleet, me, dict(names or {})
         self.people = {me.lower(), "human"}
+        self.known_as(called)
+        self.reset()
+
+    def known_as(self, called: str) -> None:
+        """Read for the person under this name too."""
+        me = self.me
+        self.called = called.lower() or me.lower()
         who = "(?:" + "|".join(sorted(re.escape(p) for p in self.people)) + ")"
         self.direct = re.compile(
             rf"\b(?:waiting (?:on|for)|waits (?:on|for)|blocked on|awaiting|needs?|asks?|over to) (?:a decision from )?{who}\b"
             rf"|\b{who}(?:'s|’s) (?:approval|go|decision) (?:needed|required|pending)\b|\b(?:open|action|left) for {who}\b|\b{who} (?:must|needs to|please)\b", re.I)
         self.opens = re.compile(rf"^(?:waiting (?:on|for) {who}|needs {who}|blocked on {who}|{who} please|for {who}:|approval needed from {who})", re.I)
+        # Dana, McAllen or @dana, and a seat name that is not a first name as it is written. "Next: mark it ready" is no name, and "human" is too plain a word.
+        by = "(?:" + "|".join(["(?![a-z])(?i:" + re.escape(self.called) + ")", "@(?i:" + "|".join(re.escape(p) for p in (me, self.called)) + ")", *([re.escape(me)] if me.lower() != self.called else [])]) + ")"
+        mark = r"(?i:next(?: actor| step)?|who acts(?: next)?)"
+        # A handback says who acts next, in one marked place: "Next: Dana merges #7", "Who acts: Dana, ...", "Dana acts next: ...".
+        # "on Dana's word" is history, "Next: review, then Dana merges" is somebody else's turn, "Dana can try it" is an offer.
+        # "Open for Dana: ..." and "Waiting on Dana: ..." count only with the colon that says what for. The mark may sit in a list or in bold.
+        self.turn = re.compile(rf"(?:^[ \t]*(?:[-*•>] +)?|(?<=[.;!?\n] ))(?:\*\*)?(?:{mark}(?::(?:\*\*)? *|\*\*: *| is ){by}(?:(?:'s|’s)(?= *:)|\b(?!'|’| (?:can|may|could|might|does not|doesn[’']t|need not|is done)\b))|{by} acts next\b"
+                               rf"|(?i:(?:waiting|waits) on|(?:open|left) for|needs) {by}(?::(?:\*\*)?|\*\*:)(?![ *(]*(?i:none|nothing|n/a|no open)\b))"
+                               r"[^\n;]*?(?=\.\s|[;\n]|\.?$)", re.M)
         self.settled = re.compile(rf"(?:already approved|no longer waiting|{who} approved|approval received|approved by {who})", re.I)
-        self.reset()
 
     def reset(self) -> None:
         self.signature: tuple[int, int, int, int] | None = None
@@ -219,6 +247,8 @@ class World:
         by_actor: dict[str, dict[str, Any]] = {}
         ask_rows: list[tuple[str, str, str, int]] = []
         notes: dict[str, dict[str, Any]] = {}
+        asks: dict[str, tuple[dict[str, Any], str]] = {}
+        merged = {str(r["body"]) for r in active if r["key"].startswith("watch-fired/")}  # what tz itself saw land
         for r in active:
             key, who = r["key"], r["agent"]
             prefix = key.split("/")[0]
@@ -254,6 +284,8 @@ class World:
                 if not DONE.match(it["body"]):
                     actions.append(it)
                 continue
+            if prefix == "handback" and (turn := self.turn.search(txt)):  # the whole text: the line is often the last one
+                asks[key] = (r, safe(turn[0].replace("**", "").lstrip(" \t-*•>"), 200))
             if key == "status/" + who:
                 status[who] = it
             if now - it["at"] > 7 * DAY:
@@ -276,17 +308,23 @@ class World:
             holder = task.get("holder") or task.get("agent") or "pool"
             if holder.lower() in people:
                 actions.append(self.info("task/" + tid, holder, task.get("seq", 0), task.get("t", ""), task["objective"], "Task", topics))
+        said = [r for r in active if r["key"].startswith(tuple(f"proposal/{p}-" for p in (*self.people, self.called)))]
+        for key, (r, turn) in asks.items():  # the person's turn, unless the log shows it is over
+            prs = re.findall(r"(?:[\w.-]+/)*[\w.-]*#\d+\b", turn)  # another repo has a #12 too: a watch counts only for owner/repo#12
+            landed = prs and all(re.search(rf"(?<![\w/.-]){re.escape(pr)} (?:is )?merged\b", " ".join([r["body"], *(merged if "/" in pr else ())])) for pr in prs)
+            if not landed and not any(r["address"] in p["cites"] and p["seq"] > r["seq"] for p in said):
+                actions = [a for a in actions if a["key"] != key] + [dict(notes[key], turn=turn)]
         connect(notes, {r["key"]: r for r in active})
         actions.sort(key=lambda a: -a["seq"])
         for it in actions:
             refs = re.findall(r"(?:finding|handback|run)/[\w.-]+", it["body"])
             it["references"] = [dict(key=k, body=notes[k]["body"]) for k in refs[:3] if k in notes and k != it["key"]]
         linked = {k["key"] for a in actions for k in a["references"]}
-        actions = [a for a in actions if a["key"] not in linked or a["kind"] in ("Task", "Decision")]
+        actions = [a for a in actions if a["key"] not in linked or a.get("turn") or a["kind"] in ("Task", "Decision")]
         seen: set[tuple[str, str]] = set()
         events = []
         for it in feed:  # a handback and a change note often report the very same merge
-            if it in actions:
+            if any(it["key"] == a["key"] for a in actions):
                 continue
             m = re.search(r"\bPR #?(\d+) (?:is on main|merged)", it["body"], re.I)
             token = (it["seat"], m[1] if m else it["title"])

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -21,11 +22,11 @@ from threading import Lock
 from typing import Any, Callable
 
 from tz.core.log import encode_line, stamp
-from tz.core.types import SYSTEM_NAMES
+from tz.core.types import SYSTEM_NAMES, valid_name
 from tz.ui.top import _ts
 
 from . import needs, reader
-from .reader import DAY, safe
+from .reader import DAY, clean, safe
 
 HOST, PORT, DEMO_PORT = "127.0.0.1", 8830, 8831
 STATIC = Path(__file__).resolve().parent / "static"
@@ -63,16 +64,9 @@ def named(project: object) -> bool:
     return type(project) is str and bool(re.fullmatch(PROJECT, project)) and not reader.secret(f"[Fleet/{project}/x] x")
 
 
-def clean(value: object, cap: int) -> str:
-    """Redact like reader.safe, but keep line breaks when nothing was redacted."""
-    flat = safe(value, cap)
-    if not isinstance(value, str) or "[redacted]" in flat:
-        return flat
-    lines = [safe(line, cap) for line in value[:12000].splitlines()]
-    text = "\n".join(line for line in lines if line)
-    if "[redacted]" in text:
-        return flat
-    return text[:cap].rstrip() + ("…" if len(text) > cap else "")
+def named_seat(name: str) -> bool:
+    """A name that can be a person's. "human" is every person already, and tz's own names are nobody's."""
+    return valid_name(name) and name.lower() not in {"human", *SYSTEM_NAMES}
 
 
 def forked(fleet: str, body: str) -> str:
@@ -443,7 +437,7 @@ def summaries(state: Any, changes: list[dict[str, Any]], names: list[str], label
 
 class Local:
     """What the person decided on this page. Kept in one local file, never on the fleet."""
-    BLANK: dict[str, Any] = dict(verified={}, goals={}, coordinators={}, aside=[], caught=0, caught_at=0, reviewed={})
+    BLANK: dict[str, Any] = dict(verified={}, goals={}, coordinators={}, aside=[], caught=0, caught_at=0, reviewed={}, also="")
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -508,6 +502,8 @@ class Local:
             if not t or t["status"] != "completed" or t.get("end_seq") != data["rev"]:
                 raise Refused("stale")  # review names the exact result; a newer one needs its own look
             local["reviewed"][data["task"]] = data["rev"]
+        elif op == "also" and set(data) == {"op", "name"} and type(data["name"]) is str and named_seat(data["name"]):
+            local["also"] = data["name"].lower()  # the person's own word for who they are. Nothing here guesses it
         elif op == "caught" and set(data) == {"op", "seq"} and type(data["seq"]) is int and 0 <= data["seq"] <= world.state.seq:
             local.update(caught=data["seq"], caught_at=now if data["seq"] else 0)
         else:
@@ -520,9 +516,9 @@ class World(reader.World):
     """The reader plus threads. `only` narrows who can be asked from the page. An empty set means every open seat."""
 
     def __init__(self, path: str | Path, local: Local, fleet: str = "tz", me: str = "human", names: dict[str, str] | None = None,
-                 only: set[str] | None = None, mode: str = "live") -> None:
-        self.local, self.mode, self.only = local, mode, set(only or ())
-        super().__init__(path, fleet, me, names)
+                 only: set[str] | None = None, mode: str = "live", hint: str = "") -> None:
+        self.local, self.mode, self.only, self.hint = local, mode, set(only or ()), hint
+        super().__init__(path, fleet, me, names, local.load()["also"])
 
     def reset(self) -> None:
         super().reset()
@@ -557,9 +553,9 @@ class World(reader.World):
         return "You" if seat == self.me else super().label(seat)
 
     def fleet_read(self, now: float | None = None) -> needs.Fleet:
-        """The Fleet view's read: needs, handled, sends and agents, as of now."""
-        self.read()
-        return needs.Fleet(self.state, self.pulse, self.me, time.time() if now is None else now, frozenset(self.local.load()["aside"]))
+        """The same read the page shows, with the rows a send is checked against."""
+        self.view(now)
+        return self.reading
 
     def set_aside(self, key: str) -> None:
         self.local.apply(dict(op="aside", id=key, on=True), self)
@@ -615,8 +611,11 @@ class World(reader.World):
         return threads
 
     def view(self, now: float | None = None) -> dict[str, Any]:
+        local = self.local.load()
+        if (local["also"] or self.me.lower()) != self.called:
+            self.known_as(local["also"])
         base = super().view(now)
-        now, s, local = base["time"], self.state, self.local.load()
+        now, s = base["time"], self.state
         voices = self.voices()
         threads = self.lines(rows(s, self.voices(True), self.me, local["verified"], self.wakes, now), local)
         known = {a["seat"]: a for a in base["agents"]}
@@ -633,7 +632,7 @@ class World(reader.World):
         names = self.topics()
         decisions = []
         for r in s.claims.claims.values():
-            if (r["active"] and r["board"] is None and isinstance(r["key"], str) and r["key"].startswith(f"proposal/{self.me}-")
+            if (r["active"] and r["board"] is None and isinstance(r["key"], str) and r["key"].startswith((f"proposal/{self.me}-", f"proposal/{self.called}-"))
                     and reader.KEY.fullmatch(r["key"]) and isinstance(r["body"], str) and r["body"].strip() and now - _ts(r["t"], 0) <= 7 * DAY):
                 it = self.info(r["key"], r["agent"], r["seq"], r["t"], r["body"], "Decision", names)
                 it["links"] = []
@@ -647,12 +646,24 @@ class World(reader.World):
         first = next(iter(voices), self.me)
         owners = {p["name"]: p["coordinator"] or first for p in projects}
         owners[""] = next((p["coordinator"] for p in projects if p["threads"]), first)
-        return dict(mode=self.mode, fleet=self.fleet, seq=base["seq"], time=now, threads=threads, needs=base["needs"], changes=base["changes"],
+        crew = any(n not in SYSTEM_NAMES and n != self.me for n in s.seats.agents)
+        self.reading = needs.Fleet(s, self.pulse, self.me, now, frozenset(local["aside"]), threads, base["needs"], local["caught"], self.label, self.called)
+        return dict(self.reading.view(), mode=self.mode, fleet=self.fleet, seq=base["seq"], size=self.used, time=now, threads=threads, changes=base["changes"],
                     summaries=summaries(s, base["changes"], [p["name"] for p in projects], self.label, owners),
                     decisions=decisions, seats=seats, projects=projects, senders=voices, targets=targets, human=self.me,
                     requests=requests(s, self.me, self.label, self.task_log, local["reviewed"], now),
-                    local=dict(caught=local["caught"], caught_at=local["caught_at"], aside=local["aside"]),
+                    start=None if crew else start(self.path.parent), local=dict(caught=local["caught"], caught_at=local["caught_at"], also=local["also"], hint=self.hint if self.hint != self.me else ""),
                     suffix=suffix("{sender}").strip(), stale_after=STALE)
+
+
+def start(fleet_folder: Path) -> dict[str, Any]:
+    """What the page shows until the first agent comes: the repo, and what to type to open each coding tool found here."""
+    from tz.cli.handoff import roots_of
+    from tz.hooks.install import open_commands
+
+    folder = next(iter(roots_of(str(fleet_folder))), "")
+    go = f"cd {shlex.quote(folder)} && " if folder else ""
+    return dict(repo=os.path.basename(folder), tools=[dict(name=t["name"], label=t["label"], command=t["command"] and go + t["command"]) for t in open_commands()])
 
 
 class Demo:
@@ -693,7 +704,8 @@ class Demo:
         return self.ev(kind, body, who, ago, task=None if kind == "task.add" else tid)
 
     def note(self, agent: str, key: str, body: str, ago: float) -> int:
-        return self.ev("claim", dict(kind="question", id=str(self.n + 1), priority="low", body=body, key=key), agent, ago)
+        old, self.notes[key] = self.notes.get(key), f"tz://{self.FLEET}/claim/{self.n + 1}"
+        return self.ev("claim", dict(kind="question", id=str(self.n + 1), priority="low", body=body, key=key, **({"replaces": old} if old else {})), agent, ago)
 
     def ask(self, sender: str, to: str, project: str, tid: str, title: str, body: str, ago: float, rid: str | None = None) -> str:
         return self.msg(sender, to, f"[Fleet/{project}/{title}] " + body + suffix(sender), key=f"brief:{project}:{tid}:{rid or tid}", ago=ago)
@@ -712,6 +724,7 @@ class Demo:
         self.n = self.mid = self.sid = 0
         self.seat: dict[str, str] = {}
         self.sent: dict[str, int] = {}
+        self.notes: dict[str, str] = {}  # record key -> its newest record
         self.tid = 0
         self.fail = ""
         self.ev("fleet.open", {"salt": "demo"}, None, 30000)
@@ -735,8 +748,8 @@ class Demo:
         self.note(A, "finding/demo-ledger-poll", "Hold Ledger Stage 2. Polling reproduced at 142 of 160. Demo record.", 4 * H)
         self.ask(A, C, "Ledger", self.T1, "native", f"Regarding tz://{self.FLEET}/msg/m1. Focus on the wake-driver side of PR 50. Say what proof of a resume the page should need.", 3 * H, "2" * 16)
         self.note(A, "run/demo-ledger-stage1", "Ledger Stage 1 complete. 12 of 12 episodes graded and the ledger reconciled. Demo record.", 2.5 * H)
+        self.note("iris", "handback/demo-csv-flag", "CSV export is built behind a flag. 14 checks passed. Next: Ada picks the flag name, then Claude merges. Demo record.", 1.5 * H)
         self.note("reed", "handback/demo-docs-merge", "PR 7 merged on Ada's word. The README still lists the old tasks. Demo record.", 2 * H)
-        self.note(C, "status/claude", "PR 50 open. Waiting on Ada for the merge. Demo record.", 1.5 * H)
         self.note(A, "ask/ada/nova-1", "Approve Stage 2 of the Ledger pilot? Demo record.", H)
         self.note("reed", "summary/ledger", json.dumps(dict(
             headline="Stage 1 is done, 12 of 12 graded. Stage 2 is on hold for a polling gap.",
@@ -755,17 +768,18 @@ class Demo:
         self.requests(H)
         self.crew(H)
 
-    def grant(self, holder: str, scope: str, ago: float) -> None:
+    def grant(self, holder: str, scope: str, ago: float, root: str = "") -> None:
         self.gid += 1
         exp = int((time.time() + 3600) * 1000)
         self.ev("resource.tx", dict(op="acquire", id=f"g{self.gid}", scope=scope, mode="advisory", holder=holder, seat=self.seat.get(holder),
-                                    expires_ms=exp, ttl_ms=3_600_000), holder, ago)
+                                    expires_ms=exp, ttl_ms=3_600_000, **({"meta": {"root": root}, "space": "demo"} if root else {})), holder, ago)
 
     def crew(self, H: float) -> None:
-        """What the Fleet view shows: the coordinator seat, two seats on one file, a quiet seat with work, one question asked twice, a missed change."""
+        """What the lists show: the coordinator seat, two seats on one file, a quiet seat with work, one question asked twice, a missed change."""
         self.gid = 0
         self.asked: dict[str, str] = {}  # message address -> its ask record's address
         self.asks: dict[str, str] = {}  # ask record key -> its address
+        self.keys: dict[str, str] = {}  # message key -> the message it sent
         self.join("kai", "codex")
         self.join("coordinator", "claude")
         self.note("coordinator", "status/coordinator", "Watching the Ledger work. Demo record.", .02 * H)
@@ -777,7 +791,7 @@ class Demo:
         self.ev("claim", dict(kind="contract", id=str(self.n + 1), priority="low", body="Ledger rows carry currency now. Exports must write it. Demo record.",
                               key="contract/demo-ledger-rows", about=["src/ledger/"]), "nova", .12 * H)
         self.grant("claude", "src/ledger/export.py", .06 * H)
-        self.note("claude", "status/claude", "Adding the CSV export button. Demo record.", .03 * H)
+        self.note("claude", "status/claude", "Adding the CSV export button. Waiting on Ada to merge PR 50. Demo record.", .03 * H)
         self.ev("check.run", dict(commit="b41f0a", check="unit", ok=True, passed=48, failed_ids=[], seconds=21.0), "claude", .01 * H)
         self.msg("nova", self.ME, "Ship the CSV export behind a flag, or to everyone at once?", ask=True, ago=.15 * H)
         self.msg("claude", self.ME, "Ship the CSV export behind a flag, or to everyone at once?", ask=True, ago=.1 * H)
@@ -793,6 +807,7 @@ class Demo:
         for op, p in calls:
             if op == "cancel":
                 mid = p["item"].rsplit("/", 1)[-1]
+                self.keys = {k: m for k, m in self.keys.items() if m != mid}  # and a cancelled one may go again
                 self.ev("msg.cancel", dict(id=mid), self.ME)
                 if claim := self.asked.pop(p["item"], None):  # no reply will come, so its ask record closes, as core does
                     key = next(k for k, v in self.asks.items() if v == claim)
@@ -809,9 +824,14 @@ class Demo:
                 self.ev("claim", dict(kind="question", id=cid, priority="high", body=p["body"], key=key, cites=[addr]), self.ME)
                 self.asks[key] = self.asked[addr] = f"tz://{self.FLEET}/claim/{cid}"
                 out.append(dict(ok=dict(key=key, message=addr, claim=self.asks[key])))
+            elif op == "publish":
+                cid = str(self.n + 1)
+                self.ev("claim", dict(id=cid, priority="low", key=p["key"], **p["claim"]), self.ME)
+                out.append(dict(ok=f"tz://{self.FLEET}/claim/{cid}"))
             else:
                 re_id = p["re"].rsplit("/", 1)[-1] if p.get("re") else None
-                mid = self.msg(self.ME, p["to"], p["body"], re=re_id, key=p["key"], plain=True, notice=bool(p.get("notice")))
+                mid = self.keys.get(p["key"]) or self.msg(self.ME, p["to"], p["body"], re=re_id, key=p["key"], plain=True, notice=bool(p.get("notice")))
+                self.keys[p["key"]] = mid  # a key sends once, as in core
                 out.append(dict(ok=f"tz://{self.FLEET}/msg/{mid}"))
         return out
 
@@ -905,10 +925,9 @@ class Demo:
         return dict(ok=True)
 
 
-FILES = {"/": ("fleet.html", "text/html"), "/fleet.js": ("fleet.js", "text/javascript"),
-         "/view": ("view.html", "text/html"), "/view.js": ("view.js", "text/javascript"), "/view.css": ("view.css", "text/css"),
+FILES = {"/": ("fleet.html", "text/html"), "/fleet.js": ("fleet.js", "text/javascript"), "/board.js": ("board.js", "text/javascript"),
          "/fleet.css": ("fleet.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
-ACTIONS = {"/threads": "send", "/local": "local", "/demo": "demo", "/tasks": "task", "/view": "view"}
+ACTIONS = {"/threads": "send", "/local": "local", "/demo": "demo", "/tasks": "task", "/needs": "needs"}
 CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'"
 
 
@@ -919,7 +938,7 @@ class Web(BaseHTTPRequestHandler):
     def log_message(self, *args: object) -> None:
         pass
 
-    def out(self, status: int, payload: object, mime: str = "application/json") -> None:
+    def out(self, status: int, payload: object, mime: str = "application/json", **headers: str) -> None:
         if not isinstance(payload, bytes):
             payload = json.dumps(payload).encode()
         self.send_response(status)
@@ -929,6 +948,8 @@ class Web(BaseHTTPRequestHandler):
         self.send_header("Content-Security-Policy", CSP)
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
+        for name, value in headers.items():
+            self.send_header(name, value)
         self.end_headers()
         self.wfile.write(payload)
 
@@ -952,17 +973,19 @@ class Web(BaseHTTPRequestHandler):
             self.connection.settimeout(20)
             data = json.loads(self.rfile.read(size))
             with srv.lock:
-                if action == "send":
-                    result = dispatch(data, srv.world, srv.send)
-                elif action == "local":
-                    result = srv.world.local.apply(data, srv.world)
-                elif action == "task":
-                    result = task_act(data, srv.world, srv.run)
-                elif action == "view":
-                    result = needs.act(data, srv.world.fleet_read(), srv.say, srv.world.set_aside)
-                else:
-                    result = srv.demo.act(data, srv.world)
-                srv.world.cached = None
+                try:
+                    if action == "send":
+                        result = dispatch(data, srv.world, srv.send)
+                    elif action == "local":
+                        result = srv.world.local.apply(data, srv.world)
+                    elif action == "task":
+                        result = task_act(data, srv.world, srv.run)
+                    elif action == "needs":
+                        result = needs.act(data, srv.world.fleet_read, srv.say, srv.world.set_aside)
+                    else:
+                        result = srv.demo.act(data, srv.world)
+                finally:
+                    srv.world.cached = None  # also when it failed: part of it may have gone out
         except Refused as e:
             return self.out(409, {"error": e.code})
         except (ValueError, UnicodeError):
@@ -980,12 +1003,18 @@ class Web(BaseHTTPRequestHandler):
         if self.path in FILES:
             name, mime = FILES[self.path]
             return self.out(200, (STATIC / name).read_bytes(), mime)
-        if self.path not in ("/live.json", "/view.json"):
+        if self.path == "/view":  # an old link. The browser carries its #now, #agents or #activity over to the one page
+            return self.out(302, b"", "text/html", Location="/")
+        if self.path == "/size":  # has the log grown? Asked every second, so it reads nothing. live.json says the size it covers
+            try:
+                return self.out(200, {"size": self.server.world.path.stat().st_size})
+            except OSError:
+                return self.out(503, {"error": "Fleet unavailable"})
+        if self.path != "/live.json":
             return self.send_error(404)
         try:
             with self.server.lock:
-                w = self.server.world
-                payload = w.snapshot() if self.path == "/live.json" else dict(w.fleet_read().view(), mode=w.mode, fleet=w.fleet)
+                payload = self.server.world.snapshot()
         except Exception:
             return self.out(503, {"error": "Fleet unavailable"})
         self.out(200, payload)
@@ -1006,9 +1035,19 @@ def make(port: int = PORT, *, demo: bool = False, fleet: str = "tz", home: str |
     else:
         log = Path(fleet_log_path(fleet, home))
         server.demo = None
-        server.world = World(log, Local(state or log.parent / "page.json"), fleet, me, only=only)
+        server.world = World(log, Local(state or log.parent / "page.json"), fleet, me, only=only, hint=first_name())
         server.send, server.run, server.say = wire(fleet, home), wire_tasks(fleet, home, me), wire_say(fleet, home, me)
     return server
+
+
+def first_name() -> str:
+    """What agents may call the person at this computer: "ada" when the seat is `adalovelace`. The page asks before it reads for it, since it may be someone else's name."""
+    try:
+        import pwd
+
+        return (pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0].split() or [""])[0].lower()
+    except (ImportError, KeyError, OSError):
+        return ""
 
 
 def run(fleet: str | None, home: str | None, *, demo: bool = False, port: int | None = None, me: str | None = None, only: list[str] | None = None, show: bool = True) -> int:

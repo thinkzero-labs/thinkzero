@@ -73,7 +73,7 @@ Every look, claim and message lands in one log, with the plan each agent had rea
 
 - `tz history [path]` lists what landed, newest first, a lane per seat. `tz get <key>` and `tz find` read the log itself.
 - `tz done --cites tz://…` links work to the revision of the plan it followed. The brief prints that address under every direction.
-- `tz fleet` opens the fleet as a page on your computer. Its [Fleet view](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/fleet-page.md#fleet-view) lists what needs you: two seats on one file, a seat gone quiet, an ask nobody answered, a change a seat missed.
+- `tz fleet` opens the fleet as a page on your computer. One list shows [what needs you](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/fleet-page.md#needs-you): two seats on one file, an ask nobody answered, a handback that names you next, a seat gone quiet, a change a seat missed.
 - `tz verify` checks that every record was signed by the seat that wrote it and has not changed. It exports the receipts, or OpenTelemetry traces for your collector. [Receipts](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/operations.md#receipts-and-tz-verify)
 
 ## Wake idle agents
