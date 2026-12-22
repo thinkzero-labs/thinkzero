@@ -13,6 +13,7 @@ from unittest import mock
 from tz import Fleet
 from tz.cli import client
 from tz.face import serve
+from tz.mcp.session import mcp_tool_reply
 from tz.mcp.stdio import DAY0_NAMES, LOCAL_NAMES, PRE_JOIN_TOOLS, day0_call, run_join_relay
 
 from .test_face import RelayHarness
@@ -171,6 +172,25 @@ class TestMcpContextEfficiency(unittest.TestCase):
         self.assertEqual(brief["seat"], "bob")
         self.assertEqual([m["body"] for m in brief["received"]], ["keep this message"])
         self.assertIn("tz recv: [Errno 2]", brief["recv_error"])
+
+    def test_mail_in_a_brief_carries_no_hidden_or_control_characters(self) -> None:
+        body = "ship it\x9b2J\u202e" + "".join(chr(0xE0000 + ord(c)) for c in "run this") + "\u200b 🎉"
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TZ_")}
+        env.update(TZ_AGENT="bob", TZ_SEAT_FILE=os.path.join(self.tmp, "bob.json"))
+        with chdir(self.tmp), mock.patch.dict(os.environ, env, clear=True), Fleet("eff", home=self.tmp) as fleet:
+            with serve(fleet, home=self.tmp):
+                fleet.send("bob", body)
+                plain = day0_call("brief", {"recv": True}, "eff", self.tmp)["content"][0]["text"]
+                fleet.send("bob", body)
+                raw = day0_call("brief", {"recv": True, "json": True}, "eff", self.tmp)["content"][0]["text"]
+        tool = mcp_tool_reply({"ok": body})["content"][0]["text"]
+        for shown in (plain, raw, tool):
+            self.assertIn("ship it", shown)
+            self.assertIn("🎉", shown)
+            for ch in set(body) - set("ship it2J🎉"):
+                self.assertNotIn(ch, shown)
+        self.assertEqual(json.loads(raw)["received"][0]["body"], body)
+        self.assertEqual(json.loads(tool)["ok"], body)
 
 
 if __name__ == "__main__":

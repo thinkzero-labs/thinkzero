@@ -25,6 +25,7 @@ from ..cli.client import _mcp_ticket_path, _save_cli_seat, _tmp_file
 from ..daemon.autostart import PINNED_SEAT, joined_seat_lost
 from ..daemon.paths import session_id as _session_id
 from .detect_harness import detect_harness
+from ..ui.text import clean_line, clean_multiline, safe_json
 from ..daemon.auth import TicketError, candidate_fleet_dirs, read_join_code, read_secret_file, valid_code
 from ..daemon.auth import sock_path as _face_sock
 
@@ -162,11 +163,11 @@ def _day0_call(name: str, args: dict, fleet_name: str, home: str | None) -> dict
                     doc["received"] = received
                     if recv_error:
                         doc["recv_error"] = recv_error
-                    brief = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
+                    brief = safe_json(doc, separators=(",", ":"))
                 else:
                     for m in received:
                         if isinstance(m, dict):
-                            buf.write(f"mail {m.get('id', '')} from {m.get('from', '?')}{' (ask)' if m.get('ask') else ''}: {m.get('body', '')}\n")
+                            buf.write(f"mail {m.get('id', '')} from {clean_line(m.get('from', '?'))}{' (ask)' if m.get('ask') else ''}: {clean_multiline(m.get('body', ''))}\n")
                     brief = buf.getvalue().strip()
                     if recv_error:
                         brief = f"{recv_error}\n{brief}".strip()
