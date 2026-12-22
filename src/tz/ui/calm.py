@@ -76,6 +76,7 @@ class Calm:
     trend: list[int] = field(default_factory=list)  # events a minute, oldest first
     latest: list[tuple[float, str, str]] = field(default_factory=list)  # ts, seat, words; newest first
     hidden: dict[str, int] = field(default_factory=dict)
+    guard: list[tuple[str, str, str]] = field(default_factory=list)  # harness, on/warns/ready/OFF, why: for the harnesses at work now
     unseen: int = 0  # handoffs newer than the reader's cursor that this screen does not show
 
 
@@ -139,7 +140,11 @@ def load(fleet: str, home: str | None, me: str, snap: dict[str, Any] | None = No
     states = with_states(rows, events, top, state, now)
     joined = {r["seat"] for r in rows if r.get("joined", True)}
     harness = {str(ev["body"].get("agent")): str(ev["body"].get("harness") or "") for ev in events if ev.get("kind") == "seat.join" and isinstance(ev.get("body"), dict)}
-    return fold(top, state, harness, log_rows(events, now), trends(events, now)["events"], me, snap or {}, closed, since, states, joined)
+    c = fold(top, state, harness, log_rows(events, now), trends(events, now)["events"], me, snap or {}, closed, since, states, joined)
+    from ..cli.claude_trust import guard_now
+
+    c.guard = guard_now(fleet, home, {s.harness for s in c.seats if s.state == "running"}, now)
+    return c
 
 
 def fold(top: Snap, state: dict[str, Any], harness: dict[str, str], rows: list[tuple[float, str, str, str]], trend: list[int], me: str, snap: dict[str, Any], closed: set[str] | frozenset[str] = frozenset(), since: int = 0,
@@ -238,7 +243,7 @@ class Ink:
         if style.startswith("seat:"):
             return _rgb(seat_rgb(style[5:]), self.deep)
         ember = EMBER if self.deep else EMBER_256
-        return {"ember": BOLD + ember, "wordmark": BOLD + ember, "dim": DIM, "bold": BOLD, "move": "\033[1;33m", "green": "\033[32m", "yellow": "\033[33m", "spark": ember}.get(style, "")
+        return {"ember": BOLD + ember, "wordmark": BOLD + ember, "dim": DIM, "bold": BOLD, "move": "\033[1;33m", "green": "\033[32m", "yellow": "\033[33m", "red": "\033[31m", "spark": ember}.get(style, "")
 
 
 Seg = tuple[str, str]  # text, style
@@ -316,6 +321,15 @@ def frame(c: Calm, width: int = 100, height: int | None = None, *, color: bool =
     if height is not None and len(lines) > limit:  # a tiny terminal: keep the top and the last line
         lines = lines[: limit - 1] + lines[-1:]
     return "\n".join(lines)
+
+
+def guard_line(rows: list[tuple[str, str, str]]) -> list[Seg]:
+    """GUARD: is an edit to a held file checked in each harness at work now? One line, and it names the fix when one is off."""
+    style = {"on": "green", "warns": "yellow", "ready": "dim", "OFF": "red"}
+    segs: list[Seg] = [(" GUARD", "ember"), ("  edits to held files", "dim")]
+    for i, (harness, state, _why) in enumerate(rows):
+        segs += [(" · " if i else "  ", "dim"), (harness + " ", ""), (state, style[state])]
+    return segs + [("  why: tz doctor", "dim")] * any(state == "OFF" for _h, state, _w in rows)
 
 
 def move_lines(c: Calm, width: int, ink: Ink, row_cap: int = 5) -> list[str]:
@@ -412,6 +426,8 @@ def _lines(c: Calm, width: int, ink: Ink, row_cap: int, seat_cap: int, hold_cap:
             left -= len(group[:left])
         if len(c.seats) > seat_cap:
             put([(f"  +{len(c.seats) - seat_cap} more: tz agents", "dim")])
+    if c.guard:
+        out += ["", _line(guard_line(c.guard), width, ink, "", wide)]
     if c.asks and ask_cap:
         head("ASKS", f"{len(c.asks)} open")
         for asker, target, text, ts in c.asks[:ask_cap]:

@@ -1348,10 +1348,13 @@ def run_hook(
         grok = bool(session_id and os.environ.get("GROK_SESSION_ID") == session_id)  # Grok Build sets it for its hooks alone
         if (label := "grok" if grok else _codex_payload(payload) and "codex") and not os.environ.get("TZ_HARNESS"):
             os.environ["TZ_HARNESS"] = label  # a hook gets none of the markers the harness sets for its shell
-        if label := label or (payload.get("harness") == "pi" and "pi"):
+        cursor_sent = "cursor_version" in payload or bool(os.environ.get("CURSOR_VERSION")) or _is_cursor_stop(payload)
+        if label := label or (payload.get("harness") == "pi" and "pi") or ("cursor" if cursor_sent else os.environ.get("CLAUDE_PROJECT_DIR") and "claude"):
             from ..cli.claude_trust import mark_ran
 
-            mark_ran(fleet_name, os.fspath(home) if home is not None else None, label)
+            checks_edit = event_low == "pretooluse" and (is_write or tool_low in _PATCH_TOOLS)
+            if label != "cursor" or checks_edit:  # Cursor's own mark is its approved MCP server
+                mark_ran(fleet_name, os.fspath(home) if home is not None else None, label, ("stops" if claim or block else "warns") if checks_edit else "")
         if wake:
             if event_low != "stop" or not session_id or _is_cursor_stop(payload):  # Cursor would run this wait as a plain hook, for hours
                 return 0
@@ -2342,7 +2345,8 @@ def verify_init(
     if missing:
         rows.append(("fail", "claude code", f"no {' or '.join(missing)}. fix: tz init -v, then tz doctor"))
     else:
-        rows.append(("ok", "claude code", f"hooks + MCP server{' + skill' if skill else ''} ({settings}, .mcp.json)"))
+        checked = " Edit check: running" if "claude.stops" in ran else " Edit check: starts with the next Claude Code session here"
+        rows.append(("ok", "claude code", f"hooks + MCP server{' + skill' if skill else ''} ({settings}, .mcp.json).{checked}"))
     if cursor:
         if served(CURSOR_MCP):
             rows.append(("ok", "cursor", f"MCP server ({CURSOR_MCP}){'. Approved: Cursor has used it' if 'cursor' in ran else ', approve once: cursor-agent mcp enable tz, or switch tz on in Cursor Settings, MCP'}"))  # Cursor loads a project MCP server only after the user approves it

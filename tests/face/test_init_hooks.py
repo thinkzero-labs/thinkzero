@@ -527,6 +527,63 @@ class InitHooksTest(unittest.TestCase):
         stop("alice")
         self.assertEqual(self.edit("bob", "d.py").returncode, 2)  # git was told not to look, so it cannot vouch for it
 
+    def test_alive_says_a_seat_is_gone_once_the_window_that_held_its_files_was_killed(self) -> None:
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        codex = os.path.join(self.repo, "codex")
+        os.symlink("/bin/bash", codex)
+        edit = json.dumps({"hook_event_name": "PreToolUse", "session_id": "s-alice", "cwd": self.repo, "tool_name": "Edit", "tool_input": {"file_path": os.path.join(self.repo, "a.py")}})
+        run = f"{shlex.quote(sys.executable)} -P -m tz hook --fleet ih --claim"
+
+        def window() -> subprocess.Popen[str]:
+            p = subprocess.Popen([codex, "-c", f"sh -c {shlex.quote(run + '; exit $?')} <<< {shlex.quote(edit)}; echo $?; read x"], cwd=self.repo, env=self.env("alice"),
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            self.addCleanup(lambda: (p.kill(), p.wait(), p.stdin.close(), p.stdout.close()))
+            self.assertEqual(p.stdout.readline(), "0\n")
+            return p
+
+        p = window()
+        up = self.tz("bob", "alive", "alice")
+        self.assertEqual(up.returncode, 0)
+        self.assertIn("alice: active", up.stdout)
+        self.assertIn("holds 1. Do not take over", up.stdout)
+        p.kill()
+        p.wait()
+        self.assertEqual(self.tz("bob", "alive", "alice").returncode, 1)
+        for words in (("get", "plan"), ("put", "note/d", "x"), ("brief",)):  # the daemon ends the dead window's claim on its next call
+            self.tz("dave", *words)
+            self.assertEqual(self.tz("bob", "alive", "alice").returncode, 1, words)
+        gone = self.tz("bob", "alive", "alice", "--json")
+        self.assertEqual(gone.returncode, 1, gone.stdout)
+        seat = json.loads(gone.stdout)["seats"][0]
+        self.assertEqual((seat["alive"], seat["state"]), (False, "gone"))
+        self.assertRegex(seat["says"], r"alice: its window is gone\. The process that held 1 file has ended, last acted \d+s ago\. Nobody runs that work, so it is free to take")
+        # a wait for its mail on this machine means it has another window, so it is not gone
+        wait = subprocess.Popen([sys.executable, "-m", "tz", "wait", "--mail", "--timeout", "60"], cwd=self.repo, env=self.env("alice"), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: (wait.kill(), wait.wait()))
+        folder = os.path.join(self.home, "ih", "wake")
+        for _ in range(100):
+            if os.path.isdir(folder) and any(m.startswith("wait-") for m in os.listdir(folder)):
+                break
+            time.sleep(0.1)
+        self.assertEqual(self.tz("bob", "alive", "alice").returncode, 0)
+        wait.kill()
+        wait.wait()
+        self.assertEqual(self.tz("bob", "alive", "alice").returncode, 1)
+        # heard from again, from a shell or a live window: it runs somewhere, so it is active again
+        self.assertEqual(self.tz("alice", "put", "note/back", "here").returncode, 0)
+        back = self.tz("bob", "alive", "alice")
+        self.assertEqual(back.returncode, 0)
+        self.assertIn("alice: active", back.stdout)
+        again = window()
+        self.assertIn("holds 1. Do not take over", self.tz("bob", "alive", "alice").stdout)
+        again.kill()
+        again.wait()
+        self.tz("alice", "brief")  # a new session of it makes the call that ends the old claim
+        self.assertEqual(self.tz("bob", "alive", "alice").returncode, 0)
+        # a claim made by hand carries no window, so a seat that only did that stays as it was
+        self.assertEqual(self.tz("carol", "claim", "b.py", "by hand").returncode, 0)
+        self.assertEqual(self.tz("bob", "alive", "carol").returncode, 0)
+
     def test_a_killed_window_frees_its_files_at_once(self) -> None:
         self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
         codex = os.path.join(self.repo, "codex")

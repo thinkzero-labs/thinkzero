@@ -226,10 +226,11 @@ def run_agents(fleet: str | None, home: str | None, *, every: bool = False, json
     return 0
 
 
-def alive(row: dict[str, Any] | None, name: str, now: float) -> tuple[bool, str, str]:
+def alive(row: dict[str, Any] | None, name: str, now: float, gone: int = 0) -> tuple[bool, str, str]:
     """Pure. Whether another seat may still be running (so nobody takes its work over), its state, and one line that says
-    so and what to do. The state is wake.seat_state's, so tz has one rule: only a closed seat is free to take over. A quiet
-    open seat is unknown, since a session that sits in `tz wait --mail` makes no call."""
+    so and what to do. The state is wake.seat_state's: a closed seat is free to take over. A quiet open seat is unknown,
+    since a session that sits in `tz wait --mail` makes no call. `gone` counts the files this seat held in a window whose
+    process has ended (`gone_windows`). With those and nothing else held, the seat is gone, however recently it acted."""
     from .wake import seat_state
 
     seat = clean_line(name)
@@ -245,21 +246,49 @@ def alive(row: dict[str, Any] | None, name: str, now: float) -> tuple[bool, str,
     state = seat_state(row, now, None if acted is None else now - acted)
     if state == "closed":
         return False, state, f"{seat}: closed ({_clip(str(row['closed']), 60)}), {when}. Nobody runs it, so its work is free to take"
+    if gone and not holds:
+        files = "1 file" if gone == 1 else f"{gone} files"
+        return False, "gone", f"{seat}: its window is gone. The process that held {files} has ended, {when}. Nobody runs that work, so it is free to take"
     if state == "active":
         return True, state, f"{seat}: active, {when}, holds {holds}. Do not take over: tz ask {seat}"
     return True, state, f"{seat}: no reply yet, {when}, holds {holds}. It may still be running: tz ask {seat} first"
 
 
+def gone_windows(fleet: str, home: str | None, events: list[dict[str, Any]], now: float, heard: dict[str, float]) -> dict[str, int]:
+    """Per seat, the files it held in a harness window whose process has ended. The daemon frees those at once, so the
+    seat holds 0, yet its last call may be seconds old. The daemon ends such a claim on its next call from any seat, so
+    the claim's end is when the fleet learned of it: a seat heard from since then (`heard`: when each last acted) runs
+    somewhere else and is left out. So is a seat that a wake hook or a `tz wait --mail` on this machine still waits
+    for. A seat that went on in a second window, mid-turn and holding nothing, reads as gone until its next tz call.
+    On a joined machine a claim carries no pid, so nothing is counted there."""
+    from ..daemon.autostart import _pid_alive
+    from ..daemon.leases import rows_from_events
+    from .wake import waiting
+
+    last: dict[str, float] = {}
+    for name, t in heard.items():
+        last[short(name)] = max(last.get(short(name), 0.0), t)
+    out: dict[str, int] = {}
+    for r in rows_from_events(fleet, events, now, home).values():
+        ended = r["updated_t"] + r["ttl"]  # in the future: the daemon has not looked since the window ended
+        if r.get("pid") is not None and r.get("status") == "stale" and not _pid_alive(r["pid"]) and (ended > now or last.get(r["seat"], 0.0) <= ended):
+            out[r["seat"]] = out.get(r["seat"], 0) + 1
+    for seat in waiting(fleet, home) if out else ():
+        out.pop(seat, None)
+    return out
+
+
 def run_alive(fleet: str | None, home: str | None, names: list[str], *, json_out: bool = False) -> int:
-    """Exit 0 when a named seat may still be running (active, quiet or a cloud thread), 1 when every one is closed or absent."""
+    """Exit 0 when a named seat may still be running (active, quiet or a cloud thread), 1 when every one is closed, absent
+    or gone (its window's process has ended)."""
     got = _load_rows(fleet, home, "alive")
     if got is None:
         return 1
-    _name, _snap, rows, _events, now = got
-    by = {r["seat"]: r for r in rows}
+    name, snap, rows, events, now = got
+    by, gone = {r["seat"]: r for r in rows}, gone_windows(name, home, events, now, snap.heard)
     out, any_alive = [], False
     for seat in names:
-        ok, state, line = alive(by.get(seat), seat, now)
+        ok, state, line = alive(by.get(seat), seat, now, gone.get(short(seat), 0))
         any_alive |= ok
         out.append({"name": seat, "alive": ok, "state": state, "says": line})
     if json_out:

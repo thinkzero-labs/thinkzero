@@ -35,6 +35,17 @@ class Pure(unittest.TestCase):
         self.assertEqual((ok, state), (False, "closed"))
         self.assertIn("free to take", line)
 
+    def test_a_seat_whose_window_ended_holding_files_is_gone_however_recently_it_acted(self) -> None:
+        row = {"seat": "ada", "joined": True, "acted_s": 2, "holds": 0, "closed": None}
+        ok, state, line = alive(row, "ada", 1000.0, gone=1)
+        self.assertEqual((ok, state), (False, "gone"))
+        self.assertIn("The process that held 1 file has ended, last acted 2s ago", line)
+        self.assertIn("free to take", line)
+        self.assertIn("held 3 files", alive(row, "ada", 1000.0, gone=3)[2])
+        self.assertEqual(alive({**row, "holds": 1}, "ada", 1000.0, gone=1)[:2], (True, "active"))  # another window of it holds a file now
+        self.assertEqual(alive({**row, "closed": "left: done"}, "ada", 1000.0, gone=1)[:2], (False, "closed"))
+        self.assertEqual(alive({"seat": "homepage", "thread": True}, "homepage", 0.0, gone=1)[:2], (True, "thread"))
+
     def test_a_seat_not_in_the_fleet_is_absent(self) -> None:
         self.assertEqual(alive(None, "nobody", 0.0)[:2], (False, "absent"))
         lease = {"seat": "ci", "joined": False, "acted_s": 0, "holds": 1, "closed": None}  # wrote to the log (a lease) without a seat

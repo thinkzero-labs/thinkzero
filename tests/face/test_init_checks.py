@@ -139,6 +139,39 @@ class InitChecks(unittest.TestCase):
         subprocess.run([sys.executable, "-m", "tz", "stop", "chk", "--home", home], capture_output=True, env=env, cwd=self.repo, timeout=20)
         self.assertIn("Approved: Cursor has used it", self._init(which=both)[0])
 
+    def test_the_guard_line_goes_by_what_ran_not_by_what_is_wired(self) -> None:
+        """A harness that skips tz's hooks says nothing, so doctor and the status screen say it."""
+        home = os.path.join(self.tmp, "h")
+        self.assertIn("Edit check: starts with the next Claude Code session here", self._init()[0])
+        src = os.path.abspath(git_exclude.__file__).rsplit(os.sep + "tz" + os.sep, 1)[0]
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CODEX", "CLAUDE", "GROK", "CURSOR"))}, "TZ_HOME": home, "TZ_TELEMETRY": "0", "HOME": self.tmp, "PYTHONPATH": src}
+
+        def tz(*args: str, text: str = "", **more: str) -> str:
+            got = subprocess.run([sys.executable, "-m", "tz", *args], input=text, text=True, capture_output=True, env={**env, "TZ_FLEET": "chk", **more}, cwd=self.repo, timeout=30)
+            return got.stdout
+
+        for harness in ("claude", "codex"):
+            tz("me", "plan=x", TZ_AGENT="a-" + harness, TZ_HARNESS=harness)
+        before = tz("doctor")
+        self.assertIn("claude OFF: Claude Code agents use tz here, but its hooks have never run", before)
+        self.assertIn("codex OFF: Codex agents use tz here, but its hooks have never run", before)
+        self.assertRegex(tz("live", "--once", TZ_AGENT="a-codex"), r"guard: edits to held files  claude OFF . codex OFF  why: tz doctor")
+
+        start = {"hook_event_name": "SessionEnd", "session_id": "s1", "cwd": self.repo}
+        tz("hook", "--fleet", "chk", text=json.dumps(start), CLAUDE_PROJECT_DIR=self.repo)
+        self.assertIn("claude ready: tz's hooks run here. No edit checked yet", tz("doctor"))
+        edit = {**start, "hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": os.path.join(self.repo, "a.py")}}
+        tz("hook", "--fleet", "chk", "--claim", text=json.dumps(edit), CLAUDE_PROJECT_DIR=self.repo)
+        after = tz("doctor")
+        self.assertIn("claude on: stops an edit to a file another agent holds. Last check just now", after)
+        self.assertIn("codex OFF", after)
+        tz("hook", "--fleet", "chk", "--claim", text=json.dumps({**edit, "cursor_version": "2.1", "session_id": "s2"}), CLAUDE_PROJECT_DIR=self.repo)
+        said = tz("doctor")
+        self.assertIn("cursor warns: says no to an edit of a held file, but Cursor may still let it through", said)
+        self.assertRegex(tz("live", "--once", TZ_AGENT="a-codex"), r"guard: .*claude on . codex OFF . cursor warns")
+        tz("stop", "-f", "chk")
+        self.assertIn("Edit check: running", self._init()[0])
+
     def test_a_broken_file_reads_back_as_a_fail_row_with_a_fix(self) -> None:
         from tz.hooks.install import verify_init
 

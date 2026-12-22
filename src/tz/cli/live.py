@@ -50,6 +50,7 @@ class World:
     trends: dict[str, list[int]] = field(default_factory=dict)
     log: list[tuple[float, str, str, str]] = field(default_factory=list)  # (ts, seat, kind, words), newest first
     damaged: bool = False
+    guard: list[tuple[str, str, str]] = field(default_factory=list)  # claude_trust.guard_rows of the harnesses at work
     calm: calm.Calm | None = None  # the direction and the decisions, when the seat is known
 
 
@@ -178,6 +179,8 @@ def screen(world: World, view: View, now: float, *, width: int = 100, height: in
     head = f"tz live  {snap.fleet}  daemon {'up' if snap.daemon else 'down'}  seq {snap.seq}  {time.strftime('%H:%M:%S', time.localtime(now))}"
     stats = f"{snap.active} active of {len(world.seats)} seats  {len(live)} claims held" + (f", {overlaps} overlapping" if overlaps else "") + f"  {len(snap.asks)} asks open  {hour} events in the last hour"
 
+    guard = ["guard: edits to held files  " + " · ".join(f"{h} {state}" for h, state, _why in world.guard) + ("  why: tz doctor" if any(r[1] == "OFF" for r in world.guard) else "")] if world.guard else []
+
     seat_title = "SEATS" + (f"  {len(shown)} of {len(world.seats)}, a: all" if len(shown) < len(world.seats) else "") + ("  flat" if view.flat else "")
     seats = _seat_lines(shown, view.flat) or ["no seat acted in the last hour. a: all seats"]
     room = max(10, width - 2 - 10 - 8)
@@ -211,9 +214,9 @@ def screen(world: World, view: View, now: float, *, width: int = 100, height: in
     else:
         fixed = {"TRENDS": len(trend) + 1}
         wants = [fixed.get(name, len(rows) + 1) for name, _t, rows in blocks]
-        rooms = _share(wants, height - 3 - 1 - len(blocks) - len(block))  # head, stats, blank before the footer, footer; one blank per block
+        rooms = _share(wants, height - 3 - 1 - len(blocks) - len(block) - len(guard))  # head, stats, blank before the footer, footer; one blank per block
         rooms = [min(r, w) for r, w in zip(rooms, wants)]
-    lines = [head, stats]
+    lines = [head, stats, *guard]
     for (name, title, rows), room in zip(blocks, rooms):
         if room < 2:
             continue
@@ -223,8 +226,8 @@ def screen(world: World, view: View, now: float, *, width: int = 100, height: in
     if world.damaged:
         lines.append("the log has a damaged entry: BEHIND, UNREAD and task counts are left out. Check it: tz doctor")
     lines = [cut(line, width) for line in lines]
-    fixed_at = 2 if block else 0  # the block is painted already and is not cut again; `_paint` leaves it alone
-    lines[2:2] = block
+    fixed_at = 2 + len(guard) if block else 0  # the block is painted already and is not cut again; `_paint` leaves it alone
+    lines[fixed_at:fixed_at] = block
     if height is not None:
         body = lines[: max(0, height - 1)]
         lines = (body + [""] * (height - 1 - len(body)) + [cut(footer, width)])[-height:] if height > 0 else []
@@ -239,7 +242,7 @@ def _strip(line: str) -> str:
 def _paint(line: str, titles: set[str]) -> str:
     if line.startswith("tz live  ") or line.split("  +")[0] in titles or line.split("  ")[0] in ("SEATS", "TRENDS", "LOG"):
         return BOLD + line + RST
-    for word in ("OVERLAP ", "STALE"):
+    for word in ("OFF",) if line.startswith("guard: ") else ("OVERLAP ", "STALE"):
         if word in line:
             i = line.index(word)
             j = line.find("  ", i + len(word))
@@ -303,7 +306,11 @@ def load_world(fleet: str, home: str | None, now: float, events: list[dict], me:
         mood.direction, mood.mine, mood.others = _calm().decisions(handoff.fold(events, handoff._loader(fleet_dir(fleet, home))), me)
     from .threads import threads_from
 
-    return World(snap, seat_rows(snap, core, now, cards_from(events), threads_from(events)), trends(events, now), log_rows(events, now), damaged, mood)
+    from .claude_trust import guard_now
+
+    rows = seat_rows(snap, core, now, cards_from(events), threads_from(events))
+    guard = guard_now(fleet, home, {str(r.get("harness")) for r in rows if r.get("acted_s") is not None and r["acted_s"] < WINDOW_S and not r.get("closed")}, now)
+    return World(snap, rows, trends(events, now), log_rows(events, now), damaged, guard, mood)
 
 
 # --- the terminal ---------------------------------------------------------
