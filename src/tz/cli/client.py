@@ -13,13 +13,14 @@ from __future__ import annotations
 import json
 import os
 import contextlib
+import fcntl
 import glob
 import re
 import shlex
 import socket
 import sys
 import time
-from typing import Any
+from typing import Any, Iterator
 
 from ..daemon.auth import (
     WIRE,
@@ -385,6 +386,30 @@ def _rpc_once(
         sock.close()
 
 
+@contextlib.contextmanager
+def joining(folder: str, patience: float = 5.0) -> Iterator[None]:
+    """One process at a time gives a seat its ticket and its connection id. When several calls of a new seat start at the
+    same moment, each would join, and every join ends the connection of the one before it with its call unanswered.
+    A folder that takes no lock, or a holder that hangs, does not stop the call."""
+    fd = None
+    try:
+        with contextlib.suppress(OSError):
+            fd = os.open(folder, os.O_RDONLY)
+        until = time.monotonic() + patience
+        while fd is not None and time.monotonic() < until:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                time.sleep(0.02)
+            except OSError:
+                break
+        yield
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 def call_cli(
     fleet_name: str,
     calls: list[tuple[str, dict[str, Any]]],
@@ -439,12 +464,47 @@ def call_cli(
         _refuse_if_pinned()  # a relay's joined seat whose file the sweep just took: say so, not "not joined"
         raise TicketError("not joined: run `tz join <CODE> -f <FLEET>` first (or set TZ_JOIN_CODE / --ticket-file)")
 
-    keep_hello: dict[str, Any] = {"tz": 2, "ticket": ticket, "keep": True, "harness": detect_harness(), **({"code": eff_code} if eff_code else {})}
-    hello: dict[str, Any] = {"tz": 2, "ticket": ticket, "seat": seat_id} if seat_id else keep_hello
+    local = saved.get("role") == "local" and saved.get("ticket") == ticket  # a seat this machine made. A hub elsewhere answers with no role for it
 
-    ack, out = _rpc_once(sock_path, hello, calls, timeout=timeout)
+    def remember(ack: dict[str, Any]) -> None:
+        _save_cli_seat(
+            spath,
+            {
+                "fleet": fleet_name,
+                "seat": ack["seat"],
+                "agent": ack["agent"],
+                "role": "local" if local else ack.get("role"),
+                "ticket": ticket,
+                **({"code": eff_code} if eff_code else {}),
+                **({"pid": saved["pid"]} if saved.get("ticket") == ticket and isinstance(saved.get("pid"), int) else {}),  # a relay's file: the sweep spares it while that process lives
+            },
+        )
+
+    def join() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        """Get the seat a connection id, or take the one another call of this seat just got, then make the calls."""
+        nonlocal ticket
+        with joining(fdir):
+            now = _load_cli_seat(spath)
+            if not (local and now.get("role") == "local" and now.get("fleet") == fleet_name and now.get("agent") == saved.get("agent")
+                    and isinstance(now.get("ticket"), str) and now.get("seat") not in (None, seat_id)):
+                ack, _ = _rpc_once(sock_path, keep_hello, [], timeout=timeout)
+                if not ack.get("ok"):
+                    return ack, []
+                remember(ack)
+                if not calls:
+                    return ack, []
+                now = {"seat": ack["seat"], "ticket": ticket}
+        ticket = now["ticket"]
+        return _rpc_once(sock_path, {"tz": 2, "ticket": ticket, "seat": now["seat"]}, calls, timeout=timeout)
+
+    keep_hello: dict[str, Any] = {"tz": 2, "ticket": ticket, "keep": True, "harness": detect_harness(), **({"code": eff_code} if eff_code else {})}
+
+    def first() -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        return _rpc_once(sock_path, {"tz": 2, "ticket": ticket, "seat": seat_id}, calls, timeout=timeout) if seat_id else join()
+
+    ack, out = first()
     if not ack.get("ok") and seat_id and ack.get("end") in ("gone", "denied", "replaced"):
-        ack, out = _rpc_once(sock_path, keep_hello, calls, timeout=timeout)
+        ack, out = join()
     if not ack.get("ok") and "invalid ticket signature" in str(ack.get("error")) and saved.get("role") == "local" and not (code or ticket_file or seat_file):
         # Seat files are named by fleet, session and agent, not by home. A fleet of the same name in another home can
         # rewrite the file between the local seat check and this read. Mint again from this fleet's key, once
@@ -459,18 +519,7 @@ def call_cli(
         _SKEW_SAID = True
         print(skew, file=sys.stderr)
 
-    _save_cli_seat(
-        spath,
-        {
-            "fleet": fleet_name,
-            "seat": ack["seat"],
-            "agent": ack["agent"],
-            "role": ack.get("role"),
-            "ticket": ticket,
-            **({"code": eff_code} if eff_code else {}),
-            **({"pid": saved["pid"]} if saved.get("ticket") == ticket and isinstance(saved.get("pid"), int) else {}),  # a relay's file: the sweep spares it while that process lives
-        },
-    )
+    remember(ack)
     global LAST_AT
     for reply in out if isinstance(out, list) else ():
         if isinstance(reply, dict) and isinstance(reply.get("at"), str):

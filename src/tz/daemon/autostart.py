@@ -724,7 +724,7 @@ def _refuse_if_pinned() -> None:
 
 def ensure_local_seat(fleet: str, home: str | None = None) -> dict[str, Any]:
     """Mint or reuse a localhost ticket signed by this fleet's own key. Refused while a relay pins its joined seat."""
-    from ..cli.client import _load_cli_seat, _save_cli_seat, _state_path
+    from ..cli.client import _load_cli_seat, _save_cli_seat, _state_path, joining
     from .auth import ensure_key, issue_ticket, resolve_fleet_dir, verify_ticket
 
     _refuse_if_pinned()
@@ -738,23 +738,24 @@ def ensure_local_seat(fleet: str, home: str | None = None) -> dict[str, Any]:
     kept = saved.get("agent") if sess and not os.environ.get("TZ_AGENT") and saved.get("fleet") == fleet and not person_name() else None  # a session that joined before names were assigned keeps the one it has
     agent = kept if isinstance(kept, str) and valid_name(kept) and saved_seat_ok(kept) else auto_session_name(home=home)
     key = ensure_key(fdir)
-    ticket = saved.get("ticket")
-    if (
-        saved.get("fleet") == fleet
-        and saved.get("agent") == agent
-        and isinstance(ticket, str)
-    ):
+
+    def good(saved: dict[str, Any]) -> bool:
+        if saved.get("fleet") != fleet or saved.get("agent") != agent or not isinstance(saved.get("ticket"), str):
+            return False
         try:
-            payload = verify_ticket(key, ticket, fleet)
-            if payload.get("role") == LOCAL_ROLE:
-                return saved
+            return verify_ticket(key, saved["ticket"], fleet).get("role") == LOCAL_ROLE
         except Exception:
-            pass
-    ticket = issue_ticket(key, fleet, agent, role=LOCAL_ROLE)
-    data: dict[str, Any] = {"fleet": fleet, "agent": agent, "role": LOCAL_ROLE, "ticket": ticket}
-    if saved.get("fleet") == fleet and saved.get("agent") == agent and isinstance(saved.get("seat"), str):
-        data["seat"] = saved["seat"]
-    _save_cli_seat(path, data)
+            return False
+
+    if good(saved):
+        return saved
+    with joining(fdir):
+        if good(now := _load_cli_seat(path)):
+            return now  # another call of this seat was first
+        data: dict[str, Any] = {"fleet": fleet, "agent": agent, "role": LOCAL_ROLE, "ticket": issue_ticket(key, fleet, agent, role=LOCAL_ROLE)}
+        if now.get("fleet") == fleet and now.get("agent") == agent and isinstance(now.get("seat"), str):
+            data["seat"] = now["seat"]
+        _save_cli_seat(path, data)
     return data
 
 
