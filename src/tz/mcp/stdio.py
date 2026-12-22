@@ -35,7 +35,7 @@ def _tool(name: str, description: str, props: dict, required: list[str]) -> dict
 
 _STR, _STRS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}
 DAY0_TOOLS = [
-    _tool("brief", "Show pending offers for this seat, unread mail, news, overlaps, lapsed leases and stored keys. Use the CLI to accept work. Pass recv=true to also read and acknowledge unread mail.", {"keep": {"type": "boolean"}, "json": {"type": "boolean"}, "recv": {"type": "boolean"}}, []),
+    _tool("brief", "Show pending offers for this seat, unread mail, news, overlaps, lapsed leases and stored keys. Use the CLI to accept work. Pass recv=true to also read and acknowledge unread mail, including in JSON mode.", {"keep": {"type": "boolean"}, "json": {"type": "boolean"}, "recv": {"type": "boolean"}}, []),
     _tool("claim", "Take a lease on a path or scheme:// scope. Prints overlaps and stored rules/contracts about it.", {"target": _STR, "intent": _STR, "mode": {"type": "string", "enum": ["advisory", "exclusive", "quota"]}, "ttl": {"type": "number"}, "depends_on": _STRS}, ["target"]),
     _tool("put", "Upsert a keyed claim (`contract/*`, `finding/*`, `learn/*`, `status/*`; `ask/<seat>` asks a question, `reply/<seat>` answers an owed ask).", {"key": _STR, "fact": _STR, "about": _STRS, "notify": _STRS}, ["key", "fact"]),
     _tool("get", "One-turn find and read: a tz:// address, a key or path prefix, `--about` file path, or search query.", {"target": _STR, "about": _STR, "full": {"type": "boolean"}}, []),
@@ -129,8 +129,10 @@ def _str_list(args: dict, key: str) -> list[str] | None:
 
 
 def _day0_call(name: str, args: dict, fleet_name: str, home: str | None) -> dict:
+    from ..cli.client import call_cli
     from ..cli.output import EXIT_MISS
     from ..cli.verbs import _ok, _rpc, run_ask, run_brief, run_claim, run_done, run_get, run_put
+    from ..daemon.lifecycle import DaemonError
 
     buf = io.StringIO()
     try:
@@ -141,17 +143,34 @@ def _day0_call(name: str, args: dict, fleet_name: str, home: str | None) -> dict
             for flag in ("keep", "json", "recv"):
                 if flag in args and not isinstance(args[flag], bool):
                     raise ValueError(f"{flag} must be a boolean")
-            rc = run_brief(fleet_name, home, keep=args.get("keep") is True, json_out=args.get("json") is True, out=buf)
-            if args.get("recv") is True and not args.get("json"):
-                res = _rpc(fleet_name, home, [("recv", {"all": True})])[0]
-                msgs = _ok(res) or []
-                if msgs:
-                    _rpc(fleet_name, home, [("agents", {})])
-                    for m in msgs if isinstance(msgs, list) else [msgs]:
+            json_out = args.get("json") is True
+            rc = run_brief(fleet_name, home, keep=args.get("keep") is True, json_out=json_out, out=buf)
+            brief = buf.getvalue().strip()
+            recv_error = None
+            if args.get("recv") is True and rc in (0, EXIT_MISS):
+                received = []
+                try:
+                    messages = _ok(_rpc(fleet_name, home, [("recv", {"all": True})])[0]) or []
+                    received = messages if isinstance(messages, list) else [messages]
+                    if received:
+                        # The next live call commits the acknowledgments. A log-only read cannot confirm them.
+                        _ok(call_cli(fleet_name, [("agents", {})], home=home)[0])
+                except (DaemonError, OSError, RuntimeError, ValueError) as err:
+                    recv_error = f"tz recv: {err}"
+                if json_out:
+                    doc = json.loads(brief)
+                    doc["received"] = received
+                    if recv_error:
+                        doc["recv_error"] = recv_error
+                    brief = json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
+                else:
+                    for m in received:
                         if isinstance(m, dict):
                             buf.write(f"mail {m.get('id', '')} from {m.get('from', '?')}{' (ask)' if m.get('ask') else ''}: {m.get('body', '')}\n")
-                    rc = 0
-            return {"content": [{"type": "text", "text": buf.getvalue().strip() or "ok"}], "isError": rc not in (0, EXIT_MISS)}
+                    brief = buf.getvalue().strip()
+                    if recv_error:
+                        brief = f"{recv_error}\n{brief}".strip()
+            return {"content": [{"type": "text", "text": brief or "ok"}], "isError": rc not in (0, EXIT_MISS) or recv_error is not None}
         if name == "claim":
             mode = args.get("mode")
             if mode is not None and mode not in ("advisory", "exclusive", "quota"):

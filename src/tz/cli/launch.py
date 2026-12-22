@@ -57,8 +57,10 @@ def render(fleet: str, events: list[dict], now: float, width: int = 100) -> str:
         holds = len(paths[seat])
         action = "verify seat" if holds or owes else "-"
         purpose = r["card"].get("plan") or notes.get(seat) or "-"
+        from ..ui.text import clean_line
+
         prefix = f"{_col(short(seat), w)}  {presence:<8}  {holds:>5}  {owes:>4}  {(age(r['acted_s']) if r['acted_s'] is not None else '?'):>5}  {action:<12}  "
-        purpose = "".join(c if c.isprintable() else " " for c in purpose)
+        purpose = clean_line(purpose)
         lines.append(prefix + cut(purpose, max(12, width - len(prefix))))
     if not rows:
         lines.append("no recent open seats or pending path claims or asks")

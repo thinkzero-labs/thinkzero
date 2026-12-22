@@ -612,7 +612,7 @@ class TestDay0AndChaos(WorldTest):
         self.assertNotEqual(stale.returncode, 0)
         self.assertRegex(stale.stderr, r"was written at seq (\d+), after your --if-seq 0\. Try: tz read tz://\S+, then tz put contract/api \.\.\. --if-seq \1")
 
-        # past the fleet's 50 wakes an hour, --notify still delivers the mail and says it did not wake them
+        # mail spends none of the fleet's 50 wakes an hour: after 60 wake sends, --notify still goes as a wake and says nothing else
         self.assertIn("told bob\n", tz("put", "finding/first", "seen", "--notify", "bob").stdout)
         empty = tz("put", "finding/first", "")  # clearing a record is tz done, and the refusal says so
         self.assertIn("To close finding/first instead. Try: tz done finding/first", empty.stderr)
@@ -624,7 +624,7 @@ class TestDay0AndChaos(WorldTest):
         self.assertEqual(spent.returncode, 0, spent.stderr)
         late = tz("put", "finding/late", "seen", "--notify", "bob")
         self.assertEqual(late.returncode, 0, late.stderr)
-        self.assertIn("told bob, in their mail with no wake", late.stdout)
+        self.assertEqual((late.stdout.count("told bob\n"), "no wake" in late.stdout), (1, False), late.stdout)
 
         snap = tz("world", "--json")
         self.assertEqual(snap.returncode, 0, snap.stderr)

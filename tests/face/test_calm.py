@@ -85,6 +85,12 @@ class Frame(unittest.TestCase):
         self.assertIn("5 lapsed claims · 81 contracts · 221 quiet seats", shown)
         self.assertNotIn("rules", shown)
 
+    def test_a_repo_nobody_has_worked_in_says_how_to_start(self) -> None:
+        text = calm.frame(calm.Calm("f", "me", NOW, False), 80, 24)
+        self.assertIn("No agent has worked here yet.", text)
+        self.assertIn("tz init", text)
+        self.assertNotIn("tz init", calm.frame(self.busy(), 80, 24))
+
 
 EVIL = "\x1b]0;PWNED\x07\x1b[2J\x1b[31mred\r\x9b2J"
 

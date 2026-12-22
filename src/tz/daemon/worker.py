@@ -12,6 +12,8 @@ import re
 import secrets
 import threading
 import time
+from collections import deque
+from datetime import datetime
 
 from ..core.log import read_log
 from ..core.types import Caller, Refused, check_json, make_address
@@ -91,6 +93,7 @@ class WorkerWorld:
         self.seqs, self.items = [], []
         self.requests, self.marks, self.drivers, self.offers, self.landed, self.failed, self.lost = {}, {}, {}, {}, {}, {}, {}
         self.closed, self.since = False, time.monotonic()
+        self.offer_times = deque()  # when each wake was offered to a driver: the fleet's wake limit counts these
         with fleet._lock:
             for event in read_log(fleet.path)[0]:
                 self.fold(fleet, event)
@@ -112,6 +115,7 @@ class WorkerWorld:
             self.marks[agent] = max(self.marks.get(agent, 0), b["next"])
         elif kind == "worker.offer":
             self.offers[agent] = b
+            self.offer_times.append(datetime.fromisoformat(str(event["t"])).timestamp() if isinstance(event.get("t"), str) else time.time())
         elif kind == "worker.lost":  # its driver went silent. The offer stays open
             self.lost[agent] = b["id"]
         elif kind == "worker.landed":
@@ -284,6 +288,20 @@ class WorkerWorld:
             return "resume_failed"
         return "queued" if self.attached(agent) else "queued_no_driver"
 
+    def wake_slot(self):
+        """Seconds until the fleet may offer another wake, 0 when it may now. A wake starts a session, so the limit counts
+        offers to a driver, not mail: every offer in the window, retries and answer wakes too, from any daemon that wrote the log."""
+        lim = self.fleet.state.limits
+        cap, win = lim.get("wakes"), float(lim.get("wake_window_s") or 3600.0)
+        if cap is None:
+            return 0.0
+        now = time.time()
+        while self.offer_times and self.offer_times[0] <= now - win:
+            self.offer_times.popleft()
+        if len(self.offer_times) < cap:
+            return 0.0
+        return max(self.offer_times[0] + win - now, 0.05) if self.offer_times else win
+
     def attached(self, agent):
         driver = self.drivers.get(agent)
         return bool(driver and driver[1] > time.monotonic())
@@ -360,6 +378,13 @@ class WorkerWorld:
                 remaining = coalesce_until - time.monotonic()
                 if remaining > 0:
                     self.changed.wait(remaining)
+                    continue
+                wait = self.wake_slot()
+                if wait > 0:  # the fleet's wakes for this window are spent. The mail is in the inbox and is offered when a slot frees
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return {"status": "timeout"}
+                    self.changed.wait(min(wait, remaining))
                     continue
                 offer = {"id": secrets.token_hex(12), "through": pending[-1]["seq"], "count": len(pending)}
                 self.event("worker.offer", offer, agent)

@@ -22,7 +22,9 @@ from .verbs import _ok, _rpc
 
 
 def clean(value: object) -> str:
-    return ''.join(c if c.isprintable() else ' ' for c in str(value))
+    from ..ui.text import clean_controls
+
+    return clean_controls(value)
 
 
 def _holds(grants, now):

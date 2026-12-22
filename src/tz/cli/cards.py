@@ -15,6 +15,8 @@ import sys
 from datetime import datetime
 from typing import Any, Mapping, TextIO
 
+from ..ui.text import clean_line, safe_json
+
 PREFIX = "seat/"
 FIRST = ("harness", "harness_version", "model", "parent", "worktree", "branch", "plan", "touches")  # printed in this order; other keys follow in the order written
 KEY_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
@@ -27,14 +29,15 @@ def parse(text: object) -> dict[str, str]:
     card: dict[str, str] = {}
     for line in str(text or "").splitlines():
         key, sep, value = line.partition(":")
-        if sep and KEY_RE.fullmatch(key.strip()) and value.strip():
-            card[key.strip()] = value.strip()
+        cleaned = clean_line(value) if sep else ""
+        if sep and KEY_RE.fullmatch(key.strip()) and cleaned:
+            card[key.strip()] = cleaned
     return card
 
 
 def dump(card: Mapping[str, str]) -> str:
     keys = [k for k in FIRST if k in card] + [k for k in card if k not in FIRST]
-    return "\n".join(f"{k}: {card[k]}" for k in keys)
+    return "\n".join(f"{k}: {clean_line(card[k])}" for k in keys)
 
 
 def parent_of(name: str, card: Mapping[str, str], known: set[str] | frozenset[str] | None = None) -> str | None:
@@ -247,7 +250,7 @@ def run_me(fleet: str | None, home: str | None, sets: list[str], *, json_out: bo
         key, sep, value = word.partition("=")
         if not sep or not KEY_RE.fullmatch(key):
             return fail("me", f"{word!r} is not key=value. A key is lower case letters, digits, - and _", 'tz me model=<model id> plan="what you are doing" touches=src/area/', out)
-        asked[key] = " ".join(value.split())[:MAX_VALUE]
+        asked[key] = clean_line(value)[:MAX_VALUE]
     try:
         name = auto_join(fleet, home)  # join first: the seat's name is the one it joined with
         if not os.environ.get("TZ_AGENT") and not held_ticket(name).get("agent"):
@@ -261,7 +264,7 @@ def run_me(fleet: str | None, home: str | None, sets: list[str], *, json_out: bo
     except Exception as err:
         return fail("me", err, "tz doctor", out)
     if json_out:
-        print(json.dumps({"fleet": name, "seat": me, "card": new}, ensure_ascii=False), file=w)
+        print(safe_json({"fleet": name, "seat": me, "card": new}), file=w)
         return 0
     print(f"{PREFIX}{me}" + (f"\n{dump(new)}" if new else "  (empty)"), file=w)
     missing = [k for k in ("model", "plan") if k not in new]

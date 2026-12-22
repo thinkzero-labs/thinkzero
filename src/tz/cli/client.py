@@ -100,16 +100,32 @@ def agent_seat_path(fleet_name: str, session: str, agent: str) -> str:
     return _tmp_file("cli", fleet_name, f"{_safe(session)[:48]}.{'*' if agent == '*' else _safe(agent)[:64]}")
 
 
+def _is_child(name: Any, session: str, own: Any = None, home: str | None = None) -> bool:
+    """`arch.ada` is a helper that `ada` started, so it never speaks for `ada`'s own session.
+
+    `own` is the name the session saved. With none saved, the session acts as the auto name of its id."""
+    if not isinstance(name, str) or "." not in name:
+        return False
+    if not (isinstance(own, str) and own):
+        from ..daemon.autostart import assigned_name
+
+        own = assigned_name(session, home)
+    return name.endswith("." + own)
+
+
 def hook_seat_file(fleet_name: str, session: str, who: str | None = None) -> str:
     """The seat file a hook reads: the named seat's, else the only named seat the session has, else the session's own.
 
     The only named seat beats a local seat in the session's own file: one bare `tz` call saves an auto seat there, while
-    every `TZ_AGENT=<name> tz` call writes only the named file. A seat joined with a code in the session's own file wins."""
+    every `TZ_AGENT=<name> tz` call writes only the named file. A seat joined with a code in the session's own file wins,
+    and so does the session's own seat over a helper it named after itself (`arch.ada` in ada's session)."""
     if who:
         return agent_seat_path(fleet_name, session, who)
     plain = session_seat_path(fleet_name, session)
-    if len(named := glob.glob(agent_seat_path(fleet_name, session, "*"))) == 1 and not is_joined(_load_cli_seat(plain)):
-        return named[0]
+    if len(named := glob.glob(agent_seat_path(fleet_name, session, "*"))) == 1:
+        own = _load_cli_seat(plain)
+        if not is_joined(own) and not _is_child(_load_cli_seat(named[0]).get("agent"), session, own.get("agent")):
+            return named[0]
     return plain
 
 
@@ -205,12 +221,14 @@ def command_seat(command: str, fleet: str | None = None, home: str | None = None
 
 def hook_who(fleet_name: str, session: str, agent_id: str | None, command: str | None = None, home: str | None = None) -> str | None:
     """Which seat a hook call speaks for. `$TZ_AGENT` wins. Else the name this agent last gave on a real
-    `TZ_AGENT=<name> tz ...` call (rules in `command_seat`), kept per subagent id (`main` for the session's own agent)."""
+    `TZ_AGENT=<name> tz ...` call (rules in `command_seat`), kept per subagent id (`main` for the session's own agent).
+    A session that runs one line as its helper (`TZ_AGENT=arch.ada` in ada's session) stays ada."""
     if env := (os.environ.get("TZ_AGENT") or "").strip():
         return env
     path, key = _who_path(fleet_name, session), agent_id or "main"
     seen = _load_cli_seat(path)
-    if command and (name := command_seat(command, fleet_name, home)) and seen.get(key) != name:
+    own = seen.get("main") or _load_cli_seat(session_seat_path(fleet_name, session)).get("agent")
+    if command and (name := command_seat(command, fleet_name, home)) and seen.get(key) != name and not (key == "main" and _is_child(name, session, own, home)):
         seen[key] = name
         try:
             _save_cli_seat(path, seen)
@@ -462,9 +480,11 @@ def call_cli(
 
 def emit_output(items: Any, *, jsonl: bool = False) -> None:
     """Emit JSONL (1 record per line for UNIX pipes) or compact JSON."""
+    from ..ui.text import safe_json
+
     if jsonl and isinstance(items, list):
         for row in items:
-            sys.stdout.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+            sys.stdout.write(safe_json(row, separators=(",", ":")) + "\n")
     else:
-        sys.stdout.write(json.dumps(items, ensure_ascii=False, indent=None if jsonl else 2) + "\n")
+        sys.stdout.write(safe_json(items, indent=None if jsonl else 2) + "\n")
     sys.stdout.flush()

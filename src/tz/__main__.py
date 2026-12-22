@@ -1358,7 +1358,7 @@ def build_parser() -> argparse.ArgumentParser:
     pu.add_argument("key")
     pu.add_argument("fact", nargs="*", help="The text, or - for stdin")
     pu.add_argument("--file", help="Store the text of this file")
-    pu.add_argument("--notify", action="append", help="Message the named agent about it (repeatable, or a comma list). handback/ and proposal/ keys tell the fleet captains unasked; --notify none turns that off")
+    pu.add_argument("--notify", action="append", help="Message the named agent about it (repeatable, or a comma list). A named agent is woken. handback/ and proposal/ keys tell the fleet captains unasked, as plain mail with no wake; --notify none turns that off")
     pu.add_argument("--about", action="append")
     pu.add_argument("--if-seq", type=int)
     pu.add_argument("--kind", choices=("evidence", "finding", "row", "decision", "question"))

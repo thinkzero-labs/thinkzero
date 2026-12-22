@@ -171,6 +171,32 @@ class FleetTest(unittest.TestCase):
         self.assertNotIn("Proposed", bad.stdout + bad.stderr)
         self.assertNotIn("Proposed by", self.tz("lead", "brief", "--keep").stdout)
 
+    def test_the_unasked_notice_to_a_captain_is_plain_mail_and_a_named_seat_is_woken(self) -> None:
+        self.assertEqual(self.tz("lead", "up", self.program, "--daemon").returncode, 0)
+        self.tz("bob", "brief", "--keep")  # bob has a seat to be told
+        unasked = self.tz("ann", "put", "handback/parser", "parser done, lead reviews")
+        self.assertIn("told lead\n", unasked.stdout)
+        named = self.tz("ann", "put", "handback/writer", "writer done", "--notify", "bob")
+        self.assertIn("told bob\n", named.stdout)
+        self.assertNotIn("told lead", named.stdout)  # naming a seat replaces the unasked notice
+        log = next(os.path.join(d, "log.jsonl") for d, _, files in os.walk(self.home) if "log.jsonl" in files)
+        with open(log, encoding="utf-8") as f:
+            mail = {e["body"]["to"]: e["body"]["wake"] for e in map(json.loads, f) if e.get("kind") == "msg"}
+        self.assertEqual(mail, {"lead": False, "bob": True})  # the fleet's hourly wakes go to seats someone named
+
+    def test_a_notice_answers_no_ask_and_a_reply_still_does(self) -> None:
+        self.assertEqual(self.tz("lead", "up", self.program, "--daemon").returncode, 0)
+        self.tz("bob", "brief", "--keep")
+        self.assertEqual(self.tz("bob", "ask", "ann", "is the API 201 or 200?").returncode, 0)
+        self.assertEqual(self.tz("lead", "ask", "ann", "which branch?").returncode, 0)
+        self.assertIn("told bob\n", self.tz("ann", "put", "fact/parser", "parser is done", "--notify", "bob").stdout)  # a seat ann named
+        self.assertIn("told lead\n", self.tz("ann", "put", "handback/parser", "parser done, lead reviews").stdout)  # the captain, unasked
+        for key in ("ask/ann/bob-1", "ask/ann/lead-1"):  # ann told them something else: both questions are still owed
+            self.assertEqual(self.tz("ann", "get", key).returncode, 0, key)
+        self.assertEqual(self.tz("ann", "send", "bob", "201").returncode, 0)
+        self.assertEqual(self.tz("ann", "get", "ask/ann/bob-1").returncode, 1)  # ann's own words answer bob
+        self.assertEqual(self.tz("ann", "get", "ask/ann/lead-1").returncode, 0)
+
     def test_a_fleet_with_no_captain_still_steers_directly(self) -> None:
         ok = self.tz("ann", "steer", "Ship it", fleet="open")
         self.assertEqual((ok.returncode, ok.stdout.startswith("ok steer")), (0, True), ok.stderr)

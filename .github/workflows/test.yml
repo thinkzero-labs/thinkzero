@@ -1,4 +1,4 @@
-# Tiers (Sam, 21 Dec): a pull request runs a Linux smoke, one test job on
+# Tiers: a pull request runs a Linux smoke, one test job on
 # ubuntu-latest with Python 3.12 plus the Linux package gate. Push to main, a
 # v* tag, a manual run, or a PR labelled full-ci runs the full matrix below.
 # macOS is covered before push by tools/githooks/pre-push (see CONTRIBUTING.md).

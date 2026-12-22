@@ -61,7 +61,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "tz hook --help </dev/null 2>/dev/null | grep -q -e --wake || exit 0; exec tz hook --wake",
+            "command": "tz hook --wake",
             "asyncRewake": true,
             "timeout": 43200
           }

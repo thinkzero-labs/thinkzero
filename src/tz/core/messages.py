@@ -18,7 +18,7 @@ def _msg_view(m: dict[str, Any], full: bool) -> dict[str, Any]:
 
 class MessageStore:
     def __init__(self, fleet_name: str, seats: SeatStore, tasks: TaskStore, search: SearchIndex) -> None:
-        self.fleet_name, self.seats, self.tasks, self.search, self.seq_id, self.wake_count, self.wake_times = fleet_name, seats, tasks, search, 0, 0, []
+        self.fleet_name, self.seats, self.tasks, self.search, self.seq_id = fleet_name, seats, tasks, search, 0
         self.messages, self.by_key, self.by_target, self.by_board, self.by_task, self.open_asks, self.sent, self.closes = {}, {}, {}, {}, {}, {}, {}, {}  # closes: a message id to the asks it answered
 
     def send(self, fleet: Fleet, caller: Caller, to: str, body: object, re: str | None = None, ask: bool = False, wake: bool = False, key: str | None = None, expires: float | None = None, notice: bool = False, thread: str | None = None) -> str:
@@ -31,7 +31,6 @@ class MessageStore:
         while sent and sent[0] <= cut:  # a flood guard, not a lifetime cap: only sends inside the window count
             sent.popleft()
         require(lim.get("messages") is None or len(sent) < lim["messages"], f"message limit ({lim.get('messages')} per {win:g} s) per sender reached. Wait and send again")  # type: ignore[operator]
-        require(not wake or lim.get("wakes") is None or sum(ts > cut for ts in self.wake_times) < lim["wakes"], f"wake limit ({lim.get('wakes')}) reached")  # type: ignore[operator]
         require(isinstance(to, str) and bool(to.strip()), "message recipient `to` must be a non-empty string")
         if to.startswith("#"):
             tgt, tk = clean_board(to), "board"
@@ -75,7 +74,7 @@ class MessageStore:
             self.seq_id = max(self.seq_id, int(mid[1:]) if mid[1:].isdigit() else self.seq_id + 1)
             rec = self.messages[mid] = {"id": mid, "address": addr, "seq": seq, "t": ev["t"], "from": ev["agent"], "to": body["to"], "target_kind": tk, "target": tgt, "board": tgt if tk == "board" else None, "task": tgt if tk == "task" else None, "body": body["body"], "re": body.get("re"), "ask": bool(body.get("ask")), "wake": bool(body.get("wake")), "key": body.get("key") if isinstance(body.get("key"), str) else None, "expires_at": body.get("expires_at"), "answered_by": None, "cancelled": False, "thread": body.get("thread")}
             ts = datetime.fromisoformat(str(ev["t"])).timestamp() if isinstance(ev.get("t"), str) else time.time()
-            self.wake_count, _, _ = self.wake_count + int(rec["wake"]), self.sent.setdefault(rec["from"], deque()).append(ts), (self.wake_times.append(ts) if rec["wake"] else None)
+            self.sent.setdefault(rec["from"], deque()).append(ts)
             if rec["key"]:
                 self.by_key[(rec["from"], rec["key"])] = mid
             (self.by_board if tk == "board" else (self.by_task if tk == "task" else self.by_target)).setdefault(tgt, Bucket()).add(seq, mid)

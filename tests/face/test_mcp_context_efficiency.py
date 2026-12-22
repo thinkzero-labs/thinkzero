@@ -7,9 +7,12 @@ import os
 import shutil
 import tempfile
 import unittest
+from contextlib import chdir
 from unittest import mock
 
 from tz import Fleet
+from tz.cli import client
+from tz.face import serve
 from tz.mcp.stdio import DAY0_NAMES, LOCAL_NAMES, PRE_JOIN_TOOLS, day0_call, run_join_relay
 
 from .test_face import RelayHarness
@@ -146,6 +149,28 @@ class TestMcpContextEfficiency(unittest.TestCase):
                 self.assertEqual(parsed["fleet"], "eff")
             finally:
                 h.close()
+
+    def test_brief_keeps_received_mail_if_confirmation_cannot_connect(self) -> None:
+        env = {k: v for k, v in os.environ.items() if not k.startswith("TZ_")}
+        env.update(TZ_AGENT="bob", TZ_SEAT_FILE=os.path.join(self.tmp, "bob.json"))
+        call_cli = client.call_cli
+
+        def call_with_failed_confirmation(fleet, calls, **kwargs):
+            if calls == [("agents", {})]:
+                # The receive uses the running daemon. The confirmation reaches a missing socket.
+                kwargs["socket_path"] = os.path.join(self.tmp, "missing.sock")
+            return call_cli(fleet, calls, **kwargs)
+
+        with chdir(self.tmp), mock.patch.dict(os.environ, env, clear=True), Fleet("eff", home=self.tmp) as fleet:
+            fleet.send("bob", "keep this message")
+            with serve(fleet, home=self.tmp), mock.patch.object(client, "call_cli", side_effect=call_with_failed_confirmation):
+                reply = day0_call("brief", {"recv": True, "json": True}, "eff", self.tmp)
+
+        self.assertTrue(reply["isError"])
+        brief = json.loads(reply["content"][0]["text"])
+        self.assertEqual(brief["seat"], "bob")
+        self.assertEqual([m["body"] for m in brief["received"]], ["keep this message"])
+        self.assertIn("tz recv: [Errno 2]", brief["recv_error"])
 
 
 if __name__ == "__main__":

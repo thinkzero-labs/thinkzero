@@ -68,8 +68,9 @@ def ago(seconds: object) -> str:
 
 def _clean(value: object, cap: int = 60) -> str:
     """Another seat wrote this, so keep it to one printable line."""
-    text = " ".join("".join(c if c.isprintable() else " " for c in str(value or "")).split())
-    return text if len(text) <= cap else text[: cap - 3] + "..."
+    from ..ui.text import clean_line
+
+    return clean_line(value, cap)
 
 
 def held_for(item: dict[str, Any], now: float) -> str:
@@ -87,13 +88,27 @@ def overlap_line(item: dict[str, Any], now: float | None = None) -> str:
     age = ago(t - float(when)) + " ago" if isinstance(when, (int, float)) else "recently"
     age += held_for(item, t)  # after the age: the Pi extension reads up to ", held "
     intent = f" ({_clean(item.get('intent'))})" if item.get("intent") else ""
-    where = f" in {item.get('root')}" if item.get("elsewhere") and item.get("root") else ""
+    where = f" in {_clean(item.get('root'), 120)}" if item.get("elsewhere") and item.get("root") else ""
     path = paths[0]
     ask = shlex.quote(f"are you done with {path}?")
     if isinstance(item.get("sibling"), str):  # another editor under this same seat: asking yourself answers nothing
-        env = f"TZ_HOLDER={shlex.quote(item['sibling'])}" if item["sibling"] else "TZ_HOLDER unset"
-        what = f"holds {'the whole repo' if item.get('within') == '.' else 'the folder ' + str(item['within'])} over" if isinstance(item.get("within"), str) else "is editing"
-        return f"overlap: your other editor ({env}) {what} {', '.join(paths)}{where}{intent}, active {age}. Finish there, or free it: {env if item['sibling'] else 'env -u TZ_HOLDER'} tz done {shlex.quote(str(item.get('within') or path))}"
+        from ..ui.text import clean_controls
+
+        raw_sib = item["sibling"]
+        disp_sib = clean_controls(raw_sib)
+        raw_paths = [p for p in (item.get("paths") or []) if isinstance(p, str)]
+        raw_within = item["within"] if isinstance(item.get("within"), str) else None
+        disp_within = clean_controls(raw_within) if raw_within is not None else ""
+        raw_target = raw_within if raw_within is not None else (raw_paths[0] if raw_paths else "")
+        env = f"TZ_HOLDER={shlex.quote(disp_sib)}" if disp_sib else "TZ_HOLDER unset"
+        what = f"holds {'the whole repo' if raw_within == '.' else 'the folder ' + disp_within} over" if raw_within is not None else "is editing"
+        safe_cmd = raw_sib == disp_sib and bool(raw_target) and raw_target == clean_controls(raw_target)
+        tail = (
+            f". Finish there, or free it: {f'TZ_HOLDER={shlex.quote(raw_sib)}' if raw_sib else 'env -u TZ_HOLDER'} tz done {shlex.quote(raw_target)}"
+            if safe_cmd
+            else ". Finish there."
+        )
+        return f"overlap: your other editor ({env}) {what} {', '.join(paths)}{where}{intent}, active {age}{tail}"
     if isinstance(item.get("within"), str):  # name the folder, or the holder looks like it edits a file it never opened
         folder = "the whole repo" if item["within"] == "." else f"the folder {_clean(item['within'], 120).rstrip('/')}/"
         return f"overlap: {seat} holds {folder}{where}{intent}, which covers {', '.join(paths)}. Active {age}. Wait: tz wait {shlex.quote(path)}  Ask: tz ask {shlex.quote(seat)} {ask}"
@@ -367,7 +382,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
     stamp = code_stamp()
     try:
         if status.get("running") and daemon_stale(fleet_dir(cli, home)):
-            tz = tz_command()  # a bare `tz` that is not on PATH gave Sam "command not found" twice
+            tz = tz_command()  # a bare `tz` that is not on PATH gives "command not found"
             print(f"{'':<8} it runs older code than this CLI. Restart it: {tz} stop -f {cli}, then {tz + ' up ' + prog + ' --daemon' if prog else 'run any tz call'}", file=w)
     except (OSError, ValueError):
         pass
@@ -419,7 +434,7 @@ _MORE = (  # `tz help --all`
     ("Bench", ("gym", "bench", "audit-tasks")),
 )
 _INTERNAL = ("stand-serve", "help")  # run by tz itself, or this very verb
-_HIDDEN = ("status", "dogfood")  # off the help, kept for scripts until Sam says remove them (finding/review-cli-ux-a2)
+_HIDDEN = ("status", "dogfood")  # off the help, kept for scripts until a release drops them
 _LIST_ONLY = {  # the verb list only: these verbs keep their full parser help on -h
     "agents": "Every seat: last act, mail, asks owed, claims held. --tree: who started whom",
     "alive": "Before a takeover: is that seat still working? Exit 0 yes, 1 no",

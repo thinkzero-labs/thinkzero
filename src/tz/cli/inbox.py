@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from typing import Any
 
 from ..daemon.paths import fleet_dir
+from ..ui.text import clean_line
 from .output import ago
 
 NEWS_PREFIXES = ("contract/", "rule/", "handback/", "proposal/", "finding/", "dead-end/", "frontier/")
@@ -52,8 +53,7 @@ def save_seen(fleet: str, home: str | None, agent: str, **changes: Any) -> None:
 def _head(body: object, width: int) -> str:
     if isinstance(body, dict):
         body = body.get("head") or body.get("$value") or json.dumps(body, ensure_ascii=False)
-    text = " ".join(str(body or "").split())
-    return text if len(text) <= width else text[: width - 1] + "…"
+    return clean_line(body, width, ellipsis="…")
 
 
 def unread(events: list[dict[str, Any]], agent: str) -> list[dict[str, Any]]:
@@ -171,11 +171,11 @@ def _short(seat: str) -> str:
 
 
 def unread_rows(items: list[dict[str, Any]]) -> list[str]:
-    return [f"{m['id']} {_short(m['from'])}{' ask' if m['ask'] else ''}: {m['head']}" for m in items]
+    return [f"{clean_line(m['id'])} {clean_line(_short(m['from']))}{' ask' if m['ask'] else ''}: {clean_line(m['head'])}" for m in items]
 
 
 def news_rows(items: list[dict[str, Any]], now: float | None = None) -> list[str]:
     from .verbs import _event_time
 
     now = time.time() if now is None else now
-    return [f"{n['key']} {_short(n['agent'])} {ago(now - _event_time(n['t'])) if n.get('t') else '?'}" + (' withdrawn' if n.get('withdrawn') else '') for n in items]
+    return [f"{clean_line(n['key'])} {clean_line(_short(n['agent']))} {ago(now - _event_time(n['t'])) if n.get('t') else '?'}" + (' withdrawn' if n.get('withdrawn') else '') for n in items]

@@ -129,6 +129,47 @@ class HookTests(unittest.TestCase):
         self.assertEqual(self.edit("b.txt").returncode, 0)
         self.assertEqual(self.holders("b.txt"), {"amy"})
 
+    def test_a_helper_named_after_the_session_does_not_take_it_over(self):
+        def bash(command):
+            self.assertEqual(self.tz(["hook", "--fleet", "demo"], self.event("Bash", {"command": command})).returncode, 0)
+
+        bash("TZ_AGENT=amy tz brief")
+        bash("TZ_AGENT=arch.amy tz brief")
+        self.assertEqual(self.edit("a.txt").returncode, 0)
+        self.assertEqual(self.holders("a.txt"), {"amy"})
+        bash("TZ_AGENT=bob tz brief")  # any other name still renames the session
+        self.assertEqual(self.edit("b.txt").returncode, 0)
+        self.assertEqual(self.holders("b.txt"), {"bob"})
+
+    def test_a_helper_does_not_take_over_a_session_that_only_has_its_auto_name(self):
+        from tz.daemon.autostart import assigned_name
+
+        me = assigned_name("s1", self.home)
+        self.assertEqual(self.tz(["hook", "--fleet", "demo"], self.event("Bash", {"command": f"TZ_AGENT=arch.{me} tz brief"})).returncode, 0)
+        self.assertEqual(self.edit("a.txt").returncode, 0)
+        self.assertEqual(self.holders("a.txt"), {me})
+
+    def test_a_helpers_seat_file_does_not_beat_the_sessions_own_seat(self):
+        from unittest.mock import patch
+        from tz.cli.client import agent_seat_path, hook_seat_file, session_agent, session_seat_path
+        from tz.daemon.autostart import assigned_name
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"TMPDIR": tmp, "TZ_HOME": tmp}, clear=True):
+            def seat(path, agent):
+                Path(path).write_text(json.dumps({"fleet": "demo", "agent": agent, "ticket": "t", "role": "local"}))
+                os.chmod(path, 0o600)
+
+            seat(session_seat_path("demo", "s1"), "amy")
+            seat(agent_seat_path("demo", "s1", "arch.amy"), "arch.amy")
+            self.assertEqual(hook_seat_file("demo", "s1"), session_seat_path("demo", "s1"))
+            self.assertEqual(session_agent("demo", "s1"), "amy")
+            seat(session_seat_path("demo", "s2"), "amy")
+            seat(agent_seat_path("demo", "s2", "bob"), "bob")
+            self.assertEqual(session_agent("demo", "s2"), "bob")
+            child = "arch." + assigned_name("s3")  # s3 saved no seat of its own, only its helper's
+            seat(agent_seat_path("demo", "s3", child), child)
+            self.assertIsNone(session_agent("demo", "s3"))
+
     def deny(self, done):
         self.assertEqual(done.returncode, 0, done.stderr)
         return json.loads(done.stdout)["hookSpecificOutput"]["permissionDecisionReason"]
