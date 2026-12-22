@@ -839,41 +839,48 @@ def _strict_gate(fleet, home, socket_path, session, who, scopes, stream, exit_2)
 _SHELL_TOOLS = frozenset(("bash", "shell", "run_terminal_command", "run_terminal_cmd"))
 _SHELL_WRITERS = ("sed", "perl", "tee", "mv", "rm", "cp")
 _SHELL_MARKS = "();<>|&"
+_SHELL_LIVE = "$*?`{["  # what the shell expands, unless it is quoted
+_HIDE = {ord(c): 0xFDD0 + n for n, c in enumerate(_SHELL_MARKS + _SHELL_LIVE)}
+_SHOW = {to: c for c, to in _HIDE.items()}
 # In-place flags, alone or in a bundle such as -pi. A letter that takes the rest of the word as its value ends the bundle:
 # the i in perl's -Mstrict or -e'print' is no flag.
 _IN_PLACE = {"sed": r"-[^\Wef]*[iI]|--in-place", "perl": r"-[^\WMmIeEFx]*i"}
+_IN_DOUBLE = {at: to for at, to in _HIDE.items() if chr(at) not in "$`"}  # those two still expand in double quotes
+_SHELL_EXPANDS = re.compile(f"[{re.escape(_SHELL_LIVE)}]")
 MAX_SHELL_FILES = 32
 
 
 def _hide_quoted_marks(text: str) -> str:
-    """`text` with each quoted or escaped shell mark moved to a private character, since shlex drops the quotes and a
-    quoted `>` would then read as a redirect. `_show_marks` undoes it."""
+    """`text` with each quoted or escaped mark swapped for a stand-in, since shlex drops the quotes, and a quoted `>` would
+    then read as a redirect and a quoted `[` as a glob. `_show_marks` swaps them back. The stand-ins are noncharacters, which no real text holds."""
     out, quote, i = [], "", 0
     while i < len(text):
         c = text[i]
         if c == "\\" and quote != "'" and i + 1 < len(text):
             after = text[i + 1]
-            out.append(chr(0xE000 + ord(after)) if after in _SHELL_MARKS and not quote else c + (chr(0xE000 + ord(after)) if after in _SHELL_MARKS else after))
+            alone = after in "$`" if quote else ord(after) in _HIDE  # the shell drops this backslash, and shlex would not
+            out.append(after.translate(_HIDE) if alone else c + after.translate(_HIDE))
             i += 2
             continue
         if quote:
             quote = "" if c == quote else quote
         elif c in "'\"":
             quote = c
-        out.append(chr(0xE000 + ord(c)) if quote and c in _SHELL_MARKS else c)
+        out.append(c.translate(_HIDE if quote == "'" else _IN_DOUBLE) if quote else c)
         i += 1
     return "".join(out)
 
 
 def _show_marks(text: str) -> str:
-    return re.sub("[\ue000-\ue07f]", lambda m: chr(ord(m[0]) - 0xE000), text)
+    return text.translate(_SHOW)
 
 
 def _shell_writes(command: str, cwd: str | None) -> list[str]:
     """The files a shell command names as ones it writes: a redirect's target, `tee`, `sed -i`, `perl -i`, `mv`, `rm` and
     `cp`. Codex often edits this way instead of with apply_patch. A path with a variable or a glob, and a write inside a
-    script, are not seen here: the git pre-commit check still is there for those. Absolute paths; none on a parse error."""
-    if ">" not in command and not any(w in command for w in _SHELL_WRITERS):
+    script, are not seen here: the git pre-commit check still is there for those. Files moved or copied by such a name into
+    a folder count as the folder. Absolute paths; none on a parse error."""
+    if (">" not in command and not any(w in command for w in _SHELL_WRITERS)) or any(chr(c) in command for c in _SHOW):  # a stand-in of ours would name another path
         return []
     lines, end = [], None
     for line in command.splitlines():  # a heredoc's body is text, not commands
@@ -887,26 +894,39 @@ def _shell_writes(command: str, cwd: str | None) -> list[str]:
     lexer.whitespace_split = True
     lexer.commenters = ""
     try:
-        tokens = list(lexer)
+        tokens = list(lexer)  # with the stand-ins still in: only `full` swaps them back
     except ValueError:  # an open quote
         return []
+    marks = [bool(t) and set(t) <= set(_SHELL_MARKS) for t in tokens]
     here_dir, found = cwd or os.getcwd(), []
 
-    def add(path: str) -> None:
-        path = _show_marks(path)
-        if path and not re.search(r"[$*?`{\[]", path) and not path.startswith("/dev/"):
-            found.append(os.path.normpath(os.path.join(here_dir, os.path.expanduser(path))))
+    def full(path: str) -> str:
+        return os.path.normpath(os.path.join(here_dir, os.path.expanduser(_show_marks(path))))
 
-    def redirects(tok: str) -> bool:  # not `<(` or `>(`, which start a command
+    def expands(path: str) -> bool:
+        """Will the shell turn this word into other names? Not when it is one: `app/[slug]/page.tsx` is a real path."""
+        at = full(path)
+        return bool(_SHELL_EXPANDS.search(path)) and not os.path.lexists(at) and (bool(_SHELL_EXPANDS.search(os.path.basename(at))) or not os.path.isdir(os.path.dirname(at)))
+
+    def add(path: str) -> None:
+        if path and not path.startswith("/dev/") and not expands(path):
+            found.append(full(path))
+
+    def redirects(tok: str) -> bool:  # `>`, or `)>` and `;>` with no space between. Not `<(` or `>(`, which start a command
+        tok = tok.lstrip(";()")
         return bool(tok) and set(tok) <= set("<>|&") and ("<" in tok or ">" in tok)
 
+    def redirect(i: int) -> None:
+        to = tokens[i + 1] if i + 1 < len(tokens) and not marks[i + 1] else ""
+        if ">" in tokens[i] and not (tokens[i].endswith("&") and (to.isdigit() or to == "-")):
+            add(to)
+
     words: list[str] = []
-    for i, tok in enumerate([*tokens, ";"]):
-        if tok and set(tok) <= set(_SHELL_MARKS):
-            if redirects(tok):
-                to = tokens[i + 1] if i + 1 < len(tokens) else ""
-                if ">" in tok and not set(to) <= set(_SHELL_MARKS) and not (tok.endswith("&") and (to.isdigit() or to == "-")):
-                    add(to)
+    outer: list[str] = []  # the folder each open `(` started in: a cd inside ends with it
+    for i, (tok, mark) in enumerate(zip([*tokens, ";"], [*marks, True])):
+        if mark:
+            if redirects(tok) and tok[0] not in ";()":
+                redirect(i)
                 if words and words[-1].isdigit():
                     words.pop()  # the 2 of `2>file`
                 continue
@@ -914,31 +934,42 @@ def _shell_writes(command: str, cwd: str | None) -> list[str]:
             flags = [w for w in words[1:] if w.startswith("-")]
             verb = os.path.basename(words[0]) if words else ""
             if verb == "cd" and args:
-                here_dir = os.path.normpath(os.path.join(here_dir, os.path.expanduser(args[0])))
+                here_dir = full(args[0])
             elif verb in ("tee", "rm"):
                 for a in args:
                     add(a)
             elif verb in ("mv", "cp") and args:
+                if sys.platform != "darwin" and (suffix := next((b for a, b in zip(words, words[1:]) if re.fullmatch(r"-\w*S", a)), None)) in args:
+                    args.remove(suffix)  # GNU's backup suffix is no file
                 aim = next((f.partition("=")[2] or words[words.index(f) + 1:][:1] for f in flags if re.fullmatch(r"-\w*t|--target-directory(=.+)?", f)), None)
                 into = aim if isinstance(aim, str) else aim[0] if aim else None
                 if into is not None:
                     args = [a for a in args if a != into]
                 elif len(args) > 1:
                     into = args.pop()
-                folder = into is not None and (aim is not None or len(args) > 1 or into.endswith("/") or os.path.isdir(os.path.join(here_dir, os.path.expanduser(into))))
+                folder = into is not None and (aim is not None or len(args) > 1 or into.endswith("/") or os.path.isdir(full(into)))
                 for a in args:
                     if verb == "mv":
                         add(a)
-                    if folder:  # only the file that lands there, or one copy would hold the whole folder
+                    if folder and (expands(a) or (verb == "cp" and a.endswith("/") and sys.platform == "darwin")):
+                        add(into)  # which files land there is not known here, or many do: macOS copies the contents of `src/`
+                    elif folder:  # only the file that lands there, or one copy would hold the whole folder
                         add(os.path.join(into, os.path.basename(a.rstrip("/"))))
                 if into is not None and not folder:
                     add(into)
             elif verb in _IN_PLACE and any(re.match(_IN_PLACE[verb], f) for f in flags):
                 for a in args:  # the script is an argument too, and is no file
-                    if os.path.isfile(os.path.join(here_dir, a)):
+                    if os.path.isfile(full(a)):
                         add(a)
             words = []
-        elif not (i and redirects(tokens[i - 1])):  # what a redirect names is no argument: `tee a < b` writes only a
+            for c in tok:
+                if c == "(":
+                    outer.append(here_dir)
+                elif c == ")" and outer:
+                    here_dir = outer.pop()
+            if redirects(tok):
+                redirect(i)
+        elif not (i and marks[i - 1] and redirects(tokens[i - 1])):  # what a redirect names is no argument: `tee a < b` writes only a
             words.append(tok)
     return list(dict.fromkeys(found))[:MAX_SHELL_FILES]
 

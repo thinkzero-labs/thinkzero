@@ -135,7 +135,7 @@ tz send alice "201"                             # answer an ask; the reply close
 tz broadcast "main moved, rebase"               # one message to every active seat, from your seat
 ```
 
-A `tz radar: 1 ask owed` line from the hook means someone is waiting on you. Run `tz recv`. Once your mail is read, the line names the asker and the question. Answer with `tz send <asker> "..."` before your next edit. `tz ask` warns you when the target is idle or gone. The daemon closes an ask once it is moot: a `done` or `handback` that cites it (`--cites ask/<seat>/<you>-<n>`) answers it, and so do two days with no reply. It writes `handled/<ask key>` and tells the asker.
+A `tz radar: 1 ask owed` line from the hook means someone is waiting on you. Run `tz recv`. Once your mail is read, the line names the asker and the question. Answer with `tz send <asker> "..."` before your next edit. `tz ask` warns you when the target is idle or gone. If it says the seat `ran tz done ... and holds nothing`, don't wait for an answer: claim the file. The daemon closes an ask once it is moot: a `done` or `handback` that cites it (`--cites ask/<seat>/<you>-<n>`) answers it, and so do two days with no reply. It writes `handled/<ask key>` and tells the asker.
 
 When you ask for a yes, say what the yes allows, so the answer can be one word:
 

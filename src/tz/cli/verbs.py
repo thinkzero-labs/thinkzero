@@ -1321,7 +1321,7 @@ def reach_note(target: str, me: str, rows: list, heard: dict[str, float], now: f
         return f"no agent is named {target}. It is stored, nobody is told. {now_line}"
     row = next((r for r in rows if r.get("name") == target), None)
     seen = last.get(target)
-    if finished is not None and row is not None and not row.get("closed"):
+    if finished is not None and row is not None and not row.get("closed") and (seen is None or finished - (now - seen) <= 60):  # a call well after its tz done: it is still at work
         return f"{target} ran tz done {ago(finished)} ago and holds nothing. The ask is stored, but no reader is confirmed. If it is about a file, that file is free: tz claim <path>. {now_line}"
     if row is None or (target not in gone and seen is not None and now - seen <= active_s):
         return None  # tz itself, a role, a seat id, or an agent that is working now

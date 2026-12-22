@@ -218,15 +218,20 @@ def recent(fleet: str, home: str | None, me: str, after: str = "", now: float | 
 
 def ask_once(fleet: str, home: str | None, directory: str) -> None:
     """The end of `tz init`: ask the person, once for each project. An agent running init is told how to ask for them.
-    Enter is no. Ctrl-C leaves it unanswered, so the next init asks again."""
+    Enter is no. Ctrl-C leaves it unanswered, so the next init asks again. It waits for an answer only where the
+    page may open, so init never hangs in CI or a script."""
     import sys
 
     from ..daemon.autostart import person_name
     from ..hooks.install import wire_prompts
+    from .mission import wants_page
 
     if choice(fleet, home):
         return
-    if not (person_name() and sys.stdout.isatty()):
+    if not (wants_page() and sys.stdin.isatty()):
+        if person_name():
+            print("\nsave what you type to agents in this project, so the next agent can pick up cut-off work: tz prompts on")
+            return
         print(f'\nask the person: "{ASK}" If yes: tz prompts on --said "<their words>". If no: tz prompts off')
         return
     try:
