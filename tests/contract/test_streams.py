@@ -453,6 +453,23 @@ class Wait(Seats):
         # The wake is the read: recv then has nothing. Seats relying on recv after a wake see the text only here.
         self.assertEqual(self.ok(b, "recv").json(), {"ok": None})
 
+    def test_a_record_notice_waits_and_a_handback_or_a_message_wakes(self) -> None:
+        a, b = self.seat(), self.seat()
+        self.tz(b, "me")
+        self.ok(a, "put", "finding/parser", "seen", "--notify", b)
+        self.ok(a, "put", "change/parser", "new flag", "--notify", b)
+        r = self.tz(b, "wait", "--mail", "--timeout", "2")
+        self.assertEqual((r.rc, r.out), (1, ""), r.err)  # two notices about records: b sleeps on
+        self.assertRegex(self.ok(b, "send", a, "still here").out, r"\. 2 unread: tz recv\n$")  # and they wait in its mail
+        self.ok(a, "send", b, "ping")
+        r = self.tz(b, "wait", "--mail", "--timeout", "5")
+        self.assertEqual(r.rc, 0)
+        self.assertEqual(r.out.splitlines()[0], f"ok wait mail: 3 for {b}")  # his words wake b, and the notices come along
+        self.ok(a, "put", "handback/parser", f"parser done, {b} reviews", "--notify", b)
+        r = self.tz(b, "wait", "--mail", "--timeout", "5")
+        self.assertEqual(r.rc, 0)
+        self.assertRegex(r.out, rf"^ok wait mail: 1 for {b}\nfrom {a}: handback/parser from {a}: parser done")  # a handback names who acts next
+
     def test_your_own_mail_does_not_wake_you(self) -> None:
         a = self.seat()
         self.assertRegex(self.ok(a, "send", a, "self").out, r"^ok send tz://fx/msg/m\d+\. 1 unread: tz recv\n$")

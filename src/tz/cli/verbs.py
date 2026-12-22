@@ -1044,15 +1044,16 @@ def watch_offer(key: str, fact: str) -> str:
 
 
 def _notify(name: str, home: str | None, key: str, fact: str, notify: list[str] | None, address: str | None = None) -> tuple[list[str], list[tuple[str, str]]]:
-    """Message the seats named by `--notify`, with a wake. A `handback/` or `proposal/` key tells the fleet's captains unasked,
-    as plain mail with no wake.
+    """Message the seats named by `--notify`. It is plain mail, read at the seat's next brief or tool call. Only a `handback/`
+    key wakes the seats it names, since they act next. A `handback/` or `proposal/` key tells the fleet's captains unasked,
+    as plain mail too.
     The message names the revision just written, so work done on it can cite it.
 
     Returns who was told and, with the reason, who was not. It never raises: the record is already written.
     """
     told: list[str] = []
     missed: list[tuple[str, str]] = []
-    wake = True  # a seat the writer named is told now
+    wake = key.startswith("handback/")  # a handback names who acts next, so they are told now. Any other notice waits for their next call: on our fleet nine wakes in ten were notices
     try:
         me = _held_agent(name, home)
         seats = [s for n in (notify or []) for s in (x.strip() for x in n.split(",")) if s and s != "none"]  # --notify a,b names two seats

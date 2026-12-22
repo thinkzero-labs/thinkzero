@@ -6,8 +6,10 @@ the command exits. It needs no wake driver and no daemon socket: the fleet log i
 refuses the socket can still read it. With the socket up, the mail is received and marked read. Without it the
 mail is printed from the log and left unread, so `tz recv` still shows it.
 
-Quiet by default. It wakes on mail from the watch relay, an ask this seat owes, and mail sent to this seat by
-name. A broadcast does not wake it. `--all` wakes on everything.
+Quiet by default. It wakes on mail from the watch relay, an ask this seat owes, and mail another seat wrote to
+this seat by name. A broadcast does not wake it, and neither does the notice `tz put --notify` sends about a record,
+unless the record is a handback. Both are read with the next mail that does wake, or at the next brief. `--all`
+wakes on everything.
 """
 
 from __future__ import annotations
@@ -40,8 +42,8 @@ BURST, BURST_S = 8, 600.0  # at most this many wakes of one session in this long
 
 
 def worth(row: dict[str, Any], everything: bool = False) -> bool:
-    """Whether one unread message wakes a sleeping seat. Broadcasts do not, unless everything does."""
-    return everything or bool(row.get("ask")) or row.get("from") == WATCH_SEAT or not str(row.get("head") or "").startswith(MARK)
+    """Whether one unread message wakes a sleeping seat. A broadcast and a record notice sent with no wake do not, unless everything does."""
+    return everything or bool(row.get("ask")) or row.get("from") == WATCH_SEAT or not (row.get("quiet") or str(row.get("head") or "").startswith(MARK))
 
 
 def _text(body: object) -> str:

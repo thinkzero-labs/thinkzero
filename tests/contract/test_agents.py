@@ -102,10 +102,13 @@ class PiClaims(Seats):
         self.tz(b, "me")
         quiet = self.tz(b, "peek", FLEET, "--home", self.home, "--agent", b)
         self.assertEqual((quiet.rc, quiet.out, quiet.err), (0, "", ""))
-        self.ok(a, "put", "n/pi", "v", "--notify", b)
+        self.ok(a, "put", "n/pi", "v", "--notify", b)  # a notice about a record is plain mail: no alert in the middle of b's work
+        still = self.tz(b, "peek", FLEET, "--home", self.home, "--agent", b)
+        self.assertEqual((still.rc, still.out, still.err), (0, "", ""))
+        self.ok(a, "put", "handback/pi", "v", "--notify", b)  # a handback names who acts next, so it is urgent, and the alert counts the waiting notice too
         loud = self.tz(b, "peek", FLEET, "--home", self.home, "--agent", b)
         self.assertEqual(loud.rc, 0)
-        self.assertRegex(loud.out, r"^tz alert: 1 unread msg, read in full: tz recv --all; .*Read it: tz get n/pi --full\. If you act on it, cite it: tz done --cites tz://\S+/claim/[0-9a-f]{16}\n$")
+        self.assertRegex(loud.out, r"^tz alert: 2 unread msgs, read in full: tz recv --all; .*\n$")
         self.assertEqual(loud.err, "")
 
 
@@ -161,7 +164,7 @@ class Hooks(Seats):
         a, b = self.seat(), self.seat()
         self.tz(b, "me")
         self.assertEqual(self.tz(b, "peek", "--claude-hook").out, "")
-        self.ok(a, "put", "n/hook", "v", "--notify", b)
+        self.ok(a, "put", "handback/hook", "v", "--notify", b)
         r = self.tz(b, "peek", "--claude-hook")
         self.assertEqual(r.rc, 0)
         doc = r.json()["hookSpecificOutput"]

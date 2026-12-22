@@ -146,6 +146,12 @@ class Quiet(unittest.TestCase):
         self.assertTrue(worth({"from": "nova", "ask": True, "head": MARK + "x"}))
         self.assertTrue(worth({"from": "watch", "ask": False, "head": "[watch pr70] o/r#70 is merged."}))
 
+    def test_a_record_notice_with_no_wake_does_not_wake_unless_asked(self):
+        row = {"from": "nova", "ask": False, "head": "finding/parser from nova: seen", "quiet": True}
+        self.assertFalse(worth(row))
+        self.assertTrue(worth(row, everything=True))
+        self.assertTrue(worth(row | {"ask": True}))
+
     def test_a_broadcast_does_not_wake_unless_asked(self):
         row = {"from": "lead", "ask": False, "head": MARK + "stop and run the suite"}
         self.assertFalse(worth(row))

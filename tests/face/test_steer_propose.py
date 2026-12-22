@@ -183,7 +183,23 @@ class FleetTest(unittest.TestCase):
         log = next(os.path.join(d, "log.jsonl") for d, _, files in os.walk(self.home) if "log.jsonl" in files)
         with open(log, encoding="utf-8") as f:
             mail = {e["body"]["to"]: e["body"]["wake"] for e in map(json.loads, f) if e.get("kind") == "msg"}
-        self.assertEqual(mail, {"lead": False, "bob": True})  # the fleet's hourly wakes go to seats someone named
+        self.assertEqual(mail, {"lead": False, "bob": True})  # a handback names who acts next, so bob is woken
+
+    def test_a_named_notice_off_a_handback_is_plain_mail(self) -> None:
+        self.assertEqual(self.tz("lead", "up", self.program, "--daemon").returncode, 0)
+        self.tz("bob", "brief", "--keep")
+        for key in ("finding/parser", "change/parser", "proposal/parser", "status/ann"):
+            self.assertIn("told bob\n", self.tz("ann", "put", key, "parser news", "--notify", "bob").stdout, key)
+        self.assertEqual(self.tz("ann", "send", "bob", "look now", "--wake").returncode, 0)
+        self.assertEqual(self.tz("ann", "ask", "bob", "which branch?").returncode, 0)
+        log = next(os.path.join(d, "log.jsonl") for d, _, files in os.walk(self.home) if "log.jsonl" in files)
+        with open(log, encoding="utf-8") as f:
+            mail = [e["body"] for e in map(json.loads, f) if e.get("kind") == "msg" and e["body"]["to"] == "bob"]
+        notices = [(m["wake"], m["ask"]) for m in mail if m.get("notice")]
+        self.assertEqual(notices[:4], [(False, False)] * 4, mail)  # a record notice waits for bob's next call
+        self.assertEqual([m["wake"] for m in mail if not m.get("notice") and not m["ask"]], [True], mail)  # ann's own words still wake
+        self.assertEqual(len([m for m in mail if m["ask"]]), 1, mail)  # and so does an ask: drivers and the mail wait both wake on one
+        self.assertIn("finding/parser from ann", self.tz("bob", "recv", "--all").stdout)  # it is there when bob next looks
 
     def test_a_notice_answers_no_ask_and_a_reply_still_does(self) -> None:
         self.assertEqual(self.tz("lead", "up", self.program, "--daemon").returncode, 0)
