@@ -42,6 +42,14 @@ def mark_ran(fleet: str, home: str | None, harness: str, guard: str = "") -> Non
                     os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
 
 
+def forget_ran(fleet: str, home: str | None, harness: str) -> None:
+    """tz wrote this harness's edit hook anew, and it asks the person again before it runs a changed hook."""
+    folder = os.path.join(fleet_dir(fleet, home), "face", "ran")
+    for name in (harness, f"{harness}.stops", f"{harness}.warns"):
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(folder, name))
+
+
 def ran(fleet: str, home: str | None) -> dict[str, float]:
     """When each harness last ran what tz init wrote, in any folder of this fleet. `<harness>.stops` and `<harness>.warns` say when an edit was last checked."""
     folder = os.path.join(fleet_dir(fleet, home), "face", "ran")
@@ -85,7 +93,7 @@ def guard_now(fleet: str, home: str | None, working: Collection[str], now: float
 
 _FIX = {
     "claude": "fix: tz init, then restart that session",
-    "codex": "fix: tz init, then pick Trust all and continue when Codex asks",
+    "codex": "fix: tz init, then run codex here once and pick Trust all and continue",
     "grok": "fix: tz init, then /hooks-trust in Grok",
     "pi": "fix: tz init, then trust the folder when Pi asks",
 }
@@ -114,7 +122,8 @@ def joined(fleet: str, home: str | None) -> set[str]:
 
 
 def trust_folder(directory: str) -> str:
-    """The folder Claude Code asks about: a repository's main checkout, which covers its worktrees, or a plain folder."""
+    """The folder Claude Code asks about, and whose hooks Codex runs: a repository's main checkout, which covers its
+    worktrees, or a plain folder."""
     here = os.path.realpath(directory)
     if not (top := git_top(here)):
         return here

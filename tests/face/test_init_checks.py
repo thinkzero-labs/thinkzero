@@ -45,7 +45,7 @@ class InitChecks(unittest.TestCase):
         rows = {ln.split("  ")[0]: ln for ln in text.splitlines()}
         self.assertIn("✓ claude code", rows)
         self.assertIn("(.claude/settings.local.json, .mcp.json)", rows["✓ claude code"])
-        self.assertIn("hooks + MCP server (.codex/hooks.json, .codex/config.toml)", rows["✓ codex"])
+        self.assertIn("hooks + MCP server (.codex/hooks.json, .codex/config.toml)", rows["→ codex"])
         self.assertIn("fix: uv tool update-shell", rows["✗ shell"])  # no tz on PATH in this test
         self.assertEqual([c[1] for c in result["checks"]][:2], ["claude code", "codex"])
 
@@ -67,7 +67,7 @@ class InitChecks(unittest.TestCase):
 
         write(at(".codex/hooks.json"), '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}')  # the person's own hook stays
         first = rows(self._init(which=both)[0])
-        self.assertIn("(.codex/hooks.json, .codex/config.toml)", first["✓ codex"])
+        self.assertIn("(.codex/hooks.json, .codex/config.toml)", first["→ codex"])
         self.assertIn(".pi/extensions/tz.js", first["✓ pi"])
         self.assertIn("/hooks-trust", first["✓ grok"])
         self.assertIn("read_file", json.loads(read(at(".grok/hooks/tz.json")))["hooks"]["PreToolUse"][0]["matcher"])
@@ -88,14 +88,14 @@ class InitChecks(unittest.TestCase):
         self.assertEqual([os.path.lexists(at(rel)) for rel in (".codex/config.toml", ".pi", ".grok")], [False] * 3)
 
         write(at(".codex/config.toml"), 'model = "x"\n')  # the person's own: left alone, and the hooks still work
-        self.assertIn("hooks (.codex/hooks.json).", rows(self._init(which=both)[0])["✓ codex"])
+        self.assertIn("hooks (.codex/hooks.json).", rows(self._init(which=both)[0])["→ codex"])
         self.assertEqual(read(at(".codex/config.toml")), 'model = "x"\n')
         run_init_remove(directory=self.repo, stream=io.StringIO())
         os.unlink(at(".codex/hooks.json"))
         write(os.path.join(self.tmp, ".codex/config.toml"), '[plugins."tz@thinkzero"]\nenabled = true\n')  # tz in their own config: nothing to add here
         write(os.path.join(self.tmp, ".pi/agent/settings.json"), '{"packages": ["npm:@thinkzero/pi"]}')
         own = rows(self._init(which=both)[0])
-        self.assertIn("plugin tz@thinkzero", own["✓ codex"])
+        self.assertIn("plugin tz@thinkzero", own["→ codex"])
         self.assertIn("settings.json", own["✓ pi"])
         self.assertEqual([os.path.lexists(at(rel)) for rel in (".codex/hooks.json", ".pi")], [False, False])
 
@@ -105,7 +105,7 @@ class InitChecks(unittest.TestCase):
         home = os.path.join(self.tmp, "h")
         os.makedirs(os.path.join(self.repo, ".cursor"))
         before = self._init(which=both)[0]
-        for ask in ("Codex asks once", "/hooks-trust", "Pi asks once", "approve once"):
+        for ask in ("Codex skips them until you trust them once", "/hooks-trust", "Pi asks once", "approve once"):
             self.assertIn(ask, before)
 
         env = {**{k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CODEX", "CLAUDE", "GROK", "CURSOR"))}, "TZ_HOME": home,
@@ -118,12 +118,12 @@ class InitChecks(unittest.TestCase):
 
         read = {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {}, "session_id": "s1"}
         hook(read)  # Claude Code's own hook settles nothing for the others
-        self.assertIn("Codex asks once", self._init(which=both)[0])
+        self.assertIn("Codex skips them until you trust them once", self._init(which=both)[0])
         hook({**read, "turn_id": "t1", "model": "gpt-5", "permission_mode": "default"}, CODEX_THREAD_ID="s1")
         hook(read, GROK_SESSION_ID="s1")
         hook({"hook_event_name": "SessionEnd", "harness": "pi", "reason": "quit", "session_id": "pi-1"})
         after = self._init(which=both)[0]
-        for ask, done in (("Codex asks once", "Trusted: Codex has run them"), ("/hooks-trust", "Trusted: Grok has run them"), ("Pi asks once", "Trusted: Pi has run it")):
+        for ask, done in (("Codex skips them until you trust them once", "Trusted: Codex has run them"), ("/hooks-trust", "Trusted: Grok has run them"), ("Pi asks once", "Trusted: Pi has run it")):
             self.assertNotIn(ask, after)
             self.assertIn(done, after)
         self.assertIn("approve once", after)
@@ -138,6 +138,53 @@ class InitChecks(unittest.TestCase):
         relay(env)
         subprocess.run([sys.executable, "-m", "tz", "stop", "chk", "--home", home], capture_output=True, env=env, cwd=self.repo, timeout=20)
         self.assertIn("Approved: Cursor has used it", self._init(which=both)[0])
+
+    def test_setup_ends_with_the_step_codex_waits_for(self) -> None:
+        """Codex runs a hook only once a person trusted it in its window, and `codex exec` skips it in silence."""
+        from tz.cli.claude_trust import mark_ran
+        from tz.hooks.install import codex_step
+
+        which = lambda n: "/bin/codex" if n == "codex" else None  # noqa: E731
+        home, opens = os.path.join(self.tmp, "h"), f"cd {os.path.realpath(self.repo)} && codex"
+        text, ready = self._init(which=which)
+        self.assertIn(f"Codex skips them until you trust them once: {opens}, then pick Trust all and continue", text)
+        self.assertEqual(codex_step(ready, True).splitlines()[1], "    " + opens)
+        self.assertIn("codex exec does so without telling you", codex_step(ready, True))
+        self.assertTrue(codex_step(ready, False).startswith('tell the person: "One step left for Codex'))
+        os.makedirs(os.path.join(home, "chk", "face"), exist_ok=True)
+        mark_ran("chk", home, "codex", "stops")
+        text, ready = self._init(which=which)
+        self.assertIn("Trusted: Codex has run them", text)
+        self.assertEqual(codex_step(ready, True), "")
+        # Codex asks again for a hook that changed, so what ran before no longer counts
+        hooks = os.path.join(self.repo, ".codex", "hooks.json")
+        with open(hooks, encoding="utf-8") as f:
+            old = f.read().replace(" hook --fleet chk", " hook --fleet other")
+        with open(hooks, "w", encoding="utf-8") as f:
+            f.write(old)
+        self.assertIn(opens, codex_step(self._init(which=which)[1], True))
+        # the end of the command itself, as an agent gets it
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CODEX", "CLAUDE", "GROK", "CURSOR"))}, "TZ_HOME": home, "TZ_TELEMETRY": "0", "HOME": self.tmp,
+               "PYTHONPATH": os.path.abspath(git_exclude.__file__).rsplit(os.sep + "tz" + os.sep, 1)[0]}
+        said = subprocess.run([sys.executable, "-m", "tz", "init", "--fleet", "chk", "--no-daemon"], env=env, cwd=self.repo, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=30)
+        self.assertTrue(said.stdout.splitlines()[-1].startswith('tell the person: "One step left for Codex'), said.stdout + said.stderr)
+
+    def test_in_a_worktree_the_step_names_the_main_checkout(self) -> None:
+        from tz.hooks.install import harness_rows
+
+        git = lambda *a: subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", *a], check=True, capture_output=True)  # noqa: E731
+        git("commit", "-q", "--allow-empty", "-m", "x")
+        tree, main, rel = os.path.join(self.tmp, "tree"), os.path.realpath(self.repo), os.path.join(".codex", "hooks.json")
+        git("worktree", "add", "-q", tree)
+        self._init(which=lambda n: "/bin/codex" if n == "codex" else None)
+        os.makedirs(os.path.join(tree, ".codex"), exist_ok=True)
+        shutil.copy(os.path.join(self.repo, rel), os.path.join(tree, rel))
+        row = lambda: harness_rows([], directory=tree, environ={"HOME": self.tmp}, home_dir=self.tmp)[0]  # noqa: E731
+        self.assertEqual(row()[0], "todo")
+        self.assertIn(f"cd {main} && codex", row()[2])
+        os.unlink(os.path.join(self.repo, rel))  # Codex reads the hooks of the main checkout only
+        self.assertEqual(row()[0], "fail")
+        self.assertIn(f"fix: cd {main} && tz init", row()[2])
 
     def test_the_guard_line_goes_by_what_ran_not_by_what_is_wired(self) -> None:
         """A harness that skips tz's hooks says nothing, so doctor and the status screen say it."""
