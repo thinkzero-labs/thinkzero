@@ -71,7 +71,7 @@ tz done "issuer ready"                        # 4. release all your files and re
 - `tz take` prints an `attempt`. Pass it back: `tz finish "result" --attempt N`. Once another take replaces you, that finish is refused with `attempt_ended`, so a stale session cannot finish a successor's work. `tz take --input contract/x` pins what you read; the finish must name the same pins, so run the `finish:` line take printed. If one moved, the refusal prints what to read and the commands that finish it. The task keeps those keys: after a handoff or a closed seat, the next take pins them again at their current revisions, so check them before you finish. `tz ask <seat> --task <task>` keeps the question in that request's thread.
 - `tz claim` prints any stored rule about that file. `tz get --about <path>` shows them again. Follow them.
 - Work on the latest main. `tz wt sync` before you start and before a PR. When your branch merges, `tz wt retire <folder>`. A `wt:` line in `tz brief` means worktrees wait: inbox 0 = worktrees 0.
-- `tz claim`, your first edit and `tz brief` print `unmerged:` when another seat changed that file on a branch that has not merged here. Ask them when it merges before you edit, or expect a merge conflict.
+- `tz claim` and `tz brief` print `unmerged:` when another seat changed that file on a branch that has not merged here. Ask them when it merges before you edit, or expect a merge conflict.
 - `tz done` also tells you when a file you released is not committed yet.
 - `tz done src/auth/jwt.py` releases one path and keeps the rest. Add text after the path and it is kept with HEAD: `tz done src/auth/jwt.py "issuer ready"`.
 - A `--notify` message and the brief's Direction section end with `If you act on it, cite it: tz done --cites tz://…`. That address names the revision you were shown. Pass it to the `tz done` that finishes the work, so the log links your work to that revision. A reply does not link it.
@@ -81,7 +81,7 @@ A claim lapses after 120 seconds with no `tz` call from you. Before a long run: 
 ## When a claim overlaps
 
 ```text
-overlap: alice is editing src/auth/jwt.py (refresh rotation), active 0s ago. Wait: tz wait src/auth/jwt.py  Ask: tz ask alice 'are you done with src/auth/jwt.py?'
+overlap: alice is editing src/auth/jwt.py (refresh rotation), active 0s ago, held 0s, lapses in 1m. Wait: tz wait src/auth/jwt.py  Ask: tz ask alice 'are you done with src/auth/jwt.py?'
 not exclusive: alice holds src/auth/jwt.py, which meets your claim. It is shared (...). Do not edit those until they are done or say yes
 ```
 
