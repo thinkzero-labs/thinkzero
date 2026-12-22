@@ -240,7 +240,7 @@ def _repo_path(arg: str) -> str:
     return "." if rel == "." else rel
 
 
-def run_history(fleet: str | None, home: str | None, paths: list[str], *, seat: str = "", since_s: float | None = None, limit: int = 30, every: bool = False, jsonl: bool = False) -> int:
+def run_history(fleet: str | None, home: str | None, paths: list[str], *, seat: str = "", since_s: float | None = None, limit: int = 30, every: bool = False, jsonl: bool = False, check: bool = False) -> int:
     from ..daemon.autostart import resolve_repo_fleet
     from ..daemon.paths import fleet_dir
     from ..ui.top import supports_style
@@ -256,6 +256,8 @@ def run_history(fleet: str | None, home: str | None, paths: list[str], *, seat: 
     tail = Tail(path)
     tail.read()
     now = time.time()
+    if check:
+        return _run_check(tail.events, seat, None if since_s is None else now - since_s, limit, jsonl)
     want = [_repo_path(p) for p in paths]
     found = rows(tail.events, now, every=every, paths=want, seat=seat, since=None if since_s is None else now - since_s)
     shown = found[:limit]
@@ -291,3 +293,17 @@ def run_history(fleet: str | None, home: str | None, paths: list[str], *, seat: 
         lines.append(f"+{more} older. Try: tz history -n {len(found)}")
     out.write("\n".join(lines) + "\n")
     return 0
+
+
+def _run_check(events: list[dict], seat: str, since: float | None, limit: int, jsonl: bool) -> int:
+    """`--check`: the newest done records, and what the log saw of the files they name. Exit 1 when it did not see one change."""
+    from .check_done import checks, lines
+    from .wake import _when
+
+    found = [r for r in checks(events, seat) if since is None or _when(r["t"]) >= since][::-1][:limit]
+    if not found:
+        print("tz history --check: no tz done to check. Try: tz history", file=sys.stderr)
+        return 1
+    for r in found:
+        print(json.dumps(r, ensure_ascii=False) if jsonl else "\n".join(lines(r)))
+    return 0 if all(r["ok"] for r in found) else 1

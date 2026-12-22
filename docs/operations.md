@@ -174,6 +174,7 @@ tz                        # terminal: banner + fleet screen; piped: <150-token J
 tz live                   # real-time fleet monitor: seat tree, 60m trends, holds, asks, filterable log
 tz fleet                  # the fleet as a browser page on this computer: what needs you, projects, threads. /view: the Fleet view. --demo to look around
 tz history [path]         # git-log-style lane view of landed work, claims, and commits
+tz history --check        # each tz done, and what the log saw of the files it names. Exit 1 when one did not change
 tz agents --tree          # active seats, lag, unread mail, owed asks, and parent/worktree/model cards
 tz alive <seat>           # before a takeover: exit 1 only if it is closed or absent; quiet means ask it first
 tz thread add <name> k=v  # register a cloud thread tz cannot see, so seats see its work (tz thread done <name>)

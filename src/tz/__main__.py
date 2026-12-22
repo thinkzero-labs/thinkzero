@@ -1412,7 +1412,8 @@ def build_parser() -> argparse.ArgumentParser:
     hi.add_argument("-n", type=int, default=30, metavar="N", help="Rows to show, newest first (default 30)")
     hi.add_argument("--all", dest="every", action="store_true", help="Also claims, asks, puts, messages and joins, not only what landed")
     hi.add_argument("--jsonl", action="store_true", help="One JSON object a row, for scripts")
-    hi.set_defaults(fn=lambda a: __import__("tz.cli.history", fromlist=["run_history"]).run_history(a.fleet, a.home, a.paths, seat=a.seat, since_s=a.since, limit=a.n, every=a.every, jsonl=a.jsonl))
+    hi.add_argument("--check", action="store_true", help="Each tz done, and what the log saw of the files it names: changed, unchanged, still held or no claim seen. Exit 1 when one did not change")
+    hi.set_defaults(fn=lambda a: __import__("tz.cli.history", fromlist=["run_history"]).run_history(a.fleet, a.home, a.paths, seat=a.seat, since_s=a.since, limit=a.n, every=a.every, jsonl=a.jsonl, check=a.check))
     for verb, text in (("leave", "Close this seat: you are done here. Asks it owes go back to the asker. Your next tz call brings it back"), ("close", "Close another seat whose session is over. Takes the steer right: a captain, or any seat on a fleet tz started on its own")):
         lv = sub.add_parser(verb, help=text)
         _world_flags(lv)
