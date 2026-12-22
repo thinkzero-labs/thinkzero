@@ -37,6 +37,7 @@ MAX_STDIN_BYTES = 4 * 1024 * 1024
 LEASES_ENV = "TZ_HOOK_LEASES"  # set to 1 and the hook takes a 120 s lease on every edit, as it did before 2.3
 TOUCH_WINDOW_S = 120  # a peer's edit is news for this long
 MAX_TAIL = 4 * 1024 * 1024  # more new log than this since the last hook call: ask the daemon instead
+MAX_STEER_TAIL = 64 * 1024 * 1024  # the edit hook has no daemon to ask about a direction, so it reads much further
 
 HOOK_MATCHER = "Edit|Write"  # `tz init` gates edits only: a claim before each write, nothing on reads or shell calls
 CODEX_MATCHER = "Edit|Write|apply_patch|Bash"
@@ -285,10 +286,11 @@ class _Gate:
     `news` is a new direction or handoff, `relevant` says the tail held something this seat's radar might show,
     `quiet_for(path)` says a call that is not a write may skip the daemon, and `commit` moves the marker. The marker is
     per fleet, session and seat. Any doubt or any error (a new log file, a huge tail, a bad marker, a poisoned record)
-    means: ask the daemon, no news. The gate never raises.
+    means: ask the daemon, no news. The gate never raises. With `steer` it keeps a marker of its own, one per session
+    whatever the seat is called, and its news is a direction only.
     """
 
-    def __init__(self, fdir: str, fleet: str, session: str, me: str | None, agent_id: str | None = None) -> None:
+    def __init__(self, fdir: str, fleet: str, session: str, me: str | None, agent_id: str | None = None, steer: bool = False) -> None:
         self.news: str | None = None
         self.relevant = True
         self._valid, self._old, self._size, self._ino, self._news_seq = False, {}, 0, 0, 0
@@ -296,12 +298,12 @@ class _Gate:
         self._holding = self._due = self._marked = False
         self._committed = False
         try:
-            self._load(fdir, fleet, session, me, agent_id)
+            self._load(fdir, fleet, session, me, agent_id, steer)
         except Exception:
             self.news, self.relevant, self._holding = None, True, True
 
-    def _load(self, fdir: str, fleet: str, session: str, me: str | None, agent_id: str | None = None) -> None:
-        key = hashlib.sha256(json.dumps([fleet, session, me] + ([agent_id] if agent_id else [])).encode()).hexdigest()[:40]
+    def _load(self, fdir: str, fleet: str, session: str, me: str | None, agent_id: str | None = None, steer: bool = False) -> None:
+        key = hashlib.sha256(json.dumps([fleet, session, "steer/" if steer else me] + ([agent_id] if agent_id else [])).encode()).hexdigest()[:40]
         self._mark_path = _dedupe_path(f"mark-{key}")
         log = os.path.join(fdir, "log.jsonl")
         try:
@@ -311,7 +313,7 @@ class _Gate:
         self._size, self._ino, self._valid = st.st_size, st.st_ino, True
         mark = _read_mark(self._mark_path)
         self._old = mark
-        if not mark or mark["ino"] != st.st_ino or mark["off"] > st.st_size or st.st_size - mark["off"] > MAX_TAIL:
+        if not mark or mark["ino"] != st.st_ino or mark["off"] > st.st_size or st.st_size - mark["off"] > (MAX_STEER_TAIL if steer else MAX_TAIL):
             return
         self._marked = True
         off, urgent_t = mark["off"], mark.get("urgent_t")
@@ -327,7 +329,7 @@ class _Gate:
             for line in tail[:end].split(b"\n"):
                 if not line or b'"kind":"call"' in line or b'"kind":"log.head"' in line:
                     continue
-                if b'"key":"steer/now"' in line or b'"key":"handoff/' in line:
+                if b'"key":"steer/now"' in line or (not steer and b'"key":"handoff/' in line):
                     try:
                         ev = json.loads(line)
                         if isinstance(ev, dict) and isinstance(ev.get("seq"), int) and ev["seq"] > self._news_seq:
@@ -653,6 +655,17 @@ def _soft_lease(fleet_name: str, home: str | os.PathLike[str] | None, rel_path: 
         )
     except Exception:
         return None
+
+
+def _new_direction(fleet, home, session, me, agent_id=None, stream=None) -> None:
+    """Say a direction that landed since this session last heard one, once, with the edit it is about to make. With no
+    `stream`, only note that the session is up to date: the brief it is about to read shows the direction."""
+    fdir = find_fleet_dir(fleet, home=home, prefer=("sock", "joins"))
+    gate = _Gate(fdir, fleet, session, me, agent_id, steer=True)
+    gate.commit()
+    if gate.news and stream is not None:
+        stream.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": gate.news}}, ensure_ascii=False, separators=(",", ":")) + "\n")
+        stream.flush()
 
 
 def _post_news(fleet_name, home, socket_path, session_id, who, stream, agent_id=None):
@@ -1034,6 +1047,8 @@ def _session_event(event, fleet, home, payload, session, who, stream):
     if event == "sessionstart":
         from ..cli.verbs import run_brief
 
+        with contextlib.suppress(Exception):
+            _new_direction(fleet, h, session, me)  # before the brief is read: a direction that lands meanwhile is said twice, not never
         buf = io.StringIO()
         before = os.environ.get("TZ_AGENT")
         os.environ["TZ_AGENT"] = me  # the brief reads as the seat this session's edits claim as
@@ -1386,6 +1401,13 @@ def run_hook(
             code = _claim_gate(fleet_name, home, files, session_id, who, lease_root or hook_cwd) if files else 0
             if grok and not code:
                 _grok_brief(fleet_name, home, payload, session_id, who, stream)
+            if not code and session_id:
+                from ..daemon.autostart import session_seat
+
+                h = os.fspath(home) if home is not None else None
+                with contextlib.suppress(Exception):  # the edit goes on whatever happens here
+                    _new_direction(fleet_name, h, session_id, who or session_seat(fleet_name, session_id, h), raw_agent if isinstance(raw_agent, str) and raw_agent else None,
+                                   stream if stream is not None else sys.stdout)
             return code
         after = event_low == "posttooluse"
         leases_on = _leases_on()

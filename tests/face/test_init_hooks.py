@@ -318,6 +318,28 @@ class InitHooksTest(unittest.TestCase):
         self.assertIn("held by bob", self.edit("alice", "packages/a/src/index.ts").stderr)
         self.assertEqual(self.tz("carol", "claim", "packages/a/src/", "folder").returncode, 3)  # a folder still meets the files under it
 
+    def test_a_new_direction_reaches_a_session_that_is_already_working(self) -> None:
+        self.assertEqual(self.tz("alice", "steer", "keep the cookie name").returncode, 0)
+        brief = self.hook("bob", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertIn("keep the cookie name", brief.stdout)
+        self.assertEqual(self.edit("bob", "b.py").stdout, "")  # the brief said it already
+        self.assertEqual(self.tz("alice", "put", "handoff/alice", "take over").returncode, 0)
+        self.assertEqual(self.edit("bob", "b.py").stdout, "")  # news that is no direction waits for tz brief
+        self.assertEqual(self.tz("alice", "steer", "rename the cookie").returncode, 0)
+        self.assertEqual(self.edit("alice", "a.py").stdout, "")  # her own words
+        refused = self.edit("bob", "a.py")
+        self.assertEqual((refused.returncode, refused.stdout), (2, ""))  # a refused edit says who holds the file, and the direction waits
+        told = self.edit("bob", "b.py")
+        self.assertEqual(told.returncode, 0)
+        out = json.loads(told.stdout)["hookSpecificOutput"]
+        self.assertEqual(out["hookEventName"], "PreToolUse")
+        self.assertNotIn("permissionDecision", out)  # it informs, it decides nothing
+        self.assertIn('new direction from alice: "rename the cookie"', out["additionalContext"])
+        self.assertEqual(self.edit("bob", "b.py").stdout, "")  # once
+        self.hook("carol", {"hook_event_name": "SessionStart", "source": "startup"})
+        self.assertEqual(self.tz("alice", "steer", "drop the cookie").returncode, 0)
+        self.assertIn("drop the cookie", self.edit("carol", "c.py").stdout)  # it landed before her first edit
+
     def waiter(self, agent: str, n: int, env: dict[str, str] | None = None) -> subprocess.Popen[str]:
         payload = os.path.join(self.tmp, f"stop-{agent}-{n}.json")
         with open(payload, "w") as f:
