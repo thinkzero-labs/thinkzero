@@ -266,6 +266,22 @@ tz verify --export receipts --out receipts.jsonl
 tz verify --export otlp | curl -s -H 'Content-Type: application/json' --data-binary @- http://localhost:4318/v1/traces
 ```
 
+## Merge two fleets
+
+`tz fleet merge OTHER` brings another fleet's records into this one. OTHER is a fleet name in the same home, a fleet folder, or a `log.jsonl`, for example one copied from another machine. Run it on the machine that writes this fleet's log; a machine that joined over SSH holds a copy and is refused.
+
+The other log's hash chain is checked first, and a log that changed after it was written is refused. Its bytes are kept at `merged/<id>.jsonl` in this fleet's folder, so its whole history stays verifiable on its own. The id is the fleet's log id, a hash of the salt in its first `fleet.open` record, so it is the same for every copy of that fleet.
+
+Each current note of the other fleet comes in as a new record written by the seat that runs the merge, so its receipt is that seat's. It cites `origin:<id>:<seq>:<seat>`, naming where it came from, and keeps the other fleet's cites as `was:<cite>`. It comes in as a plain note, kind `evidence` (a finding stays a finding) and priority low, even when a captain runs the merge: it is data here until a seat of this fleet writes its own record citing it. A note both fleets hold with the same value is left alone. When the values differ, this fleet's value stays and `conflict/<id8>/<key>` holds both. One `merged/<id>` record names both chain heads and the last seq read. Running the merge again brings in only what changed after that seq, and updates notes an earlier merge brought in. Seats, leases, mail, open asks, tasks and records on boards stay behind, in the kept copy. So do the other fleet's direction (`steer/`), records tied to a seat name (`proposal/steer-`, `seat/`, `watch/`, `watch-fired/`, `handoff/`) and everything an invited machine's seat wrote there. An open ask or a seat's record brought in would act for a seat of the same name here. A record this fleet refuses is listed and not offered again.
+
+Exit `0`: merged, or nothing new. Exit `3`: merged with conflicts to settle. Exit `2`: refused, and nothing was written.
+
+```sh
+tz fleet merge beta --dry-run     # ok would merge fleet beta (b683544baedf5ca0) up to seq 6 into alpha: 1 new, ...
+tz fleet merge beta               # writes it; conflict/b683544b/<key> for each key both hold with different values
+tz get merged/                    # both heads, counts, and where the copy is
+```
+
 ## Telemetry
 
 tz sends anonymous usage counts once a day. What is sent and how to turn it off: [TELEMETRY.md](TELEMETRY.md).
