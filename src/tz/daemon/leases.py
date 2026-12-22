@@ -239,8 +239,9 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
         if old is not None and mode in (None, old["mode"]) and not deps and (soft or not intent or intent == old["note"]):
             keep = max(ttl_ms or 0, old["ttl_ms"])  # a hook's 120 s must not cut a longer claim short
             moved = {"sha": hashes[path]} if hashes.get(path) and hashes[path] != old["meta"].get("sha") else None  # the holder's own edit is the new baseline
-            if not soft and old["meta"].get("hook"):
-                moved = {**(moved or {}), "hook": None}  # the agent claims it itself now, so a turn's end must not free it
+            held_by = old["meta"].get("pid")  # alive: a holder whose process died was let go before this
+            if old["meta"].get("hook") and (not soft or (req.get("hook") and held_by is not None and req.get("pid") != held_by)):
+                moved = {**(moved or {}), "pid": None, **({} if soft else {"hook": None})}  # the agent claims it itself now, or a second live window of this seat edits it: no one window's end may free it
             if not soft or moved or now - (old["expires_ms"] - old["ttl_ms"]) >= old["ttl_ms"] / 4:
                 old = fl.renew_resource(old["id"], ttl_ms=keep, now_ms=now, meta=moved, _caller=who)
             grants.append(old)
@@ -485,6 +486,8 @@ def apply(fl: Any, req: dict[str, Any], *, key: bytes | None = None) -> Any:
             raise ValueError(f"lease requires 1..{_LEASE_PATHS} valid paths")  # the client checks this too. The door must not trust it: 3,000 paths held every caller for 9 s
         if key is not None and req.get("ticket") is not None and verify_ticket(key, req["ticket"], fl.name, check_exp=True)["agent"] != seat:
             raise ValueError("agent mismatch")
+        if req.get("pid") is not None and not _pid_alive(req["pid"]):
+            req = {**req, "pid": None}  # a process this side cannot see, as in a container: it would look dead at once
         for g in rs.active(now_ms=now):  # a holder whose process died stops holding now, not at its TTL
             if not _alive(g, now):
                 fl.expire_resource(g["id"], now_ms=now, _caller=PROGRAM_CALLER)

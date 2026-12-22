@@ -40,9 +40,10 @@ class HelpGroupTests(unittest.TestCase):
 
     def test_verbs_people_guess_point_at_the_one_that_answers(self) -> None:
         sub = next(a for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction))
-        hints = {verb: _unknown(verb, sub)[2] for verb in ("reply", "answer", "log", "top", "who")}
+        hints = {verb: _unknown(verb, sub)[2] for verb in ("reply", "answer", "log", "top", "who", "tell")}
         self.assertEqual(hints["reply"], hints["answer"])
         self.assertTrue(hints["reply"].startswith("tz send ") and "--re" in hints["reply"])
+        self.assertEqual(hints["tell"], 'tz send <seat> "text"')
         self.assertEqual((hints["log"], hints["top"], hints["who"]), ("tz history", "tz live", "tz agents"))
 
 

@@ -18,10 +18,10 @@ def _git(repo: str, *args: str) -> str:
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, timeout=10).stdout
 
 
-def hook_path(directory: str) -> str | None:
-    """Where git runs this repo's pre-commit hook (`core.hooksPath` and worktrees included), or None outside git."""
+def hook_path(directory: str, name: str = "pre-commit") -> str | None:
+    """Where git runs this repo's `name` hook (`core.hooksPath` and worktrees included), or None outside git."""
     try:
-        rel = _git(directory, "rev-parse", "--git-path", "hooks/pre-commit").strip()
+        rel = _git(directory, "rev-parse", "--git-path", f"hooks/{name}").strip()
     except (OSError, subprocess.SubprocessError):
         return None
     return rel if os.path.isabs(rel) else os.path.normpath(os.path.join(directory, rel))
@@ -34,32 +34,32 @@ def script(hook_cmd: str) -> str:
             f'[ -x {shlex.quote(prog)} ] || exit 0\nexec {hook_cmd} --git-pre-commit\n')
 
 
-def install(directory: str, hook_cmd: str) -> str | None:
+def install(directory: str, hook_cmd: str, name: str = "pre-commit", marker: str = MARKER, text: str | None = None) -> str | None:
     """Write the hook unless the repo has its own. 'wrote', 'kept' (another hook is there), or None outside git."""
-    path = hook_path(directory)
+    path = hook_path(directory, name)
     if path is None:
         return None
     try:
         with open(path, encoding="utf-8", errors="replace") as fh:
-            if MARKER not in fh.read():
+            if marker not in fh.read():
                 return "kept"
     except FileNotFoundError:
         pass
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(script(hook_cmd))
+        fh.write(text or script(hook_cmd))
     os.chmod(tmp, 0o755)
     os.replace(tmp, path)
     return "wrote"
 
 
-def remove(directory: str) -> str | None:
+def remove(directory: str, name: str = "pre-commit", marker: str = MARKER) -> str | None:
     """Take out tz's hook (never another one). The path removed, or None."""
-    path = hook_path(directory)
+    path = hook_path(directory, name)
     try:
         with open(path or "", encoding="utf-8", errors="replace") as fh:
-            ours = MARKER in fh.read()
+            ours = marker in fh.read()
     except OSError:
         return None
     if not ours:

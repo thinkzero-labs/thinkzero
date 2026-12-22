@@ -146,6 +146,10 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         from .hooks.pre_commit import run as run_pre_commit
 
         return run_pre_commit(args.fleet, args.home, args.repo)
+    if args.git_post_checkout:
+        from .hooks.post_checkout import run as run_post_checkout
+
+        return run_post_checkout(args.repo)
     from .hooks.install import run_hook
 
     return run_hook(
@@ -1229,6 +1233,7 @@ def build_parser() -> argparse.ArgumentParser:
     hk.add_argument("--claim", action="store_true", help="Before Edit or Write: claim the file; exit 2 naming the holder when another seat holds it")
     hk.add_argument("--wake", action="store_true", help="At Stop, as an asyncRewake hook: wait in the background for mail to this seat and exit 2 with it, which wakes the idle session")
     hk.add_argument("--git-pre-commit", action="store_true", help="As a git pre-commit hook: refuse a commit that touches a file another seat holds")
+    hk.add_argument("--git-post-checkout", action="store_true", help="As a git post-checkout hook: give a new worktree the files tz init wrote in the main checkout")
     hk.set_defaults(fn=_cmd_hook)
 
     ini = sub.add_parser("init", help="Zero-config workspace setup: files, hooks, plugin manifest, stand & invite")

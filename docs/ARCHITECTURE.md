@@ -310,7 +310,7 @@ sequenceDiagram
     end
 ```
 
-- The claim lasts 15 minutes and each edit and turn end renews it. `tz done` or the session's end frees it. A turn that ends also frees the claims this hook made on files whose work is all committed. A file git does not track, or that has uncommitted work, stays held.
+- The claim lasts 15 minutes and each edit and turn end renews it. `tz done` or the session's end frees it. So does a killed window: for Claude Code and a `codex` in a terminal the claim records the session's process, and it ends once that process is gone, saved or not. When two live windows of one seat edit the file, or an agent that a live Claude Code session started does, no process is recorded and the 15 minutes apply. A turn that ends also frees the claims this hook made on files whose work is all committed. A file git does not track, or that has uncommitted work, stays held.
 - A claim by a subagent of the same session, under its own `TZ_AGENT` name, counts as the session's own.
 - When tz cannot tell, because the log cannot be read or written, the hook exits `0` and says nothing. A broken hook never blocks an edit.
 - As `tz hook --block` it fails closed instead: it denies an edit when the daemon cannot be reached or the tool names no file (see [Exclusive editing](PROTOCOL.md#mcp-profiles--integrations)).

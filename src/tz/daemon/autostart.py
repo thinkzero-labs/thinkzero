@@ -192,6 +192,39 @@ def harness_pid() -> int | None:
     return pid if pid > 1 and _pid_alive(pid) else None
 
 
+_SHELLS = frozenset(("sh", "bash", "zsh", "dash", "ksh", "fish", "env"))
+
+
+def hook_pid() -> int | None:
+    """The process of the session an edit hook runs for, so its claims end when that window is killed: no SessionEnd hook
+    runs then. The nearest parent that is no shell, and only one known to live as long as its session: Claude Code or the
+    `codex` in a terminal. None for the rest, whose claims live by TTL alone as before. A Codex app-server outlives its windows."""
+    import subprocess
+
+    def ps(pid: int, what: str) -> str:
+        return subprocess.run(["ps", "-ww", "-o", what, "-p", str(pid)], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace", timeout=1.0).stdout.strip()
+
+    if pid := harness_pid():
+        return pid
+    pid, claude = os.getppid(), os.environ.get("CLAUDE_PID", "")
+    try:
+        for _ in range(4):
+            if pid <= 1:
+                return None
+            if str(pid) == claude:
+                return pid
+            up, _, command = ps(pid, "ppid=,comm=").partition(" ")
+            verb = os.path.basename(command.strip()).lstrip("-")
+            if verb not in _SHELLS:
+                if claude.isdigit() and _pid_alive(int(claude)):
+                    return None  # an agent another live session started: that one may go on with the file
+                return pid if verb == "claude" or (verb == "codex" and "app-server" not in ps(pid, "args=")) else None
+            pid = int(up)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return None
+
+
 def git_top(path: str) -> str | None:
     """Nearest folder holding `.git` at or above a file or folder, or None. Stat only, no git call.
 
@@ -929,11 +962,11 @@ def hook_claim(fleet: str, paths: list[str], *, home: str | None = None, session
         if not paths:
             return "held", []
     seat = (_agent_name(agent) if agent else None) or session_seat(fleet, session, home)
-    harness = detect_harness()  # a session whose only tz call is this claim never joins, so the claim says it
+    pid, harness = hook_pid(), detect_harness()  # a session whose only tz call is this claim never joins, so the claim says it
     until = time.monotonic() + 3.0
     while True:
         try:
-            res = LeaseStore(fleet, home=home, timeout=0.5).acquire(seat, harness_pid(), paths, "edit", cwd or os.getcwd(), soft=True, ttl=CLAIM_TTL, solo=True, harness=harness, hook=_hook_mark(session))
+            res = LeaseStore(fleet, home=home, timeout=0.5).acquire(seat, pid, paths, "edit", cwd or os.getcwd(), soft=True, ttl=CLAIM_TTL, solo=True, harness=harness, hook=_hook_mark(session))
             break
         except LogBusyError:  # no daemon, and another call has the log: it may be claiming this very file, so wait for it
             if time.monotonic() > until:

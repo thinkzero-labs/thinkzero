@@ -1836,20 +1836,20 @@ def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | Non
     if docs[plugin_path].get("name") == "thinkzero":
         os.unlink(plugin_path)
         done(plugin_path, "dropped")
-    from .pre_commit import remove as remove_pre_commit
+    from . import git_exclude, post_checkout, pre_commit
 
-    try:
-        if remove_pre_commit(abs_dir):
-            lines.append("dropped the git pre-commit hook")
-    except OSError:
-        pass
-    from . import git_exclude
-
-    try:
-        if git_exclude.remove(abs_dir):
-            lines.append("dropped the tz init block from .git/info/exclude")
-    except OSError:
-        pass
+    others = [t for t in post_checkout.wired_worktrees(abs_dir) if os.path.realpath(t) != os.path.realpath(abs_dir)]
+    if others and post_checkout.linked(abs_dir):  # one worktree leaves: the git hooks and the exclude block serve the rest
+        lines.append("kept the git hooks and .git/info/exclude for the other checkouts. Run tz init --remove in the main one to take tz out of all")
+    else:
+        for drop, what in ((pre_commit.remove, "the git pre-commit hook"), (post_checkout.remove, "the git post-checkout hook"),
+                           (git_exclude.remove, "the tz init block from .git/info/exclude")):
+            with contextlib.suppress(OSError):
+                if drop(abs_dir):
+                    lines.append(f"dropped {what}")
+        for top in others:  # the post-checkout hook set these up, so undo them with it
+            run_init_remove(directory=top, fleet=fleet, home=home, stream=io.StringIO())
+            lines.append(f"dropped tz's files from the worktree {top}")
     skill_path = os.path.join(abs_dir, SKILL_REL)
     shipped = shipped_skill_path()
     if os.path.isfile(skill_path) and _is_tz_skill(skill_path) and (not shipped or os.path.realpath(skill_path) != shipped):
@@ -2252,6 +2252,7 @@ def verify_init(
     skill: bool,
     pre_commit: str | None,
     hook_cmd: str,
+    new_worktrees: str | None = None,
     which_fn: Callable[[str], str | None] | None = None,
     environ: Mapping[str, str] | None = None,
     home_dir: str | None = None,
@@ -2288,6 +2289,10 @@ def verify_init(
         rows.append(("ok", "git", "pre-commit claim check, for Codex, Pi and a shell"))
     elif pre_commit == "kept":
         rows.append(("todo", "git", f"this repo has its own pre-commit hook, so init left it. Add the claim check to it: {hook_cmd} --git-pre-commit"))
+    if new_worktrees == "wrote":
+        rows.append(("ok", "worktrees", "each new git worktree gets these files too"))
+    elif new_worktrees == "kept":
+        rows.append(("todo", "worktrees", "this repo has its own git hooks for a checkout, so init left them. Run tz init in each new worktree"))
     if found := _tz_on_path(which_fn):
         rows.append(("ok", "shell", f"tz on PATH ({found})"))
     else:
@@ -2404,6 +2409,12 @@ def run_init(
         pre_commit = install_pre_commit(abs_dir, hook_cmd)  # Codex, Pi and a shell have no edit hook: the commit is checked
     except OSError:
         pre_commit = None
+    from .post_checkout import install as install_post_checkout
+
+    try:
+        new_worktrees = install_post_checkout(abs_dir, hook_cmd)  # these files stay out of git, so a new worktree has none of them
+    except OSError:
+        new_worktrees = None
     if named:
         from ..daemon.autostart import mark_fleet
         from ..daemon.process import git_common_dir
@@ -2460,7 +2471,7 @@ def run_init(
         excluded = git_exclude.add(abs_dir, wrote_rels)  # None outside git
     except OSError:
         excluded = None
-    checks = verify_init(abs_dir, env_rows=env_rows, cursor=bool(cursor_path), skill=skill_written, pre_commit=pre_commit, hook_cmd=hook_cmd,
+    checks = verify_init(abs_dir, env_rows=env_rows, cursor=bool(cursor_path), skill=skill_written, pre_commit=pre_commit, new_worktrees=new_worktrees, hook_cmd=hook_cmd,
                          which_fn=which_fn, environ=environ, home_dir=home_dir)
     glyph = _glyphs(out)
     left_row = None if plugin_written else ("left", ".claude-plugin/plugin.json is not thinkzero's, so init did not touch it")
