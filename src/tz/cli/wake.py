@@ -341,7 +341,18 @@ def _marked(name: str, home: str | None, seat: str) -> Iterator[None]:
                 pass
 
 
-def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = False, timeout: float = HOURS * 3600.0, poll: float = POLL_S, cwd: str | None = None, out: TextIO | None = None) -> int:
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        pass  # another user's process
+    return True
+
+
+def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = False, timeout: float = HOURS * 3600.0, poll: float = POLL_S, cwd: str | None = None, out: TextIO | None = None,
+                  parent: int | None = None) -> int:
     from ..daemon.autostart import resolve_repo_fleet
     from .verbs import _held_agent
 
@@ -356,8 +367,10 @@ def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = Fal
     alone: list[str] = []
     closed: list[str] = []
     with _marked(name, home, seat):
-        got = wait_rows(name, home, seat, everything=everything, timeout=timeout, poll=poll, alone=alone, closed=closed)
+        got = wait_rows(name, home, seat, everything=everything, timeout=timeout, poll=poll, alone=alone, closed=closed, stop=None if parent is None else lambda: not _alive(parent))
     if got is None:
+        if parent is not None and not _alive(parent):
+            return fail("wait", f"process {parent} is gone, so the mail for {seat} stays unread", "tz wait --mail", code=EXIT_MISS)
         if closed:
             # no command in the hint: any tz call opens the seat again, which is what this exit avoids
             return fail("wait", f"no mail for {seat}: {seat} is closed ({closed[0]}), so its mail stays unread",

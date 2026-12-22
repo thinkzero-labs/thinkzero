@@ -23,6 +23,10 @@ COPIES = (
     (".claude-plugin/plugin.json", JSON_VER, 1),
     (".claude-plugin/marketplace.json", JSON_VER, 2),
     ("packages/pi-extension/package.json", JSON_VER, 1),
+    ("packages/opencode-plugin/package.json", JSON_VER, 1),
+    ("packages/openclaw-plugin/package.json", JSON_VER, 1),
+    ("packages/agent-plugin/plugin.json", JSON_VER, 1),
+    ("packages/hermes-plugin/plugin.yaml", re.compile(r"^(version: \"?)([^\"\s]+)(\"?)$", re.M), 1),
     ("README.md", re.compile(r"(tz --version +# tz )(\S+)()"), 1),
 )
 VERSION = re.compile(r"\d+\.\d+\.\d+(?:(?:a|b|rc)\d+)?")

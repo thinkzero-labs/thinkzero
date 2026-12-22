@@ -547,7 +547,7 @@ What a shell agent can read and fake is in [Shell limits](PROTOCOL.md#shell-limi
 - **A new fleet tool.** Add a spec to `_TOOL_SPECS` and a branch in `Fleet.call` in `core/fleet.py`. Prefer building new features outside `core/`.
 - **State.** Never write the log from outside the daemon, except the one-call fallback in `daemon/leases.py` when no daemon runs. The git hook spools for this reason. New state must fold from events so replay rebuilds it.
 - **Tests.** Run `PYTHONPATH=src python3 -W error -m unittest discover -s tests` and `tools/gate_smoke.sh` in an isolated scratch environment (`HOME`, `TZ_HOME`, `XDG_STATE_HOME`, `TMPDIR`). Tests start real daemons in temp folders with no mocks of the socket or log, and need no network or API key.
-- **Release.** `src/tz/__init__.py` holds the version. Never edit a copy by hand: `tools/bump_version.py <version>` writes it into `server.json`, the plugin and marketplace manifests, the Pi `package.json` and the README, and a test fails if they differ. To ship, run the `release` workflow on `main` with the version. It opens the bump PR (the repo must allow GitHub Actions to create pull requests; if not, the run prints a link to open it). When test.yml passes on the merged commit, the workflow drafts the GitHub release. Publishing the draft runs `publish.yml`, which waits for a reviewer on the `pypi` environment, then uploads to PyPI.
+- **Release.** `src/tz/__init__.py` holds the version. Never edit a copy by hand: `tools/bump_version.py <version>` writes it into `server.json`, the plugin and marketplace manifests, the packages under `packages/` and the README, and a test fails if they differ. To ship, run the `release` workflow on `main` with the version. It opens the bump PR (the repo must allow GitHub Actions to create pull requests; if not, the run prints a link to open it). When test.yml passes on the merged commit, the workflow drafts the GitHub release. Publishing the draft runs `publish.yml`, which waits for a reviewer on the `pypi` environment, then uploads to PyPI.
 - **Docs.** `tests/docs/test_docs.py` executes Python blocks and checks CLI commands in `README.md`, `docs/operations.md`, `docs/PROTOCOL.md`, `docs/ARCHITECTURE.md`, and `skills/tz/SKILL.md`.
 
 ## File map
@@ -608,6 +608,9 @@ What a shell agent can read and fake is in [Shell limits](PROTOCOL.md#shell-limi
 | `src/tz/integrations/` | Harbor, `verifiers`, LangChain bridges |
 | `src/tz/gym/` | CoordGym scenarios, `tz bench`, `tz audit-tasks` |
 | `packages/pi-extension/` | Pi: registers `tz relay`, runs `tz brief` before a run, `tz claim` on edits (blocks on an exclusive hold), `tz done` at exit |
+| `packages/hermes-plugin/` | Hermes: `tz hook --claim` before an edit, the brief at a turn's start, `tz wait --mail` while idle |
+| `packages/opencode-plugin/`, `packages/openclaw-plugin/` | The same for OpenCode and OpenClaw. Both ship one `tz.js`, and a test keeps the copies equal |
+| `packages/agent-plugin/` | The skill as an Agent Plugins package |
 | `.claude-plugin/`, `hooks/hooks.json` | One plugin for Claude Code, Codex and Grok Build: `tz relay` MCP server, and the hooks `tz init` writes |
 | `src/tz/pi_extension.js` | A copy of `packages/pi-extension/index.js`, so `tz init` can wire Pi with no download. A test keeps them equal |
 | `tests/` | One folder per package, plus `test_e2e.py` and `test_trial_fixes.py` |
