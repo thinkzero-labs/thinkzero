@@ -996,6 +996,7 @@ def _session_end(fleet: str, home: str | os.PathLike[str] | None, payload: dict[
         return 0
     from ..cli.client import _rpc_once
     from ..daemon.autostart import session_seat
+    from ..daemon.leases import LeaseStore
     from ..daemon.paths import fleet_dir
 
     h = os.fspath(home) if home is not None else None
@@ -1008,8 +1009,6 @@ def _session_end(fleet: str, home: str | os.PathLike[str] | None, payload: dict[
         seats = _end_seats(fleet, session, me)
         if not seats:  # this session never joined the daemon: no seat to close, but its edit hook may have claimed files
             if os.path.isfile(os.path.join(fleet_dir(fleet, h), "log.jsonl")):
-                from ..daemon.leases import LeaseStore
-
                 LeaseStore(fleet, home=h, timeout=0.5).release(me)
             return 0
         gone = _left_already(fleet, h, {saved["agent"] for saved in seats})
@@ -1018,7 +1017,11 @@ def _session_end(fleet: str, home: str | os.PathLike[str] | None, payload: dict[
         return 0
     why = f"session ended ({_clean(reason, 40)})"
     for saved in seats:
-        if saved["agent"] in gone:
+        if saved["agent"] in gone:  # closed when this session ended before. Resumed since, it may have claimed files with no seat open
+            try:
+                LeaseStore(fleet, home=h, timeout=0.5).release(saved["agent"])
+            except Exception:
+                pass
             continue
         # The saved connection only, from memory: no seat file is written, and a connection that was replaced or reaped
         # is refused rather than joined again, so an agent now working in another session is not closed.

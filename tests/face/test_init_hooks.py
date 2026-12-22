@@ -83,6 +83,20 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual((end.returncode, end.stdout, end.stderr), (0, "", ""))
         self.assertEqual(self.edit("alice", "a.py").returncode, 0)
 
+    def test_a_resumed_session_frees_its_files_when_it_ends_again(self) -> None:
+        def end() -> None:
+            self.hook("bob", {"hook_event_name": "SessionEnd", "reason": "other"}, "--claim")
+
+        self.assertEqual(self.tz("bob", "put", "plan", "start").returncode, 0)  # a seat, so its first end closes it
+        self.assertEqual(self.edit("bob", "a.py").returncode, 0)
+        end()
+        self.assertEqual(self.edit("alice", "a.py").returncode, 0)
+        self.assertEqual(self.tz("alice", "done", "a.py").returncode, 0)
+        self.assertEqual(self.edit("bob", "a.py").returncode, 0)  # resumed with the same id: the hook claims, and the seat stays closed
+        self.assertEqual(self.edit("alice", "a.py").returncode, 2)
+        end()
+        self.assertEqual(self.edit("alice", "a.py").returncode, 0)
+
     def test_other_agents_edit_tools_claim_too(self) -> None:
         self.assertEqual(self.tz("alice", "claim", "a.py", "rename the field").returncode, 0)
         a, b = os.path.join(self.repo, "a.py"), os.path.join(self.repo, "b.py")
