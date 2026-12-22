@@ -57,7 +57,7 @@ closed ask/alice/bob-1
 Around those three:
 
 ```sh
-tz steer "keep the cookie name"     # you: correct the plan once. New agents see it first, working ones at their next edit
+tz steer "keep the cookie name"     # you: correct the plan once. New agents see it first. A working one hears it when it next uses its edit tool
 tz put contract/api "POST /login returns 201"   # store a decision under a key
 tz get contract/                    # read what others stored
 tz done "sessions moved"            # release your files and record HEAD
