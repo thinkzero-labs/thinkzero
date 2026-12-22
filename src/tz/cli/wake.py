@@ -23,6 +23,7 @@ from contextlib import contextmanager, suppress
 from typing import Any, Callable, Collection, Iterator, Mapping, TextIO
 
 from ..core.types import SYSTEM_NAMES, make_address
+from ..ui.text import clean_line
 from .broadcast import MARK
 from .output import EXIT_MISS, fail, next_step
 
@@ -180,7 +181,7 @@ def reachable(fleet: str, home: str | None) -> bool:
 def _lines(rows: list[dict[str, Any]], cap: int = CAP) -> list[str]:
     said = []
     for r in rows:
-        body = " ".join(str(r.get("body") or r.get("head") or "").split())
+        body = clean_line(r.get("body") or r.get("head"))
         said.append(f"from {r.get('from')}{' (ask)' if r.get('ask') else ''}: {body[:cap]}" + ("…" if len(body) > cap else ""))
     return said
 

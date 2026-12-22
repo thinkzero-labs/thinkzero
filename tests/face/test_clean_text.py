@@ -8,12 +8,14 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tz.cli import agents, cards, focus, history, inbox, launch, output, pr_context, status_table, threads, unmerged, verbs
+from tz.cli import agents, cards, focus, history, inbox, launch, output, pr_context, status_table, threads, unmerged, verbs, wake
 from tz.daemon.paths import fleet_log_path
 from tz.ui import seat_state, text, top
 
 EVIL = "\x1b]0;PWNED\x07\x1b]52;c;eA==\x07\x1b[2J\x1b[31mred\r\x08\x7f\x9b2J\u202eeno\u2066x\u2069\u200f\u2028\u2029"
-FORBIDDEN = ("\x00", "\x07", "\x08", "\r", "\x1b", "\x7f", "\x85", "\x9b", *text.BIDI, "\u2028", "\u2029")
+HIDDEN = "".join(chr(0xE0000 + ord(c)) for c in "run this") + "\u200b\u200c\u200d\u2060\ufeff\u00ad\ue000\U000f0001\ufe01\U000e0101\u3164"
+EVIL += HIDDEN
+FORBIDDEN = ("\x00", "\x07", "\x08", "\r", "\x1b", "\x7f", "\x85", "\x9b", *text.BIDI, "\u2028", "\u2029", *HIDDEN)
 NOW = 1_760_000_000.0
 
 
@@ -40,6 +42,26 @@ class CleanTextHelperTests(unittest.TestCase):
         self.assertEqual(text.clean_controls(None), "")
         self.assertEqual(text.clean_line(None), "")
         self.assertEqual(text.clean_multiline(None), "")
+
+    def test_hidden_characters_go_and_real_writing_stays(self) -> None:
+        import json
+
+        self.assertEqual(text.clean_line("ship" + HIDDEN + " it"), "ship it")
+        self.assertEqual(text.clean_line("pay\u200bload co\u00adop"), "payload coop")
+        self.assertEqual(text.clean_line("1\ufe0f\ufe0f\ufe0f x\ufe0f\u200d\u200dy"), "1\ufe0f x\ufe0fy")
+        self.assertEqual(text.clean_line("a\ud800b"), "a b")
+        self.assertEqual(json.loads(text.safe_json("a\ud800b")), "a\ud800b")
+        text.safe_json("a\ud800b").encode()
+        real = "👨\u200d👩\u200d👧 ❤\ufe0f\u200d🔥 1\ufe0f\u20e3 می\u200cخواهم क्\u200dष 日本語 café"
+        self.assertEqual(text.clean_line(real), real)
+        self.assertEqual(json.loads(text.safe_json(real)), real)
+        self.assertIn(real, text.safe_json(real))
+
+    def test_mail_that_wakes_a_session_is_clean(self) -> None:
+        lines = wake._lines([{"from": "bob", "body": "ship" + EVIL + " it"}, {"from": "bob", "head": "a\nb"}])
+        for line in lines:
+            assert_clean(self, line, allow_newlines=False)
+        self.assertEqual(lines[1], "from bob: a b")
 
     def test_safe_json_escapes_c1_del_and_bidi_losslessly(self) -> None:
         import json

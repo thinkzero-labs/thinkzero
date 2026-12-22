@@ -9,6 +9,7 @@ from typing import Callable
 from .. import __version__
 from ..core.types import SYSTEM_NAMES, valid_name
 from ..daemon.auth import MAX_MCP_TTL, TicketError, make_invite
+from ..ui.text import safe_json
 
 PROTOCOL_VERSION = "2025-06-18"
 SERVER_INFO = {"name": "tz", "version": __version__}
@@ -67,7 +68,7 @@ def mcp_tool_reply(payload: dict, *, is_error: bool | None = None, tool: str | N
     visible = strip_private_fields(payload, tool)
     err = ("refused" in visible) if is_error is None else is_error
     return {
-        "content": [{"type": "text", "text": json.dumps(visible, ensure_ascii=False, separators=(",", ":"))}],
+        "content": [{"type": "text", "text": safe_json(visible, separators=(",", ":"))}],
         "isError": err,
     }
 
