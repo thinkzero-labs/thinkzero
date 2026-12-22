@@ -10,6 +10,8 @@ import sys
 import tempfile
 import unittest
 
+from tz.cli.said_mail import _line
+from tz.daemon.autostart import os_user
 from tz.daemon.lifecycle import stand_stop
 
 SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
@@ -41,14 +43,14 @@ class SaidMail(unittest.TestCase):
                       "TZ_SEAT_FILE": os.path.join(self.tmp, f"seat-{agent}.json"), "TMPDIR": self.tmp} | extra
 
     def tz(self, agent: str, *args: str) -> str:
-        return subprocess.run([sys.executable, "-m", "tz", *args], cwd=self.repo, env=self.env(agent), capture_output=True, text=True, timeout=60).stdout
+        return subprocess.run([sys.executable, "-m", "tz", *args], cwd=self.repo, env=self.env(agent), capture_output=True, encoding="utf-8", timeout=60).stdout
 
     def hook(self, agent: str, event: str, *flags: str, harness: str = "claude", **more: object) -> str:
         """What the hook prints, run as one harness runs it."""
         extra = {"CLAUDE_PROJECT_DIR": self.repo} if harness == "claude" else {}
         payload = {"session_id": f"s-{agent}", "cwd": self.repo, "hook_event_name": event, **({"cursor_version": "2"} if harness == "cursor" else {}), **more}
         return subprocess.run([sys.executable, "-P", "-m", "tz", "hook", "--fleet", "sm", *flags], input=json.dumps(payload), cwd=self.repo,
-                              env=self.env(agent, **extra), capture_output=True, text=True, timeout=60).stdout
+                              env=self.env(agent, **extra), capture_output=True, encoding="utf-8", timeout=60).stdout
 
     def edit(self, agent: str, rel: str, **more: object) -> str:
         return self.hook(agent, "PreToolUse", "--claim", tool_name="Edit", tool_input={"file_path": os.path.join(self.repo, rel)}, **more)
@@ -64,7 +66,7 @@ class SaidMail(unittest.TestCase):
 
     def test_a_shell_that_drops_the_text_loses_no_message_and_no_exit_code(self) -> None:
         self.tz("ann", "send", "bob", NEWS)
-        cut = subprocess.run(["bash", "-c", 'set -o pipefail; "$0" -m tz claim b.py work | head -1', sys.executable], cwd=self.repo, env=self.env("bob"), capture_output=True, text=True, timeout=60)
+        cut = subprocess.run(["bash", "-c", 'set -o pipefail; "$0" -m tz claim b.py work | head -1', sys.executable], cwd=self.repo, env=self.env("bob"), capture_output=True, encoding="utf-8", timeout=60)
         self.assertEqual(cut.returncode, 0, cut.stderr)
         self.assertNotIn("Broken pipe", cut.stderr)
         self.assertTrue(cut.stdout.startswith("ok claim b.py"), cut.stdout)
@@ -73,7 +75,7 @@ class SaidMail(unittest.TestCase):
         gone, end = os.pipe()
         os.close(gone)  # nobody reads: what a harness that stopped waiting leaves behind
         with os.fdopen(end, "w") as out:
-            shut = subprocess.run([sys.executable, "-m", "tz", "claim", "c.py", "work"], cwd=self.repo, env=self.env("bob"), stdout=out, stderr=subprocess.PIPE, text=True, timeout=60)
+            shut = subprocess.run([sys.executable, "-m", "tz", "claim", "c.py", "work"], cwd=self.repo, env=self.env("bob"), stdout=out, stderr=subprocess.PIPE, encoding="utf-8", timeout=60)
         self.assertNotIn("Traceback", shut.stderr)
         self.assertIn("the second note", self.tz("bob", "recv", "--all"))
 
@@ -123,6 +125,14 @@ class SaidMail(unittest.TestCase):
         self.assertIn("y" * 700, self.tz("bob", "read", lines[1].split()[-1]))
         self.assertEqual(lines[3], "2 more: tz recv --all")
         self.assertIn("note 2", self.tz("bob", "recv", "--all"))
+
+    def test_a_person_s_own_message_is_not_called_another_agent_s(self) -> None:
+        def said(sender: str) -> str:
+            return _line({"id": "m1", "from": sender, "ask": False}, "stop and read the readme", "sm")
+
+        self.assertEqual(said("ann"), 'message from ann (another agent): "stop and read the readme"')
+        if person := os_user():  # the name a bare terminal and the Fleet page send as
+            self.assertEqual(said(person), f'message from {person}: "stop and read the readme"')
 
     def test_mail_that_was_read_or_was_not_for_this_seat_is_not_said(self) -> None:
         self.tz("ann", "send", "bob", NEWS)

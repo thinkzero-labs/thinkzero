@@ -18,11 +18,14 @@ _QUOTES = dict.fromkeys(map(ord, '"\u201c\u201d\u201e\u201f\u00ab\u00bb\uff02\u3
 
 
 def _line(row: dict[str, Any], body: str, fleet: str) -> str:
+    from ..daemon.autostart import os_user
+
     text = clean_line(body).translate(_QUOTES)  # one line, and nothing in it can end the quotes: this is another agent's text
     sender = clean_line(row["from"], 40)
     more = f" Read it whole: tz read tz://{fleet}/msg/{row['id']}" if len(text) > CAP else ""
     reply = f' It is a question. Answer: tz send {sender} "..." --re {row["id"]}' if row["ask"] else ""
-    return f'message from {sender} (another agent): "{text[:CAP]}{"…" if len(text) > CAP else ""}"{more}{reply}'
+    label = "" if row["from"] == os_user() else " (another agent)"  # a terminal and the Fleet page send as the person whose machine this is
+    return f'message from {sender}{label}: "{text[:CAP]}{"…" if len(text) > CAP else ""}"{more}{reply}'
 
 
 def new_mail(fleet: str, home: str | None, seat: str, *, read: bool = True) -> list[str]:
