@@ -14,13 +14,14 @@ import re
 import signal
 import sys
 import time
-from typing import Any
+from typing import Any, Callable
 
 from ..cli.output import fail
 from ..daemon.paths import fleet_dir
 from .worker_driver import run_child
 
 FAILS = 3  # starts in a row that fail before the driver stops
+AWAY_S = 600.0  # how long the driver keeps trying a daemon that does not answer
 
 
 def running(seat: str, rows: list[dict[str, Any]], now: float) -> bool:
@@ -117,6 +118,7 @@ def run_fresh_driver(args) -> int:
     ledger = Ledger(os.path.join(folder, f"{seat}.json"))
     fails = 0
     said = ""
+    reached = False
 
     def say(line: str) -> None:
         nonlocal said
@@ -130,28 +132,45 @@ def run_fresh_driver(args) -> int:
         except Exception:
             pass
 
+    def reach(call: Callable[[], Any]) -> Any:
+        """Make one call to the daemon. It restarts under a driver that runs for days (a rebuild, an idle exit), so a call
+        that fails is made again for AWAY_S before the driver gives up. No start is lost or doubled: asks are read again.
+        Until one call has worked the fleet was never there, so the first failure ends the driver."""
+        nonlocal reached
+        until, pause = time.monotonic() + AWAY_S, 0.5
+        while True:
+            try:
+                out = call()
+                reached = True
+                return out
+            except Exception as err:
+                if not reached or time.monotonic() >= until:
+                    raise
+                say(f"the fleet does not answer ({err}). Trying again for up to {AWAY_S / 60:g} minutes")
+                time.sleep(pause)
+                pause = min(pause * 2, 10.0)
+
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
-    transport = local_transport(name, home)
     cursor = 0
     say(f"watching ask/{seat}/ (cap {cap} a day, {ledger.today()} used). Stop with Ctrl-C")
     while True:
-        asks = sorted((r for r in _find(name, home, {"key": f"ask/{seat}/", "limit": 100})
+        asks = sorted((r for r in reach(lambda: _find(name, home, {"key": f"ask/{seat}/", "limit": 100}))
                        if r.get("status") == "active" and str(r.get("key", "")).startswith(f"ask/{seat}/") and r.get("address")),
                       key=lambda r: r.get("seq") or 0)
         ledger.keep({a["address"] for a in asks})
-        retry = [r for r in _find(name, home, {"key": f"retry/{seat}", "limit": 20}) if r.get("key") == f"retry/{seat}" and r.get("status") == "active"]
+        retry = [r for r in reach(lambda: _find(name, home, {"key": f"retry/{seat}", "limit": 20})) if r.get("key") == f"retry/{seat}" and r.get("status") == "active"]
         latest = max(retry, key=lambda r: r.get("seq") or 0) if retry else None
         if latest and (latest.get("seq") or 0) > ledger.retry_seq and ledger.failed:
-            want = set(str(_read_bodies(name, home, [latest], full=True)[0].get("body") or "").split())
+            want = set(str(reach(lambda: _read_bodies(name, home, [latest], full=True))[0].get("body") or "").split())
             ledger.retry(int(latest["seq"]), {a["address"] for a in asks if a["address"] in ledger.failed and ({a["key"], "all"} & want)})
         new = [a for a in asks if a["address"] not in ledger.given | ledger.failed]
         if not new:
             say(f"no new ask for {seat} ({ledger.today()} of {cap} starts today)")
         else:
-            reply = _rpc(name, home, [("agents", {"all": True})])[0]
+            reply = reach(lambda: _rpc(name, home, [("agents", {"all": True})]))[0]
             if "refused" in reply:  # a daemon from before `all`
-                reply = _rpc(name, home, [("agents", {})])[0]
+                reply = reach(lambda: _rpc(name, home, [("agents", {})]))[0]
             if running(seat, [r for r in _ok(reply) or [] if isinstance(r, dict)], time.time()):
                 say(f"{len(new)} ask(s) for {seat} wait, and its seat is open, so it may still run. Nothing starts until it closes")
             elif ledger.today() >= cap:
@@ -182,7 +201,7 @@ def run_fresh_driver(args) -> int:
                     if args.once:
                         return 0
                 continue
-        result = rpc(transport, "tz/subscribe", {"until": {"changed": f"ask/{seat}/"}, "since": cursor,
-                                                  "timeout_ms": 5000 if ledger.failed else 30000}, timeout=40)  # a retry/ record is read on the next pass
+        wait = {"until": {"changed": f"ask/{seat}/"}, "since": cursor, "timeout_ms": 5000 if ledger.failed else 30000}
+        result = reach(lambda: rpc(local_transport(name, home), "tz/subscribe", wait, timeout=40))  # a retry/ record is read on the next pass
         if isinstance(result.get("head"), int):
             cursor = result["head"]
