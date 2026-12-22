@@ -287,7 +287,7 @@ class BriefDirection(Seats):
         self.ok(a, "steer", "go north")
         r = self.tz(b, "brief", "--keep")
         self.assertEqual(r.rc, 0)
-        self.assertRegex(r.out, rf"^# Brief: fx at seq \d+\n\nNow: Follow the direction from {a}: go north It is newer than the handoff\.\n\n## Direction\n{a}, just now \(seq \d+\): go north\n"
+        self.assertRegex(r.out, rf"^# Brief: fx at seq \d+\n\nNow: Follow the direction from {a}: go north It is newer than the handoff\. \(Set just now\. What your user asked you after that comes first where the two differ\.\)\n\n## Direction\n{a}, just now \(seq \d+\): go north\n"
                                 rf"If you act on it, cite it: tz done --cites tz://fx/claim/[0-9a-f]{{16}}\n\n"
                                 rf"## Handoff\nFrom {c}, just now \(seq \d+\)\.\nWritten before the direction above\. Where they differ, the direction wins\.\nNext: do the next thing\nLeft: one more\n\nNothing else is new for {b} since seq \d+\.\n$")
         as_json = self.tz(b, "brief", "--json", "--keep")
