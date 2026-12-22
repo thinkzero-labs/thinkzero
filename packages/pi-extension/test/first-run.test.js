@@ -72,3 +72,14 @@ test("mail wakes an idle session, and a session nobody can wake never waits", as
   assert.equal(payload.harness, "pi");
   assert.equal(payload.session_id, "demo");
 });
+
+test("the brief reaches a run when tz needs longer than the deadline of an edit", async () => {
+  const hooks = {};
+  // Stands in for a `tz` on a busy machine: `tz brief` answers after 0.6 s, twice the 0.3 s an edit waits.
+  const args = ["-e", `if (process.argv.includes("brief")) setTimeout(() => console.log("Direction: ship login"), 600); else process.exit(1);`, "--"];
+  extension({ on: (name, fn) => (hooks[name] ??= []).push(fn), registerCommand() {} },
+    { command: process.execPath, args, agent: "demo", fleet: "example", env: { TZ_WAKE: "0" } });
+  const said = [];
+  for (const hook of hooks.before_agent_start) said.push(await hook({ prompt: "hello" }, { cwd: os.tmpdir() }));
+  assert.match(said.find(Boolean)?.message.content ?? "nothing", /Direction: ship login/);
+});
