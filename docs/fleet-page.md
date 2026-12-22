@@ -5,7 +5,10 @@
 ```sh
 tz fleet --demo     # a made-up fleet to look around in
 tz fleet            # your fleet
+tz fleet --stop     # stop the page that setup left running
 ```
+
+The first `tz init` or `tz join` you run in a terminal opens this page by itself and leaves it running in the background. `tz fleet` then opens the same address again and gives your prompt back. With no page running, `tz fleet` serves it until you press Ctrl-C.
 
 The page runs on your computer and listens on loopback only. It reads the fleet log. It sends one thing: a request you reviewed and clicked send on.
 

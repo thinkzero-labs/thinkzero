@@ -433,7 +433,7 @@ _MORE = (  # `tz help --all`
     ("Plumbing", ("hook", "peek", "head", "verify", "relay", "git-hook", "link", "check-agent", "wake-driver")),
     ("Bench", ("gym", "bench", "audit-tasks")),
 )
-_INTERNAL = ("stand-serve", "help")  # run by tz itself, or this very verb
+_INTERNAL = ("stand-serve", "link-host", "help")  # run by tz itself, or this very verb
 _HIDDEN = ("status", "dogfood")  # off the help, kept for scripts until a release drops them
 _LIST_ONLY = {  # the verb list only: these verbs keep their full parser help on -h
     "agents": "Every seat: last act, mail, asks owed, claims held. --tree: who started whom",

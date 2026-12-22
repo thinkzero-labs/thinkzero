@@ -262,7 +262,7 @@ def load(fleet: str, home: str | None = None, now: float | None = None) -> Snap:
     events = read_log(path)[0] if os.path.isfile(path) else []
     from ..daemon.leases import rows_from_events
 
-    return build(fleet, events, rows_from_events(fleet, events, now), time.time() if now is None else now, daemon=daemon_up(fleet, home))
+    return build(fleet, events, rows_from_events(fleet, events, now, home), time.time() if now is None else now, daemon=daemon_up(fleet, home))
 
 
 def daemon_up(fleet: str, home: str | None = None) -> bool:

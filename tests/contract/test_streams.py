@@ -164,6 +164,7 @@ class Claim(Seats):
 class Brief(Seats):
     def test_a_clear_brief_exits_1_and_says_since_which_seq(self) -> None:
         b = self.fresh()
+        self.tz(b, "brief")  # the first look says where the seat is, and exits 0
         r = self.tz(b, "brief")
         self.assertEqual((r.rc, r.err), (1, ""))
         self.assertRegex(r.out, rf"^nothing new for {b} since seq \d+\. Every stored key: tz get\n$")
@@ -709,7 +710,7 @@ class Seat(Seats):
         joined = self.tz(c, "join", inv.out.strip())
         self.assertEqual((joined.rc, joined.out), (0, f"Joined fleet fx as {c} — 0 open tasks, 0 standing claims\n"))
         bad = self.tz(c, "join", "aaaa-bbbb-cccc")
-        self.assertEqual((bad.rc, bad.out, bad.err), (2, "", "tz join: join code not found or already used: aaaa-bbbb-cccc\n"))
+        self.assertEqual((bad.rc, bad.out, bad.err), (2, "", "tz join: join code not found or already used: aaaa-bbbb-cccc. A code works on the machine that made it. From another machine: tz join you@that-machine:path/to/repo\n"))
 
 
 class Views(Seats):

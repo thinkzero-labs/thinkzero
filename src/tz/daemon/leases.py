@@ -5,6 +5,7 @@
     worker MCP ┘    (no daemon: this process takes the log for one call)
 
 One grant per path. `meta` holds what only this machine knows: checkout root, repo, pid, file hash, label.
+A seat on a joined machine (see `remote`) writes its root as `host:/path` and no pid, which means nothing elsewhere.
 Reads fold the log and need no daemon.
 """
 from __future__ import annotations
@@ -23,6 +24,7 @@ from .paths import fleet_dir, fleet_log_path
 from ..core.types import valid_name
 from .autostart import _file_sha, _paths_hit, _pid_alive, given_names, is_auto_name, worktree_root
 from .auth import TicketError, sock_path, verify_ticket
+from .remote import WAIT, link_of, linked_repo
 
 _LEASE_PATHS = 64
 _STALE_KEEP_S = 86_400.0  # a lapsed grant nobody closed stops showing after a day
@@ -107,12 +109,12 @@ def repo_id(root: str | None) -> str | None:
     dot = os.path.join(root, ".git")
     try:
         if os.path.isdir(dot):
-            return os.path.realpath(dot)
+            return linked_repo(os.path.realpath(dot))
         with open(dot, encoding="utf-8") as handle:
             gitdir = handle.read(4096).strip().removeprefix("gitdir:").strip()
         gitdir = gitdir if os.path.isabs(gitdir) else os.path.join(root, gitdir)
         with open(os.path.join(gitdir, "commondir"), encoding="utf-8") as handle:
-            return os.path.realpath(os.path.join(gitdir, handle.read(4096).strip()))
+            return linked_repo(os.path.realpath(os.path.join(gitdir, handle.read(4096).strip())))
     except (OSError, UnicodeDecodeError):
         return os.path.realpath(root)
 
@@ -170,6 +172,8 @@ def lease_rows(grants: Any, now: float | None = None) -> dict[str, dict[str, Any
         }
         if isinstance(meta.get("root"), str):
             rec["root"], rec["cwd"] = meta["root"], meta.get("cwd") or meta["root"]
+            if isinstance(meta.get("repo"), str):
+                rec["repo"] = meta["repo"]
         else:
             rec["any_root"] = True  # a daemon-side scope names no checkout, so it meets every repo
         if isinstance(meta.get("label"), str):
@@ -180,13 +184,25 @@ def lease_rows(grants: Any, now: float | None = None) -> dict[str, dict[str, Any
     return out
 
 
-def rows_from_events(fleet: str, events: Any, now: float | None = None) -> dict[str, dict[str, Any]]:
+def _as_here(root: Any, link: dict[str, Any]) -> Any:
+    """A checkout root from the log as this joined machine reads it: its own ones plain, the others with their host."""
+    if not isinstance(root, str):
+        return root
+    return root.removeprefix(link["here"] + ":") if root.startswith(link["here"] + ":") else f"{link['there']}:{root}" if os.path.isabs(root) else root
+
+
+def _no_pids(grants: Any) -> list[dict[str, Any]]:
+    """Grants without their pid: on a joined machine it is another machine's, so only the TTL says a holder is gone."""
+    return [{**g, "meta": {k: v for k, v in (g.get("meta") or {}).items() if k != "pid"}} for g in grants]
+
+
+def rows_from_events(fleet: str, events: Any, now: float | None = None, home: str | None = None) -> dict[str, dict[str, Any]]:
     """Lease records folded from log events already in hand."""
     store = ResourceStore(fleet)
     for ev in events:
         if ev.get("kind") in _KINDS:
             store.fold(ev)
-    return lease_rows(store.grants.values(), now)
+    return lease_rows(_no_pids(store.grants.values()) if link_of(fleet_dir(fleet, home)) else store.grants.values(), now)
 
 
 def _caller(fl: Any, seat: str) -> Caller:
@@ -302,6 +318,8 @@ def _release(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
         etag = req.get("etag")
         if etag is None and isinstance(root, str) and (sha := _file_sha(root, g["scope"])):
             etag = f"sha256:{sha}"  # the file as it stands at done: the version later work can depend on
+        elif etag is None and isinstance(sha := (req.get("hashes") or {}).get(g["scope"]), str):
+            etag = f"sha256:{sha}"  # the file is on a joined machine, which read it
         made = [g["scope"], *(req.get("produces") or ())]
         was = {sc: (fl.state.resources.etags.get((g["board"], sc)) or {}).get("etag") for sc in made}
         fl.release_resource(g["id"], etag=etag, produces=req.get("produces") or (), _caller=who)
@@ -504,6 +522,12 @@ class LeaseStore:
         self.fleet, self.home, self.live, self.timeout = fleet, home, live, timeout
         self.folder = fleet_dir(fleet, home)
         self.path = fleet_log_path(fleet, home)
+        self.link = None if live is not None else link_of(self.folder)  # the fleet lives on another machine
+        if self.link:
+            self.timeout = max(timeout, WAIT)
+
+    def _far_root(self, path: Any) -> Any:
+        return f"{self.link['here']}:{path}" if self.link and isinstance(path, str) else path
 
     def grants(self, events: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
         """Open grants. A caller that has just read the log passes its `events`, so a large log is parsed once."""
@@ -519,7 +543,7 @@ class LeaseStore:
                     store.fold(ev)
         except (OSError, ValueError, KeyError, TypeError) as err:
             raise LeaseFileError(f"{self.path} is unreadable ({err}); run tz doctor") from None
-        return list(store.grants.values())
+        return _no_pids(store.grants.values()) if self.link else list(store.grants.values())
 
     def etags(self) -> dict[str, str]:
         """The version each scope was left at by its last `done`."""
@@ -536,7 +560,10 @@ class LeaseStore:
         """Every open lease, live or stale. Reads only. A running daemon answers from memory, so `tz done`
         does not parse the whole log on each call (0.4 s at 80,000 events). Without one the log is read."""
         rows = self._served() if events is None and self.live is None else None
-        return {"leases": {**legacy_rows(self.folder), **(lease_rows(self.grants(events)) if rows is None else rows)}}
+        rows = lease_rows(self.grants(events)) if rows is None else rows
+        if self.link:
+            rows = {lid: {**r, **{k: _as_here(r[k], self.link) for k in ("root", "cwd") if k in r}} for lid, r in rows.items()}
+        return {"leases": {**legacy_rows(self.folder), **rows}}
 
     def _served(self) -> dict[str, dict[str, Any]] | None:
         """Open leases as the daemon holds them. None when no daemon listens, it is older, or the answer is not whole."""
@@ -568,6 +595,8 @@ class LeaseStore:
                 if not reply.get("ok"):
                     raise LeaseFileError(str(reply.get("error") or "the daemon refused the lease call"))
                 return reply.get("result")
+            if self.link:  # the log here is a copy: a line written to it would exist nowhere else
+                raise LogBusyError(f"this fleet lives on {self.link['host']}, which does not answer. Nothing was written")
             from ..core import Fleet
 
             req = {k: v for k, v in req.items() if k != "ticket"}
@@ -628,7 +657,9 @@ class LeaseStore:
         if observe_files:
             base = os.path.abspath(cwd or os.getcwd())
             root = worktree_root(base)
-            req.update(cwd=base, root=root, repo=repo_id(root), hashes={p: sha for p in clean if (sha := _file_sha(base, p))})
+            req.update(cwd=self._far_root(base), root=self._far_root(root), repo=repo_id(root), hashes={p: sha for p in clean if (sha := _file_sha(base, p))})
+        if self.link:
+            req["pid"] = None
         old: list[dict[str, Any]] = []
         for rec in legacy_rows(self.folder).values():  # claims taken before the upgrade still count until they lapse
             rec_root = rec.get("root") if isinstance(rec.get("root"), str) else None
@@ -645,13 +676,17 @@ class LeaseStore:
             err.overlaps = old
             raise
         if res.get("ok"):
-            res["overlaps"] = [*old, *res["overlaps"]]
+            res["overlaps"] = [*old, *({**o, "root": _as_here(o["root"], self.link)} if self.link and "root" in o else o for o in res["overlaps"])]
         return res
 
     def release(self, seat: str, paths: list[str] | None = None, *, root: str | None = None, etag: str | None = None, produces: list[str] | None = None) -> dict[str, Any]:
         """Close this seat's leases, stale ones too. With `paths`, only those. A file's hash becomes its etag unless one is given."""
         old = legacy_drop(self.folder, seat, paths, root)
-        res = self._do({"op": "release", "seat": seat, "paths": paths, "root": root, "etag": etag, "produces": list(produces or ()), **({"sub": os.environ["TZ_HOLDER"]} if os.environ.get("TZ_HOLDER") else {})})
+        far = {}
+        if self.link:
+            far = {"hashes": {p: sha for r in self.reap()["leases"].values() if r.get("seat") == seat and os.path.isabs(str(r.get("root"))) and root in (None, r["root"])
+                              for p in r["paths"] if (sha := _file_sha(r["root"], p))}}
+        res = self._do({**far, "op": "release", "seat": seat, "paths": paths, "root": self._far_root(root), "etag": etag, "produces": list(produces or ()), **({"sub": os.environ["TZ_HOLDER"]} if os.environ.get("TZ_HOLDER") else {})})
         res["released"] = [*old, *res["released"]]
         return res
 

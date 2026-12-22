@@ -303,6 +303,10 @@ def mark_fleet(common: str, name: str, home: str | None = None, *, named_init: b
         owner = os.path.join(fleet_dir(name, home), _FLEET_OWNER)
     except (OSError, ValueError):
         return
+    from .remote import linked_repo
+
+    if not named_init and linked_repo(common) != common and marked_fleet(common) != name:
+        return  # it joined another machine's fleet: a look at its old one with --fleet must not take it back
     if named_init or name in _repo_names(common):
         _keep(os.path.join(common, _FLEET_MARK), f"{name} {ino}\n")
     elif name != f"dir-{hashlib.sha256(common.encode('utf-8')).hexdigest()[:12]}" and marked_fleet(common) != name:
@@ -534,6 +538,10 @@ def serve_auto_stand(fleet: str, *, home: str | None = None, grace: float = 120.
 
     if not valid_name(fleet):
         raise ValueError(f"invalid fleet name: {fleet!r}")
+    from .remote import link_of, serve_link
+
+    if link_of(fleet_dir(fleet, home)):
+        return serve_link(fleet, home=home)
     opts = {**_AUTO_OPTIONS, "rules": CollisionRules()}
     Daemon(Program(path="<stand-serve>", name=fleet, fleet=opts), home=home, grace=grace, idle=idle, auto=True).run()
 
@@ -551,11 +559,14 @@ def daemon_command(fleet: str, home: str | None = None, *, check: bool = True) -
     from .checks import EnvError
 
     folder = fleet_dir(fleet, home)
-    prog = recorded_program(folder)
+    from .remote import link_of
+
+    linked = link_of(folder) is not None  # the daemon and its program are on the other machine
+    prog = None if linked else recorded_program(folder)
     if prog and os.path.isfile(prog):
         cmd = [sys.executable, "-P", "-m", "tz", "up", prog, "--grace", "120", "--expect", fleet]
     else:
-        if check or prog:
+        if (check and not linked) or prog:
             try:
                 check_pinned_config(os.path.join(folder, "log.jsonl"), _AUTO_OPTIONS)
             except ConfigMismatchError:
@@ -587,6 +598,10 @@ def ensure_daemon(fleet: str, *, home: str | None = None, timeout: float = 3.0) 
     if not valid_name(fleet):
         raise ValueError(f"invalid fleet name: {fleet!r}")
     folder = fleet_dir(fleet, home)
+    from .remote import ensure_link, link_of
+
+    if link_of(folder):
+        return ensure_link(fleet, home=home)
     sock = _face_sock(folder)
     from .checks import EnvError, check_state
 
@@ -734,7 +749,9 @@ def auto_join(fleet: str | None = None, home: str | None = None, cwd: str | None
         return name  # a joined seat wins over $TZ_AGENT; never respawn its stand as an auto stand
     folder = fleet_dir(name, home)
     sock = _face_sock(folder)
-    if not _socket_alive(sock):
+    from .remote import link_of, patience
+
+    if not _socket_alive(sock, patience(folder)[0] if link_of(folder) else 0.05):
         _check_socket_access(sock, folder)
         ensure_daemon(name, home=home)
         mark_fleet(root, name, home)  # the fleet folder exists now, so the owner record can land
@@ -805,7 +822,7 @@ def hook_holders(fleet: str, paths: list[str], *, home: str | None = None, sessi
         if rec.get("status") != "live" or not isinstance(rec.get("paths"), list):
             continue
         root = rec.get("root") if isinstance(rec.get("root"), str) else None
-        if mine and root and not rec.get("any_root") and repo_id(root) != mine:
+        if mine and root and not rec.get("any_root") and (rec.get("repo") or repo_id(root)) != mine:
             continue
         since = first if type(first := rec.get("first")) is int else at  # an older daemon sends no `first`, but its rows come in order
         held = [p for p in rec["paths"] if isinstance(p, str)]
@@ -899,8 +916,11 @@ def hook_touch(
         return None
     try:
         res = LeaseStore(fleet, home=home, timeout=0.25).acquire(seat, harness_pid(), [path], "edit", cwd or os.getcwd(), soft=True, ttl=DEFAULT_TTL)
-    except (TimeoutError, LogBusyError):
-        return None  # a busy daemon or log must not stall the edit
+    except (TimeoutError, LogBusyError):  # a busy daemon or log must not stall the edit
+        from .remote import link_of
+
+        link = link_of(fleet_dir(fleet, home))
+        return f"lease: {link['there']} does not answer, so nobody sees this edit until it does" if link else None
     except OldDaemonError:
         return "lease: the tz daemon is older than this tz, so edits are not leased. Run tz stop"
     except LeaseFileError:
@@ -915,7 +935,8 @@ def hook_touch(
             bits.append(f"drift {item.get('path')} was {str(item.get('was') or '')[:8]}")
         elif item.get("seat") and item.get("seat") != seat:
             held = ("the repo" if item["within"] == "." else f"folder {item['within']}") if isinstance(item.get("within"), str) else ",".join(str(p) for p in (item.get("paths") or [])[:2])
-            where = f" in {os.path.basename(str(item.get('root') or ''))}" if item.get("elsewhere") else ""
+            at = str(item.get("root") or "")
+            where = f" {f'in {os.path.basename(at)}' if os.path.isabs(at) or ':' not in at else 'on ' + at.partition(':')[0]}" if item.get("elsewhere") else ""
             bits.append(f"{item.get('seat')} holds {held}{where}")
     if not bits:
         return None

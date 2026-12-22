@@ -251,7 +251,9 @@ class MirrorTest(unittest.TestCase):
 
     def test_a_second_repository_reads_the_handoff_and_the_later_direction_from_a_file(self) -> None:
         web_brief = os.path.join(self.tmp, "web", ".tz", "brief.md")
-        self.assertEqual(self.tz("web", "codex", "brief").returncode, 1)  # joins the fleet: nothing to read yet
+        hello = self.tz("web", "codex", "brief")  # joins the fleet: nothing to read yet, so it says where it is
+        self.assertEqual(hello.returncode, 0)
+        self.assertTrue(hello.stdout.startswith("You are codex in web (fleet pair). No other agent is working here yet."), hello.stdout)
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "web", ".tz")))  # and nothing written until there is something to say
         plain = os.path.join(self.tmp, "plain")
         os.makedirs(plain)

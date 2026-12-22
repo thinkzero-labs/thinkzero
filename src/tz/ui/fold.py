@@ -280,7 +280,7 @@ class Reader:
             path = os.path.join(fleet_dir(self.fleet, self.home), "log.jsonl")
             raw = read_log(path)[0] if os.path.isfile(path) else []
             self._events = public(raw)
-            self._leases = rows_from_events(self.fleet, raw)
+            self._leases = rows_from_events(self.fleet, raw, home=self.home)
             self._at = at
         return self._events, self._leases
 

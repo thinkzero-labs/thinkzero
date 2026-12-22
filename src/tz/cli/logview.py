@@ -23,9 +23,12 @@ _SAID: set[str] = set()
 
 
 def blocked(err: BaseException) -> bool:
-    """True when `err` says a sandbox or file permissions kept this process off the daemon socket."""
+    """True when `err` says a sandbox or file permissions kept this process off the daemon socket, or that the daemon is
+    on another machine that does not answer."""
+    from ..daemon.remote import FarOff
+
     text = str(err)
-    return isinstance(err, PermissionError) or "sandbox or permissions blocked" in text or "Operation not permitted" in text
+    return isinstance(err, FarOff) or isinstance(err, PermissionError) or "sandbox or permissions blocked" in text or "Operation not permitted" in text
 
 
 class LogView(Fleet):
@@ -52,12 +55,16 @@ class LogView(Fleet):
 def serve(fleet: str, home: str | None, calls: list[tuple[str, dict[str, Any]]], agent: str) -> list[dict[str, Any]]:
     """Answer read `calls` from the log, as the daemon would answer `agent`: `{"ok": result}` or `{"refused": why}`."""
     from ..daemon.paths import fleet_dir
+    from ..daemon.remote import link_of
 
     view = LogView(fleet, fleet_dir(fleet, home))
     who = view.caller(agent)
     if fleet not in _SAID:  # one line per process: the answer is the log as of now, and no write went through
         _SAID.add(fleet)
-        print(f"tz: the sandbox blocks the daemon socket, so this read came from {view.path} (seq {view.state.seq}). Writes need tz outside the sandbox; tz doctor says what to allow.", file=sys.stderr)
+        if link := link_of(view.folder):
+            print(f"tz: {link['there']} does not answer, so this read came from the copy here (seq {view.state.seq}). Writes are refused until it is back.", file=sys.stderr)
+        else:
+            print(f"tz: the sandbox blocks the daemon socket, so this read came from {view.path} (seq {view.state.seq}). Writes need tz outside the sandbox; tz doctor says what to allow.", file=sys.stderr)
     out: list[dict[str, Any]] = []
     for verb, args in calls:
         try:

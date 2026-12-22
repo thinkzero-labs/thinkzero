@@ -123,7 +123,7 @@ def load(fleet: str, home: str | None, me: str, snap: dict[str, Any] | None = No
     now = time.time() if now is None else now
     path = fleet_log_path(fleet, home)
     events = read_log(path)[0] if os.path.isfile(path) else []
-    top = build(fleet, events, rows_from_events(fleet, events, now), now, daemon=daemon_up(fleet, home))
+    top = build(fleet, events, rows_from_events(fleet, events, now, home), now, daemon=daemon_up(fleet, home))
     state = handoff.fold(events, handoff._loader(fleet_dir(fleet, home)))
     since = int(load_seen(fleet, home, me).get("seq") or 0)
     closed: set[str] = set()

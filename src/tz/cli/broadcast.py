@@ -56,7 +56,7 @@ def run_broadcast(args: Any, text: str, *, every: bool = False) -> int:
     tail.read()
     now = time.time()
     events = tail.events
-    snap = build(args.fleet, events, rows_from_events(args.fleet, events, now), now, daemon=daemon_up(args.fleet, args.home))
+    snap = build(args.fleet, events, rows_from_events(args.fleet, events, now, args.home), now, daemon=daemon_up(args.fleet, args.home))
     try:
         core = build_agents(State.from_events(args.fleet, events), PROGRAM_CALLER, include_gone=True)
     except (KeyError, TypeError, ValueError, AttributeError):
