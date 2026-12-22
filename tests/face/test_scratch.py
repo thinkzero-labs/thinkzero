@@ -115,6 +115,33 @@ class SideBySideTests(unittest.TestCase):
         self.assertEqual(files_under(self.live), ["fleets", "home", "state", "tmp"])
 
 
+    def test_a_run_with_no_folder_leaves_no_daemon_and_one_with_a_folder_keeps_it(self):
+        from tz.daemon.lifecycle import daemon_status
+
+        def run(*rest):
+            """Run one put in the scratch home, and another in a home below its TMPDIR, as a test suite does."""
+            script = (f"{sys.executable} -m tz put note/a one && TZ_HOME=$TMPDIR/deep {sys.executable} -m tz put note/b two && "
+                      "echo $TZ_HOME")
+            got = subprocess.run([sys.executable, "-m", "tz", "scratch", *rest, "--", "sh", "-c", script],
+                                 env=self.env, cwd=self.root, capture_output=True, text=True, timeout=60)
+            self.assertEqual(got.returncode, 0, got.stderr)
+            state = got.stdout.split()[-1]
+            homes = (state, os.path.join(os.path.dirname(state), "tmp", "deep"))
+            self.assertIn("log.jsonl", os.listdir(os.path.join(homes[1], "scratch")))
+            return homes, [daemon_status("scratch", home)["running"] for home in homes]
+
+        homes, running = run()
+        self.addCleanup(__import__("shutil").rmtree, os.path.dirname(homes[0]), True)
+        self.assertEqual(running, [False, False])
+        try:
+            self.assertEqual(run(str(self.root / "kept"))[1], [True, True])  # two commands may share a named folder
+        finally:
+            from tz.runner.scratch import stop_stands
+
+            stop_stands(str(self.root / "kept"))
+        self.assertFalse(daemon_status("scratch", str(self.root / "kept" / "state"))["running"])
+
+
 class HookSeatTests(unittest.TestCase):
     def test_a_line_that_runs_tz_scratch_names_no_seat(self):
         for line in ("TZ_AGENT=xena tz scratch /tmp/s -- tz brief",
