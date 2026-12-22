@@ -717,15 +717,28 @@ def _ok_line(verb: str, res: dict) -> str:
 
 
 def _cmd_send(args: argparse.Namespace) -> int:
+    from .cli.asks import fields
     from .cli.client import emit_output
-    from .cli.verbs import asks_from
-
     from .cli.output import fail
+    from .cli.verbs import asks_from
+    from .core.types import valid_name
 
     try:
         text = _body_arg(args.body, args.file, "send")
     except (OSError, ValueError) as err:
         return fail("send", err, "tz send -h")
+    if "," in args.to and "/" not in args.to:  # one text for several agents: each gets its own copy, which names the others, so nobody passes it on
+        names = list(dict.fromkeys(n.strip() for n in args.to.split(",") if n.strip()))
+        if bad := [n for n in names if not valid_name(n.removeprefix("#"))]:  # before any copy goes out, or a retry sends the others a second one
+            return fail("send", f"invalid agent name {', '.join(map(repr, bad))}, so nothing was sent", "tz agents")
+        codes = []
+        head = fields(text)[0]
+        for name in names:
+            others = ", ".join(n for n in names if n != name)
+            note = f"\n(also sent to {others})" if others else ""  # above an ask's closing `kind:` block, which counts only as the last thing in the text
+            one = {**vars(args), "to": name, "file": None, "body": head + note + text[len(head):], "key": f"{args.key}:{name}" if args.key else args.key}
+            codes.append(_cmd_send(argparse.Namespace(**one)))
+        return max(codes, default=2) if names else fail("send", "name at least one agent", "tz agents")
     sargs: dict[str, object] = {"to": args.to, "body": text, "ask": args.ask, "wake": args.wake}
     if args.re:
         sargs["re"] = _msg_address(args.fleet, args.re)
@@ -829,10 +842,16 @@ def _cmd_recv(args: argparse.Namespace) -> int:
         emit_output(res, jsonl=args.jsonl)
     got = res.get("ok")
     askers = sorted({str(m.get("from")) for m in (got if isinstance(got, list) else [got]) if isinstance(m, dict) and m.get("ask") and not m.get("answered_by") and m.get("from")})
+    left = 0 if args.all or args.jsonl or args.board else int(res.get("inbox_unread") or 0)
+    more = f"tz recv --all ({left} more unread)" if got and left else ""  # agents took a full mailbox one message at a time, and answered mail a later one had settled
     if askers:  # an ask stays owed until its target answers the asker
         from .cli.output import next_step
 
-        next_step("; ".join(f'tz send {who} "<your answer>"' for who in askers) + " (the reply closes the ask)")
+        next_step((f"{more}, then " if more else "") + "; ".join(f'tz send {who} "<your answer>"' for who in askers) + " (the reply closes the ask)")
+    elif more:
+        from .cli.output import next_step
+
+        next_step(more)
     elif not args.jsonl:
         from .cli.watch import SET_FOR, offer
 
@@ -1394,7 +1413,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_client_flags(sy)
     sy.set_defaults(fn=lambda a: __import__("tz.cli.broadcast", fromlist=["run_broadcast"]).run_broadcast(a, a.text, every=a.every))
     sd = sub.add_parser("send", help="Send a direct, role, task, or board message")
-    sd.add_argument("to", help="Recipient (agent, role, tz://.../task/tN, #board, or _tz to answer an ask the program sent)")
+    sd.add_argument("to", help="Recipient (agent, or several as ana,ben; role, tz://.../task/tN, #board, or _tz to answer an ask the program sent)")
     sd.add_argument("body", nargs="?", help="Message text, or - for stdin")
     sd.add_argument("--file", help="Send the text of this file")
     sd.add_argument("--ask", action="store_true", help="Mark as owed question")

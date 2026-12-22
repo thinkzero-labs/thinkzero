@@ -4,9 +4,11 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -346,6 +348,44 @@ class TestJoin(unittest.TestCase):
             fh.seek(0)
             fh.write(was.replace(b"aaaa", b"bbbb") + b'{"v":2,"seq":999}\n')
         self.same_log(fleet)
+
+    def test_link_host_stream_does_not_abort_while_stdin_stays_open(self) -> None:
+        """host_stream returns 3 when the log is restored. Stdin stays open, so the reader is still blocked.
+        Interpreter shutdown must not close that busy stdin buffer."""
+        fleet = self.join()
+        self.assertEqual(self.tz(self.far, "put", "contract/x", "aaaa", agent="alice").returncode, 0)
+        self.same_log(fleet)
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CLAUDE", "CODEX", "XDG_"))}
+        env.update(HOME=self.far, PYTHONPATH=SRC, TZ_TELEMETRY="0", TMPDIR=os.path.join(self.far, "t"),
+                   SSH_CONNECTION="10.0.0.2 50000 10.0.0.1 22")
+        proc = subprocess.Popen(
+            [sys.executable, "-W", "error", "-m", "tz", "link-host", "--stream", "--fleet", fleet],
+            cwd=os.path.join(self.far, "app"), env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+        threading.Thread(target=proc.stdout.read, daemon=True).start()  # drain, or the send loop blocks on a full pipe
+        proc.stdin.write(b"{}\n")
+        proc.stdin.flush()
+        time.sleep(0.4)  # reader is in read(); send loop is running
+        path = os.path.join(self._homes()[1], fleet, "log.jsonl")
+        with open(path, "r+b") as fh:  # same file, same length and more: host_stream returns 3
+            was = fh.read()
+            fh.seek(0)
+            fh.write(was.replace(b"aaaa", b"bbbb") + b'{"v":2,"seq":999}\n')
+        try:
+            rc = proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
+            self.fail("link-host stayed up after the log was restored, with stdin still open")
+        err = proc.stderr.read()
+        for fh in (proc.stdin, proc.stdout, proc.stderr):
+            fh.close()
+        self.assertNotEqual(rc, -signal.SIGABRT, err)
+        self.assertNotEqual(rc, 128 + signal.SIGABRT, err)
+        self.assertNotIn(b"_enter_buffered_busy", err)
+        self.assertNotIn(b"Fatal Python error", err)
+        self.assertEqual(rc, 3, err)
 
     def test_a_changed_copy_is_sent_again_whole(self) -> None:
         fleet = self.join()

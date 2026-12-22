@@ -1154,13 +1154,32 @@ def _left_already(fleet: str, home: str | None, agents: set[str]) -> set[str]:
     return {agent for agent, closed in shut.items() if closed}
 
 
+def _pi_seat(fleet: str, home: str | None, me: str) -> list[dict[str, Any]]:
+    """The seat a Pi session that quit used, or none while the name may still be in use: a file is held that is not known
+    to be this session's, or something waits for its mail. This session freed its own files before it ran the hook, so a
+    claim with no process, which a shell or a second window makes, keeps the seat open. The extension runs this hook with
+    the environment of its own tz calls, so the seat file is the one they saved."""
+    from ..cli.wake import waiting
+    from ..daemon.leases import LeaseStore
+
+    saved = _load_cli_seat(_state_path(fleet))
+    if saved.get("fleet") != fleet or saved.get("agent") != me or not isinstance(saved.get("ticket"), str):
+        return []
+    own = os.environ.get("TZ_HARNESS_PID")
+    held = LeaseStore(fleet, home=home, timeout=0.5).reap().get("leases", {}).values()
+    if me in waiting(fleet, home) or any(r.get("seat") == me and r.get("status") == "live" and str(r.get("pid")) != own for r in held):
+        return []
+    return [saved]
+
+
 def _session_end(fleet: str, home: str | os.PathLike[str] | None, payload: dict[str, Any], session: str | None, who: str | None) -> int:
     """SessionEnd: the session is over, so each of its seats leaves, the same as `tz leave`, and a seat waiting on one
-    in `tz wait` stops waiting. `/clear` fires SessionEnd too and the session goes on, so it is skipped. Claude Code
+    in `tz wait` stops waiting. `/clear` fires SessionEnd too and the session goes on, so it is skipped. So is Cursor's
+    `user_close`: Cursor runs this hook too and can send that while the chat is still at work. Claude Code
     gives SessionEnd hooks 1.5 s in all, so this reads the session's seat files and the log's tail and makes one call
     per seat. It never starts a daemon or joins a seat, prints nothing, and exits 0 whatever happens."""
     reason = payload.get("reason") if isinstance(payload.get("reason"), str) and payload.get("reason") else "other"
-    if reason == "clear" or not session:
+    if reason in ("clear", "user_close") or not session:
         return 0
     from ..cli.client import _rpc_once
     from ..daemon.autostart import session_seat
@@ -1169,11 +1188,15 @@ def _session_end(fleet: str, home: str | os.PathLike[str] | None, payload: dict[
     h = os.fspath(home) if home is not None else None
     try:
         me = who or session_seat(fleet, session, h)
+        pi = payload.get("harness") == "pi"
+        seats = _pi_seat(fleet, h, me) if pi else []
+        if pi and not seats:
+            return 0  # before the mark below: two Pi windows of one seat share it, and the other may be waiting for mail behind it
         mark = os.path.join(fleet_dir(fleet, h), "wake", "".join(c if c.isalnum() or c in "-_" else "_" for c in session)[:96] or "session")  # as run_wake_hook names it
         if os.path.isfile(mark):  # the Stop hook's background mail wait sees its mark change and steps aside first, so it cannot read mail as a seat that left
             with open(mark, "w", encoding="utf-8") as fh:
                 fh.write("ended")
-        seats = _end_seats(fleet, session, me)
+        seats = seats or _end_seats(fleet, session, me)
         if not seats:  # this session never joined the daemon: no seat to close, but its edit hook may have claimed files
             if os.path.isfile(os.path.join(fleet_dir(fleet, h), "log.jsonl")):
                 from ..daemon.leases import LeaseStore

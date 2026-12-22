@@ -16,6 +16,7 @@ import time
 import unittest
 from unittest import mock
 
+from tz.cli.asks import fields
 from tz.daemon.lifecycle import stand_stop
 
 SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
@@ -424,9 +425,38 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual(self.tz("bob", "done", "fixed a").returncode, 0)
         asked = self.tz("alice", "ask", "bob", "will you do b.py too?")
         self.assertEqual(asked.returncode, 0)
-        self.assertRegex(asked.stderr, r"bob ran tz done \d+s ago and holds nothing\. The ask is stored, but no reader is confirmed")
+        self.assertRegex(asked.stderr, r"bob ran tz done \d+s ago and holds nothing\. It is stored, but no reader is confirmed")
+        sent = self.tz("alice", "send", "bob", "one more commit to review: abc123")  # work often goes to a seat as a plain note
+        self.assertRegex(sent.stderr, r"warn send: bob ran tz done \d+s ago and holds nothing\. It is stored, but no reader is confirmed")
         self.assertEqual(self.tz("bob", "put", "note/b", "on it").returncode, 0)  # he is back at work
         self.assertNotIn("ran tz done", self.tz("alice", "ask", "bob", "and c.py?").stderr)
+
+    def test_one_send_reaches_several_agents_and_a_full_mailbox_is_read_at_once(self) -> None:
+        for name in ("bob", "carol"):
+            self.assertEqual(self.tz(name, "me", "plan=review").returncode, 0)
+        sent = self.tz("alice", "send", "bob, carol,bob", "merged at abc123")
+        self.assertEqual((sent.returncode, sent.stdout.count("ok send")), (0, 2), sent.stderr)
+        got = json.loads(self.tz("bob", "recv").stdout)["ok"]
+        self.assertEqual((got["to"], got["body"]), ("bob", "merged at abc123\n(also sent to carol)"))
+        self.assertIn("(also sent to bob)", self.tz("carol", "recv").stdout)
+        bad = self.tz("alice", "send", "bob,no name", "hi")  # nobody gets a copy, so sending it again after a fix repeats nothing
+        self.assertEqual((bad.returncode, bad.stdout), (2, ""))
+        self.assertIn("nothing was sent", bad.stderr)
+        self.assertEqual(json.loads(self.tz("bob", "recv", "--all").stdout)["ok"], [])
+        self.assertEqual(self.tz("alice", "send", "bob,carol", "--ask", "Delete old.txt?\n\nkind: push").returncode, 0)
+        asked = json.loads(self.tz("carol", "recv").stdout)["ok"]["body"]
+        self.assertEqual(asked, "Delete old.txt?\n(also sent to bob)\n\nkind: push")
+        self.assertEqual(fields(asked)[1], {"kind": "push"})
+        self.tz("bob", "recv")
+        self.assertEqual(self.tz("alice", "send", ",", "hi").returncode, 2)
+        self.tz("alice", "ask", "bob", "is it in?")
+        self.tz("alice", "send", "bob", "never mind, it is")
+        self.tz("alice", "send", "bob", "and tagged")
+        first = self.tz("bob", "recv")
+        self.assertIn("next: tz recv --all (2 more unread)", first.stderr + first.stdout)
+        rest = self.tz("bob", "recv", "--all")
+        self.assertEqual([m["body"] for m in json.loads(rest.stdout)["ok"]], ["never mind, it is", "and tagged"])
+        self.assertNotIn("more unread", rest.stderr + rest.stdout)
 
     def test_a_turn_that_ends_frees_the_files_it_has_committed(self) -> None:
         def git(*args: str) -> None:
@@ -789,8 +819,9 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual(self.session_shell("s-bob", "bob", "claim", "a.py", "rename the field").returncode, 0)
         self.assertEqual(self.tz("alice", "ask", "bob", "which port?").returncode, 0)
         self.assertIn("which port?", self.session_shell("s-bob", "bob", "recv").stdout)  # read, not answered: bob owes it
-        cleared, _ = self.session_end("s-bob", "clear")  # /clear fires SessionEnd and the session goes on
-        self.assertEqual((cleared.returncode, cleared.stdout, cleared.stderr), (0, "", ""))
+        for reason in ("clear", "user_close"):  # /clear fires SessionEnd and the session goes on, and Cursor sends user_close from a chat still at work
+            cleared, _ = self.session_end("s-bob", reason)
+            self.assertEqual((cleared.returncode, cleared.stdout, cleared.stderr), (0, "", ""))
         self.assertEqual(self.seat_events("seat.gone", "bob"), [])
         self.assertEqual(self.tz("alice", "claim", "--solo", "a.py", "mine now").returncode, 3)  # bob still holds it
         hook_env = {k: v for k, v in self.env("x").items() if k not in ("TZ_SEAT_FILE", "TZ_AGENT")}

@@ -130,13 +130,33 @@ def host_stream(fleet: str, home: str | None = None) -> int:
     """Send this fleet's log down stdout and keep its daemon up, until the other side hangs up.
 
     The other side says first what it has. Lines that start with `{"$` are the link's own; the rest are the log, byte for byte.
+    After the stdin reader starts, leave with os._exit: returning would close stdin while that thread still holds it, and CPython aborts.
     """
-    from .autostart import ensure_daemon
-    from .lifecycle import daemon_status
-
     out = sys.stdout.buffer
     have = json.loads(sys.stdin.buffer.readline())
     threading.Thread(target=lambda: (sys.stdin.buffer.read(), os._exit(0)), daemon=True).start()
+
+    def leave(code: int) -> None:
+        with contextlib.suppress(OSError):
+            out.flush()
+        with contextlib.suppress(OSError):
+            sys.stderr.flush()
+        os._exit(code)
+
+    try:
+        code = _host_stream(fleet, home, have, out)
+    except (BrokenPipeError, KeyboardInterrupt):
+        leave(0)
+    except Exception as err:
+        print(f"tz link-host: {err}", file=sys.stderr)
+        leave(2)
+    leave(code)
+
+
+def _host_stream(fleet: str, home: str | None, have: dict[str, Any], out: Any) -> int:
+    from .autostart import ensure_daemon
+    from .lifecycle import daemon_status
+
     ensure_daemon(fleet, home=home)
     folder = fleet_dir(fleet, home)
     path, values = os.path.join(folder, "log.jsonl"), os.path.join(folder, "values")
@@ -191,6 +211,7 @@ def host_stream(fleet: str, home: str | None = None) -> int:
                     return 3  # another file took its place
                 if not daemon_status(fleet, home=home).get("running"):
                     ensure_daemon(fleet, home=home)
+    return 0
 
 
 # ---- the machine that joins ----
