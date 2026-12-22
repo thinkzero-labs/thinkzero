@@ -268,8 +268,8 @@ class Fleet:
             c = self.state.claims.claims[iid]
             return {"address": item, "status": "withdrawn", "replaced_by": self.publish({"kind": c["kind"], "priority": c["priority"], "replaces": item, "body": None}, board=c["board"], key=c["key"], _caller=_caller)}
 
-    def spawn(self, objective: object, needs: Iterable[str] = (), needs_any: Iterable[str] = (), agent: str | None = None, key: str | None = None, about: Iterable[str] = (), *, named: bool = False, protect: bool = False, _caller: Caller = PROGRAM_CALLER) -> str:
-        with self._lock: return self.state.tasks.spawn(self, _caller, objective, needs, needs_any, agent, key, about, named, protect)
+    def spawn(self, objective: object, needs: Iterable[str] = (), needs_any: Iterable[str] = (), agent: str | None = None, key: str | None = None, about: Iterable[str] = (), *, named: bool = False, protect: bool = False, or_any: bool = False, _caller: Caller = PROGRAM_CALLER) -> str:
+        with self._lock: return self.state.tasks.spawn(self, _caller, objective, needs, needs_any, agent, key, about, named, protect, or_any)
     def send(self, to: str, body: object, re: str | None = None, ask: bool = False, wake: bool = False, key: str | None = None, expires: float | None = None, notice: bool = False, *, record_ask: bool = False, thread: str | None = None, _caller: Caller = PROGRAM_CALLER) -> str | dict[str, str]:
         with self._lock:
             msgs = self.state.messages

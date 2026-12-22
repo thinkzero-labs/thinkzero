@@ -469,6 +469,7 @@ def apply(fl: Any, req: dict[str, Any], *, key: bytes | None = None) -> Any:
         rs = fl.state.resources
         if op == "leases":  # every open lease, from memory, so a client need not parse the whole log. A read: it does not sweep
             return lease_rows(rs.grants.values())
+        fl.state.tasks.free(fl, lambda name: is_auto_name(name, given_names(os.path.dirname(fl.folder))))  # every `tz` call renews its seat here first, so a task whose seat left is in the log before `tz brief` reads it or `tz take` asks
         if now - _swept.get(fl.folder, -_SWEEP_EVERY_MS) >= _SWEEP_EVERY_MS:  # at most once a minute in a daemon. With no daemon each call is a new process and sweeps
             _swept[fl.folder] = now
             sweep(fl, now)
