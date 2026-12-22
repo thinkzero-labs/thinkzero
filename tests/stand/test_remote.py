@@ -135,7 +135,7 @@ class TestJoin(unittest.TestCase):
     def tz(self, home: str, *args: str, agent: str = "bob", cwd: str = "app") -> subprocess.CompletedProcess[str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CLAUDE", "CODEX", "XDG_"))}
         env.update(HOME=home, PYTHONPATH=SRC, TZ_AGENT=agent, TZ_TELEMETRY="0", TZ_SSH=self.ssh, TMPDIR=os.path.join(home, "t"))
-        return subprocess.run([sys.executable, "-W", "error", "-m", "tz", *args], cwd=os.path.join(home, cwd), env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        return subprocess.run([sys.executable, "-W", "error", "-m", "tz", *args], cwd=os.path.join(home, cwd), env=env, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=60)
 
     def join(self) -> str:
         got = self.tz(self.near, "join", "me@far:app", "--jsonl")

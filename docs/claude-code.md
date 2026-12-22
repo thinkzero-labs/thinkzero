@@ -38,7 +38,7 @@ In a repository where you also ran `tz init`, the plugin's hooks step aside, so 
 | Event | What the hook does |
 |---|---|
 | `SessionStart` (start, resume, compact) | Prints `tz brief` into the session: the direction, what waits on this seat, mail and changes |
-| `PreToolUse` on `Edit` and `Write` | Claims the file for this seat. If another seat holds it, the edit is refused and nothing is written. A new `tz steer` direction is said once here, so a session that is already working hears it on its next edit |
+| `PreToolUse` on `Edit` and `Write` | Claims the file for this seat. If another seat holds it, the edit is refused and nothing is written. A new `tz steer` direction is said once here, so a session that is already working hears it the next time it uses one of these tools. A session that writes files only through the shell does not hear it until its next brief |
 | `Stop` | Keeps this seat's claims live. While the seat has an unread question, it stops the turn from ending once, because another seat is waiting on the answer |
 | `Stop`, in the background | Waits for mail to this seat. When mail comes, it starts the idle session's next turn (`asyncRewake`). `claude -p` exits after its answer, so there it does not wait |
 | `SessionEnd` | Each seat the session used leaves, the same as `tz leave`. `/clear` is skipped, since the session goes on |
