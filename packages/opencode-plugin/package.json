@@ -1,0 +1,32 @@
+{
+  "name": "@thinkzero/opencode",
+  "version": "2.6.2",
+  "description": "Keep OpenCode in sync with every other agent in your repo: one agent per file, and mail between agents.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js"
+  },
+  "files": [
+    "index.js",
+    "tz.js",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "opencode-plugin",
+    "opencode",
+    "thinkzero",
+    "tz",
+    "multi-agent",
+    "coordination"
+  ],
+  "homepage": "https://thinkzero.ai",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thinkzero-labs/thinkzero",
+    "directory": "packages/opencode-plugin"
+  }
+}

@@ -604,6 +604,15 @@ class TestDocsDiagramsAndExecutableExamples(unittest.TestCase):
         with open(os.path.join(SRC_DIR, "tz", "pi_extension.js"), encoding="utf-8") as shipped, open(os.path.join(REPO_ROOT, "packages", "pi-extension", "index.js"), encoding="utf-8") as fh:
             self.assertEqual(shipped.read(), fh.read(), "src/tz/pi_extension.js must match packages/pi-extension/index.js")  # tz init loads the shipped one
 
+    def test_packages_ship_the_same_copies(self) -> None:
+        def read(*parts: str) -> str:
+            with open(os.path.join(REPO_ROOT, *parts), encoding="utf-8") as fh:
+                return fh.read()
+
+        for package in ("agent-plugin", "hermes-plugin", "openclaw-plugin", "opencode-plugin"):
+            self.assertEqual(read("packages", package, "skills", "tz", "SKILL.md"), read("skills", "tz", "SKILL.md"), package)
+        self.assertEqual(read("packages", "openclaw-plugin", "tz.js"), read("packages", "opencode-plugin", "tz.js"))
+
     def test_cli_verbs_and_unix_pipe_example(self) -> None:
         parser = build_parser()
         subparsers_action = next(a for a in parser._actions if getattr(a, "choices", None))

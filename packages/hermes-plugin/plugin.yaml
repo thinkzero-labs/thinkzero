@@ -1,0 +1,19 @@
+name: thinkzero
+version: "2.6.2"
+manifest_version: 2
+api_version: 1
+description: "Keep Hermes in sync with every other agent in the repo: a claim before each edit, a brief when it changes, and mail that wakes an idle session. Needs the tz CLI."
+author: "Thinkzero"
+license: Apache-2.0
+homepage: https://thinkzero.ai
+requires_hermes: ">=0.23.0"
+tags: [multi-agent, coordination]
+provides_hooks:
+  - pre_llm_call
+  - pre_tool_call
+  - on_session_end
+  - on_session_finalize
+  - post_compaction
+config_schema:
+  fleet: {type: str, default: "", label: "Fleet", description: "The tz fleet every session joins. Empty: one fleet per git repo."}
+  wake: {type: bool, default: true, label: "Wake on mail", description: "Start a turn when another agent sends this session mail. Chat and desktop sessions also need allow_gateway_injection."}

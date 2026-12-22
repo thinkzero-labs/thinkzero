@@ -14,6 +14,8 @@ tz telemetry off          # saved for this install. tz telemetry on turns it bac
 
 `tz telemetry off` also deletes the install ID and the counts not yet sent. The env vars win over `tz telemetry on`.
 
+The Hermes, OpenCode and OpenClaw plugins set `TZ_TELEMETRY=0` for the tz commands they run themselves, unless you set it. The commands the agent runs in its own shell follow your settings, like any other.
+
 ## How it works
 
 1. Each tz command adds one to its verb in a small file in tz's state folder. This takes well under a millisecond and never touches the network.

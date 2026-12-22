@@ -1,0 +1,13 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "thinkzero",
+  "version": "2.6.2",
+  "description": "Keep agents that share a repo in sync: one agent per file, and mail between agents.",
+  "author": {
+    "name": "Thinkzero",
+    "url": "https://thinkzero.ai"
+  },
+  "homepage": "https://thinkzero.ai",
+  "repository": "https://github.com/thinkzero-labs/thinkzero",
+  "license": "Apache-2.0"
+}

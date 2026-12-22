@@ -1,0 +1,27 @@
+{
+  "id": "thinkzero",
+  "name": "thinkzero",
+  "description": "Keep OpenClaw in sync with every other agent in your repo: one agent per file, and mail between agents.",
+  "categories": ["developer-tools"],
+  "skills": ["./skills"],
+  "contracts": {
+    "conversationAccess": ["read"]
+  },
+  "activation": {
+    "onStartup": true
+  },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "fleet": {
+        "type": "string",
+        "description": "Name one fleet for every session, for agents that work outside git or in separate folders. Empty means one fleet per git repo."
+      },
+      "wake": {
+        "type": "boolean",
+        "description": "Start a turn when another agent sends an idle session mail. On unless set to false."
+      }
+    }
+  }
+}
