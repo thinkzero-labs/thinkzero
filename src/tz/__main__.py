@@ -601,7 +601,23 @@ def _task_said(verb: str, res: dict, jsonl: bool) -> int:
 
 
 def _cmd_take(args: argparse.Namespace) -> int:
-    res = _cli_call_helper(args, [("take", _task_extras(args, {}))])[0]
+    take = lambda: _cli_call_helper(args, [("take", _task_extras(args, {}))])[0]
+    if args.wait is None:
+        return _task_said("take", take(), args.jsonl)
+    from .cli import standby
+    from .cli.output import EXIT_MISS, fail
+
+    if not 0 < args.wait <= standby.HOURS * 3600:
+        return fail("take", f"--wait takes up to {standby.HOURS * 3600} seconds", "tz take --wait 3600")
+    log_path = None
+    if not args.socket and not args.ticket_file:  # a fleet joined over a socket has no log here: it is asked again instead
+        from .daemon.autostart import resolve_repo_fleet
+        from .daemon.paths import fleet_log_path
+
+        log_path = fleet_log_path(resolve_repo_fleet(None, fleet=args.fleet)[0], args.home)
+    res = standby.wait_take(take, log_path, args.wait)
+    if not standby.got(res):
+        return fail("take", f"nothing to take in {args.wait:g}s", f"tz take --wait {args.wait:g}", code=EXIT_MISS)
     return _task_said("take", res, args.jsonl)
 
 
@@ -613,7 +629,9 @@ def _cmd_offer(args: argparse.Namespace) -> int:
         text = _body_arg(args.goal, args.file, "offer")
     except (OSError, ValueError) as err:
         return fail("offer", err, "tz offer -h")
-    sargs: dict[str, object] = {"objective": text, "agent": args.to, "key": args.key, "named": bool(args.to and not args.key), **({"protect": True} if args.protect else {})}
+    if args.or_any and (not args.to or args.key):
+        return fail("offer", "--or-any goes with --to and no --key", 'tz offer "goal" --to SEAT --or-any')
+    sargs: dict[str, object] = {"objective": text, "agent": args.to, "key": args.key, "named": bool(args.to and not args.key), **({"protect": True} if args.protect else {}), **({"or_any": True} if args.or_any else {})}
     res = _cli_call_helper(args, [("spawn", sargs)])[0]
     if "refused" in res and not args.jsonl:
         return fail("offer", str(res["refused"]), "tz offer -h")
@@ -1328,6 +1346,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     tk = sub.add_parser("take", help="Claim next ready task for this agent or role pool. Prints the attempt: pass it to tz finish --attempt")
     tk.add_argument("--input", action="append", default=[], help="KEY or KEY=REV: an input this work depends on. A bare KEY pins the current revision. The finish must still match it. Inputs an earlier attempt pinned come back pinned at their current revision (repeatable)")
+    tk.add_argument("--wait", type=float, default=None, metavar="S", help="Stand ready: block up to S seconds until there is a task to take. Exit 1 when none came")
     _add_client_flags(tk)
     tk.set_defaults(fn=_cmd_take)
 
@@ -1335,6 +1354,7 @@ def build_parser() -> argparse.ArgumentParser:
     of.add_argument("goal", nargs="*", help="The goal, or - for stdin")
     of.add_argument("--file", help="Offer the text of this file")
     of.add_argument("--to", help="The one seat it is for")
+    of.add_argument("--or-any", action="store_true", help="With --to: once that seat has been closed for 15 minutes, any seat may take it")
     of.add_argument("--key", help="Idempotency key: offering the same key again returns the same task")
     of.add_argument("--protect", action="store_true", help="Finishing needs the attempt from tz take, so a replaced worker cannot finish it")
     _add_client_flags(of)

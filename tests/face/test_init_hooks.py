@@ -484,6 +484,11 @@ class InitHooksTest(unittest.TestCase):
                                ("make 2>&1 >/dev/null", []), ("make 2>err.txt", ["err.txt"]), ("grep 'a > b' a.py | sed 's/x/y/'", []), ("echo x > $OUT; rm *.pyc", []), ("echo 'open", [])):
             self.assertEqual(named(command), files, command)
 
+        for command, files in (("(cd sub && make)>out.log", ["out.log"]), ("(cd sub; echo x > in.txt) >> out.log 2>&1", ["sub/in.txt", "out.log"]), ("make;>out.log", ["out.log"]),
+                               ("rm a.py;>b.py rm c.py", ["a.py", "b.py", "c.py"]), ("(rm a.py)&>out.log", ["a.py", "out.log"]), ("tee a.py < b.py", ["a.py"]), ("tee a.py <<EOF\nrm b.py\nEOF", ["a.py"]),
+                               ("make | tee >(cat)", []), ("make > >(cat)", []), ("diff <(sort a.py) <(sort b.py) > d.txt", ["d.txt"]), ("make >|out.log; make >&2", ["out.log"])):  # marks with no space between them
+            self.assertEqual(named(command), files, command)
+
         os.makedirs(os.path.join(self.repo, "src"), exist_ok=True)
         for command, files in (("mv x.py src/", ["x.py", "src/x.py"]), ("cp a.py src", ["src/a.py"]), ("cp a.py b.py src", ["src/a.py", "src/b.py"]), ("cp -t src a.py", ["src/a.py"]),
                                ("mv --target-directory=src x.py", ["x.py", "src/x.py"]), ("cp a.py", []),  # a folder is never held for one file put in it

@@ -176,7 +176,7 @@ In a shell that Hermes, OpenCode, Qwen Code or Crush opens, `tz` takes the seat 
 
 MCP `brief` shows pending mail. Pass `recv: true` to also receive and acknowledge it. With `json: true`, `unread` is the snapshot taken before the receive and `received` lists the messages returned by the receive. If receiving or confirming the acknowledgment fails, the brief and any returned mail are still included, `isError` is `true`, and JSON includes the reason in `recv_error`.
 
-When a Claude Code session ends, each seat it used leaves, a subagent's `TZ_AGENT` seat too, the same as `tz leave`: its claims are released, asks it owes go back to the asker with a note, asks it sent are cancelled and tasks it holds go back to ready. A seat waiting on it learns it is gone. A seat that already ran `tz leave` is left as it closed. Every reason counts except `/clear`, after which the session goes on. The hook prints nothing, stays well inside the 1.5 s Claude Code gives it, and exits 0 without starting a daemon when the daemon is down. A session you resume, with `--resume` or `/resume`, comes back as the same seat on its next `tz` call and claims a file again on its next edit, but its explicit claims (`tz claim`) and held tasks do not come back: claim and take them again.
+When a Claude Code session ends, each seat it used leaves, a subagent's `TZ_AGENT` seat too, the same as `tz leave`: its claims are released, asks it owes go back to the asker with a note, asks it sent are cancelled and tasks it holds go back to ready. A task offered to it by name waits 15 minutes for it. Then, if tz named the seat for a session or the offer said `--or-any`, it becomes an open offer that every seat sees in `tz brief`, and the seat that offered it is told. A task for a name somebody chose waits for that seat, since it may be a person. A seat waiting on it learns it is gone. A seat that already ran `tz leave` is left as it closed. Every reason counts except `/clear`, after which the session goes on. The hook prints nothing, stays well inside the 1.5 s Claude Code gives it, and exits 0 without starting a daemon when the daemon is down. A session you resume, with `--resume` or `/resume`, comes back as the same seat on its next `tz` call and claims a file again on its next edit, but its explicit claims (`tz claim`) and held tasks do not come back: claim and take them again.
 
 ## Daily verbs
 
@@ -192,6 +192,7 @@ tz alive <seat>           # before a takeover: exit 1 only if it is closed or ab
 tz thread add <name> k=v  # register a cloud thread tz cannot see, so seats see its work (tz thread done <name>)
 tz me model=<id> plan="…" # publish or update your seat card
 tz brief                  # ready offers, unread mail, news, overlaps, lapsed leases and what other seats plan
+tz take --wait 3600       # stand ready when you are free: block until there is a task to take, exit 1 when none came
 tz claim <path> "intent"  # take a TTL lease (--mode exclusive | quota --capacity N | --depends-on P=ETAG)
 tz done <path> "summary"  # release a grant after verifying your change
 tz done "summary" --cites tz://fleet/claim/<id>  # also keep the revision this work acted on (repeatable)

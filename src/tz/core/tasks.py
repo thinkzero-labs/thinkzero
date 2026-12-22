@@ -2,18 +2,24 @@
 from __future__ import annotations
 import bisect
 import hashlib
-from typing import TYPE_CHECKING, Any, Iterable
+import time
+from datetime import datetime
+from typing import TYPE_CHECKING, Any, Callable, Iterable
 from .search import SearchIndex
 from .seats import SeatStore
-from .types import SYSTEM, FINAL_STATUSES, NOT_YOURS, OPEN_STATUSES, PROGRAM_CALLER, Caller, about_list, check_json, head_line, make_address, parse_address, require, scopes_intersect, valid_key, valid_name
+from .types import SYSTEM, SYSTEM_NAMES, FINAL_STATUSES, NOT_YOURS, OPEN_STATUSES, PROGRAM_CALLER, Caller, Refused, about_list, check_json, head_line, make_address, parse_address, require, scopes_intersect, valid_key, valid_name
 
 if TYPE_CHECKING:
     from .fleet import Fleet
+
+FREE_EVERY_S = 0.5  # how often the scan below runs, so a busy fleet with many open tasks pays for it rarely
+LEFT_S = 900.0  # a task offered by name to a session's seat that closed this long ago is handed to any seat
 
 class TaskStore:
     def __init__(self, fleet_name: str, seats: SeatStore, search: SearchIndex) -> None:
         self.fleet_name, self.seats, self.search, self.seq_id = fleet_name, seats, search, 0
         self.tasks, self.open_ids, self.by_key, self.dependents, self.children = {}, {}, {}, {}, {}
+        self.freed_at = 0.0  # this process's clock, not part of the fleet's state
         self.open_held, self.active_writes, self.collisions, self.cancelled_seqs, self.requests = {}, {}, {}, {}, {}
 
     def resolve_id(self, ref: str, caller: Caller | None = None) -> str | None:
@@ -34,8 +40,9 @@ class TaskStore:
             return "blocked", f"upstream {self.tasks[bad]['status']}: {self.tasks[bad]['address']}"
         return ("ready", None) if (all(self.tasks[u]["status"] == "completed" for u in needs) and all(self.tasks[u]["status"] in FINAL_STATUSES for u in needs_any)) else ("blocked", "waiting on upstream")
 
-    def spawn(self, fleet: Fleet, caller: Caller, objective: object, needs: Iterable[str] = (), needs_any: Iterable[str] = (), agent: str | None = None, key: str | None = None, about: Iterable[str] = (), named: bool = False, protect: bool = False) -> str:
+    def spawn(self, fleet: Fleet, caller: Caller, objective: object, needs: Iterable[str] = (), needs_any: Iterable[str] = (), agent: str | None = None, key: str | None = None, about: Iterable[str] = (), named: bool = False, protect: bool = False, or_any: bool = False) -> str:
         require(type(protect) is bool and type(named) is bool and (not named or (agent is not None and key is None)), 'named offers require one agent and no key')
+        require(type(or_any) is bool and (named or not or_any), 'or_any goes with an offer to one seat')
         require((agent is None or valid_name(agent)) and valid_key(key), f"invalid spawn args agent={agent!r}, key={str(key)[:80]!r}")
         about_l, space = about_list(about), (SYSTEM if caller.may("steer") else caller.agent)
         if key is not None and (ex_id := self.by_key.get((space, key)) or self.by_key.get((SYSTEM, key)) or (self.by_key.get((None, key)) if caller.may("steer") else None)) and (ex := self.tasks[ex_id])["status"] in ("completed", *OPEN_STATUSES):
@@ -50,7 +57,7 @@ class TaskStore:
         for name, cur, strict in (("tasks", len(self.tasks), False), ("depth", depth, True), ("children", len(self.children.get(pid or "", ())) if pid else 0, False)):
             require((cap := lim.get(name)) is None or (cur <= cap if strict else cur < cap), f"task {name} limit ({lim.get(name)}) reached")
         tid = f"t{self.seq_id + 1}"
-        fleet._append("task.add", {"id": tid, "objective": fleet._stash(objective, caller), "agent": agent, "key": key, "space": space, "about": about_l, **({'named': True} if named else {}), **({'protected': True} if protect else {}), "needs": self._deps(fleet, needs, caller), "needs_any": self._deps(fleet, needs_any, caller), "parent": pid, "depth": depth}, agent=caller.agent, task=tid)
+        fleet._append("task.add", {"id": tid, "objective": fleet._stash(objective, caller), "agent": agent, "key": key, "space": space, "about": about_l, **({'named': True} if named else {}), **({'protected': True} if protect else {}), **({'or_any': True} if or_any else {}), "needs": self._deps(fleet, needs, caller), "needs_any": self._deps(fleet, needs_any, caller), "parent": pid, "depth": depth}, agent=caller.agent, task=tid)
         return self.tasks[tid]["address"]
 
     def rev(self, fleet: Fleet, caller: Caller, ref: str) -> int | None:
@@ -119,6 +126,34 @@ class TaskStore:
             require(t["status"] == "ready" and t["holder"] is None and caller.may("steer"), "redirect requires a ready task and steer right")
         fleet._append("task.hand", {"task": t["id"], "from": t["holder"] or t["agent"], "to": agent, "named": True}, agent=caller.agent, task=t["id"])
         return t["address"]
+
+    def left(self, fleet: Fleet, t: dict[str, Any], auto: Callable[[str], bool]) -> float | None:
+        """Seconds the seat a ready task was offered to has been closed on purpose, when the task may go to any seat. None otherwise.
+
+        It may once the seat has been closed for `left_s`, and either the offer said `or_any` or the seat cannot be a person's:
+        `auto` says tz made its name for a session, it is no captain, has no rights of its own, and never joined from no known harness."""
+        ag = self.seats.agents.get(name := t["agent"]) if isinstance(t["agent"], str) else None
+        if not (ag and ag.get("closed")) or not (t.get("or_any") or (auto(name) and name not in fleet.state.captains and name not in fleet.state._rights and not any(s["agent"] == name and s.get("harness") in (None, "unknown") for s in self.seats.seats.values()))):
+            return None
+        at = (self.seats.seats.get(ag["seat"] or "") or ag)["last_t"]  # its seat's last line is the close itself
+        gone = time.time() - datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp()
+        return gone if gone >= fleet.state.limits.get("left_s", LEFT_S) else None
+
+    def free(self, fleet: Fleet, auto: Callable[[str], bool]) -> None:
+        """Hand each ready task whose named seat left `left_s` ago to any seat, and tell whoever offered it. Each lease request runs this, at most twice a second, so no timer is needed."""
+        if (now := time.monotonic()) - self.freed_at < FREE_EVERY_S:
+            return
+        self.freed_at = now
+        for tid in [i for i in self.open_ids if self.tasks[i]["status"] == "ready" and self.tasks[i]["holder"] is None]:
+            t = self.tasks[tid]
+            if (gone := self.left(fleet, t, auto)) is None:
+                continue
+            was = t["agent"]
+            fleet._append("task.hand", {"task": tid, "from": was, "to": None, "why": "closed"}, agent=SYSTEM, task=tid)
+            try:  # whoever offered it learns it is open now, and how to stop that. A notice: it answers no ask
+                t["creator"] in SYSTEM_NAMES or fleet.state.messages.send(fleet, PROGRAM_CALLER, t["creator"], f"Your task {tid}, offered to {was}, is open to any seat now: {was} has been closed for {int(gone // 60)}m. To stop it: tz cancel {t['address']}", notice=True)
+            except Refused:
+                pass
 
     def take(self, fleet: Fleet, caller: Caller, task: str | None = None, if_seq: int | None = None, inputs: dict[str, int] | None = None) -> dict[str, Any] | None:
         require((mr := fleet.state.limits.get("running")) is None or sum(1 for i in self.open_ids if self.tasks[i]["status"] == "running") < mr, f"running task limit ({mr}) reached")
@@ -234,7 +269,7 @@ class TaskStore:
             self.seq_id, (st, why) = max(self.seq_id, int(tid[1:]) if tid[1:].isdigit() else self.seq_id + 1), self.readiness(needs, needs_any)
             addr, ab, head = make_address(self.fleet_name, "task", tid), list(body.get("about", ())), head_line(body["objective"])
             rec = self.tasks[tid] = {"id": tid, "address": addr, "key": body.get("key"), "space": body.get("space", SYSTEM), "objective": body["objective"], "agent": body.get("agent"), "holder": None, "seat": None, "creator": ev["agent"], "parent": body.get("parent"), "depth": body.get("depth", 0), "needs": needs, "needs_any": needs_any, "about": ab, "status": st, "why": why, "note": None, "reads": [], "writes": [], "sha": None, "result": None, "artifacts": [], "attempt": None, "pins": {}, "seq": seq, "updated_seq": seq, "ready_seq": seq if st == "ready" else None}
-            rec.update({k: True for k in ("named", "protected") if body.get(k)})
+            rec.update({k: True for k in ("named", "protected", "or_any") if body.get(k)})
             self.open_ids[tid] = None
             if rec["key"]:
                 self.by_key[(rec["space"], rec["key"])] = self.by_key[(None, rec["key"])] = tid
