@@ -266,7 +266,10 @@ def cite_hint(address: str) -> str:
 def render(view: dict[str, Any], now: float | None = None, reader: str | None = None) -> str:
     """The brief as text. Same words on the terminal and in .tz/brief.md. With no `now`, times are absolute.
     A `reader` who may steer is told how to accept a proposal; the file has no reader, so it shows who it waits on."""
-    out = [f"# Brief: {view['fleet']} at seq {view['seq']}", "", f"Now: {view['now']}"]
+    first = view["now"]
+    if (d := view["direction"]) and first.startswith("Follow the direction from "):
+        first = f"{first.rstrip()} (Set {_ago(d['t'], now)}. What your user asked you after that comes first where the two differ.)"
+    out = [f"# Brief: {view['fleet']} at seq {view['seq']}", "", f"Now: {first}"]
     if view["needs_you"]:
         out += ["", "## Needs you"]
         for n in view["needs_you"]:

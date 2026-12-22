@@ -38,6 +38,17 @@ class ViewTest(unittest.TestCase):
         self.assertFalse(older["handoffs"][0]["superseded"])
         self.assertEqual(older["now"], "Continue the handoff from claude: add tests")
 
+    def test_a_direction_says_its_age_and_that_a_later_request_from_the_user_wins(self) -> None:
+        from datetime import datetime, timezone
+
+        steer = put(1, "ada", "steer/now", {"text": "New functions go in src/extra.py."})
+        two_hours_on = datetime(2026, 12, 16, 14, tzinfo=timezone.utc).timestamp()
+        said = "What your user asked you after that comes first where the two differ.)"
+        self.assertIn(f"\nNow: Follow the direction from ada: New functions go in src/extra.py. (Set 2h ago. {said}\n", render(view([steer]), now=two_hours_on))
+        self.assertIn(f"(Set 2026-12-16 12:00 UTC. {said}\n", render(view([steer])))  # the file: a time, since it is read later
+        handoff = put(2, "claude", "handoff/claude", {"next": "add tests"})
+        self.assertNotIn(said, render(view([steer, handoff]), now=two_hours_on))  # the handoff leads, not the direction
+
     def test_a_settled_handoff_two_days_old_folds_into_the_older_line(self) -> None:
         from datetime import datetime, timezone
 
