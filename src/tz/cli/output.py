@@ -382,13 +382,16 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
             rows.append((door, "", "not wired"))
     for door, name, how in rows:
         print(f"{door:<8} {name or '-':<20} {how}", file=w)
-    from .claude_trust import ran, trust_note
+    from .claude_trust import guard_rows, joined, ran, trust_note
 
     if (wired := next((name for door, name, _how in rows if door == "hook"), "")) and (note := trust_note(root, wired, home)):
         print(f"{'claude':<8} {note}", file=w)
-    harnesses = harness_rows(inspect_environment(), directory=root, ran=ran(cli, home))
+    marks = ran(cli, home)
+    harnesses = harness_rows(inspect_environment(), directory=root, ran=marks)
     for mark, name, detail in harnesses:
         print(f"{name:<8} {'ok: ' if mark == 'ok' else ''}{detail}", file=w)
+    for name, state, detail in guard_rows({h.partition(".")[0] for h in marks} | joined(cli, home), marks, time.time()):
+        print(f"{'guard':<8} {name} {state}: {detail}", file=w)
     status = daemon_status(cli, home=home)
     prog = recorded_program(fleet_dir(cli, home))
     try:

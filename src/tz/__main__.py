@@ -1587,7 +1587,7 @@ def build_parser() -> argparse.ArgumentParser:
     ag.add_argument("--tree", action="store_true", help="Who started whom, with each seat's harness, model, worktree, branch and plan from its card")
     ag.add_argument("--json", action="store_true")
     ag.set_defaults(fn=lambda a: __import__("tz.cli.agents", fromlist=["run_agents"]).run_agents(a.fleet, a.home, every=a.every, json_out=a.json, as_tree=a.tree))
-    al = sub.add_parser("alive", help="Before you take over a seat's work: may it still be running? Exit 0 if a named seat is active, quiet or a cloud thread (do not take over: tz ask it), 1 if every one is closed or not in the fleet")
+    al = sub.add_parser("alive", help="Before you take over a seat's work: may it still be running? Exit 0 if a named seat is active, quiet or a cloud thread (do not take over: tz ask it), 1 if every one is closed, gone (its window's process has ended) or not in the fleet")
     _world_flags(al)
     al.add_argument("names", nargs="+", metavar="SEAT", help="Seats to check")
     al.add_argument("--json", action="store_true")
