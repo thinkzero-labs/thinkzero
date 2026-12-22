@@ -1095,7 +1095,7 @@ def _cmd_ask(args: argparse.Namespace) -> int:
     try:
         from .cli.asks import with_fields
 
-        text = with_fields(_body_arg(args.question, args.file, "ask"), args.kind, args.recommend, args.undo)
+        text = with_fields(_body_arg(args.question, args.file, "ask"), args.kind, args.recommend, args.undo, title=args.title, waits=args.waits)
     except (OSError, ValueError) as err:
         return fail("ask", err, "tz ask -h")
     return run_ask(args.fleet, args.home, args.target, text, thread=args.task)
@@ -1698,6 +1698,8 @@ def build_parser() -> argparse.ArgumentParser:
     ak.add_argument("--kind", help="What a yes allows: push, merge, local, deploy, release, spend or choice")
     ak.add_argument("--recommend", help="The option you recommend, in one line")
     ak.add_argument("--undo", help="How the step is undone, in one line. Leave it out when it cannot be")
+    ak.add_argument("--title", help="For a person: the question or action in plain words, at most 80 characters, with no path, commit or record key")
+    ak.add_argument("--waits", help="For a person: what waits until they answer, in one line")
     _world_flags(ak)
     ak.set_defaults(fn=_cmd_ask)
 
