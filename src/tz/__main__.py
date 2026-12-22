@@ -200,7 +200,8 @@ def _cmd_fleet(args: argparse.Namespace) -> int:
     from .cli import mission
     from .cli.output import fail
     from .daemon.autostart import resolve_repo_fleet
-    from .web.page import run
+    from .daemon.paths import fleet_log_path
+    from .web.page import PORT, run
 
     if args.dry_run or args.json:  # without merge these would serve the page, and a caller that waits for an answer hangs
         return fail("fleet", f"{'--dry-run' if args.dry_run else '--json'} goes with merge", "tz fleet merge OTHER --dry-run")
@@ -210,12 +211,17 @@ def _cmd_fleet(args: argparse.Namespace) -> int:
         print("tz fleet: closed the page setup opened. tz fleet brings it back" if up else "tz fleet: no page is running in the background", file=sys.stderr)
         return 0 if up else 1
     plain = not (args.demo or args.port is not None or args.me or args.ask)
-    if plain and mission.answers(mission.saved(args.fleet, args.home)) and (url := mission.start_page(args.fleet, args.home)):
-        # setup left it running: one address, not a second page on another port. After an upgrade it starts again on the new tz
-        print(f"tz fleet: {url}  fleet {args.fleet}, already up. Stop it: tz fleet --stop", flush=True)
-        if args.show and sys.stdout.isatty() and not os.environ.get("TZ_NO_OPEN", "").strip():
+    up, tty = plain and mission.answers(mission.saved(args.fleet, args.home)), sys.stdout.isatty()
+    # nobody at a terminal to press Ctrl-C: an agent that ran the page here would wait on it until its own timeout
+    alone = plain and not tty and os.path.isfile(fleet_log_path(args.fleet, args.home))
+    if (up or alone) and (url := mission.start_page(args.fleet, args.home)):
+        # one address, not a second page on another port. After an upgrade it starts again on the new tz
+        print(f"tz fleet: {url}  fleet {args.fleet}, {'already up' if up else 'running in the background'}. Stop it: tz fleet --stop", flush=True)
+        if args.show and tty and not os.environ.get("TZ_NO_OPEN", "").strip():
             mission.show(url)
         return 0
+    if alone:
+        return fail("fleet", "the page did not start in the background", f"tz fleet --port {PORT}, which serves it until you stop it")
     return run(args.fleet, args.home, demo=args.demo, port=args.port, me=args.me, only=args.ask, show=args.show)
 
 
@@ -1607,11 +1613,11 @@ def build_parser() -> argparse.ArgumentParser:
     fl = sub.add_parser("fleet", help="The fleet as a page in your browser, on this computer only: what changed, what needs you, each project with its coordinator and threads. It sends nothing until you review a request and click send. --demo: a made-up fleet to look around in")
     _world_flags(fl)
     fl.add_argument("--demo", action="store_true", help="Open a made-up fleet. Nothing in it reaches a real agent")
-    fl.add_argument("--port", type=int, default=None, metavar="N", help="Loopback port (default 8830, or 8831 with --demo; a free one if that is taken)")
+    fl.add_argument("--port", type=int, default=None, metavar="N", help="Loopback port (default 8830, or 8831 with --demo; a free one if that is taken). With it the page runs until you stop it, also with no terminal")
     fl.add_argument("--me", default=None, metavar="NAME", help="The seat name you send as and get replies under (default: your login name)")
     fl.add_argument("--ask", action="append", default=[], metavar="SEAT", help="Only these seats can be asked from the page. Repeat for more (default: every agent)")
     fl.add_argument("--no-open", dest="show", action="store_false", help="Print the address and do not open a browser")
-    fl.add_argument("--stop", action="store_true", help="Stop the page that setup left running in the background")
+    fl.add_argument("--stop", action="store_true", help="Stop the page that runs in the background, from setup or from tz fleet with no terminal")
     fl.add_argument("action", nargs="?", choices=("merge",), help="merge OTHER: bring another fleet's records into this one, keeping its log as a copy. Run it on the machine that writes this fleet's log")
     fl.add_argument("source", nargs="?", metavar="OTHER", help="With merge: the other fleet's name, folder or log.jsonl")
     fl.add_argument("--dry-run", action="store_true", help="With merge: print what would land and write nothing")

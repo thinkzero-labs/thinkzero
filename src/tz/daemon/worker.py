@@ -20,6 +20,7 @@ from ..core.types import Caller, Refused, check_json, make_address
 from ..core.values import is_ref
 from .autostart import _paths_hit
 from .leases import MODES, LeaseStore
+from ..mcp.detect_harness import clean_harness
 from ..mcp.session import PROTOCOL_VERSION, SERVER_INFO, jsonrpc_error, jsonrpc_result, mcp_tool_reply
 from .auth import verify_ticket
 
@@ -45,6 +46,37 @@ SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 PAGE = 16
 TRIES = 3  # failed resumes of the same mail before a driver stops being offered it
 IDLE, BUSY = 45, 15  # seconds a driver is believed alive after its last call: while it waits, and while its command runs
+
+
+def harness_of(fleet, agent):
+    """The harness of `agent`, from its current seat. Missing or unsafe names are `unknown`."""
+    seats = fleet.state.seats
+    seat = seats.seats.get((seats.agents.get(agent) or {}).get("seat") or "") or {}
+    return clean_harness(seat.get("harness"))
+
+
+def window_s(limits):
+    return float((limits or {}).get("wake_window_s") or 3600.0)
+
+
+def check_harness_wakes(limits):
+    """Refuse a harness_wakes table that is not harness -> non-negative int or null."""
+    table = (limits or {}).get("harness_wakes")
+    if table is None:
+        return
+    check(isinstance(table, dict), "harness_wakes must be an object of harness to cap")
+    for name, cap in table.items():
+        check(cap is None or (type(cap) is int and cap >= 0), f"harness_wakes[{name!r}] must be a non-negative integer or null")
+
+
+def cap_for(limits, harness):
+    """Wakes this harness may offer in one window. None means no cap. Only harness_wakes sets a cap."""
+    check_harness_wakes(limits)
+    table = (limits or {}).get("harness_wakes")
+    name = clean_harness(harness)
+    if isinstance(table, dict) and name in table:
+        return table[name]
+    return None
 
 
 def check(ok, message):
@@ -93,7 +125,9 @@ class WorkerWorld:
         self.seqs, self.items = [], []
         self.requests, self.marks, self.drivers, self.offers, self.landed, self.failed, self.lost = {}, {}, {}, {}, {}, {}, {}
         self.closed, self.since = False, time.monotonic()
-        self.offer_times = deque()  # when each wake was offered to a driver: the fleet's wake limit counts these
+        self.offer_times = {}  # harness -> when each wake of that harness was offered to a driver
+        self.seat_harness = {}  # agent -> harness at the last seat.join, so replay counts an offer under the harness of that moment
+        check_harness_wakes(fleet.state.limits)
         with fleet._lock:
             for event in read_log(fleet.path)[0]:
                 self.fold(fleet, event)
@@ -113,9 +147,19 @@ class WorkerWorld:
             self.requests[agent, b["id"]] = (b["digest"], b["result"])
         elif kind == "worker.ack":
             self.marks[agent] = max(self.marks.get(agent, 0), b["next"])
+        elif kind == "seat.join":
+            if b.get("agent"):
+                self.seat_harness[b["agent"]] = clean_harness(b.get("harness"))
         elif kind == "worker.offer":
             self.offers[agent] = b
-            self.offer_times.append(datetime.fromisoformat(str(event["t"])).timestamp() if isinstance(event.get("t"), str) else time.time())
+            harness = self.seat_harness.get(agent) or harness_of(fleet, agent)
+            if cap_for(fleet.state.limits, harness) is not None:
+                when = datetime.fromisoformat(str(event["t"])).timestamp() if isinstance(event.get("t"), str) else time.time()
+                times = self.offer_times.setdefault(harness, deque())
+                times.append(when)
+                cut = time.time() - window_s(fleet.state.limits)
+                while times and times[0] <= cut:
+                    times.popleft()
         elif kind == "worker.lost":  # its driver went silent. The offer stays open
             self.lost[agent] = b["id"]
         elif kind == "worker.landed":
@@ -288,19 +332,22 @@ class WorkerWorld:
             return "resume_failed"
         return "queued" if self.attached(agent) else "queued_no_driver"
 
-    def wake_slot(self):
-        """Seconds until the fleet may offer another wake, 0 when it may now. A wake starts a session, so the limit counts
-        offers to a driver, not mail: every offer in the window, retries and answer wakes too, from any daemon that wrote the log."""
-        lim = self.fleet.state.limits
-        cap, win = lim.get("wakes"), float(lim.get("wake_window_s") or 3600.0)
+    def wake_slot(self, agent):
+        """Seconds until this seat's harness may offer another wake, 0 when it may now. A wake starts a session, so the
+        limit counts offers to a driver, not mail: every offer in the window, retries and answer wakes too, from any
+        daemon that wrote the log. The cap is per harness. No cap is the default."""
+        limits = self.fleet.state.limits
+        harness = harness_of(self.fleet, agent)
+        cap, win = cap_for(limits, harness), window_s(limits)
         if cap is None:
             return 0.0
+        times = self.offer_times.setdefault(harness, deque())
         now = time.time()
-        while self.offer_times and self.offer_times[0] <= now - win:
-            self.offer_times.popleft()
-        if len(self.offer_times) < cap:
+        while times and times[0] <= now - win:
+            times.popleft()
+        if len(times) < cap:
             return 0.0
-        return max(self.offer_times[0] + win - now, 0.05) if self.offer_times else win
+        return max(times[0] + win - now, 0.05) if times else win
 
     def attached(self, agent):
         driver = self.drivers.get(agent)
@@ -379,8 +426,8 @@ class WorkerWorld:
                 if remaining > 0:
                     self.changed.wait(remaining)
                     continue
-                wait = self.wake_slot()
-                if wait > 0:  # the fleet's wakes for this window are spent. The mail is in the inbox and is offered when a slot frees
+                wait = self.wake_slot(agent)
+                if wait > 0:  # this harness's wakes for this window are spent. The mail is in the inbox and is offered when a slot frees
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         return {"status": "timeout"}

@@ -809,6 +809,33 @@ class InitHooksTest(unittest.TestCase):
             self.assertEqual(len(f.read().split()), 1)  # the aged ones are gone, this one is kept
         self.assertNotIn("rebase on main", self.tz("bob", "recv").stdout)
 
+    def test_wake_hook_paces_claude_code_too(self) -> None:
+        self.tz("bob", "recv")
+        self.assertEqual(self.tz("alice", "send", "bob", "ack, and you?").returncode, 0)
+        woke = os.path.join(self.home, "ih", "wake", "s-bob.woke")
+        os.makedirs(os.path.dirname(woke), exist_ok=True)
+        with open(woke, "w", encoding="utf-8") as f:
+            f.write(" ".join([str(time.time() - 597)] * 8))
+        began = time.time()
+        got = self.wake("bob", {}, CLAUDECODE="1", CLAUDE_CODE_SESSION_ID="s-bob")
+        self.assertGreater(time.time() - began, 1.0)  # two sessions that answer each other stop at eight wakes in ten minutes
+        self.assertEqual(got.returncode, 2, got.stderr)
+
+    def test_the_plugin_wakes_nobody_with_a_tz_that_has_no_wake_hook(self) -> None:
+        # argparse refuses an unknown flag with exit 2, which Claude Code reads as mail: every turn end would start a turn.
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        with open(os.path.join(root, "hooks", "hooks.json"), encoding="utf-8") as f:
+            command = json.load(f)["hooks"]["Stop"][1]["hooks"][0]["command"]
+        bin_dir = os.path.join(self.tmp, "stub")
+        os.makedirs(bin_dir)
+        for usage, says in (("[--claim]", 0), ("[--claim] [--wake]", 2)):
+            with open(os.path.join(bin_dir, "tz"), "w", encoding="utf-8") as f:
+                f.write(f'#!/bin/sh\n[ "$2" = --help ] && echo "usage: tz hook {usage}" && exit 0\necho "$(cat)" >&2; exit 2\n')
+            os.chmod(os.path.join(bin_dir, "tz"), 0o755)
+            got = subprocess.run(["sh", "-c", command], input="payload", text=True, capture_output=True, timeout=20, check=False,
+                                 env={"PATH": bin_dir + os.pathsep + os.environ["PATH"]})
+            self.assertEqual((got.returncode, got.stderr.strip()), (says, "payload" if says else ""), usage)
+
     def test_wake_hook_receives_as_its_own_seat_not_the_shared_seat_file(self) -> None:
         # A hook has no TZ_AGENT. It names its seat from the session, while the CLI seat file may hold whoever called last.
         self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)

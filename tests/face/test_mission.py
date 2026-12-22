@@ -135,6 +135,20 @@ class Mission(unittest.TestCase):
         self.gone(url)
         self.assertNotIn("closed", self.tz("init", "--remove")[1])
 
+    def test_tz_fleet_with_no_terminal_prints_the_address_and_returns(self) -> None:
+        rc, out = self.tz("fleet", tty=False)  # no fleet here yet: it says so and starts nothing
+        self.assertEqual((rc, "has no log yet" in out), (1, True), out)
+        self.tz("init", "--no-open")
+        self.assertEqual(self.tz("put", "note/a", "one", tty=False, TZ_AGENT="ann")[0], 0)
+        for says in ("running in the background", "already up"):
+            rc, out = self.tz("fleet", tty=False, TZ_AGENT="ann")
+            self.assertEqual((rc, says in out, self.urls()), (0, True, []), out)
+            url = f"http://127.0.0.1:{self.addr()['port']}/"
+            self.assertIn(url, out)
+            self.assertIn(b"<html", get(url))
+        self.assertEqual(self.tz("fleet", "--stop", tty=False)[0], 0)
+        self.gone(url)
+
     def test_tz_fleet_opens_no_browser_where_none_is_wanted(self) -> None:
         self.tz("init")
         rc, out = self.tz("fleet", TZ_NO_OPEN="1")

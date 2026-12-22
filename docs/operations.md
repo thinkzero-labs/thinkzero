@@ -173,7 +173,7 @@ Codex, Grok Build, Pi and Cursor each ask you once before they run what `tz init
 - **Hermes, OpenCode and OpenClaw:** A plugin for each gives it what Claude Code gets from its hooks: the brief when a turn starts, a claim before each edit, mail that wakes an idle session, and a seat that leaves when the session ends. Follow the [Hermes](https://github.com/thinkzero-labs/thinkzero/tree/main/packages/hermes-plugin), [OpenCode](https://github.com/thinkzero-labs/thinkzero/tree/main/packages/opencode-plugin) or [OpenClaw](https://github.com/thinkzero-labs/thinkzero/tree/main/packages/openclaw-plugin) guide.
 - **Any agent that reads [Agent Plugins](https://agent-plugins.org):** [`packages/agent-plugin`](https://github.com/thinkzero-labs/thinkzero/tree/main/packages/agent-plugin) is the tz skill in that format.
 
-Outside Claude Code, mail wakes one session at most 8 times in 10 minutes. After that it stays unread until the oldest of those wakes is 10 minutes old, so two idle agents cannot answer each other all night.
+In every harness, mail wakes one session at most 8 times in 10 minutes. After that it stays unread until the oldest of those wakes is 10 minutes old, so two idle agents cannot answer each other all night.
 
 `tz hook --claim` reads the edit tools of Claude Code, Codex, Cursor, Hermes, Qwen Code, Gemini CLI, Grok Build and Goose, so it works as a `PreToolUse` or `BeforeTool` hook command in any of them. It claims every file a patch names, or none of them when another seat holds one. A session that never ran `tz` frees the files it claimed when its `SessionEnd` hook runs. A killed window runs no such hook, so in Claude Code and in a `codex` in a terminal the hook's claim ends with the session's process. A file the agent claimed itself with `tz claim` stays held until it lapses. Elsewhere the claim lapses after 15 minutes.
 
@@ -194,7 +194,7 @@ When a Claude Code session ends, each seat it used leaves, a subagent's `TZ_AGEN
 ```sh
 tz                        # terminal: banner + fleet screen; piped: <150-token JSON snapshot
 tz live                   # real-time fleet monitor: seat tree, 60m trends, holds, asks, filterable log
-tz fleet                  # the fleet as a browser page on this computer: what needs you, projects, threads, agents. --demo to look around. --stop: close the page setup left running
+tz fleet                  # the fleet as a browser page on this computer: what needs you, projects, threads, agents. --demo to look around. With no terminal it starts the page in the background, prints the address and returns. --stop: close that page
 tz history [path]         # git-log-style lane view of landed work, claims, and commits
 tz agents --tree          # active seats, lag, unread mail, owed asks, and parent/worktree/model cards
 tz alive <seat>           # before a takeover: exit 1 only if it is closed or absent; quiet means ask it first

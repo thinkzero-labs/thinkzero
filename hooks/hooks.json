@@ -53,7 +53,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "command -v tz >/dev/null 2>&1 || exit 0; exec tz hook --wake",
+            "command": "command -v tz >/dev/null 2>&1 || exit 0; tz hook --help </dev/null 2>/dev/null | grep -q -e --wake || exit 0; exec tz hook --wake",
             "async": true,
             "asyncRewake": true,
             "timeout": 43200
