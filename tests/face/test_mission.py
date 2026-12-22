@@ -122,6 +122,9 @@ class Mission(unittest.TestCase):
         self.assertEqual(self.tz("stop")[0], 0)
         self.gone(url)
         self.assertEqual(self.tz("fleet", "--stop")[0], 1)
+        for flag in ("--dry-run", "--json"):  # they belong to merge, and alone they must not serve a page nobody ends
+            rc, out = self.tz("fleet", flag)
+            self.assertEqual((rc, "goes with merge" in out), (2, True), out)
 
     def test_undoing_setup_closes_the_page(self) -> None:
         self.tz("init")

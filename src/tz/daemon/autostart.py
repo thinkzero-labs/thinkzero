@@ -660,6 +660,10 @@ def ensure_daemon(fleet: str, *, home: str | None = None, timeout: float = 3.0) 
         if status.get("running") and _socket_alive(sock):
             return {"ok": True, "fleet": fleet, "pid": status.get("pid"), "socket": sock, "spawned": False, "dir": folder}
         if not status.get("running"):
+            # A stand served inside another process holds no lock. The first look gave it 50 ms, which a busy machine misses:
+            # look once more, with patience. A missing or dead socket answers no at once, so this costs a real start nothing
+            if _socket_alive(sock, 5.0):
+                return {"ok": True, "fleet": fleet, "pid": None, "socket": sock, "spawned": False, "dir": folder}
             _drop_stale_socket(sock)
         check_state(folder)  # a full disk, a read-only mount or a lock-less filesystem fails here by name
         log_out = os.path.join(folder, "stand.log")

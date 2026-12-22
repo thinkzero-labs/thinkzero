@@ -427,11 +427,43 @@ def one_shot(environ: Mapping[str, str] | None = None, argv: Callable[[int], lis
     return env.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli" and env.get("CLAUDE_CODE_SESSION_ATTENDED") != "1"
 
 
+def _ppid(pid: int) -> int | None:
+    import subprocess
+
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
+            return int(fh.read().rsplit(")", 1)[1].split()[1])
+    except (OSError, ValueError, IndexError):
+        pass
+    try:
+        return int(subprocess.run(["ps", "-o", "ppid=", "-p", str(pid)], capture_output=True, text=True, timeout=5).stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _harness(argv: Callable[[int], list[str]] = _argv, ppid: Callable[[int], int | None] = _ppid) -> tuple[int | None, list[str]]:
+    """The process that ran this hook, and its arguments. Grok Build starts a hook with `sh -c`, and a shell that does not
+    replace itself with the command stands in between. The pid is None when only that shell was found: it ends with the
+    hook, so a wait tied to it would end at once."""
+    pid: int | None = os.getppid()
+    args = argv(pid) if pid else []
+    for _ in range(3):
+        if not (args and os.path.basename(args[0]).lstrip("-") in ("sh", "bash", "dash", "zsh") and "-c" in args[1:3]):
+            return pid, args
+        pid = ppid(pid) if pid else None
+        if pid is None or pid <= 1:
+            break
+        args = argv(pid)
+    return None, args
+
+
 def grok_wait(name: str, home: str | None, seat: str, payload: dict[str, Any], *, argv: Callable[[int], list[str]] = _argv) -> str | None:
     """What to tell a Grok Build session at its turn end so that mail can wake it, or None for nothing.
 
     Grok has no hook that starts a turn, but a background command that ends does. So the agent starts the wait itself, which
-    costs one short model call each time: only while another seat is here to write, and never in `grok -p`, which exits."""
+    costs one short model call each time: only while another seat is here to write, and never in `grok -p`, which exits.
+    Grok leaves a background command running when it exits, so the wait is told to end with Grok's own process, or it would
+    go on taking mail for nobody."""
     from ..daemon.paths import fleet_log_path
 
     running = payload.get("backgroundTasks") if isinstance(payload.get("backgroundTasks"), list) else []
@@ -439,7 +471,7 @@ def grok_wait(name: str, home: str | None, seat: str, payload: dict[str, Any], *
         return None
     if any("tz wait" in str(t.get("command") or t.get("description") or "") for t in running if isinstance(t, dict)):
         return None
-    args = argv(os.getppid())
+    grok, args = _harness(argv)
     if any(a in ("-p", "--single", "--prompt-json", "--prompt-file") or a.startswith(("--single=", "--prompt-json=", "--prompt-file=")) for a in args):
         return None
     path = fleet_log_path(name, home)
@@ -449,7 +481,7 @@ def grok_wait(name: str, home: str | None, seat: str, payload: dict[str, Any], *
     mail.refresh()
     if not any(agent != seat and agent not in SYSTEM_NAMES and not gone for agent, gone in mail.seats.values()):
         return None
-    return (f"tz: other agents work here, and their mail cannot wake this session yet. Run `TZ_AGENT={seat} tz wait --mail` as a background "
+    return (f"tz: other agents work here, and their mail cannot wake this session yet. Run `TZ_AGENT={seat} tz wait --mail{f' --parent {grok}' if grok else ''}` as a background "
             "command, then end your turn without a word about it. It ends when mail comes: act on that mail then.")
 
 

@@ -52,6 +52,10 @@ class FreshDriverTests(unittest.TestCase):
         return subprocess.run([sys.executable, "-m", "tz", *args], cwd=self.repo, env=dict(self.env, TZ_AGENT=agent),
                               capture_output=True, text=True, timeout=20)
 
+    def ask(self, agent, question):
+        out = self.cli(agent, "ask", "coordinator", question)
+        self.assertEqual(out.returncode, 0, out.stderr)  # an ask that never landed would read as a driver that never started
+
     def driver(self, *flags, mode=None, agent="alice", seat="coordinator"):
         cmd = [sys.executable, "-m", "tz", "wake-driver", "--fresh", seat, *flags, "--",
                sys.executable, "-c", CHILD, str(self.marker), *([mode] if mode else [])]
@@ -99,7 +103,7 @@ class FreshDriverTests(unittest.TestCase):
     def test_an_ask_to_a_seat_nobody_runs_starts_one_worker_as_that_seat_and_the_answer_comes_back(self):
         proc = self.driver("--once", mode="answer")
         self.wait_for(proc, "watching ask/coordinator/")
-        self.assertEqual(self.cli("bob", "ask", "coordinator", "what is next?").returncode, 0)
+        self.ask("bob", "what is next?")
         code, err = self.finish(proc)
         self.assertEqual(code, 0, err)
         [start] = self.starts()
@@ -112,7 +116,7 @@ class FreshDriverTests(unittest.TestCase):
         self.assertEqual(self.cli("coordinator", "put", "status/coordinator", "working").returncode, 0)
         proc = self.driver("--cap", "2")
         self.wait_for(proc, "watching")
-        self.cli("bob", "ask", "coordinator", "are you there?")
+        self.ask("bob", "are you there?")
         self.wait_for(proc, "1 ask(s) for coordinator wait, and its seat is open, so it may still run. Nothing starts until it closes")
         self.stop(proc)
         self.assertEqual(self.starts(), [])
@@ -120,9 +124,9 @@ class FreshDriverTests(unittest.TestCase):
     def test_the_cap_holds_new_asks_says_so_once_and_survives_a_restart(self):
         proc = self.driver("--cap", "1")
         self.wait_for(proc, "watching")
-        self.cli("bob", "ask", "coordinator", "one")
+        self.ask("bob", "one")
         self.wait_for(proc, "starting coordinator for ask/coordinator/bob-1 (1 of 1 today)")
-        self.cli("carol", "ask", "coordinator", "two")
+        self.ask("carol", "two")
         self.wait_for(proc, "cap reached (1 of 1 starts today). ask/coordinator/carol-1 waits for coordinator")
         self.stop(proc)
         self.assertIn("cap reached", self.notes())
@@ -131,10 +135,27 @@ class FreshDriverTests(unittest.TestCase):
         self.stop(again)
         self.assertEqual(len(self.starts()), 1)
 
+    def test_the_driver_outlives_a_daemon_restart(self):
+        proc = self.driver("--cap", "2")
+        self.wait_for(proc, "no new ask")
+        self.server.close()
+        self.fleet.close()
+        self.wait_for(proc, "the fleet does not answer")
+        fleet = Fleet("demo", home=self.home)
+        self.addCleanup(fleet.close)
+        server = FaceServer(fleet, home=self.home)
+        server.start()
+        self.addCleanup(server.close)
+        self.ask("bob", "are you back?")
+        self.wait_for(proc, "starting coordinator for ask/coordinator/bob-1 (1 of 2 today)", timeout=40)
+        self.wait_for(proc, "no new ask for coordinator (1 of 2 starts today)")  # the worker has run
+        self.stop(proc)
+        self.assertEqual(len(self.starts()), 1)
+
     def test_a_failed_worker_leaves_its_ask_retriable_and_spends_no_second_start_until_asked(self):
         proc = self.driver("--cap", "3", mode="fail")
         self.wait_for(proc, "watching")
-        self.cli("bob", "ask", "coordinator", "q")
+        self.ask("bob", "q")
         self.wait_for(proc, "coordinator's worker exited 1. ask/coordinator/bob-1 waits, retriable: tz put retry/coordinator ask/coordinator/bob-1")
         time.sleep(6)  # a pass or two goes by with no new start
         self.assertEqual(len(self.starts()), 1)

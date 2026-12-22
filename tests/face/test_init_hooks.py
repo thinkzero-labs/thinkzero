@@ -639,7 +639,13 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual(grok("PreToolUse", "--claim", **read).stdout, "")  # once
         said = json.loads(grok("Stop", "--wake", **stop).stdout)
         self.assertEqual(said["decision"], "block")
-        self.assertIn("`TZ_AGENT=bob tz wait --mail` as a background command", said["reason"])
+        self.assertIn(f"`TZ_AGENT=bob tz wait --mail --parent {os.getpid()}` as a background command", said["reason"])  # it ends with Grok
+        from tz.cli import wake
+
+        tree = {7: ["sh", "-c", "tz hook --wake"], 5: ["/opt/grok/bin/grok", "agent", "stdio"]}
+        with mock.patch("os.getppid", return_value=7):  # a shell that stayed between Grok and the hook
+            self.assertEqual(wake._harness(lambda pid: tree.get(pid, []), {7: 5, 5: 1}.get), (5, tree[5]))
+            self.assertIsNone(wake._harness(lambda pid: tree.get(pid, []), {}.get)[0])  # only the shell is known, and it ends with the hook
         for quiet in ({"stopHookActive": True}, {"reason": "shutdown"}, {"backgroundTasks": [{"id": "1", "type": "shell", "command": "TZ_AGENT=bob tz wait --mail"}]}):
             self.assertEqual(grok("Stop", "--wake", **stop | quiet).stdout, "", quiet)
 

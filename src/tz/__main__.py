@@ -198,9 +198,12 @@ def _print_mission(fleet: str, home: str | None, open_it: bool = True, width: in
 
 def _cmd_fleet(args: argparse.Namespace) -> int:
     from .cli import mission
+    from .cli.output import fail
     from .daemon.autostart import resolve_repo_fleet
     from .web.page import run
 
+    if args.dry_run or args.json:  # without merge these would serve the page, and a caller that waits for an answer hangs
+        return fail("fleet", f"{'--dry-run' if args.dry_run else '--json'} goes with merge", "tz fleet merge OTHER --dry-run")
     args.fleet = resolve_repo_fleet(fleet=args.fleet)[0]
     if args.stop:
         up = mission.stop_page(args.fleet, args.home)
