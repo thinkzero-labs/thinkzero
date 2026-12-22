@@ -116,7 +116,8 @@ Prompt engineering asked what to say. Context engineering asked what the model s
 | [Hermes](https://github.com/thinkzero-labs/thinkzero/tree/main/packages/hermes-plugin), [OpenCode](https://github.com/thinkzero-labs/thinkzero/tree/main/packages/opencode-plugin), [OpenClaw](https://github.com/thinkzero-labs/thinkzero/tree/main/packages/openclaw-plugin) | A plugin for each: claims, the brief, and mail that wakes an idle session |
 | [Switch tools mid-task](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/handoff.md) | Hand a task from one agent to another, in any harness |
 | [Fleet page](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/fleet-page.md) | `tz fleet`: what needs you, projects and threads, in your browser |
-| [Architecture](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/ARCHITECTURE.md) | How the log works, the design choices and their costs |
+| [Architecture](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/ARCHITECTURE.md) | How the log works, from one command to the record it leaves |
+| [Design](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/DESIGN.md) | How tz fits each harness, the design choices and their costs, open questions and the roadmap |
 | [Protocol](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/PROTOCOL.md) | The wire format, the Python SDK and the [MCP server](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/PROTOCOL.md#mcp-profiles--integrations) |
 | [Task sets](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/rl-task-set.md) | Mine a task set with many agents, one shard each |
 | [Telemetry](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/TELEMETRY.md) | The anonymous daily counts, and how to turn them off |

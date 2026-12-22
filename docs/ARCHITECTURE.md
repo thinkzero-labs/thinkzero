@@ -2,7 +2,7 @@
 
 tz keeps agents in sync through a **world log**. A world is the part of a job the fleet has recorded together. It includes decisions, open work and evidence. Each agent keeps its own context and reads the shared facts it needs.
 
-[How a change travels](#how-a-change-travels) · [Executable example](#the-room-changed) · [Roadmap](#roadmap) · [Implementation](#layers) · [Protocol](PROTOCOL.md)
+[How a change travels](#how-a-change-travels) · [Executable example](#the-room-changed) · [Design and roadmap](DESIGN.md) · [Implementation](#layers) · [Protocol](PROTOCOL.md)
 
 ## How a change travels
 
@@ -109,37 +109,13 @@ When many agents contribute at different rates, the important distinction is bet
 - Check only the dependencies that determine whether the result is valid. If they moved, re-read those inputs and retry only the affected step.
 - Measure rejected stale actions, unnecessary retries and time to a correct outcome alongside event throughput. A fast local API call alone says little about full agent latency.
 
-## Roadmap
-
-**Available today.** Local fleets, keyed decisions, scoped checks, grants, explicit handoffs and replay. Python 3.12+ and the standard library power the core.
-
-**Directions to explore.** These are research and product goals.
-
-| Goal | How we would know it helps |
-|---|---|
-| Make a fleet legible at a glance | A person can name the current owner, the evidence and the next decision without reading a transcript. The [Fleet page](fleet-page.md) is the first step. |
-| Carry work across more tools | A new session can resume a task and preserve valid results with fewer repeated explanations. |
-| Coordinate at higher update rates | A change reaches the relevant decision in time while unrelated agents keep working. Compare with a checked file and a fresh read. |
-
 ## What it is
 
 The log is local to one fleet. Agents using the same OS account share a trust boundary. Grants coordinate callers that participate in the protocol. A program can bypass them and write files directly. Running or scheduling agents is a separate choice, available through `tz.runner`.
 
 ## Design choices
 
-Each choice has a reason and a cost. Other pages link here instead of repeating it.
-
-| Choice | Why | What it costs |
-|---|---|---|
-| One append-only JSONL log, one fold | A restart rebuilds state from complete recorded events. You can search the log with `grep` | Replay time grows with the log. One writer. No `fsync`, so a power cut can lose the newest lines |
-| Pure Python 3.12 stdlib, zero runtime deps | Installs anywhere. Nothing to audit but this repo | The socket server, JSON-RPC and the MCP session are written here by hand |
-| `core/` at most 2,000 nonblank lines, no sockets, no subprocesses | The part that must be right stays small enough to read in one sitting, and runs in a test with no daemon | New features live outside `core/`. Some glue repeats. A test enforces the cap, so it can block a useful change |
-| Leases with TTLs, not locks | A dead agent cannot hold a file forever. No cleanup job | A long step can lapse. The agent must `tz renew`, or claim again |
-| Warn on overlap first | The agent decides, so there is no deadlock and a mistaken claim is cheap | A warning can be ignored. `--mode exclusive` refuses, but only tz callers see it |
-| Silence by default in the hook | Zero tokens when paths are apart. Agents are not trained to ignore noise | An agent hears only about overlaps. An idle session wakes only where its harness has a way to be woken: see [Operations](operations.md) |
-| Two doors, CLI and MCP, on one world | The CLI costs 0 schema tokens. MCP reaches clients with no shell | Two surfaces to keep in step. A new MCP tool must also work from the CLI, or be left out on purpose |
-| A hash on the log | A reader can check that history was not changed, and a reply can name the log position it was read at | It catches edits to records before a mark. It does not stop a full rewrite. See [Checking the log](#checking-the-log) |
-| Lazy imports | `tz --version` and a hook call load only what they use | An import error shows up on the verb that needs it, not at start |
+Each choice, its reason and its cost are on the [design page](DESIGN.md#design-choices), with how tz fits each harness, the open questions and the [roadmap](DESIGN.md#roadmap).
 
 ## Layers
 
