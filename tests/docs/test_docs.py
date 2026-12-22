@@ -147,7 +147,9 @@ class TestPackagingAndManifests(unittest.TestCase):
         self.assertEqual(tz_mcp["args"], ["relay"])
         from tz.hooks.install import claude_hooks
 
-        self.assertEqual(plugin["hooks"], claude_hooks({}, "tz hook"))  # the plugin guards a repo the way tz init does
+        for hook in (h for entries in plugin["hooks"].values() for e in entries for h in e["hooks"]):
+            hook["command"] = hook["command"].rpartition("; exec ")[2]  # the wake hook first asks tz whether it has one
+        self.assertEqual(plugin["hooks"], claude_hooks({}, "tz hook"))  # beyond that, the plugin guards a repo the way tz init does
 
         with open(market_path, encoding="utf-8") as fh:
             market = json.load(fh)
