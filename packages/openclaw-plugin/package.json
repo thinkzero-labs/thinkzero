@@ -1,0 +1,37 @@
+{
+  "name": "@thinkzero/openclaw",
+  "version": "2.6.2",
+  "description": "Keep OpenClaw in sync with every other agent in your repo: one agent per file, and mail between agents.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "index.js",
+  "files": [
+    "index.js",
+    "tz.js",
+    "openclaw.plugin.json",
+    "skills",
+    "README.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "openclaw-plugin",
+    "openclaw",
+    "thinkzero",
+    "tz",
+    "multi-agent",
+    "coordination"
+  ],
+  "homepage": "https://thinkzero.ai",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/thinkzero-labs/thinkzero",
+    "directory": "packages/openclaw-plugin"
+  },
+  "openclaw": {
+    "extensions": ["./index.js"],
+    "compat": {
+      "pluginApi": ">=2026.12.17",
+      "minGatewayVersion": "2026.12.17"
+    }
+  }
+}

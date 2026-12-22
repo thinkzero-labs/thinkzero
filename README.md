@@ -99,7 +99,7 @@ TZ_AGENT=bob tz wake-driver -- claude -p --resume "$BOB_SESSION" "New tz mail ar
 - A claim warns and does not lock. Use `--mode exclusive` to refuse a second claim. A program that bypasses tz can still write the file.
 - The Claude Code hook claims each file before Edit or Write and stops the edit while another seat holds it. A file changed by a shell command is not claimed.
 - A [handoff](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/handoff.md) passes the task. Each tool keeps its own conversation, files and running processes.
-- A seat outside Claude Code wakes only while a driver runs for it. Drivers stop when the daemon restarts.
+- A seat outside Claude Code, Hermes, OpenCode and OpenClaw wakes only while a driver runs for it. Drivers stop when the daemon restarts.
 
 ## Protocol engineering
 
@@ -112,6 +112,7 @@ Prompt engineering asked what to say. Context engineering asked what the model s
 | [Commands](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/operations.md) | Every command, exit codes, wake drivers and receipts |
 | [Claude Code](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/claude-code.md) | What `tz init` wires into Claude Code, and what each hook does |
 | [Pi](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/pi.md) | The Pi extension, and pausing an edit when a file it read changes |
+| [Hermes](https://github.com/thinkzero-labs/thinkzero/tree/main/packages/hermes-plugin), [OpenCode](https://github.com/thinkzero-labs/thinkzero/tree/main/packages/opencode-plugin), [OpenClaw](https://github.com/thinkzero-labs/thinkzero/tree/main/packages/openclaw-plugin) | A plugin for each: claims, the brief, and mail that wakes an idle session |
 | [Switch tools mid-task](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/handoff.md) | Hand a task from one agent to another, in any harness |
 | [Fleet page](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/fleet-page.md) | `tz fleet`: what needs you, projects and threads, in your browser |
 | [Architecture](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/ARCHITECTURE.md) | How the log works, the design choices and their costs |
