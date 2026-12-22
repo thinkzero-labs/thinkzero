@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import ast
 import contextlib
 import hashlib
 import io
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -37,6 +39,7 @@ TOUCH_WINDOW_S = 120  # a peer's edit is news for this long
 MAX_TAIL = 4 * 1024 * 1024  # more new log than this since the last hook call: ask the daemon instead
 
 HOOK_MATCHER = "Edit|Write"  # `tz init` gates edits only: a claim before each write, nothing on reads or shell calls
+CODEX_MATCHER = "Edit|Write|apply_patch|Bash"
 WAKE_TIMEOUT = 12 * 3600  # seconds Claude Code lets the Stop wake hook wait; it ends itself two minutes sooner
 END_TIMEOUT = 1.0  # seconds each SessionEnd socket step may take: Claude Code gives all its SessionEnd hooks 1.5 s
 END_SEATS = 8  # the most named seats one session's end closes
@@ -44,7 +47,13 @@ END_TAIL = 4 * 1024 * 1024  # bytes of log the SessionEnd hook reads to see whic
 SESSION_MATCHER = "startup|resume|compact"  # when the brief is printed into the session
 LEGACY_HOOK_MATCHER = "Edit|Write|MultiEdit|Read|Bash|apply_patch"  # the radar hook before 2.4, still served for old installs
 POST_HOOK_MATCHER = "Edit|Write|MultiEdit|Read"
-_WRITE_TOOLS = frozenset(("edit", "write", "multiedit", "notebookedit", "strreplace"))
+# Claude Code, then the names other agents give the same tools: write_file (Hermes, Qwen Code, Gemini CLI), patch (Hermes),
+# replace (Gemini CLI), notebook_edit (Qwen Code), search_replace and hashline_edit (Grok Build).
+_WRITE_TOOLS = frozenset(("edit", "write", "multiedit", "notebookedit", "strreplace", "write_file", "patch", "replace", "notebook_edit",
+                          "search_replace", "hashline_edit"))
+_PATCH_TOOLS = frozenset(("apply_patch", "patch"))  # may name several files in one patch body (Codex, OpenClaw, Hermes)
+# Other agents' names for Claude Code's events, lowercase with no underscores: Hermes, then Gemini CLI.
+_EVENT_ALIASES = {"pretoolcall": "pretooluse", "posttoolcall": "posttooluse", "beforetool": "pretooluse", "aftertool": "posttooluse"}
 _FILE_TOOLS = _WRITE_TOOLS | frozenset(("read", "view"))
 
 
@@ -754,7 +763,7 @@ def _resolved_scope(path, root):
 
 
 def _patch_scopes(tool_input, root, cwd):
-    text = tool_input.get("patch") or tool_input.get("command")
+    text = tool_input.get("patch") or tool_input.get("patchText") or tool_input.get("command") or tool_input.get("input")
     if not isinstance(text, str):
         return []
     lines = text.strip().splitlines()
@@ -764,16 +773,18 @@ def _patch_scopes(tool_input, root, cwd):
     for line in lines[1:-1]:
         if not line.startswith("*** "):
             continue
-        if line == "*** End of File":
+        if line == "*** End of File" or line.startswith("*** Environment ID: "):  # Codex names the environment when it has several
             continue
-        match = next((p for p in ("*** Add File: ", "*** Delete File: ", "*** Update File: ", "*** Move to: ")
+        match = next((p for p in ("*** Add File: ", "*** Delete File: ", "*** Update File: ", "*** Move to: ", "*** Move File: ")
                       if line.startswith(p)), None)
         if match is None:
             return []
-        path = normalize_hook_path(line[len(match):], repo=root, cwd=cwd)
-        if not path:
-            return []
-        scopes.append(_resolved_scope(path, root))
+        named = line[len(match):]
+        for raw in named.split(" -> ", 1) if match == "*** Move File: " else [named]:  # Hermes puts both names on one line
+            path = normalize_hook_path(raw, repo=root, cwd=cwd)
+            if not path:
+                return []
+            scopes.append(_resolved_scope(path, root))
     return list(dict.fromkeys(scopes))
 
 
@@ -825,18 +836,127 @@ def _strict_gate(fleet, home, socket_path, session, who, scopes, stream, exit_2)
     return None
 
 
-def _claim_gate(fleet, home, rel_path, session, who, cwd):
-    """`tz hook --claim` before an edit: claim the file for this seat. Exit 2 naming the holder when another seat
-    holds it, and nothing is taken. Silent otherwise, and silent when tz cannot tell: a broken hook never blocks."""
+_SHELL_TOOLS = frozenset(("bash", "shell", "run_terminal_command", "run_terminal_cmd"))
+_SHELL_WRITERS = ("sed", "perl", "tee", "mv", "rm", "cp")
+_SHELL_MARKS = "();<>|&"
+# In-place flags, alone or in a bundle such as -pi. A letter that takes the rest of the word as its value ends the bundle:
+# the i in perl's -Mstrict or -e'print' is no flag.
+_IN_PLACE = {"sed": r"-[^\Wef]*[iI]|--in-place", "perl": r"-[^\WMmIeEFx]*i"}
+MAX_SHELL_FILES = 32
+
+
+def _hide_quoted_marks(text: str) -> str:
+    """`text` with each quoted or escaped shell mark moved to a private character, since shlex drops the quotes and a
+    quoted `>` would then read as a redirect. `_show_marks` undoes it."""
+    out, quote, i = [], "", 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and quote != "'" and i + 1 < len(text):
+            after = text[i + 1]
+            out.append(chr(0xE000 + ord(after)) if after in _SHELL_MARKS and not quote else c + (chr(0xE000 + ord(after)) if after in _SHELL_MARKS else after))
+            i += 2
+            continue
+        if quote:
+            quote = "" if c == quote else quote
+        elif c in "'\"":
+            quote = c
+        out.append(chr(0xE000 + ord(c)) if quote and c in _SHELL_MARKS else c)
+        i += 1
+    return "".join(out)
+
+
+def _show_marks(text: str) -> str:
+    return re.sub("[\ue000-\ue07f]", lambda m: chr(ord(m[0]) - 0xE000), text)
+
+
+def _shell_writes(command: str, cwd: str | None) -> list[str]:
+    """The files a shell command names as ones it writes: a redirect's target, `tee`, `sed -i`, `perl -i`, `mv`, `rm` and
+    `cp`. Codex often edits this way instead of with apply_patch. A path with a variable or a glob, and a write inside a
+    script, are not seen here: the git pre-commit check still is there for those. Absolute paths; none on a parse error."""
+    if ">" not in command and not any(w in command for w in _SHELL_WRITERS):
+        return []
+    lines, end = [], None
+    for line in command.splitlines():  # a heredoc's body is text, not commands
+        if end is not None:
+            end = None if line.strip() == end else end
+            continue
+        lines.append(line)
+        if here := re.search(r"(?<!<)<<-?\s*(['\"]?)([\w.]+)\1", line):
+            end = here[2]
+    lexer = shlex.shlex(_hide_quoted_marks(" ;\n".join(lines).replace("\\ ;\n", " ")), posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        tokens = list(lexer)
+    except ValueError:  # an open quote
+        return []
+    here_dir, found = cwd or os.getcwd(), []
+
+    def add(path: str) -> None:
+        path = _show_marks(path)
+        if path and not re.search(r"[$*?`{\[]", path) and not path.startswith("/dev/"):
+            found.append(os.path.normpath(os.path.join(here_dir, os.path.expanduser(path))))
+
+    def redirects(tok: str) -> bool:  # not `<(` or `>(`, which start a command
+        return bool(tok) and set(tok) <= set("<>|&") and ("<" in tok or ">" in tok)
+
+    words: list[str] = []
+    for i, tok in enumerate([*tokens, ";"]):
+        if tok and set(tok) <= set(_SHELL_MARKS):
+            if redirects(tok):
+                to = tokens[i + 1] if i + 1 < len(tokens) else ""
+                if ">" in tok and not set(to) <= set(_SHELL_MARKS) and not (tok.endswith("&") and (to.isdigit() or to == "-")):
+                    add(to)
+                if words and words[-1].isdigit():
+                    words.pop()  # the 2 of `2>file`
+                continue
+            args = [w for w in words[1:] if not w.startswith("-")]
+            flags = [w for w in words[1:] if w.startswith("-")]
+            verb = os.path.basename(words[0]) if words else ""
+            if verb == "cd" and args:
+                here_dir = os.path.normpath(os.path.join(here_dir, os.path.expanduser(args[0])))
+            elif verb in ("tee", "rm"):
+                for a in args:
+                    add(a)
+            elif verb in ("mv", "cp") and args:
+                aim = next((f.partition("=")[2] or words[words.index(f) + 1:][:1] for f in flags if re.fullmatch(r"-\w*t|--target-directory(=.+)?", f)), None)
+                into = aim if isinstance(aim, str) else aim[0] if aim else None
+                if into is not None:
+                    args = [a for a in args if a != into]
+                elif len(args) > 1:
+                    into = args.pop()
+                folder = into is not None and (aim is not None or len(args) > 1 or into.endswith("/") or os.path.isdir(os.path.join(here_dir, os.path.expanduser(into))))
+                for a in args:
+                    if verb == "mv":
+                        add(a)
+                    if folder:  # only the file that lands there, or one copy would hold the whole folder
+                        add(os.path.join(into, os.path.basename(a.rstrip("/"))))
+                if into is not None and not folder:
+                    add(into)
+            elif verb in _IN_PLACE and any(re.match(_IN_PLACE[verb], f) for f in flags):
+                for a in args:  # the script is an argument too, and is no file
+                    if os.path.isfile(os.path.join(here_dir, a)):
+                        add(a)
+            words = []
+        elif not (i and redirects(tokens[i - 1])):  # what a redirect names is no argument: `tee a < b` writes only a
+            words.append(tok)
+    return list(dict.fromkeys(found))[:MAX_SHELL_FILES]
+
+
+def _claim_gate(fleet, home, paths, session, who, cwd):
+    """`tz hook --claim` before an edit: claim its files for this seat, all of a patch's files or none. Exit 2 naming the
+    holder when another seat holds one, and nothing is taken. Silent otherwise, and silent when tz cannot tell: a broken
+    hook never blocks."""
     from ..daemon.autostart import hook_claim
 
     try:
-        state, held = hook_claim(fleet, rel_path, home=os.fspath(home) if home is not None else None, session=session, cwd=cwd, agent=who)
+        state, held = hook_claim(fleet, paths, home=os.fspath(home) if home is not None else None, session=session, cwd=cwd, agent=who)
     except Exception:
         return 0
     if state != "busy" or not held:
         return 0
-    first, path = held[0], _clean(rel_path, 200)
+    first = held[0]
+    path = _clean(first.get("path") or paths[0], 200)
     seat = _clean(first.get("seat"), 40) or "another seat"
     also = sorted({_clean(h.get("seat"), 40) for h in held[1:]} - {seat})
     note = _clean(first.get("intent"), 120).replace('"', "'") if first.get("intent") != "edit" else ""  # "edit" is the hook's own claim: no news
@@ -864,10 +984,10 @@ def _stop_marks(fleet: str, home: str | None, agent: str) -> tuple[str, list[str
 
 
 def _session_event(event, fleet, home, payload, session, who, stream):
-    """SessionStart prints `tz brief` into the session. Stop keeps this seat's claims live, and blocks once while
+    """SessionStart prints `tz brief` into the session. Stop frees its committed files, keeps its other claims live, and blocks once while
     the seat has an unread question: another seat is waiting on the answer. Cursor has no flag for a turn a hook started
     and no loop limit on these hooks, so there each question prompts once ever. Both read the log, never the socket."""
-    from ..daemon.autostart import renew_seat, session_seat
+    from ..daemon.autostart import free_saved_claims, renew_seat, session_seat
 
     h = os.fspath(home) if home is not None else None
     out = stream if stream is not None else sys.stdout
@@ -893,6 +1013,10 @@ def _session_event(event, fleet, home, payload, session, who, stream):
             out.write(f"tz brief for seat {me} (fleet {fleet}):\n{text}\n")
             out.flush()
         return 0
+    try:
+        free_saved_claims(fleet, me, session, h)
+    except Exception:
+        pass  # they lapse on their own
     try:
         renew_seat(fleet, me, h)
     except Exception:
@@ -928,6 +1052,29 @@ def _session_event(event, fleet, home, payload, session, who, stream):
     out.write(json.dumps(reply, ensure_ascii=False) + "\n")
     out.flush()
     return 0
+
+
+def _grok_brief(fleet, home, payload, session, who, stream):
+    """The brief for a Grok Build session, once, with its first tool call: that is the first hook whose words reach the
+    model. Its shell is given no session id, so the brief also says which name to call tz by there."""
+    from ..daemon.autostart import session_seat
+    from ..daemon.paths import fleet_dir, fleet_log_path
+
+    h = os.fspath(home) if home is not None else None
+    if not os.path.isfile(fleet_log_path(fleet, h)):
+        return
+    mark = os.path.join(fleet_dir(fleet, h), "wake", "".join(c if c.isalnum() or c in "-_" else "_" for c in session)[:96] + ".brief")
+    try:
+        os.makedirs(os.path.dirname(mark), exist_ok=True)
+        os.close(os.open(mark, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except OSError:
+        return  # told already, or nowhere to note it
+    buf = io.StringIO()
+    _session_event("sessionstart", fleet, home, payload, session, who, buf)
+    if text := buf.getvalue().strip():
+        me = who or session_seat(fleet, session, h)
+        text += f"\nIn the shell, call tz as this seat: TZ_AGENT={me} tz ..."
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text}}, ensure_ascii=False), file=stream if stream is not None else sys.stdout)
 
 
 def _end_seats(fleet: str, session: str, me: str) -> list[dict[str, Any]]:
@@ -996,8 +1143,12 @@ def _session_end(fleet: str, home: str | os.PathLike[str] | None, payload: dict[
             with open(mark, "w", encoding="utf-8") as fh:
                 fh.write("ended")
         seats = _end_seats(fleet, session, me)
-        if not seats:
-            return 0  # this session never joined the daemon: nothing to close
+        if not seats:  # this session never joined the daemon: no seat to close, but its edit hook may have claimed files
+            if os.path.isfile(os.path.join(fleet_dir(fleet, h), "log.jsonl")):
+                from ..daemon.leases import LeaseStore
+
+                LeaseStore(fleet, home=h, timeout=0.5).release(me)
+            return 0
         gone = _left_already(fleet, h, {saved["agent"] for saved in seats})
         sock = _face_sock(find_fleet_dir(fleet, home=h, prefer=("sock", "joins")))
     except Exception:
@@ -1028,6 +1179,29 @@ def _init_wired(project: str) -> bool:
     return False
 
 
+def _codex_payload(payload: dict[str, Any]) -> bool:
+    """Did Codex send this hook payload? Its turn events carry a `turn_id`, and its session events name a rollout file."""
+    if "hookEventName" in payload:
+        return False
+    path = payload.get("transcript_path")
+    return bool(payload.get("turn_id")) or (isinstance(path, str) and os.path.basename(path).startswith("rollout-"))
+
+
+def _wake_route(payload: dict[str, Any], session: str) -> str | None:
+    """How a mail wait can wake the session that ran this hook: `claude` (exit 2 from an asyncRewake hook), `codex`
+    (`codex queue`), `pi` (exit 2, read by the tz extension), or None when it cannot, so the hook must not wait.
+
+    Other harnesses read Claude Code's settings files too (Grok Build, Copilot CLI). To one that does not know
+    asyncRewake this is an ordinary Stop hook, and a 12-hour wait would hold its turn open. Claude Code gives a hook its
+    own session id in the environment. A harness started from a Claude Code shell inherits that id, but its own session
+    has another. Only Codex puts a `turn_id` in a Stop payload."""
+    if os.environ.get("CLAUDE_CODE_SESSION_ID") == session:
+        return "claude"
+    if payload.get("harness") == "pi":  # the tz extension writes this payload itself
+        return "pi"
+    return "codex" if payload.get("turn_id") and _codex_payload(payload) else None
+
+
 def run_hook(
     fleet_name: str | None,
     *,
@@ -1047,11 +1221,8 @@ def run_hook(
     SessionStart prints the brief and Stop asks once for an unread question, whatever the flags. With `claim`
     (what `tz init` writes), a PreToolUse write claims its file and is refused only while another seat holds it."""
     try:
-        # Claude Code sets CLAUDE_PLUGIN_ROOT for a plugin's hooks. With the plugin and `tz init` both in place each event
-        # comes twice, and the second brief would find its news already read. The hooks init wrote name the fleet, so they stay.
-        if os.environ.get("CLAUDE_PLUGIN_ROOT") and _init_wired(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()):
-            return 0
         payload = _parse_hook_stdin(stdin)
+        payload.setdefault("cwd", payload.get("working_dir"))  # Goose's name for it
         tool_low = str(payload.get("tool_name") or "").lower()
         tool_input = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
 
@@ -1059,7 +1230,7 @@ def run_hook(
         rel_path: str | None = None
         lease_root: str | None = None
         if tool_low in _FILE_TOOLS:
-            raw_path = tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or tool_input.get("target_file")
+            raw_path = tool_input.get("file_path") or tool_input.get("notebook_path") or tool_input.get("path") or tool_input.get("target_file") or tool_input.get("filePath")
             rel_path = normalize_hook_path(
                 raw_path,
                 repo=os.fspath(repo) if repo is not None else None,
@@ -1073,6 +1244,12 @@ def run_hook(
 
         raw_sess = payload.get("session_id") or payload.get("conversation_id")
         session_id = (raw_sess.strip() if isinstance(raw_sess, str) and raw_sess.strip() else None) or _env_session()
+        # CLAUDE_PLUGIN_ROOT marks a plugin's hook. With the plugin and `tz init` both in place Claude Code sends each event
+        # twice, and the second brief would find its news already read. The hooks init wrote name the fleet, so they stay.
+        # Codex sets it too, but does not read Claude Code's settings: there the plugin's hook is the only one.
+        if (os.environ.get("CLAUDE_PLUGIN_ROOT") and session_id and os.environ.get("CLAUDE_CODE_SESSION_ID") == session_id
+                and _init_wired(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())):
+            return 0
         event_name = str(payload.get("hook_event_name") or payload.get("hookEventName") or "PreToolUse")
         hook_cwd = payload.get("cwd") if isinstance(payload.get("cwd"), str) else None
         rel_path = _resolved_scope(rel_path, lease_root or repo or hook_cwd)
@@ -1091,23 +1268,57 @@ def run_hook(
         except Exception:
             pass  # a repo that moved is not worth losing the write check
         event_low = event_name.replace("_", "").lower()
+        event_low = _EVENT_ALIASES.get(event_low, event_low)
+        grok = bool(session_id and os.environ.get("GROK_SESSION_ID") == session_id)  # Grok Build sets it for its hooks alone
+        if (label := "grok" if grok else _codex_payload(payload) and "codex") and not os.environ.get("TZ_HARNESS"):
+            os.environ["TZ_HARNESS"] = label  # a hook gets none of the markers the harness sets for its shell
         if wake:
             if event_low != "stop" or not session_id or _is_cursor_stop(payload):  # Cursor would run this wait as a plain hook, for hours
                 return 0
-            from ..cli.wake import run_wake_hook
+            from ..cli.wake import grok_wait, run_wake_hook
             from ..daemon.autostart import session_seat
 
             h = os.fspath(home) if home is not None else None
-            return run_wake_hook(fleet_name, h, who or session_seat(fleet_name, session_id, h), session_id)
+            if grok:
+                if say := grok_wait(fleet_name, h, who or session_seat(fleet_name, session_id, h), payload):
+                    print(json.dumps({"decision": "block", "reason": say}), file=stream if stream is not None else sys.stdout)
+                return 0
+            if (route := _wake_route(payload, session_id)) is None:
+                return 0
+            return run_wake_hook(fleet_name, h, who or session_seat(fleet_name, session_id, h), session_id, codex=route == "codex", paced=route != "claude")
         if event_low == "sessionend":
             return _session_end(fleet_name, home, payload, session_id, who)
+        if event_low == "sessionstart" and grok:
+            return 0  # Grok shows a session nothing from this hook: the brief would mark its news read for nobody
+        if event_low == "userpromptsubmit":
+            from ..cli.prompts import enabled, record
+
+            h = os.fspath(home) if home is not None else None
+            if enabled(fleet_name, h):
+                from ..daemon.autostart import session_seat
+
+                record(fleet_name, h, who or session_seat(fleet_name, session_id, h), session_id, payload)
+            return 0
         if event_low in ("sessionstart", "stop"):
             return _session_event(event_low, fleet_name, home, payload, session_id, who, stream)
         if claim and not block and event_low == "pretooluse":
-            if not (is_write and rel_path) or (os.path.isabs(rel_path) and lease_root is None):
-                return 0  # no file, or a scratch file outside every repo: nothing to claim
-            return _claim_gate(fleet_name, home, rel_path, session_id, who, lease_root or hook_cwd)
-        after = event_name.replace("_", "").lower() == "posttooluse"
+            files = [rel_path] if is_write and rel_path else []
+            if tool_low in _PATCH_TOOLS and not files:
+                lease_root = _file_top(".", hook_cwd)
+                files = _patch_scopes(tool_input, lease_root or hook_cwd, hook_cwd)
+            if tool_low in _SHELL_TOOLS and isinstance(tool_input.get("command"), str):
+                lease_root = _file_top(".", hook_cwd)
+                base = tool_input.get("workdir") if isinstance(tool_input.get("workdir"), str) else None
+                named = _shell_writes(tool_input["command"], os.path.join(hook_cwd or os.getcwd(), base or "")) if lease_root else []
+                files = [_resolved_scope(f, lease_root) for p in named if (f := normalize_hook_path(p, repo=lease_root, cwd=hook_cwd)) and not os.path.isabs(f)]
+            if lease_root is None:
+                files = [f for f in files if not os.path.isabs(f)]
+            # no file, or a scratch file outside every repo: nothing to claim
+            code = _claim_gate(fleet_name, home, files, session_id, who, lease_root or hook_cwd) if files else 0
+            if grok and not code:
+                _grok_brief(fleet_name, home, payload, session_id, who, stream)
+            return code
+        after = event_low == "posttooluse"
         leases_on = _leases_on()
         passive = not block and not leases_on
         patch_scopes: list[str] = []
@@ -1118,7 +1329,7 @@ def run_hook(
                                              not is_write, after)
             except Exception:
                 read_warning = None
-        if not after and tool_low == "apply_patch":
+        if not after and tool_low in _PATCH_TOOLS and not rel_path:
             root = repo or lease_root or _file_top(".", hook_cwd) or hook_cwd
             scopes = _patch_scopes(tool_input, root, hook_cwd)
             if scopes and block:
@@ -1385,6 +1596,7 @@ def inspect_environment(
         _row("claude", bool(claude_bin), bool(claude_bin) and os.path.exists(os.path.join(user_home, ".claude")), "claude auth login", "Install Claude Code, then run: claude auth login"),
         _row("codex", bool(codex_bin), os.path.exists(os.path.join(codex_home, "auth.json")), "codex login", "Install Codex CLI, then run: codex login"),
         _row("pi", bool(pi_bin), os.path.exists(os.path.join(pi_dir, "auth.json")), "pi auth login <provider>", "Install Pi CLI, then run: pi auth login <provider>"),
+        {"name": "grok", "installed": bool(which("grok")), "auth_ready": False, "status": "found" if which("grok") else "missing", "hint": "" if which("grok") else "Install Grok Build (optional)"},  # its login is never checked
         {"name": "cursor", "installed": cursor, "auth_ready": False, "status": "found" if cursor else "missing", "hint": "" if cursor else "Install Cursor (optional)"},  # its login is never checked, so never "ready"
     ]
 
@@ -1575,6 +1787,21 @@ def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | Non
             if not data["hooks"]:
                 del data["hooks"]
             done(claude_path, _drop_or_write(claude_path, data))
+    for hooks_path in (os.path.join(abs_dir, CODEX_HOOKS), os.path.join(abs_dir, GROK_HOOKS)):
+        if not _hooks_wired(hooks_path):
+            continue
+        data = _load_json_dict(hooks_path)
+        _strip_tz_hooks(data["hooks"])
+        if not data["hooks"]:
+            del data["hooks"]
+        done(hooks_path, _drop_or_write(hooks_path, data))
+    for path, mark in ((os.path.join(abs_dir, CODEX_CONFIG), CODEX_MARK), (os.path.join(abs_dir, PI_EXTENSION), PI_MARK)):
+        if os.path.isfile(path) and _ours(path, mark):
+            os.unlink(path)
+            done(path, "dropped")
+    for folder in (".codex", os.path.join(".grok", "hooks"), ".grok", os.path.join(".pi", "extensions"), ".pi"):
+        with contextlib.suppress(OSError):  # only a folder left empty: a harness's folder is a reason to wire it again
+            os.rmdir(os.path.join(abs_dir, folder))
     if docs[plugin_path].get("name") == "thinkzero":
         os.unlink(plugin_path)
         done(plugin_path, "dropped")
@@ -1737,12 +1964,12 @@ def _is_wake(entry: object) -> bool:
         isinstance(h, dict) and "--wake" in (_tz_hook_parts(h.get("command")) or ()) for h in entry["hooks"])
 
 
-def _merge_hook_list(hooks: dict[str, Any], event: str, matcher: str | None, hook_cmd: str, *, wake: bool = False) -> None:
+def _merge_hook_list(hooks: dict[str, Any], event: str, matcher: str | None, hook_cmd: str, *, wake: bool = False, codex: bool = False) -> None:
     """Point tz's entry for `event` at `hook_cmd`, or add one. `matcher` None: an event that takes none (Stop).
     `wake`: the background mail wait, an entry of its own beside the Stop check."""
     entries = hooks[event] if isinstance(hooks.get(event), list) else []
     own = shlex.split(hook_cmd)
-    extra_keys = {"asyncRewake": True, "timeout": WAKE_TIMEOUT} if wake else {}
+    extra_keys = {"async" if codex else "asyncRewake": True, "timeout": WAKE_TIMEOUT} if wake else {}
     for entry in entries:
         if not _is_tz_hook_entry(entry) or _is_wake(entry) != wake:
             continue
@@ -1762,15 +1989,27 @@ def _merge_hook_list(hooks: dict[str, Any], event: str, matcher: str | None, hoo
     hooks[event] = entries
 
 
-def claude_hooks(hooks: dict[str, Any], hook_cmd: str) -> dict[str, Any]:
+def claude_hooks(hooks: dict[str, Any], hook_cmd: str, *, codex: bool = False, prompts: bool = False) -> dict[str, Any]:
     """The hooks `tz init` wires into Claude Code, merged into `hooks` in place: the brief at SessionStart, a claim
     before each Edit or Write, a question check at Stop, at Stop a background wait that wakes the idle session
     when mail comes (asyncRewake), so no seat runs `tz wait --mail` by hand, and a leave at SessionEnd, so a seat
-    waiting on this one learns it is gone. tz's old PostToolUse radar entry is taken out."""
+    waiting on this one learns it is gone. tz's old PostToolUse radar entry is taken out.
+
+    `codex`: the same for Codex, which has the same events. It edits with apply_patch or straight from its shell, and
+    calls a background hook `async`.
+
+    `prompts`: the person said yes to `tz prompts on`, so each message they type is saved, in the background. Without
+    it the entry is taken out: a session pays nothing for a feature that is off."""
+    if isinstance(hooks.get("UserPromptSubmit"), list):
+        asked = {"UserPromptSubmit": hooks.pop("UserPromptSubmit")}
+        _strip_tz_hooks(asked)
+        hooks.update(asked)
+    if prompts:
+        hooks.setdefault("UserPromptSubmit", []).append({"hooks": [{"type": "command", "command": hook_cmd, "async": True}]})
     _merge_hook_list(hooks, "SessionStart", SESSION_MATCHER, hook_cmd)
-    _merge_hook_list(hooks, "PreToolUse", HOOK_MATCHER, hook_cmd + " --claim")
+    _merge_hook_list(hooks, "PreToolUse", CODEX_MATCHER if codex else HOOK_MATCHER, hook_cmd + " --claim")
     _merge_hook_list(hooks, "Stop", None, hook_cmd)
-    _merge_hook_list(hooks, "Stop", None, hook_cmd + " --wake", wake=True)
+    _merge_hook_list(hooks, "Stop", None, hook_cmd + " --wake", wake=True, codex=codex)
     _merge_hook_list(hooks, "SessionEnd", None, hook_cmd)  # every reason: the hook itself skips /clear, after which the session goes on
     if isinstance(hooks.get("PostToolUse"), list):
         post = {"PostToolUse": hooks.pop("PostToolUse")}
@@ -1779,10 +2018,23 @@ def claude_hooks(hooks: dict[str, Any], hook_cmd: str) -> dict[str, Any]:
     return hooks
 
 
-def _merge_claude_settings(path: str, hook_cmd: str) -> None:
+def _merge_claude_settings(path: str, hook_cmd: str, *, codex: bool = False, prompts: bool = False) -> None:
     data = _load_json_dict(path)
-    data["hooks"] = claude_hooks(data["hooks"] if isinstance(data.get("hooks"), dict) else {}, hook_cmd)
+    data["hooks"] = claude_hooks(data["hooks"] if isinstance(data.get("hooks"), dict) else {}, hook_cmd, codex=codex, prompts=prompts)
     _write_kept(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def wire_prompts(directory: str, fleet: str, home: str | None, on: bool) -> list[str]:
+    """Add the message hook to the settings `tz init` already wrote in this folder, or take it out. The files changed."""
+    changed = []
+    for rel, codex in ((os.path.join(".claude", "settings.local.json"), False), (CODEX_HOOKS, True)):
+        path = os.path.join(directory, rel)
+        if _hooks_wired(path):
+            before = _load_json_dict(path)
+            _merge_claude_settings(path, _hook_command(fleet, home), codex=codex, prompts=on)
+            if _load_json_dict(path) != before:
+                changed.append(rel)
+    return changed
 
 
 def _plugin_manifest(fleet: str | None, hook_cmd: str, home: str | None = None, *, which_fn: Callable[[str], str | None] | None = None) -> dict[str, Any]:
@@ -1820,46 +2072,144 @@ def _glyphs(stream: TextIO) -> dict[str, str]:
     return marks
 
 
-def harness_rows(fleet: str, spec: dict[str, Any], env_rows: list[dict[str, Any]], *, directory: str = ".",
-                 environ: Mapping[str, str] | None = None, home_dir: str | None = None) -> list[tuple[str, str, str]]:
-    """Codex and Pi keep tz in their own config, which init never writes: read whether the person has added it.
-    One (mark, harness, detail) per installed one: ok, or todo with the command to run. Reads only the tz entry."""
+CODEX_HOOKS = os.path.join(".codex", "hooks.json")
+CODEX_CONFIG = os.path.join(".codex", "config.toml")
+CODEX_MARK = "# Written by tz init: the tz MCP server for this repo. tz init --remove deletes this file\n"
+CODEX_PLUGIN = "tz@thinkzero"
+GROK_HOOKS = os.path.join(".grok", "hooks", "tz.json")  # Grok Build reads Claude Code's settings too: this adds only what those miss
+GROK_MATCHER = "read_file|list_dir|run_terminal_command"  # Grok's own names, so no other harness runs it
+PI_EXTENSION = os.path.join(".pi", "extensions", "tz.js")
+PI_MARK = "// Written by tz init: loads the tz extension that ships with tz. tz init --remove deletes this file\n"
+
+
+def codex_plugin_on(environ: Mapping[str, str] | None = None, home_dir: str | None = None) -> bool:
+    """Whether the person added the tz plugin to their own Codex config, where it serves every repo."""
+    import tomllib
+
     env = os.environ if environ is None else environ
     user_home = os.path.abspath(os.path.expanduser(home_dir or env.get("HOME") or "~"))
-    installed = {r["name"] for r in env_rows if r.get("installed")}
-    rows: list[tuple[str, str, str]] = []
-    if "codex" in installed:
-        import tomllib
+    path = os.path.join(os.path.abspath(os.path.expanduser(env.get("CODEX_HOME") or os.path.join(user_home, ".codex"))), "config.toml")
+    try:
+        with open(path, "rb") as f:
+            plugins = tomllib.load(f).get("plugins")
+    except (OSError, ValueError):
+        return False
+    row = plugins.get(CODEX_PLUGIN) if isinstance(plugins, dict) else None
+    return isinstance(row, dict) and row.get("enabled") is True
 
-        path = os.path.join(os.path.abspath(os.path.expanduser(env.get("CODEX_HOME") or os.path.join(user_home, ".codex"))), "config.toml")
+
+def pi_package_at(directory: str, environ: Mapping[str, str] | None = None, home_dir: str | None = None) -> str | None:
+    """The Pi settings file that lists the tz extension as a package, or None."""
+    env = os.environ if environ is None else environ
+    user_home = os.path.abspath(os.path.expanduser(home_dir or env.get("HOME") or "~"))
+    pi_dir = os.path.abspath(os.path.expanduser(env.get("PI_CODING_AGENT_DIR") or os.path.join(user_home, ".pi", "agent")))
+    for path in (os.path.join(pi_dir, "settings.json"), os.path.join(directory, ".pi", "settings.json")):
         try:
-            with open(path, "rb") as f:
-                servers = tomllib.load(f).get("mcp_servers")
+            packages = _load_json_dict(path).get("packages")
         except (OSError, ValueError):
-            servers = None
-        server = servers.get("tz") if isinstance(servers, dict) else None
-        add = "codex mcp add tz -- " + shlex.join([spec["command"], *spec["args"]])
-        args = server.get("args") if isinstance(server, dict) and isinstance(server.get("args"), list) else []
-        bound = str(args[args.index("--fleet") + 1]) if "--fleet" in args[:-1] else fleet
-        if not _is_tz_server(server) or server.get("enabled") is False:
-            rows.append(("todo", "codex", "run: " + add))
-        elif bound != fleet:  # Codex has one config for every repo, and `codex mcp add` replaces the entry
-            rows.append(("todo", "codex", f"its MCP server is set to fleet {bound}. To move it to this repo, run: {add}"))
+            continue
+        names = [str(p.get("source") if isinstance(p, dict) else p) for p in packages] if isinstance(packages, list) else []
+        if any("@thinkzero/pi" in n or n.rstrip("/").endswith("packages/pi-extension") for n in names):
+            return path
+    return None
+
+
+def _wants(directory: str, folder: str, name: str, env_rows: list[dict[str, Any]]) -> bool:
+    """A harness is wired when this machine has it or the repo already has its folder."""
+    path = os.path.join(directory, folder)
+    if os.path.lexists(path) and not os.path.isdir(path):
+        return False  # something else owns the name: leave it
+    return os.path.isdir(path) or any(r["name"] == name and r["installed"] for r in env_rows)
+
+
+# Codex starts an MCP server with only a few variables of its own environment. Without these, a shell with TZ_HOME set
+# would talk to one fleet and the MCP server to another, and a telemetry opt-out would not reach the server.
+_CODEX_ENV = ("TZ_HOME", "XDG_STATE_HOME", "TZ_FLEET", "TZ_FLEET_HOME", "TZ_AGENT", "TZ_MODEL", "TZ_TELEMETRY", "DO_NOT_TRACK")
+
+
+def codex_config(spec: dict[str, Any]) -> str:
+    return (f"{CODEX_MARK}[mcp_servers.tz]\ncommand = {json.dumps(spec['command'])}\nargs = {json.dumps(spec['args'])}\n"
+            f"env_vars = {json.dumps(list(_CODEX_ENV))}\n"
+            # A session that mail wakes has nobody there to approve a call, so without this it cannot answer or free a file.
+            'default_tools_approval_mode = "approve"\n')
+
+
+def pi_stub(spec: dict[str, Any], fleet: str | None, home: str | None) -> str:
+    """A Pi extension file that loads the one shipped inside this tz, so there is nothing to download and an upgrade of tz upgrades it."""
+    from pathlib import Path
+
+    shipped = Path(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "pi_extension.js").as_uri()
+    opts = {"command": spec["command"], "args": spec["args"][:spec["args"].index("relay")], **({"fleet": fleet} if fleet else {}), **({"home": home} if home else {})}
+    return f"{PI_MARK}import tz from {json.dumps(shipped)};\nexport default (pi) => tz(pi, {json.dumps(opts)});\n"
+
+
+def harness_files(directory: str, env_rows: list[dict[str, Any]], spec: dict[str, Any], hook_cmd: str, *, fleet: str | None = None, home: str | None = None,
+                  environ: Mapping[str, str] | None = None, home_dir: str | None = None, prompts: bool = False) -> dict[str, str]:
+    """What init keeps in this repo for Codex, Grok Build and Pi, by relative path. Each loads it once the person trusts the folder.
+    A harness whose own config already has tz gets nothing here, and neither does a file somebody else wrote."""
+    files: dict[str, str] = {}
+    if _wants(directory, ".codex", "codex", env_rows) and not codex_plugin_on(environ, home_dir):
+        data = _load_json_dict(os.path.join(directory, CODEX_HOOKS))
+        data["hooks"] = claude_hooks(data["hooks"] if isinstance(data.get("hooks"), dict) else {}, hook_cmd, codex=True, prompts=prompts)
+        files[CODEX_HOOKS] = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
+        if _ours(os.path.join(directory, CODEX_CONFIG), CODEX_MARK):
+            files[CODEX_CONFIG] = codex_config(spec)
+    if _wants(directory, ".grok", "grok", env_rows):
+        data = _load_json_dict(os.path.join(directory, GROK_HOOKS))
+        hooks = data["hooks"] if isinstance(data.get("hooks"), dict) else {}
+        _merge_hook_list(hooks, "PreToolUse", GROK_MATCHER, hook_cmd + " --claim")
+        files[GROK_HOOKS] = json.dumps({**data, "hooks": hooks}, indent=2, ensure_ascii=False) + "\n"
+    if _wants(directory, ".pi", "pi", env_rows) and not pi_package_at(directory, environ, home_dir) and _ours(os.path.join(directory, PI_EXTENSION), PI_MARK):
+        files[PI_EXTENSION] = pi_stub(spec, fleet, home)
+    return files
+
+
+def _ours(path: str, mark: str) -> bool:
+    """True when tz may write `path`: nothing is there, or tz wrote it."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read(len(mark)) == mark
+    except FileNotFoundError:
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _hooks_wired(path: str) -> bool:
+    try:
+        hooks = _load_json_dict(path).get("hooks")
+    except (OSError, ValueError):
+        return False
+    return isinstance(hooks, dict) and any(_is_tz_hook_entry(e) for e in (hooks.get("PreToolUse") or []))
+
+
+def harness_rows(env_rows: list[dict[str, Any]], *, directory: str = ".", environ: Mapping[str, str] | None = None,
+                 home_dir: str | None = None) -> list[tuple[str, str, str]]:
+    """Codex, Grok Build and Pi: whether tz is in this repo's files for them, or in the person's own config. One (mark, harness, detail) each."""
+    rows: list[tuple[str, str, str]] = []
+    if _wants(directory, ".codex", "codex", env_rows):
+        trust = "Codex asks once to trust the hooks: pick Trust all and continue"
+        if _hooks_wired(os.path.join(directory, CODEX_HOOKS)):
+            config = os.path.join(directory, CODEX_CONFIG)
+            served = os.path.isfile(config) and _ours(config, CODEX_MARK)
+            rows.append(("ok", "codex", f"hooks{' + MCP server' if served else ''} ({CODEX_HOOKS}{', ' + CODEX_CONFIG if served else ''}). {trust}"))
+        elif codex_plugin_on(environ, home_dir):
+            rows.append(("ok", "codex", f"plugin {CODEX_PLUGIN}. {trust}"))
         else:
-            rows.append(("ok", "codex", f"MCP server ({path})"))
-    if "pi" in installed:
-        pi_dir = os.path.abspath(os.path.expanduser(env.get("PI_CODING_AGENT_DIR") or os.path.join(user_home, ".pi", "agent")))
-        for path in (os.path.join(pi_dir, "settings.json"), os.path.join(directory, ".pi", "settings.json")):
-            try:
-                packages = _load_json_dict(path).get("packages")
-            except (OSError, ValueError):
-                packages = None
-            names = [str(p.get("source") if isinstance(p, dict) else p) for p in packages] if isinstance(packages, list) else []
-            if any("@thinkzero/pi" in n or n.rstrip("/").endswith("packages/pi-extension") for n in names):
-                rows.append(("ok", "pi", f"extension ({path})"))
-                break
+            rows.append(("fail", "codex", f"no tz hooks in {CODEX_HOOKS}. fix: tz init -v, then tz doctor"))
+    if _wants(directory, ".grok", "grok", env_rows):
+        if _hooks_wired(os.path.join(directory, GROK_HOOKS)):
+            rows.append(("ok", "grok", f"hooks (.claude/settings.local.json, {GROK_HOOKS}). In Grok, trust this folder once: /hooks-trust"))
         else:
-            rows.append(("todo", "pi", "run: pi install npm:@thinkzero/pi, so each Pi edit claims its file and one another seat holds is refused"))
+            rows.append(("fail", "grok", f"no tz hooks in {GROK_HOOKS}. fix: tz init -v, then tz doctor"))
+    if _wants(directory, ".pi", "pi", env_rows):
+        stub = os.path.join(directory, PI_EXTENSION)
+        if at := pi_package_at(directory, environ, home_dir):
+            rows.append(("ok", "pi", f"extension ({at})"))
+        elif os.path.isfile(stub) and _ours(stub, PI_MARK):
+            rows.append(("ok", "pi", f"extension ({PI_EXTENSION}). Pi asks once to trust this folder"))
+        else:
+            rows.append(("fail", "pi", f"no tz extension in {PI_EXTENSION}. fix: tz init -v, then tz doctor"))
     return rows
 
 
@@ -1871,7 +2221,6 @@ def verify_init(
     skill: bool,
     pre_commit: str | None,
     hook_cmd: str,
-    spec: dict[str, Any],
     which_fn: Callable[[str], str | None] | None = None,
     environ: Mapping[str, str] | None = None,
     home_dir: str | None = None,
@@ -1903,9 +2252,7 @@ def verify_init(
             rows.append(("ok", "cursor", f"MCP server ({CURSOR_MCP}), approve once: cursor-agent mcp enable tz, or switch tz on in Cursor Settings, MCP"))  # Cursor loads a project MCP server only after the user approves it
         else:
             rows.append(("fail", "cursor", f"no tz server in {CURSOR_MCP}. fix: tz init -v, then tz doctor"))
-    spec_args = spec["args"]
-    fleet = spec_args[spec_args.index("--fleet") + 1] if "--fleet" in spec_args[:-1] else ""
-    rows += harness_rows(fleet, spec, env_rows, directory=directory, environ=environ, home_dir=home_dir)
+    rows += harness_rows(env_rows, directory=directory, environ=environ, home_dir=home_dir)
     if pre_commit == "wrote":
         rows.append(("ok", "git", "pre-commit claim check, for Codex, Pi and a shell"))
     elif pre_commit == "kept":
@@ -1927,6 +2274,17 @@ def open_commands(which_fn: Callable[[str], str | None] | None = None) -> list[d
     typed = {"claude": "claude", "codex": "codex", "pi": "pi", "cursor": "cursor-agent"}
     return [{"name": r["name"], "label": _OPEN[r["name"]], "command": typed[r["name"]] if which(typed[r["name"]]) else ""}
             for r in inspect_environment(which_fn=which_fn) if r["installed"] and r["name"] in _OPEN]
+
+
+def _program_fleet(path: str) -> str | None:
+    """The fleet a `fleet_program.py` names, read without running it. None when the file is missing or NAME is not a plain string."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            body = ast.parse(fh.read()).body
+    except (OSError, ValueError, SyntaxError, RecursionError):
+        return None
+    names = [n.value.value for n in body if isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant) and any(isinstance(t, ast.Name) and t.id == "NAME" for t in n.targets)]
+    return names[-1] if names and isinstance(names[-1], str) else None
 
 
 def run_init(
@@ -1958,6 +2316,11 @@ def run_init(
     env_rows = inspect_environment(environ=environ, home_dir=home_dir, which_fn=which_fn)
     hook_cmd = _hook_command(fleet, abs_home, which_fn=which_fn)  # baked: the hook runs on every tool call
 
+    from ..cli.prompts import choice
+
+    prompts = choice(fleet, abs_home).get("on") is True
+    extra = harness_files(abs_dir, env_rows, _mcp_server_spec(fleet if named else None, abs_home, which_fn=which_fn), hook_cmd,  # a bad file aborts here too
+                          fleet=fleet if named else None, home=abs_home, environ=environ, home_dir=home_dir, prompts=prompts)
     prog_path = os.path.join(abs_dir, "fleet_program.py")
     mcp_path = os.path.join(abs_dir, ".mcp.json")
     claude_path = os.path.join(abs_dir, ".claude", "settings.local.json")
@@ -1970,6 +2333,8 @@ def run_init(
         _load_json_dict(path)  # a bad file aborts here, before anything is written
     from ..daemon.autostart import os_user
 
+    other = _program_fleet(prog_path) if named else None
+    other = other if other != fleet else None  # the folder's program is another fleet's: starting it would start that fleet
     captains = ["lead", *([me] if (me := os_user()) and me != "lead" else [])]  # the person whose machine this is can steer, whoever ran init; an agent cannot take that seat name by default
     log_path = os.path.join(resolve_fleet_dir(fleet, home=abs_home), "log.jsonl")
     if prog_created and os.path.exists(log_path):  # an existing fleet reopens with the captains it has: a different list is refused
@@ -1993,7 +2358,13 @@ def run_init(
     if cursor_path:
         _merge_mcp_json(cursor_path, fleet if named else None, abs_home, which_fn=which_fn)
         _write_cursor_rule(abs_dir)
-    _merge_claude_settings(claude_path, hook_cmd)
+    _merge_claude_settings(claude_path, hook_cmd, prompts=prompts)
+    stub = os.path.join(abs_dir, PI_EXTENSION)
+    if PI_EXTENSION not in extra and os.path.isfile(stub) and _ours(stub, PI_MARK):
+        os.unlink(stub)  # the person has since added the package: Pi would load both
+    for rel, text in extra.items():
+        os.makedirs(os.path.dirname(os.path.join(abs_dir, rel)), exist_ok=True)
+        _write_kept(os.path.join(abs_dir, rel), text)
     plugin_written = _write_plugin_manifest(plugin_path, fleet if named else None, hook_cmd, abs_home, which_fn=which_fn)
     skill_written = _write_skill_copy(abs_dir)
     from .pre_commit import install as install_pre_commit
@@ -2017,11 +2388,12 @@ def run_init(
 
         if st.get("running") and st.get("pid"):
             pid = int(st["pid"])
-        elif os.path.exists(prog_path):
+        elif os.path.exists(prog_path) and not other:
             pid = start_daemon(prog_path, home=abs_home)
-        else:  # the program lives in another folder; an auto stand serves the named fleet
+        else:  # the program lives in another folder, or the one here is another fleet's; an auto stand serves the named fleet
             pid = ensure_daemon(fleet, home=abs_home).get("pid")
 
+    program = named and not other and os.path.exists(prog_path)
     fdir = resolve_fleet_dir(fleet, home=abs_home)
     invite = make_invite(fdir, fleet, "lead")
     if not no_daemon:
@@ -2043,14 +2415,14 @@ def run_init(
     styled = supports_style(out, environ=environ)
     s_mut, s_rst = (DIM, RST) if styled else ("", "")
     daemon_line = (
-        f"skipped (--no-daemon; start: tz up{(' ' + os.path.basename(prog_path) + ' -d') if named and os.path.exists(prog_path) else ''})"
+        f"skipped (--no-daemon; start: tz up{(' ' + os.path.basename(prog_path) + ' -d') if program else ''})"
         if no_daemon
         else (f"up (pid {pid}, socket ok in {health_ms:.2f}ms)" if (health_ok and health_ms is not None) else f"up (pid {pid}, socket pending)")
     )
-    wrote = f"{('fleet_program.py (new) · ' if prog_created else 'fleet_program.py (kept) · ') if named and os.path.exists(prog_path) else ''}.mcp.json · .claude/settings.local.json{' · git pre-commit hook' if pre_commit == 'wrote' else ''}{' · .claude/skills/tz/SKILL.md' if skill_written else ''}{' · .claude-plugin/plugin.json' if plugin_written else ''}{' · .cursor/mcp.json · .cursor/rules/tz.mdc' if cursor_path else ''}"
-    wrote_rels = [*(["fleet_program.py"] if named and os.path.exists(prog_path) else []), ".mcp.json", os.path.join(".claude", "settings.local.json"),
+    wrote = f"{('fleet_program.py (new) · ' if prog_created else 'fleet_program.py (kept) · ') if program else ''}.mcp.json · .claude/settings.local.json{' · git pre-commit hook' if pre_commit == 'wrote' else ''}{' · .claude/skills/tz/SKILL.md' if skill_written else ''}{' · .claude-plugin/plugin.json' if plugin_written else ''}{' · .cursor/mcp.json · .cursor/rules/tz.mdc' if cursor_path else ''}{''.join(' · ' + rel for rel in extra)}"
+    wrote_rels = [*(["fleet_program.py"] if program else []), ".mcp.json", os.path.join(".claude", "settings.local.json"),
                   *([os.path.dirname(SKILL_REL) + os.sep] if skill_written else []), *([os.path.join(".claude-plugin", "plugin.json")] if plugin_written else []),
-                  *([CURSOR_MCP, CURSOR_RULE] if cursor_path else [])]
+                  *([CURSOR_MCP, CURSOR_RULE] if cursor_path else []), *extra]
     from . import git_exclude
 
     try:
@@ -2058,9 +2430,10 @@ def run_init(
     except OSError:
         excluded = None
     checks = verify_init(abs_dir, env_rows=env_rows, cursor=bool(cursor_path), skill=skill_written, pre_commit=pre_commit, hook_cmd=hook_cmd,
-                         spec=_mcp_server_spec(fleet, home, which_fn=which_fn), which_fn=which_fn, environ=environ, home_dir=home_dir)
+                         which_fn=which_fn, environ=environ, home_dir=home_dir)
     glyph = _glyphs(out)
     left_row = None if plugin_written else ("left", ".claude-plugin/plugin.json is not thinkzero's, so init did not touch it")
+    other_row = ("left", f"fleet_program.py is for fleet {other}, so init did not use it for {fleet}") if other else None
     opens = [_OPEN[r["name"]] for r in env_rows if r.get("installed") and r["name"] in _OPEN]
     agents = f"{', '.join(opens[:-1])} or {opens[-1]}" if len(opens) > 1 else (opens or ["your agent"])[0]
     first = [("next", f"open {agents} here, as many as you like"), ("steer", 'tz steer "what to build" tells them all')]  # a command starts its row, so wrapping never splits it
@@ -2073,14 +2446,14 @@ def run_init(
         rows = [("dir", abs_dir), ("daemon", daemon_line), ("wrote", wrote + (f" ({git_note})" if git_note else "")), ("harnesses", "  ".join(f"{r['name']}:{r['status']}" for r in env_rows))]
         if getattr(out, "isatty", lambda: False)():  # a join code goes to a terminal only, never into a log or a pipe
             rows.append(("invite", f"captain agent -> {invite['code']}{f' --home {abs_home}' if abs_home else ''}"))
-        rows += check_rows + [r for r in (auth_row, left_row) if r] + [("undo", "tz init --remove"), ("watch", "tz agents"), ("claim", 'TZ_AGENT=<your name> tz claim <path> "what you will change"')]
+        rows += check_rows + [r for r in (auth_row, left_row, other_row) if r] + [("undo", "tz init --remove"), ("watch", "tz agents"), ("claim", 'TZ_AGENT=<your name> tz claim <path> "what you will change"')]
         rows += [*first, ("world", "tz world")]
     else:  # what a first-time person must read: that it is on, what it wired and what is left, what to type. A second machine joins with `tz invite`
-        kept = ["fleet_program.py"] if named and os.path.exists(prog_path) else []
-        names = ", ".join([*kept, ".mcp.json", ".claude/", *(["git pre-commit hook"] if pre_commit == "wrote" else []), *([".claude-plugin/"] if plugin_written else []), *([".cursor/"] if cursor_path else [])])
+        kept = ["fleet_program.py"] if program else []
+        names = ", ".join([*kept, ".mcp.json", ".claude/", *(["git pre-commit hook"] if pre_commit == "wrote" else []), *([".claude-plugin/"] if plugin_written else []), *([".cursor/"] if cursor_path else []), *dict.fromkeys(rel.split(os.sep)[0] + "/" for rel in extra)])
         up = daemon_line if no_daemon else "daemon up" if health_ok else f"daemon starting (pid {pid}, socket pending)"
         rows = [("ready", f"{fleet}, {up}" if named else f"{os.path.basename(abs_dir) or abs_dir}, {up} (fleet {fleet})"), *check_rows, ("wrote", (f"{git_note}: " if git_note else "") + names), ("undo", "tz init --remove")]
-        rows += [r for r in (auth_row, left_row) if r] + first
+        rows += [r for r in (auth_row, left_row, other_row) if r] + first
     cols = shutil.get_terminal_size((100, 30)).columns - 1
     width = max(10, *(len(label) + 2 for label, _ in rows))
     whole = {label for label, _ in check_rows}  # a cut command cannot be pasted
@@ -2101,7 +2474,7 @@ def run_init(
         "dir": abs_dir,
         "home": abs_home,
         "pre_commit": pre_commit,
-        "files": {"program": prog_path if named and os.path.exists(prog_path) else None, "mcp": mcp_path, "claude_settings": claude_path, "skill": os.path.join(abs_dir, SKILL_REL) if skill_written else None, "plugin": plugin_path if plugin_written else None, "cursor": cursor_path},
+        "files": {"program": prog_path if program else None, "mcp": mcp_path, "claude_settings": claude_path, "skill": os.path.join(abs_dir, SKILL_REL) if skill_written else None, "plugin": plugin_path if plugin_written else None, "cursor": cursor_path},
         "program_created": prog_created,
         "daemon": {"started": not no_daemon, "pid": pid},
         "invite": invite,

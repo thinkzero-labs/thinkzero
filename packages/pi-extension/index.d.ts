@@ -63,6 +63,7 @@ export interface ToolCallEvent {
 
 export interface PiHookContext {
   cwd?: string;
+  mode?: "tui" | "rpc" | "json" | "print";
 }
 
 export interface PiExtensionApi {
@@ -74,6 +75,8 @@ export interface PiExtensionApi {
   on?(event: "before_agent_start", handler: (event?: { prompt?: string }, ctx?: PiHookContext) => Promise<BeforeAgentStartResult | undefined>): void;
   on?(event: "tool_call", handler: (event: ToolCallEvent, ctx?: PiHookContext) => Promise<ToolCallBlock | undefined>): void;
   on?(event: "tool_result", handler: (event: { toolCallId?: string; content?: unknown[]; structuredContent?: unknown }) => ToolResultPatch | undefined | Promise<ToolResultPatch | undefined>): void;
+  sendMessage?(message: { customType: string; content: string; display: boolean }, options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" }): void;
+  on?(event: "agent_settled", handler: (event?: { aborted?: boolean }, ctx?: PiHookContext) => void): void;
   on?(event: "session_shutdown", handler: (event?: unknown, ctx?: PiHookContext) => Promise<void>): void;
   on?(event: string, handler: (...args: unknown[]) => unknown): void;
   addHook?(event: string, handler: (...args: unknown[]) => unknown): void;
@@ -100,6 +103,8 @@ export interface ThinkzeroOptions {
   trackWrites?: boolean;
   /** `false` turns off read interest on `read` (default `true`, or `TZ_TRACK_READS=0`). */
   trackReads?: boolean;
+  /** `false` stops mail from starting a turn while the session is idle (default `true`, or `TZ_WAKE=0`). */
+  wake?: boolean;
   /** Output path -> complete text inputs required before an edit. Local to the current directory. */
   reviewInputs?: Record<string, string[]>;
   /** Seconds a read interest lives when the file is not edited (default 60, or `TZ_READ_TTL`). */

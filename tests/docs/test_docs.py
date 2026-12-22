@@ -147,7 +147,22 @@ class TestPackagingAndManifests(unittest.TestCase):
         self.assertEqual(tz_mcp["args"], ["relay"])
         from tz.hooks.install import claude_hooks
 
-        self.assertEqual(plugin["hooks"], claude_hooks({}, "tz hook"))  # the plugin guards a repo the way tz init does
+        self.assertNotIn("hooks", plugin)  # Codex reads only the file, and Claude Code would run both
+        with open(os.path.join(REPO_ROOT, "hooks", "hooks.json"), encoding="utf-8") as fh:
+            hooks = json.load(fh)["hooks"]
+        for entry in (e for entries in hooks.values() for e in entries):
+            for hook in entry["hooks"]:
+                hook["command"] = hook["command"].removeprefix('[ -z "$CLAUDE_CODE_SESSION_ID" ] || exit 0; ')
+                self.assertTrue(hook["command"].startswith("command -v tz >/dev/null 2>&1 || "))  # quiet where tz is not installed
+                hook["command"] = hook["command"].rpartition("; exec ")[2]  # exec: the mail wait watches its parent, the harness
+        self.assertTrue(hooks["Stop"][1]["hooks"][0].pop("async"))  # Codex's word for a background hook
+        edit = hooks["PreToolUse"][0]  # Codex and Grok Build also edit with apply_patch and from the shell, and Grok gets its brief with the first call
+        self.assertEqual([e.pop("matcher") for e in hooks["PreToolUse"]], ["Edit|Write|apply_patch", "Bash", "read_file|list_dir"])
+        self.assertEqual(hooks["PreToolUse"], [edit] * 3)
+        hooks["PreToolUse"] = [edit]
+        same = claude_hooks({}, "tz hook")
+        del same["PreToolUse"][0]["matcher"]
+        self.assertEqual(hooks, same)  # beyond that, the plugin guards a repo the way tz init does
 
         with open(market_path, encoding="utf-8") as fh:
             market = json.load(fh)
@@ -258,7 +273,7 @@ const spec = servers.get("tz");
 assert.equal(spec.command, "/opt/bin/tz");
 assert.deepEqual(spec.args, ["relay", "--fleet", "demo"]);
 assert.deepEqual([spec.exposure, spec.timeout, spec.env.TZ_AGENT], ["direct", 120, "amy"]);
-assert.deepEqual([...hooks.keys()], ["before_agent_start", "tool_call", "tool_result", "session_shutdown"]);
+assert.deepEqual([...hooks.keys()], ["input", "before_agent_start", "agent_settled", "session_shutdown", "tool_call", "tool_result"]);
 
 assert.equal(extractWritePath({{ toolName: "read", input: {{ path: "a.py" }} }}), null);
 assert.equal(extractWritePath({{ toolName: "edit", input: {{ path: "/repo/src/a.py" }} }}, "/repo"), "src/a.py");
@@ -581,11 +596,13 @@ class TestDocsDiagramsAndExecutableExamples(unittest.TestCase):
                     known = {o for act in verbs[verb]._actions for o in act.option_strings}
                     for flag in re.findall(r"(?<=\s)--[a-z-]+", rest):
                         self.assertIn(flag, known, f"skill names an unknown flag for tz {verb}: {line.strip()}")
-        self.assertTrue({"claim", "done", "brief", "ask", "recv", "send", "put", "get", "doctor", "init", "optimize"} <= seen)
+        self.assertTrue({"claim", "done", "brief", "ask", "recv", "send", "put", "get", "doctor", "init"} <= seen)
         with open(os.path.join(REPO_ROOT, "MANIFEST.in"), encoding="utf-8") as fh:
             self.assertIn("graft skills", fh.read())
         with open(os.path.join(SRC_DIR, "tz", "SKILL.md"), encoding="utf-8") as fh:
             self.assertEqual(fh.read(), text, "src/tz/SKILL.md must match skills/tz/SKILL.md")
+        with open(os.path.join(SRC_DIR, "tz", "pi_extension.js"), encoding="utf-8") as shipped, open(os.path.join(REPO_ROOT, "packages", "pi-extension", "index.js"), encoding="utf-8") as fh:
+            self.assertEqual(shipped.read(), fh.read(), "src/tz/pi_extension.js must match packages/pi-extension/index.js")  # tz init loads the shipped one
 
     def test_cli_verbs_and_unix_pipe_example(self) -> None:
         parser = build_parser()

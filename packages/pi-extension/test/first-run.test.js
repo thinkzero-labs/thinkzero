@@ -44,3 +44,31 @@ test("/tz checks the executable and distinguishes review, default and disabled c
   assert.equal(warning, "warning");
   assert.match(failure, /TZ_BIN/);
 });
+
+test("mail wakes an idle session, and a session nobody can wake never waits", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tz-pi-wake-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // Stands in for `tz hook --wake`: note the payload, then exit 2 with mail, as the hook does.
+  const seen = path.join(dir, "payload.json");
+  const script = `let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+    require("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ args: process.argv.slice(1), ...JSON.parse(s) }));
+    console.error("ok wait mail: 1 for demo\\nfrom bob: rebase please"); process.exit(2); });`;
+  const run = (options, mode) => new Promise((done) => {
+    const late = setTimeout(() => done(null), 1500);
+    const resolve = (sent) => { clearTimeout(late); done(sent); };
+    const hooks = {};
+    extension({ on: (name, fn) => (hooks[name] ??= []).push(fn), registerCommand() {}, sendMessage: (...sent) => resolve(sent) },
+      { agent: "demo", fleet: "example", env: {}, command: process.execPath, args: ["-e", script, "--"], trackWrites: false, trackReads: false, ...options });
+    for (const fn of hooks.agent_settled ?? []) fn({}, { mode, cwd: dir });
+  });
+  assert.equal(await run({}, "print"), null, "pi -p ends after its run");
+  assert.equal(await run({ wake: false }, "tui"), null, "wake: false turns it off");
+  assert.equal(fs.existsSync(seen), false);
+  const [message, options] = await run({}, "tui");
+  assert.deepEqual(options, { triggerTurn: true, deliverAs: "followUp" });
+  assert.match(message.content, /from bob: rebase please/);
+  const payload = JSON.parse(fs.readFileSync(seen, "utf8"));
+  assert.deepEqual(payload.args, ["hook", "--fleet", "example", "--wake"]);
+  assert.equal(payload.harness, "pi");
+  assert.equal(payload.session_id, "demo");
+});

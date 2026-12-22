@@ -236,12 +236,19 @@ class TestReachNote(unittest.TestCase):
     def test_idle_seat_warns_and_active_seat_does_not(self) -> None:
         self.assertIn("mac is idle (last active 1h ago)", reach_note("mac", "me", self.ROWS, {"mac": 0.0}, 3600.0) or "")
         self.assertIsNone(reach_note("mac", "me", self.ROWS, {"mac": 3590.0}, 3600.0))
+        for seat in ("mac", "bob"):  # idle, or never joined: mail starts its next turn
+            self.assertIsNone(reach_note(seat, "me", self.ROWS, {"mac": 0.0}, 3600.0, waiting={seat}))
         self.assertIn("No other agent is active now.", reach_note("mac", "me", self.ROWS, {"me": 3600.0}, 3600.0) or "")
 
     def test_unknown_name_role_coach_and_seat_id(self) -> None:
         self.assertIn("no agent is named bob", reach_note("bob", "me", self.ROWS, {}, 0.0) or "")
         for target in ("local", "coach", "s2"):
             self.assertIsNone(reach_note(target, "me", self.ROWS, {}, 0.0))
+
+    def test_a_seat_that_finished_is_said_to_be_finished(self) -> None:
+        note = reach_note("mac", "me", self.ROWS, {"mac": 3590.0}, 3600.0, finished=15.0) or ""  # active seconds ago, and done
+        self.assertIn("mac ran tz done 15s ago and holds nothing", note)
+        self.assertIsNone(reach_note("mac", "me", self.ROWS, {"mac": 3590.0}, 3600.0, finished=15.0, waiting={"mac"}))
 
     def test_row_idle_wins_over_the_log(self) -> None:  # a seat that only reads mail writes no claim, but its calls count
         rows = [dict(r, idle=5.0) for r in self.ROWS]

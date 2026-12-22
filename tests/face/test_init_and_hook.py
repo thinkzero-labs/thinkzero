@@ -110,17 +110,17 @@ class TestInitKeepsUserFiles(InitHookTestBase):
         self.assertFalse(os.path.exists(os.path.join(work, ".mcp.json")))
         self.assertFalse(os.path.exists(os.path.join(work, ".claude")))
 
-    def test_init_prints_a_whole_codex_line_only_when_codex_is_installed(self) -> None:
+    def test_init_wires_codex_only_where_codex_is_and_never_its_own_config(self) -> None:
         work = os.path.join(self.tmp, "ws")
-        self.assertNotIn("codex mcp add", self._init(work))
-        out = io.StringIO()
-        with mock.patch("shutil.get_terminal_size", return_value=os.terminal_size((40, 20))):  # a narrow screen must not cut the command
-            run_init(directory=work, fleet="keep", home=os.path.join(self.tmp, "h"), no_daemon=True, stream=out,
-                     environ={"HOME": self.tmp}, home_dir=self.tmp, which_fn=lambda n: "/bin/codex" if n == "codex" else None)
-        line = next(ln for ln in out.getvalue().splitlines() if ln.startswith("→ codex "))
-        argv = shlex.split(line.partition("run: ")[2])
-        self.assertEqual(argv[:5], ["codex", "mcp", "add", "tz", "--"])
-        self.assertEqual(argv[-5:], ["relay", "--fleet", "keep", "--home", os.path.abspath(os.path.join(self.tmp, "h"))])
+        self._init(work)
+        self.assertFalse(os.path.exists(os.path.join(work, ".codex")))
+        run_init(directory=work, fleet="keep", home=os.path.join(self.tmp, "h"), no_daemon=True, stream=io.StringIO(),
+                 environ={"HOME": self.tmp}, home_dir=self.tmp, which_fn=lambda n: "/bin/codex" if n == "codex" else None)
+        import tomllib
+
+        with open(os.path.join(work, ".codex", "config.toml"), "rb") as f:
+            args = tomllib.load(f)["mcp_servers"]["tz"]["args"]
+        self.assertEqual(args[-5:], ["relay", "--fleet", "keep", "--home", os.path.abspath(os.path.join(self.tmp, "h"))])
         self.assertFalse(os.path.exists(os.path.join(self.tmp, ".codex")))  # init never writes Codex's own config
 
     def test_init_wires_cursor_only_where_cursor_is_and_remove_undoes_it(self) -> None:
@@ -438,6 +438,34 @@ class TestTzInit(InitHookTestBase):
         self.assertTrue(os.path.isfile(os.path.join(work, ".claude", "settings.local.json")))
         self.assertTrue(os.path.isfile(os.path.join(work, ".claude-plugin", "plugin.json")))
         self.assertFalse(stand_status("nod1", home=home)["running"])
+
+    def test_init_for_a_new_fleet_never_starts_the_fleet_another_program_names(self) -> None:
+        work, home, user = (os.path.join(self.tmp, d) for d in ("two", "h", "u"))
+        os.makedirs(user)
+
+        def init(fleet: str, **kw: object) -> str:
+            out = io.StringIO()
+            run_init(directory=work, fleet=fleet, home=home, stream=out, environ={"HOME": user}, home_dir=user, which_fn=lambda name: None, **kw)
+            return " ".join(out.getvalue().split())
+
+        self.assertNotIn("is for fleet", init("oldf", no_daemon=True))
+        path = os.path.join(work, "fleet_program.py")
+        with open(path, encoding="utf-8") as fh:
+            before = fh.read()
+        try:
+            said = init("newf")
+            self.assertTrue(stand_status("newf", home=home)["running"])
+            self.assertFalse(stand_status("oldf", home=home)["running"])
+        finally:
+            for name in ("newf", "oldf"):
+                if stand_status(name, home=home)["running"]:
+                    stand_stop(name, home=home)
+        self.assertIn("fleet_program.py is for fleet oldf, so init did not use it for newf", said)
+        self.assertIn("ready newf, daemon up", said)
+        self.assertNotIn("wrote fleet_program.py", said)
+        self.assertNotIn("fleet_program.py -d", init("newf", no_daemon=True))  # nor a start command that would start oldf
+        with open(path, encoding="utf-8") as fh:
+            self.assertEqual(fh.read(), before)
 
 
 class TestTzHookRadar(InitHookTestBase):

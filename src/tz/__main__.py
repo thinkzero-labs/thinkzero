@@ -170,6 +170,9 @@ def _cmd_init(args: argparse.Namespace) -> int:
             no_daemon=args.no_daemon,
             verbose=args.verbose,
         )
+        from .cli.prompts import ask_once
+
+        ask_once(ready["fleet"], ready["home"], ready["dir"])
     except Exception as err:
         print(f"tz init: {err}", file=sys.stderr)
         return 2
@@ -207,6 +210,12 @@ def _cmd_fleet(args: argparse.Namespace) -> int:
             mission.show(url)
         return 0
     return run(args.fleet, args.home, demo=args.demo, port=args.port, me=args.me, only=args.ask, show=args.show)
+
+
+def _cmd_prompts(args: argparse.Namespace) -> int:
+    from .cli.prompts import run_prompts
+
+    return run_prompts(args.fleet, args.home, args.action, args.seat, args.said, args.json)
 
 
 def _cmd_telemetry(args: argparse.Namespace) -> int:
@@ -998,7 +1007,9 @@ def _cmd_ask(args: argparse.Namespace) -> int:
     from .cli.verbs import run_ask
 
     try:
-        text = _body_arg(args.question, args.file, "ask")
+        from .cli.asks import with_fields
+
+        text = with_fields(_body_arg(args.question, args.file, "ask"), args.kind, args.recommend, args.undo)
     except (OSError, ValueError) as err:
         return fail("ask", err, "tz ask -h")
     return run_ask(args.fleet, args.home, args.target, text, thread=args.task)
@@ -1215,6 +1226,15 @@ def build_parser() -> argparse.ArgumentParser:
     tl = sub.add_parser("telemetry", help="Anonymous daily usage counts: status (what is sent), on, or off. TZ_TELEMETRY=0 always wins")
     tl.add_argument("action", nargs="?", choices=("on", "off", "status"), default="status", help="Default: status")
     tl.set_defaults(fn=_cmd_telemetry)
+
+    pr = sub.add_parser("prompts", help="Save what you type to agents here, on this machine only, so the next agent can pick up cut-off work. Off until you turn it on")
+    pr.add_argument("action", nargs="?", choices=("on", "off", "status", "show", "clear"), default="status", help="Default: status. clear deletes every saved message")
+    pr.add_argument("seat", nargs="?", help="With show: only what was typed to this seat")
+    pr.add_argument("--said", help="With on or off, from an agent: the person's answer, in their words")
+    pr.add_argument("--json", action="store_true", help="JSON: one message a line for show")
+    pr.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
+    pr.add_argument("--home", help="Base fleets state directory")
+    pr.set_defaults(fn=_cmd_prompts)
 
     bd = sub.add_parser("board", help="Render single-source-of-truth markdown/JSON board from log")
     bd.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
@@ -1580,6 +1600,9 @@ def build_parser() -> argparse.ArgumentParser:
     ak.add_argument("question", nargs="*", help="The question, or - for stdin")
     ak.add_argument("--file", help="Ask the text of this file")
     ak.add_argument("--task", help="Link the ask to this task's thread")
+    ak.add_argument("--kind", help="What a yes allows: push, merge, local, deploy, release, spend or choice")
+    ak.add_argument("--recommend", help="The option you recommend, in one line")
+    ak.add_argument("--undo", help="How the step is undone, in one line. Leave it out when it cannot be")
     _world_flags(ak)
     ak.set_defaults(fn=_cmd_ask)
 

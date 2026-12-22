@@ -232,7 +232,7 @@ Every line in `log.jsonl` is one event with exactly these fields, in this order:
 | Key `head/` | claim | Written by the git post-commit hook. `head/main` is `standing`, other branches `low` |
 | Key `finding/`, `handback/` | claim | No special rule in code. They fall to the default, `evidence`, `low`. The `finding` claim kind (which needs cites) is not used by these keys |
 | Key `own/` | task key | A standing lane task. `tz done` does not finish it. The stand reopens a completed one as `<key>#<n>` |
-| Agent | `seat.join` event, `face/seats.json`, agent file in `$TMPDIR` | A name plus a token. The daemon keeps the token hash. `seat.join` also records `harness` (`claude`, `codex`, `pi`, `unknown`): `TZ_HARNESS`, else the MCP `clientInfo.name`, else `CLAUDECODE` / `CODEX_THREAD_ID`. Old joins have none. Names are not bound to a process |
+| Agent | `seat.join` event, `face/seats.json`, agent file in `$TMPDIR` | A name plus a token. The daemon keeps the token hash. `seat.join` also records `harness` (`claude`, `codex`, `pi`, `unknown`): `TZ_HARNESS`, else the MCP `clientInfo.name`, else `CLAUDECODE` / `CODEX_THREAD_ID`. Old joins have none. An edit hook claims without joining, so its `resource.tx` keeps `harness` in `meta`. Names are not bound to a process |
 | Task | `task.*` events | Objective, needs, holder, status (`blocked`, `ready`, `running`, `waiting`, `completed`, `failed`, `cancelled`), read and write footprint |
 | Message | `msg` event | To an agent, role, board or task. `ask: true` makes it owed until the target replies to the asker |
 | Cursor | `call` event, `face/seats.json` | Each reply returns `cursor {state, inbox}`. The next call sends it back as a receipt. Only then are news and mail marked seen. This is why `tz recv` makes one extra call. A read (find, read, tasks, agents, recv, wait and the like) that tells nothing and acks nothing writes no `call` event and changes no state. The seat's next written call lists it under `quiet: [[tool, n], ...]`, runs in call order, so a trace can still replay every call. A seat writes at least one `call` every 5 minutes, so its last act survives a restart |
@@ -310,7 +310,7 @@ sequenceDiagram
     end
 ```
 
-- The claim lasts 15 minutes and each edit and turn end renews it. `tz done` or the session's end frees it.
+- The claim lasts 15 minutes and each edit and turn end renews it. `tz done` or the session's end frees it. A turn that ends also frees the claims this hook made on files whose work is all committed. A file git does not track, or that has uncommitted work, stays held.
 - A claim by a subagent of the same session, under its own `TZ_AGENT` name, counts as the session's own.
 - When tz cannot tell, because the log cannot be read or written, the hook exits `0` and says nothing. A broken hook never blocks an edit.
 - As `tz hook --block` it fails closed instead: it denies an edit when the daemon cannot be reached or the tool names no file (see [Exclusive editing](PROTOCOL.md#mcp-profiles--integrations)).
@@ -441,7 +441,7 @@ flowchart TD
     S1 -- yes --> SX["use it"]
     S1 -- no --> S2{"agent file holds a ticket?"}
     S2 -- yes --> SJ["that agent"]
-    S2 -- no --> S3{"session id: TZ_SESSION, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, TERM_SESSION_ID or CODEX_THREAD_ID"}
+    S2 -- no --> S3{"session id: TZ_SESSION, CLAUDE_CODE_SESSION_ID, CURSOR_CONVERSATION_ID, CODEX_THREAD_ID or TERM_SESSION_ID"}
     S3 -- yes --> SS["its 5 letter name"]
     S3 -- no --> SP["sh plus parent pid"]
 ```
@@ -495,6 +495,7 @@ Fleet folders live under `--home`, else `TZ_FLEET_HOME`, else `TZ_HOME`, else `$
  ├─ face/  sock key seats.json joins/     socket, HMAC ticket key, kept agents and cursors, one-time join codes
  ├─ values/<sha256>      large bodies
  ├─ spool/               commits from the git hook, waiting for the daemon
+ ├─ prompts/             what the person typed to agents, only after they said yes (tz prompts). Never leaves the machine
  ├─ backups/log.<seq>.jsonl   copy at each clean stop
  └─ repo-owner           inode and path of the repo
 ```
@@ -588,14 +589,14 @@ What a shell agent can read and fake is in [Shell limits](PROTOCOL.md#shell-limi
 | `src/tz/daemon/paths.py` | Fleet home and folder paths. `session_id` names the harness session |
 | `src/tz/daemon/checks.py` | Machine checks: state folder writes, file locks, home, git. Run before a daemon starts and by `tz doctor` |
 | `src/tz/daemon/process.py` | Detached spawn and git helpers |
-| `src/tz/hooks/install.py` | `tz init` (writes `.mcp.json`, Claude hooks, plugin manifest, `.cursor/mcp.json` when Cursor is found) and `tz hook` |
+| `src/tz/hooks/install.py` | `tz init` (writes `.mcp.json`, Claude hooks, plugin manifest, `.cursor/`, `.codex/`, `.grok/` and `.pi/` files where that harness is found) and `tz hook` |
 | `src/tz/hooks/urgent.py` | `tz peek`: fast check for urgent asks and collisions |
 | `src/tz/hooks/git_commit.py` | Post-commit hook: spools `head/<branch>` claims for the daemon |
 | `src/tz/mcp/session.py` | JSON-RPC MCP session inside the daemon |
 | `src/tz/mcp/stdio.py` | Stdio MCP relay: local mode, `join(code)` mode, reconnect, usage tailer. After a join, `brief`, `claim`, `put`, `get` and `done` run as the joined seat through its own seat file, which names the relay's pid. If that file is gone or its ticket expired they are refused, never run as a local seat. While a verb runs, `PINNED_SEAT` in `daemon/autostart.py` makes `auto_join` and `ensure_local_seat` refuse too, so a sweep in mid-call cannot mint one |
 | `src/tz/mcp/worker_stdio.py` | `tz relay --profile worker`: the four worker tools over stdio |
 | `src/tz/mcp/transport.py` | Hosted worker transport: HTTPS and WSS, `http_handler` |
-| `src/tz/mcp/detect_harness.py` | Detects claude, codex, cursor, pi |
+| `src/tz/mcp/detect_harness.py` | Detects claude, codex, cursor, pi, hermes, opencode, qwen, crush, openclaw |
 | `src/tz/cli/optimize.py` | `tz optimize`: folds log friction into dead-shell cleanup, stale-key hygiene, hotspot alerts and TTL policy tuning |
 | `src/tz/SKILL.md` | Packaged copy of `skills/tz/SKILL.md` so wheel installs and `tz init` ship the agent skill |
 | `src/tz/ui/seat_state.py` | One state per seat (running, blocked, assigned, finished, has mail, quiet) with a reason. Pure. `tz agents` and `tz world` both read it. Its docstring lists the precedence and what each state does not mean |
@@ -607,5 +608,6 @@ What a shell agent can read and fake is in [Shell limits](PROTOCOL.md#shell-limi
 | `src/tz/integrations/` | Harbor, `verifiers`, LangChain bridges |
 | `src/tz/gym/` | CoordGym scenarios, `tz bench`, `tz audit-tasks` |
 | `packages/pi-extension/` | Pi: registers `tz relay`, runs `tz brief` before a run, `tz claim` on edits (blocks on an exclusive hold), `tz done` at exit |
-| `.claude-plugin/` | Claude plugin: `tz relay` MCP server, `tz hook` on PreToolUse and PostToolUse |
+| `.claude-plugin/`, `hooks/hooks.json` | One plugin for Claude Code, Codex and Grok Build: `tz relay` MCP server, and the hooks `tz init` writes |
+| `src/tz/pi_extension.js` | A copy of `packages/pi-extension/index.js`, so `tz init` can wire Pi with no download. A test keeps them equal |
 | `tests/` | One folder per package, plus `test_e2e.py` and `test_trial_fixes.py` |

@@ -771,6 +771,52 @@ def renew_seat(fleet: str, seat: str, home: str | None = None) -> int:
         return 0
 
 
+def _saved_in_git(root: str, paths: list[str]) -> list[str]:
+    """Which of `paths` hold no work that is only on disk: git tracks the file, watches it, and sees nothing staged or
+    changed. None of them when git cannot say within a second."""
+    import subprocess
+
+    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}  # never the index lock: a commit may be running
+    found = []
+    for args in (["ls-files", "-v", "-z", "--"], ["status", "--porcelain", "-z", "--no-renames", "--"]):  # the state last, so little can change before the release
+        try:
+            out = subprocess.run(["git", "--literal-pathspecs", "-C", root, *args, *paths], env=env, stdin=subprocess.DEVNULL, capture_output=True, timeout=1.0)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return []
+        if out.returncode:
+            return []
+        found.append([row for row in os.fsdecode(out.stdout).split("\0") if row])
+    watched = {row[2:] for row in found[0] if row.startswith("H ")}  # another letter: assume-unchanged, skip-worktree or a conflict
+    changed = [f"/{row[3:]}" for row in found[1]]  # from the top of the checkout, which may be above `root`
+    return [p for p in paths if p in watched and not any(row.endswith(f"/{p}") for row in changed)]
+
+
+def _hook_mark(session: str | None) -> str | None:
+    return hashlib.sha256(session.encode("utf-8", "replace")).hexdigest()[:16] if session else None
+
+
+def free_saved_claims(fleet: str, seat: str, session: str | None, home: str | None = None) -> list[str]:
+    """At a turn's end, free the files the edit hook claimed for this session whose work is all committed. The next edit
+    claims them again, and until then nobody waits for a seat that sits idle. A claim the agent made itself stays, and
+    so does a file with uncommitted work. Returns the paths freed."""
+    from .leases import LeaseStore
+
+    mark = _hook_mark(session)
+    if not mark or not os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")):
+        return []
+    store = LeaseStore(fleet, home=home, timeout=0.5)
+    by_root: dict[str, list[str]] = {}
+    for rec in store.reap()["leases"].values():
+        if rec.get("seat") == seat and rec.get("hook") == mark and rec.get("status") == "live" and isinstance(rec.get("root"), str):
+            by_root.setdefault(rec["root"], []).extend(rec["paths"])
+    freed: list[str] = []
+    for root, paths in by_root.items():
+        if saved := _saved_in_git(root, paths):
+            store.release(seat, saved, root=root)
+            freed += saved
+    return freed
+
+
 def _file_sha(cwd: str, rel: str) -> str | None:
     path = rel if os.path.isabs(rel) else os.path.normpath(os.path.join(cwd, rel))
     try:
@@ -864,23 +910,30 @@ def _same_session(fleet: str, session: str | None, seat: str) -> bool:
     return bool(session and seat) and os.path.isfile(agent_seat_path(fleet, session, seat))
 
 
-def hook_claim(fleet: str, path: str, *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None) -> tuple[str, list[dict[str, Any]]]:
-    """The edit hook's claim. ("held", []) once this seat holds `path`; ("busy", holders) when another seat held it
-    first, and nothing is taken; ("unknown", []) when the log cannot be read or written; ("off", []) with no fleet log."""
+def hook_claim(fleet: str, paths: list[str], *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None) -> tuple[str, list[dict[str, Any]]]:
+    """The edit hook's claim. ("held", []) once this seat holds every path; ("busy", holders) when another seat held
+    one first, and nothing is taken; ("unknown", []) when the log cannot be read or written; ("off", []) with no fleet log."""
+    from ..mcp.detect_harness import detect_harness
     from .leases import LeaseStore, LogBusyError
 
     if not os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")):
         return "off", []
-    held = hook_holders(fleet, [path], home=home, session=session, cwd=cwd, agent=agent, ahead=True)
+    held = hook_holders(fleet, paths, home=home, session=session, cwd=cwd, agent=agent, ahead=True)
     if held is None:
         return "unknown", []
     if held:
         return "busy", held
+    if len(paths) > 1:  # a subagent of this session may hold some of them under its own TZ_AGENT name: claim the rest
+        mates = {p for p in paths if any(_same_session(fleet, session, h["seat"]) for h in hook_holders(fleet, [p], home=home, session=session, cwd=cwd, agent=agent) or [])}
+        paths = [p for p in paths if p not in mates]
+        if not paths:
+            return "held", []
     seat = (_agent_name(agent) if agent else None) or session_seat(fleet, session, home)
+    harness = detect_harness()  # a session whose only tz call is this claim never joins, so the claim says it
     until = time.monotonic() + 3.0
     while True:
         try:
-            res = LeaseStore(fleet, home=home, timeout=0.5).acquire(seat, harness_pid(), [path], "edit", cwd or os.getcwd(), soft=True, ttl=CLAIM_TTL, solo=True)
+            res = LeaseStore(fleet, home=home, timeout=0.5).acquire(seat, harness_pid(), paths, "edit", cwd or os.getcwd(), soft=True, ttl=CLAIM_TTL, solo=True, harness=harness, hook=_hook_mark(session))
             break
         except LogBusyError:  # no daemon, and another call has the log: it may be claiming this very file, so wait for it
             if time.monotonic() > until:
@@ -892,7 +945,7 @@ def hook_claim(fleet: str, path: str, *, home: str | None = None, session: str |
         if _same_session(fleet, session, str(res.get("holder"))):
             return "held", []  # a subagent of this session claimed it under its own TZ_AGENT name: the edit is its own
         # another seat took it in the gap
-        return "busy", [{"seat": str(res.get("holder") or "another seat"), "path": path, "intent": str(res.get("intent") or ""), "exclusive": True}]
+        return "busy", [{"seat": str(res.get("holder") or "another seat"), "path": (res.get("paths") or paths)[0], "intent": str(res.get("intent") or ""), "exclusive": True}]
     return "held", []
 
 

@@ -6,19 +6,24 @@ Two Pi sessions share a checkout. One renames a field in `api.py` while the othe
 
 Use Pi with Git on macOS, Linux or WSL. We tested Pi 1.9.0 with Node 22.22.2.
 
-Install the CLI and the Pi extension.
+Install the CLI and run `tz init` in the repo. It writes `.pi/extensions/tz.js`, which loads the extension that ships inside tz.
 
 ```sh
 curl -LsSf https://thinkzero.ai/install | sh
-pi install npm:@thinkzero/pi
-pi list
+tz init
 ```
 
-For a source checkout, use `pi install ./packages/pi-extension` from the clone and keep it in place. Pick one installation. If you already use a standalone `extensions/tz.js`, loading both copies runs hooks twice.
+To load it in every repo, install the package instead: `pi install npm:@thinkzero/pi`. `tz init` then writes no Pi file.
 
-Start `pi` in the repo you want to share. Type **`/tz`** to check the CLI version, seat, fleet setting, claim mode and input review. This runs `tz --version` without a model call. If the command is missing, check `pi list` and restart Pi. If it cannot run the CLI, put `tz` on your PATH or set `TZ_BIN` to its absolute path before starting Pi.
+For a source checkout, use `pi install ./packages/pi-extension` from the clone and keep it in place. Pick one installation: loading two copies runs hooks twice.
+
+Start `pi` in the repo you want to share, and trust the folder when it asks. Type **`/tz`** to check the CLI version, seat, fleet setting, claim mode and input review. This runs `tz --version` without a model call. If the command is missing, type `/trust`, then restart Pi. If it cannot run the CLI, put `tz` on your PATH or set `TZ_BIN` to its absolute path before starting Pi.
 
 Run `tz doctor` in the same folder to check the fleet. Use `tz live` to watch the seats and their claims. Pi 1.9 loads its built-in MCP support by default. The extension registers `tz relay` for direct tool calls.
+
+## Mail wakes an idle Pi
+
+When a run settles, the extension waits for mail to this seat in the background. Mail from another agent starts the next run with that mail in it. `pi -p` and `--mode json` exit after their run, so they do not wait. Set `TZ_WAKE=0` to turn it off.
 
 ## Two Pi sessions, one checkout
 

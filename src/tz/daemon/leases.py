@@ -176,6 +176,8 @@ def lease_rows(grants: Any, now: float | None = None) -> dict[str, dict[str, Any
                 rec["repo"] = meta["repo"]
         else:
             rec["any_root"] = True  # a daemon-side scope names no checkout, so it meets every repo
+        if isinstance(meta.get("hook"), str):
+            rec["hook"] = meta["hook"]
         if isinstance(meta.get("label"), str):
             rec["labels"] = {scope: meta["label"]}
         if g["mode"] == "exclusive":
@@ -237,12 +239,15 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
         if old is not None and mode in (None, old["mode"]) and not deps and (soft or not intent or intent == old["note"]):
             keep = max(ttl_ms or 0, old["ttl_ms"])  # a hook's 120 s must not cut a longer claim short
             moved = {"sha": hashes[path]} if hashes.get(path) and hashes[path] != old["meta"].get("sha") else None  # the holder's own edit is the new baseline
+            if not soft and old["meta"].get("hook"):
+                moved = {**(moved or {}), "hook": None}  # the agent claims it itself now, so a turn's end must not free it
             if not soft or moved or now - (old["expires_ms"] - old["ttl_ms"]) >= old["ttl_ms"] / 4:
                 old = fl.renew_resource(old["id"], ttl_ms=keep, now_ms=now, meta=moved, _caller=who)
             grants.append(old)
         else:
-            meta = {"root": root, "repo": repo, "cwd": req.get("cwd") if req.get("cwd") != root else None, "pid": req.get("pid"), "sha": hashes.get(path), "label": labels.get(path),
-                    "first": None if old is None else _first(old)}  # a new intent does not lose the seat its place
+            meta = {"root": root, "repo": repo, "cwd": req.get("cwd") if req.get("cwd") != root else None, "pid": req.get("pid"), "sha": hashes.get(path), "label": labels.get(path), "harness": req.get("harness") if isinstance(req.get("harness"), str) else None,
+                    "first": None if old is None else _first(old),  # a new intent does not lose the seat its place
+                    **({"hook": req["hook"][:64]} if isinstance(req.get("hook"), str) else {})}
             rid = req.get("request_id")
             keep_mode = mode or (old["mode"] if old is not None else None)  # a new intent on a held path keeps its mode unless one is named
             try:
@@ -639,11 +644,14 @@ class LeaseStore:
         capacity: int | None = None,
         request_id: str | None = None,
         solo: bool = False,
+        harness: str | None = None,
+        hook: str | None = None,
     ) -> dict[str, Any]:
         """Hold `paths` for `seat`. `mode` None follows the fleet's policy for the scope, else advisory.
 
         `observe_files` False names no checkout (a worker or a URI scope). `soft` is the hook: it renews quietly.
-        `solo` takes nothing while another seat held a path first.
+        `solo` takes nothing while another seat held a path first. `harness` is for a hook, which claims without joining.
+        `hook` marks a claim the edit hook made, with the session it made it for.
         """
         clean = list(dict.fromkeys(paths))
         if not clean or len(clean) > _LEASE_PATHS or not all(isinstance(p, str) and p.strip() and len(p) <= 512 for p in clean):
@@ -653,7 +661,7 @@ class LeaseStore:
         req: dict[str, Any] = {"op": "acquire", "seat": seat, "pid": pid, "paths": clean, "intent": (intent or "")[:200], "ttl": None if ttl is None else float(ttl),
                                "mode": "exclusive" if exclusive else mode, "soft": soft, "ticket": ticket, "capacity": capacity, "request_id": request_id, "solo": solo,
                                "labels": {k: v for k, v in (labels or {}).items() if isinstance(k, str) and isinstance(v, str) and v and v != k},
-                               "depends_on": dict(depends_on or {}), **({"sub": os.environ["TZ_HOLDER"]} if os.environ.get("TZ_HOLDER") else {})}
+                               "depends_on": dict(depends_on or {}), **({"harness": harness} if harness else {}), **({"hook": hook} if hook else {}), **({"sub": os.environ["TZ_HOLDER"]} if os.environ.get("TZ_HOLDER") else {})}
         if observe_files:
             base = os.path.abspath(cwd or os.getcwd())
             root = worktree_root(base)

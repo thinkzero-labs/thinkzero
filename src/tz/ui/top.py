@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, TextIO
 
 from ..core.types import SYSTEM_NAMES, head_line, overlap_scope
+from ..mcp.detect_harness import clean_harness
 from .text import BIDI as _BIDI, clean_controls
 
 ACTIVE_S = 120.0  # a seat is active if it wrote or held a live lease this recently
@@ -49,6 +50,7 @@ class Snap:
     done: list[tuple[str, str, float]] = field(default_factory=list)  # who, text, ts
     log: list[tuple[str, float]] = field(default_factory=list)  # words, ts
     heard: dict[str, float] = field(default_factory=dict)  # agent -> last event of any kind, reads and calls too
+    harness: dict[str, str] = field(default_factory=dict)  # agent -> what its edit hook said it runs in, for a seat that never joined
 
 
 def supports_style(stream: TextIO | None = None, environ: dict[str, str] | None = None) -> bool:
@@ -197,6 +199,8 @@ def build(fleet: str, events: list[dict], leases: dict[str, dict], now: float, *
             seen[agent] = max(seen.get(agent, 0.0), when)
         if isinstance(agent, str) and agent and agent not in SYSTEM_NAMES and kind != "worker.lost" and not (kind == "seat.gone" and body.get("by") not in (None, agent)):  # a captain closing a seat is not that seat acting, nor is the daemon noting its driver went silent
             snap.heard[agent] = max(snap.heard.get(agent, 0.0), when)
+        if kind == "resource.tx" and isinstance(agent, str) and isinstance(body.get("meta"), dict) and (said := clean_harness(body["meta"].get("harness"))) != "unknown":
+            snap.harness[agent] = said
         if kind == "claim" and isinstance(body.get("key"), str):
             key, gone = body["key"], body.get("body") is None
             if key.startswith("claim/") and key.count("/") >= 2:

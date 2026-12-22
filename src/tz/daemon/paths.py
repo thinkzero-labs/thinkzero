@@ -30,16 +30,16 @@ def fleet_log_path(fleet_name: str, home: str | None = None) -> str:
     return os.path.join(fleet_dir(fleet_name, home), "log.jsonl")
 
 
-SESSION_VARS = ("TZ_SESSION", "CLAUDE_CODE_SESSION_ID", "CURSOR_CONVERSATION_ID", "TERM_SESSION_ID", "CODEX_THREAD_ID")
+SESSION_VARS = ("TZ_SESSION", "CLAUDE_CODE_SESSION_ID", "CURSOR_CONVERSATION_ID", "HERMES_SESSION_ID", "OPENCODE_SESSION_ID", "QWEN_CODE_SESSION_ID",
+                "CRUSH_SESSION_ID", "CODEX_THREAD_ID", "TERM_SESSION_ID")
 
 
 def session_id(env: Mapping[str, str] | None = None) -> str | None:
     """The id of the harness session this process runs in, or None.
 
-    `TZ_SESSION` lets any harness or adapter name its session. The terminal's id stays ahead of the
-    Codex thread id, as before 2.1, so a Codex session running in a terminal keeps its seat on upgrade.
-    A Cursor chat's id is ahead of the terminal's: two chats of one Cursor window share a terminal id, and
-    with no id of their own they were one seat. A harness started inside another one shares the outer id:
+    `TZ_SESSION` lets any harness or adapter name its session. Every harness's own id is ahead of the terminal's: its
+    edit hooks are given only that id, so a shell that went by the terminal was another seat than the hook that claimed
+    its edits, and two chats of one Cursor window share a terminal id. A harness started inside another one shares the outer id:
     give it `TZ_AGENT` or `TZ_SESSION`.
     """
     env = os.environ if env is None else env

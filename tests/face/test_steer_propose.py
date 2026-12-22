@@ -133,7 +133,8 @@ class FleetTest(unittest.TestCase):
         hint = next(l for l in mine.splitlines() if l.startswith("Accept: "))[len("Accept: tz steer --accept "):]
         self.assertRegex(hint, r"^ann:\d+$")
         self.assertNotIn('"text"', next(l for l in mine.splitlines() if l.startswith("unread")))  # the mail reads as plain text
-        self.assertEqual(mine.count("Ship it faster"), 1 + mine.count("unread") + mine.count("news"), mine)  # once in the section; mail and news quote the raw note
+        self.assertEqual([l.split()[0] for l in mine.splitlines() if "Ship it faster" in l], ["Proposed", "unread", "news"], mine)  # once in the section; mail and news quote the raw note
+        self.assertEqual(mine.count("unread"), 2, mine)  # the note she replaced came before the captain took a seat: still its mail, as tz recv shows
         other = self.tz("kim", "brief", "--keep").stdout
         self.assertIn("ann proposed: Ship it faster (waiting on lead)", other)
         self.assertNotIn("Accept:", other)
