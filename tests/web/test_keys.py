@@ -112,6 +112,45 @@ SCENES: dict[str, dict[str, object]] = {
     "U held down, and on a focused line": dict(sends=2, landed=2, sent=2, held=2, first=2, other=True, left=1),
     "U after the chosen message was taken back in another window": dict(sends=2, landed=2, left=1, wrong2=[]),
     "K, S and Enter from a panel with no Send button": dict(sends=1, landed=1, stuck=False),
+    "a sheet opens on a tap and leaves on Escape": dict(
+        sends=0, landed=0, load=False, moved=False, open=True, modal="true", behind=True, after=dict(sheet=False, y=600, line=True), free=False, text="Keep both."),
+    "a sheet leaves after a send": dict(sends=1, landed=1, toast="Answered nova.", after=dict(sheet=False, y=600, line=True), now="sent", free=True),
+    "a sheet leaves on a tap beside it, on its cross and on Close, and not during a send": dict(
+        sends=1, landed=1, said=[dict(sheet=False, y=600, line=True)] * 3, busy=True, toast="Still sending to nova. That press did nothing.", after=False),
+    "the row under a sheet leaves": dict(sends=0, landed=0, open=True, y=600, after=False),
+    "U on Agents, where no line shows the message, shows it first": dict(sends=1, landed=1, after=False, left=1, sheet=True, says=True, gone=0, end=False),
+    "U on a sent line that is off screen shows it first": dict(sends=1, landed=1, left=1, sheet=True, gone=0),
+    "U on a sent line under the top bar shows it first": dict(sends=1, landed=1, left=1, sheet=True),
+    "an undo that lands on another page leaves the focus there": dict(sends=1, landed=1, typing="INPUT", then="INPUT", left=0),
+    "a send that fails keeps the sheet and the words": dict(sends=1, landed=0, sheet=True, text="Keep both.", note=UNSURE),
+    "Undo in the list opens no sheet": dict(sends=1, landed=1, sheet=False, left=0),
+    "Enter opens a sheet on a line with nothing to send, and the window grows": dict(sends=1, landed=1, sent=False, open=True, panel=True, free=True, veil=False),
+    "Send sits under the box, and one line says who gets the words": dict(
+        sends=0, landed=0, one="Goes to reed and iris", two=False, plain=["goes", "box", "send", "pairs"], filed=["box", "send", "card", "card", "pairs"], clash=["card", "card", "send", "pairs"]),
+    "a question that is only a record is answered from its row": dict(
+        sends=1, landed=1, cards=[["nova", "On ask/ada/nova-1: Approved."], ["Filed as proposal/ada-ada-nova-1", "On ask/ada/nova-1: Approved."]], toast="Answered nova and filed it.", row=False),
+    "a recorded question is replaced while its draft waits": dict(sends=0, landed=0, note="You wrote this before the question changed. Check that it still fits.", text="Approved."),
+    "a row with nothing to send opens": dict(sends=0, landed=0, says=["\u21b5Open", "1Set aside"], at="thread"),
+    "U on an answer that nobody has seen": dict(sends=1, landed=1, seen=False, toast="An answer can\u2019t be taken back. Send a correction instead.", panel=True, left=1),
+    "another window sends half of the other choice": dict(
+        sends=2, landed=1, note="Not sent to reed and claude" + CHANGED + " Part of the other choice went out. Close this to send the rest of it.", left=1, cards=2,
+        toast="Sent to claude and reed. U takes it back until they see it.", other=[]),
+    "a quiet agent in a clash is not counted as working": dict(sends=0, landed=0, clash=["quiet", "quiet"], idle=[], same=True),
+    "the sidebar lists every agent once, by what it waits for": dict(
+        sends=0, landed=0, once=True, foot=["#/agents", "#/activity", "#/projects"],
+        says=["Waiting on you", "claude", "reed", "nova", "kai", "iris", "Working1", "coordinator"]),
+    "a long agent list folds, and its number is the one on the page": dict(
+        sends=0, landed=0, label="Working10, 1 above", sub="10 agents working", folds=["3 more working", "2 quiet, holding work", "3 with no work in hand"],
+        a=11, b=14, c=16, left=["Hide 2 quiet, holding work", "3 with no work in hand"]),
+    "the finder narrows the list, and a message still goes where it was going": dict(sends=0, landed=0, at=True, hits=1, same=True, kept=1, view="agentkai", text=["Keep both."], none=True),
+    "the finder opens the agent of that name before one whose plan says it": dict(sends=0, landed=0, out=["claude nova", "claude nova", "claude claude"]),
+    "the finder moves nothing on a wide window, and Escape there keeps an open answer": dict(sends=0, landed=0, scrim=True, open="open", text="Keep both."),
+    "Enter after Escape in the finder sends no choice": dict(sends=0, landed=0, was="open", on="CloseEsc"),
+    "an agent has its own page, and it can be answered and written to there": dict(
+        sends=2, landed=2, first="answer", lines=["need"] * 4 + ["agent"], toast="Answered nova.", now="sent", view="agent", wrote="Sent to nova. U takes it back until they see it.", sent=2, right="activity"),
+    "W on the page of a quiet agent writes to that agent, from any line": dict(
+        sends=1, landed=1, row="handoff", to=["kai", "kai"], view="agentkai", enter="kai", toast="Sent to kai. U takes it back until they see it.", went=["kai"], shut="iris has closed, so nothing can be written to it.", none=True),
+    "Projects is one link, and its pages are all there": dict(sends=0, landed=0, real=["#/new", "#/p/Ledger"], out=["fresh New project", "project Ledger"]),
     "before the first agent": dict(sends=0, landed=0, says="Open your first agent in shop", copy=1, panel=False),
     "a second passes": dict(sends=0, landed=0, still=0, grew=1, seen=True, rests=0, minute=1),
 }
@@ -153,6 +192,8 @@ class Keys(unittest.TestCase):
             self.asked[arg + "2" * (arg in self.asked)] = d.msg(arg, d.ME, "Rename the column?", ask=True)
         elif op == "wants":
             d.msg("nova", d.ME, with_fields("Publish 2.7 to everyone?", arg, "publish it now", "revert it" if arg == "push" else None), ask=True)
+        elif op == "stage":
+            d.note("nova", "ask/ada/nova-1", f"Approve Stage {arg} of the Ledger pilot? Demo record.", 0)
         elif op == "settle":  # the coordinator answers the person's question
             ask = next(m for m in reversed(self.server.world.state.messages.messages.values()) if m["from"] == d.ME and m["to"] == "coordinator")
             d.msg("coordinator", d.ME, "Kai is back.", re=ask["id"])
@@ -178,7 +219,7 @@ class Keys(unittest.TestCase):
             t.start()
             p = subprocess.Popen([node, str(Path(__file__).with_name("keys.mjs")), "http://" + s.addr, str(self.static), *self.seeds],
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
-            stop = threading.Timer(120 + 20 * len(self.seeds), p.kill)
+            stop = threading.Timer(120 + 40 * len(self.seeds), p.kill)
             stop.start()
             try:
                 assert p.stdin and p.stdout and p.stderr

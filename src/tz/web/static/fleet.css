@@ -46,7 +46,14 @@ kbd{font:500 10.5px/16px var(--mono);color:var(--mid);border:1px solid var(--edg
 #nav .label{padding:20px 10px 6px}
 .nav{display:flex;align-items:center;gap:8px;padding:0 10px;border-radius:6px;color:var(--mid);font-size:13.5px;min-height:32px}
 button.nav{width:100%}
-.nav.kid{min-height:28px;margin-left:12px;font-size:13px}
+.nav.agent{padding:6px 10px;align-items:flex-start}
+.nav.agent .ic{margin-top:5px;flex:none}
+.nav.agent .what,.nav.agent .grow small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nav.agent .what{color:var(--fg)}
+#nav .label{display:flex;justify-content:space-between}
+#nav .empty{padding:12px 10px;font-size:13px}
+#side #find{flex:none;font-size:13px;padding:7px 10px;margin-bottom:10px;border-radius:8px}
+#foot{border-top:1px solid var(--edge);margin-top:14px;padding-top:8px}
 .nav:hover,.nav[aria-current=page]{background:var(--raise);color:var(--fg)}
 .nav .grow{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .nav small{color:var(--mid);font-size:12px;font-weight:400;white-space:nowrap}
@@ -285,11 +292,12 @@ dialog::backdrop{background:#0006}
 .x:hover{background:var(--edge);color:var(--fg)}
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--fg);color:var(--bg);padding:10px 16px;border-radius:10px;font-size:14px;max-width:min(90vw,520px);text-align:center;z-index:9;animation:rise .2s ease-out}
 
+#scrim{display:none}
 @media(max-width:860px){
  #app{display:block}
  #side{position:fixed;inset:0 auto 0 0;width:min(300px,86vw);height:100dvh;z-index:8;transform:translateX(-102%);transition:transform .22s ease-out;visibility:hidden}
  body.menu #side{transform:none;visibility:visible;box-shadow:0 0 60px #0003}
- #scrim{position:fixed;inset:0;background:#0006;z-index:7}
+ #scrim:not([hidden]){display:block;position:fixed;inset:0;background:#0006;z-index:7}
  #bar{display:flex;align-items:center;gap:6px;position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--edge);height:52px;padding:0 10px}
  #demo:not([hidden])~#app #bar{top:33px}
  #demo:not([hidden])~#app #side{top:0;height:100dvh}
@@ -330,8 +338,11 @@ select{min-height:36px;padding:6px 10px;border-radius:10px;border:1px solid var(
 .board #app{grid-template-columns:252px minmax(0,1fr) 360px}
 .board main{max-width:none;width:100%;margin:0;padding:16px 24px 60px;font-size:14px}
 .board section{margin:0 0 22px}
+.board section.folded{margin:0 0 22px}
+.board .fold{padding:13px 10px}
 .board .sec{border:0;align-items:baseline;justify-content:flex-start;padding:6px 10px 8px}
 .board .sec .actions,.board .sec .link,.board .sec small:last-child{margin-left:auto}
+.board .head{padding:18px 10px 6px}.board .brief{padding:0 10px;margin:0 0 22px}
 .board h1.say{padding:18px 10px 0;margin:0}
 .board .prov{padding:0 10px 22px}
 .board section>.rows,.board section>.tl,.board section>.empty{padding-left:10px;padding-right:10px}
@@ -358,11 +369,13 @@ li.on>.line{background:var(--raise)}
 .opt.pick{background:var(--fg);color:var(--on-ink);border-color:var(--fg)}
 .opt.pick kbd,.send kbd{color:var(--on-ink);border-color:var(--mid)}
 .lines li:not(.on) .opt kbd{display:none}
+.lines .opt.skip{order:-1}   /* it comes in on the left, so the main action does not move under the pointer */
+.lines li:not(.on):not(:hover):not(:focus-within) .opt.skip{display:none}
 h3.group{font-size:12.5px;font-weight:400;color:var(--mid);margin:8px 0 2px;padding-left:38px}
 .none{color:var(--mid);padding:10px 10px 10px 38px;font-size:13.5px}
 .when{font-size:11.5px;color:var(--mid);white-space:nowrap;text-align:right}
 .line.handled{min-height:36px}
-.names{font-size:13px;color:var(--mid);margin:0 0 14px}
+.names{font-size:13px;color:var(--mid);margin:0 0 14px;padding:0 10px}
 .names .link{font-size:13px;margin-right:8px}
 .line.open{grid-template-columns:minmax(0,1fr) auto}
 .line.open code{font:12.5px/1.6 var(--mono);color:var(--mid);overflow-wrap:anywhere;user-select:all}
@@ -421,8 +434,13 @@ h3.group{font-size:12.5px;font-weight:400;color:var(--mid);margin:8px 0 2px;padd
 #peek .fact small{display:block;color:var(--mid)}
 #peek .fact:hover b{text-decoration:underline;text-underline-offset:3px}
 #peek .opts{margin:14px 0 18px}
-#peek .link.rest{padding-left:0}
-#peek textarea{min-height:84px;font-size:14px;margin-bottom:14px}
+#peek .link.rest{display:inline-flex;gap:8px;align-items:center;padding:8px 0;margin-right:18px}
+#peek .label{margin-top:20px}
+#peek .x+.label{margin-top:0}
+#peek .x{display:none;position:sticky;top:0;float:right;margin:-6px -8px 0 8px;background:var(--bg);z-index:1}
+.goes{font-size:13px;color:var(--mid);margin:0 0 8px;overflow-wrap:anywhere}
+.goes b{font-weight:500;color:var(--fg)}
+#peek textarea{min-height:84px;font-size:14px;margin-bottom:0}
 .says{font-size:13px;color:var(--body);white-space:pre-wrap;overflow-wrap:anywhere;border-left:2px solid var(--edge2);padding-left:12px;margin-bottom:16px}
 .card{border:1px solid var(--edge);border-radius:12px;padding:10px 12px;margin:8px 0;background:var(--card)}
 .card .whom{font-size:12px;color:var(--mid);margin-bottom:4px}
@@ -436,9 +454,21 @@ h3.group{font-size:12.5px;font-weight:400;color:var(--mid);margin:8px 0 2px;padd
 .log li{padding:9px 0;border-bottom:1px solid var(--edge);font-size:13px;overflow-wrap:anywhere}
 .log small{display:block;color:var(--mid);font-size:12px;white-space:pre-line;margin-top:2px}
 
-@media(max-width:1180px){.board #app{grid-template-columns:252px minmax(0,1fr)}#side{grid-row:1/span 2}#peek{position:static;height:auto;grid-column:2;border-left:0;border-top:1px solid var(--edge)}}
+/* Under this width (small in board.js) the panel is a sheet over the page: from the right, and on a phone from the bottom, above its keyboard. */
+@media(max-width:1199px){.board #app{grid-template-columns:252px minmax(0,1fr)}
+ body.sheet{overflow:hidden}
+ #veil{position:fixed;inset:0;background:#0006;z-index:7}
+ #peek{position:fixed;inset:0 0 0 auto;width:min(420px,100vw);height:auto;z-index:8;background:var(--bg);overscroll-behavior:contain;box-shadow:0 0 60px #0003;animation:slide .2s ease-out}
+ #peek .x{display:grid}}
 @media(max-width:860px){.board main{padding:8px 8px 24px}
  .line{grid-template-columns:16px minmax(0,1fr)}.line .opts,.line .when,.line .end,.line .chip{grid-column:2;justify-self:start;margin-top:6px}
  .txt .title{white-space:normal}
  .line.agent{grid-template-columns:16px minmax(0,1fr) auto}.line.agent .when{grid-column:3;margin:0}.lane{grid-column:2/4;margin-top:6px}
- .board .loomhead{display:flex}#axis{display:none}}
+ .board .loomhead{display:flex}#axis{display:none}
+ .lines .opt.skip{order:0}
+ #peek{inset:auto 0 var(--kb,0px);width:auto;max-height:calc(88dvh - var(--kb,0px));border-left:0;border-top:1px solid var(--edge2);border-radius:16px 16px 0 0;padding:18px 18px calc(24px + env(safe-area-inset-bottom));animation-name:up}}
+@keyframes up{from{transform:translateY(24px);opacity:0}}
+/* A finger needs 44 px. Links to records inside a sentence stay in their line. Text under 16 px makes a phone zoom into the box. */
+@media(pointer:coarse),(max-width:860px){button:not(.ref),.nav,.line.handled{min-height:44px}.x,#menu{width:44px}
+ .names .link,.board .link{min-width:44px}
+ #peek textarea,#side #find,textarea,input[type=text],select{font-size:16px}}

@@ -14,7 +14,7 @@ import hashlib
 import json
 import re
 from itertools import combinations
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Collection, Iterable, Sequence
 
 from tz.cli import cards
 from tz.cli.asks import fields
@@ -91,8 +91,9 @@ class Fleet:
     naming them, `caught` the seq they caught up to. Build it, then call view() or find()."""
 
     def __init__(self, state: Any, pulse: Pulse, me: str, now: float, aside: frozenset[str] = frozenset(), threads: Iterable[dict[str, Any]] = (),
-                 records: Iterable[dict[str, Any]] = (), caught: int = 0, label: Callable[[str], str] = str, called: str = "") -> None:
+                 records: Iterable[dict[str, Any]] = (), caught: int = 0, label: Callable[[str], str] = str, called: str = "", ears: Collection[str] | None = None) -> None:
         self.s, self.p, self.me, self.now, self.aside, self.called = state, pulse, me, now, aside, called or me.lower()
+        self.ears = ears  # the seats something on this computer waits for mail as. None: nobody looked
         self.threads, self.records, self.caught, self.label = list(threads), list(records), caught, label
         self.owed = re.compile(rf"\b{re.escape(me)}(?:'s|’s)?\b|\bwaits? (?:for|on)\b|\byour (?:go|word|call|approval|merge)\b", re.I)
         self.agents = state.seats.agents
@@ -158,16 +159,23 @@ class Fleet:
         return ""
 
     def sent(self) -> dict[str, list[dict[str, Any]]]:
-        """What the person sent from this view in the last day, by row id. A message's own key names its row, so one whose reply got
+        """What the person sent from this view in the last day and did not take back, by row id. A message's own key names its row, so one whose reply got
         lost is here too. A recorded question has no key, so this machine's note of it counts."""
         rows = {m["id"]: m["key"].split(":")[1] for m in self.s.messages.messages.values() if m["from"] == self.me and (m["key"] or "").startswith(PREFIX)}
         rows |= {k.split(":")[2]: k.split(":")[1] for k in self.aside if k.startswith(SENT) and k.count(":") == 2}
         out: dict[str, list[dict[str, Any]]] = {}
         for mid, rid in rows.items():
             m = self.s.messages.messages.get(mid)
-            if m is not None and m["from"] == self.me and self.now - _ts(m["t"], 0) <= DAY:
+            if m is not None and m["from"] == self.me:
                 out.setdefault(rid, []).append(m)
-        return out
+        return {rid: now for rid, ms in out.items() if (now := self.fresh(ms))}
+
+    def fresh(self, ms: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """What still stands of one row's messages, while its last one is under a day old. A choice that went out in two halves ages as one.
+        A message taken back does not count, nor does one from a day before the last: the row had asked again by then."""
+        live = [m for m in ms if not m["cancelled"]]
+        last = max((_ts(m["t"], 0) for m in live), default=0)
+        return [m for m in live if last - _ts(m["t"], 0) <= DAY] if self.now - last <= DAY else []
 
     def waiting(self, to: str) -> list[dict[str, Any]]:
         """The person's own questions to a seat that have had no answer yet, for a day. After that they may be asked again."""
@@ -201,7 +209,7 @@ class Fleet:
         part of it went, the row stays with that choice alone: the other one would tell the same agents the opposite."""
         sent, out = self.sent(), []
         for r in self.rows():
-            went = [(m["target"], m["body"]) for m in sent.get(r["id"], ()) if not m["cancelled"]]
+            went = [(m["target"], m["body"]) for m in sent.get(r["id"], ())]
             has = {o["id"]: [any(to == m["to"]["seat"] and body.startswith(m["text"]) for to, body in went) for m in o["messages"]] for o in r["options"]}
             if self.hidden(r) or any(h and all(h) for h in has.values()):
                 continue
@@ -214,8 +222,8 @@ class Fleet:
         return [k for k in (PREFIX + r["id"], r["was"]) if k in self.aside]
 
     def told(self) -> list[dict[str, Any]]:
-        """Threads that stopped or got a reply, and records addressed to the person or naming them. There is nothing to
-        send for these from here: each opens where it can be dealt with, or goes aside."""
+        """Threads that stopped or got a reply, and records addressed to the person or naming them. A record that asks takes an
+        answer. For the rest there is nothing to send from here: each opens where it can be dealt with, or goes aside."""
         rows = []
         forked = {t["source"] for t in self.threads}
         for t in self.threads:
@@ -248,16 +256,16 @@ class Fleet:
             r = self.s.claims.claims.get(self.s.claims.by_board_key.get((None, key)) or "") or {}
             # The record tz ask wrote beside its message is that ask. Any other record that cites an ask is its own thing.
             asks = [a for a in r.get("cites") or () if key.startswith("ask/") and (m := self.s.messages.messages.get(a.rsplit("/", 1)[-1])) and m["ask"] and m["from"] == r["agent"] and m["target"] in (self.me, "human")]
-            answer = self.back(it, r["address"]) if turn and it["seat"] != self.me and r.get("address") else None
-            told = f"Read from {key}, not a sent ask" + (f". {it['seat']} has closed, so your answer goes to {COORDINATOR}" if answer and self.closed(it["seat"]) else "")
+            answer = self.back(it, r["address"]) if (turn or asked) and it["seat"] != self.me and r.get("address") else None
+            told = (f"Asked by {it['name']}" if asked else f"Read from {key}, not a sent ask") + (f". {it['seat']} has closed, so your answer goes to {COORDINATOR}" if answer and self.closed(it["seat"]) else "")
             said = turn or asked or next((p for p in re.split(r"(?<=[.!?])\s+", it["body"]) if self.owed.search(p)), "")
             rows.append(seal(dict(kind="turn" if turn else "record" if asked else "mention", title=it["title"] if asked or not said else safe(said, 119), at=it["at"], seats=[it["seat"]], project=it["channel"],
-                                  sub=f"Asked by {it['name']}" if asked else told if turn else f"{it['name']} names you. That is a guess from its words", record=it,
+                                  sub=told if turn or asked else f"{it['name']} names you. That is a guess from its words", record=it,
                                   href="#/r/" + key[5:] if key.startswith("task/") else "", refs=[r.get("address") or key, key, *asks], was=f"n:{it['seq']}", options=[answer, SKIP] if answer else [SKIP]), f"{key}:{it['seq']}"))
         return sorted(rows, key=lambda r: -r["at"])
 
     def back(self, it: dict[str, Any], address: str) -> dict[str, Any]:
-        """Answer a record that says the person acts next. The words go to the seat that wrote it, or as a question to the coordinator
+        """Answer a record that asks the person or says they act next. The words go to the seat that wrote it, or as a question to the coordinator
         when that seat has closed. The same words are filed as the person's decision, citing the record, which ends the row for everyone."""
         seat, on = it["seat"], f"On {it['key']}: "
         topic = re.sub(r"[^\w.-]", "-", it["key"].split("/", 1)[-1])[:60]
@@ -295,7 +303,11 @@ class Fleet:
                     dict(to=tt, text=f"Pause on {sc}. {first} goes first. Run tz wait {sc}, then carry on."),
                     dict(to=tf, text=f"You go first on {sc}. {then} waits for you. Run tz done {sc} when you finish.")]))
             texts = {m["text"] for o in options for m in o["messages"]}  # when they meet again a day later, that is a new choice
-            before = max((m["seq"] for m in self.s.messages.messages.values() if m["from"] == self.me and m["body"] in texts and self.now - _ts(m["t"], 0) > DAY), default="")
+            went: dict[str, list[dict[str, Any]]] = {}
+            for m in self.s.messages.messages.values():
+                if m["from"] == self.me and m["body"] in texts and not m["cancelled"]:
+                    went.setdefault(m["key"].split(":")[1] if (m["key"] or "").startswith(PREFIX) else m["id"], []).append(m)
+            before = max((m["seq"] for ms in went.values() if not self.fresh(ms) for m in ms), default="")
             rows.append(seal(dict(kind="clash", title=f"{a} and {b} edit {sc}", files=[sc], seats=[a, b],
                                   sub="Both hold it now. Pick who goes first.", options=options), str(before)))
         return rows
@@ -417,9 +429,7 @@ class Fleet:
     def tracker(self) -> list[dict[str, Any]]:
         out = []
         for rid, ms in self.sent().items():
-            ms = sorted((m for m in ms if not m["cancelled"]), key=lambda m: m["seq"])
-            if not ms:
-                continue
+            ms.sort(key=lambda m: m["seq"])
             people = [self.progress(m) for m in ms]
             first, filed = ms[0], any(self.filed(m["address"]) for m in ms)
             out.append(dict(id=rid, at=int(_ts(first["t"], 0)), title=safe(first["body"], 120), people=people, filed=filed,
@@ -427,8 +437,9 @@ class Fleet:
         out.sort(key=lambda r: -r["at"])
         return out[:30]
 
-    def seats(self) -> list[dict[str, Any]]:
-        out = []
+    def seats(self, rows: Sequence[dict[str, Any]] = ()) -> list[dict[str, Any]]:
+        """Agents that acted within a day, that hold something, that `rows` asks the person about, or that they wrote to from here. One that waits for the person to drive it stays a week."""
+        out, asked = [], {s for r in rows for s in r["seats"]} | {m["target"] for ms in self.sent().values() for m in ms}
         clash, apart = {s for r in self.clashes() for s in r["seats"]}, self.apart()
         went: dict[str, int] = {}
         for m in self.s.messages.messages.values():
@@ -438,15 +449,32 @@ class Fleet:
             if seat in SYSTEM_NAMES or not KEY.fullmatch(seat) or seat == self.me:
                 continue
             heard = self.heard(seat)
-            if self.now - heard > DAY and not self.grants.get(seat):
+            state, task = self.state(seat), bool(self.s.tasks.open_held.get(seat))
+            drive, old = self.drive(seat, state), self.now - heard
+            if old > DAY and not (self.grants.get(seat) or task or seat in asked or drive and old <= 7 * DAY):
                 continue
-            state = self.state(seat)
             ticks = [dict(at=int(t), mark=k) for t, k in self.p.ticks.get(seat, ()) if self.now - t <= SPAN_S]
             out.append(dict(seat=seat, state=state, acted=int(heard), plan=self.plan_of(seat),
-                            files=self.grants.get(seat, [])[:8], clash=seat in clash, apart=sorted(apart.get(seat, ())), harness=self.s.seats.seats.get(info.get("seat") or "", {}).get("harness") or "", ticks=ticks,
+                            files=self.grants.get(seat, [])[:8], clash=seat in clash, apart=sorted(apart.get(seat, ())), harness=self.s.seats.seats.get(info.get("seat") or "", {}).get("harness") or "", ticks=ticks, drive=drive, task=task,
                             row=self.agent_row(seat, state, went.get(seat, 0))))
         out.sort(key=lambda a: (a["state"] != "active", a["state"] == "closed", -a["acted"]))
         return out
+
+    def drive(self, seat: str, state: str) -> str:
+        """Why a quiet seat moves only when the person drives it: an ask it has not read for a while, and nothing on this
+        computer that waits for its mail. Plain notes do not count, since nobody waits on them. The log does not say which
+        computer a seat is on, so this says only what was looked at."""
+        if self.ears is None or state != "quiet" or seat in self.ears or self.now - self.heard(seat) <= QUIET_S:
+            return ""
+        ms = self.s.messages
+        old = [t for mid in ms.open_asks.get(seat, ()) if (m := ms.messages.get(mid)) and not m["cancelled"] and not self.read(seat, m)
+               and self.now - (t := _ts(m["t"], 0)) > QUIET_S]
+        if not old:
+            return ""
+        harness = self.s.seats.seats.get(self.agents[seat].get("seat") or "", {}).get("harness") or ""
+        asks = f"{len(old)} ask{'s' * (len(old) > 1)} unread, {'the oldest ' * (len(old) > 1)}for {ago(self.now - min(old))}. "
+        return asks + ("Its session is not listening. Resume it, or hand its work on." if re.search("claude|codex", harness, re.I) else
+                       "Nothing on this computer can wake it. Open its window and send it any message, or hand its work on.")
 
     def agent_row(self, seat: str, state: str, went: int) -> dict[str, Any]:
         """Write to one agent, sync it, and for a quiet one, ask about its work. Its id moves with `went`, the last message the
@@ -462,11 +490,13 @@ class Fleet:
 
     def view(self) -> dict[str, Any]:
         crew = self.target(COORDINATOR) if COORDINATOR in self.agents or f"{COORDINATOR}-driver" in self.status else None
-        return dict(coordinator=crew, needs=self.needs(), aside=[k for r in self.rows() for k in self.hidden(r)], handled=self.handled(), tracker=self.tracker(),
-                    agents=self.seats(), span_s=SPAN_S)
+        rows = self.needs()
+        return dict(coordinator=crew, needs=rows, aside=[k for r in self.rows() for k in self.hidden(r)], handled=self.handled(), tracker=self.tracker(),
+                    agents=self.seats(rows), span_s=SPAN_S)
 
     def find(self, rid: str, option: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
-        for r in [*self.needs(), *(a["row"] for a in self.seats())]:
+        rows = self.needs()
+        for r in [*rows, *(a["row"] for a in self.seats(rows))]:
             if r["id"] == rid:
                 o = next((o for o in r["options"] if o["id"] == option), None)
                 return (r, o) if o else None
@@ -489,8 +519,10 @@ def act(data: object, read: Callable[[], Fleet], say: Say, aside: Callable[[str]
         raise Refused("invalid")
     fleet = read()
     if data["op"] == "undo":
-        ms = [m for m in fleet.sent().get(rid) or [] if not m["cancelled"]]
-        if not ms or not any(t["id"] == rid and t["undo"] for t in fleet.tracker()):  # an answer closed its ask or is on record: a correction undoes it, a cancel would not
+        ms = fleet.sent().get(rid) or []
+        if any(m["re"] or fleet.filed(m["address"]) for m in ms):
+            raise Refused("stands")  # an answer closed its ask or is on record: a correction undoes it, a cancel would not
+        if not ms or not any(t["id"] == rid and t["undo"] for t in fleet.tracker()):
             raise Refused("read")  # one of them saw it: taking it back now would not undo anything
         res = say([("cancel", {"item": m["address"]}) for m in ms])
         if any("refused" in r for r in res):
@@ -504,7 +536,7 @@ def act(data: object, read: Callable[[], Fleet], say: Say, aside: Callable[[str]
     row, option = got
     text = " ".join(data.get("text", "").split())
     if not option["messages"]:
-        aside(row["was"] if row["kind"] == "turn" else PREFIX + rid)  # that row's id moves when the seat it answers closes
+        aside(row["was"] if any(o.get("record") for o in row["options"]) else PREFIX + rid)  # that row's id moves when the seat it answers closes
         return dict(ok=True, sent=[])
     write, record = option.get("write"), option.get("record")
     if write and not 1 <= len(text) <= 2000:

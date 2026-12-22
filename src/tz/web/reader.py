@@ -309,10 +309,13 @@ class World:
             if holder.lower() in people:
                 actions.append(self.info("task/" + tid, holder, task.get("seq", 0), task.get("t", ""), task["objective"], "Task", topics))
         said = [r for r in active if r["key"].startswith(tuple(f"proposal/{p}-" for p in (*self.people, self.called)))]
+        over = lambda r: any(r["address"] in p["cites"] and p["seq"] > r["seq"] for p in said)
+        done = {r["key"] for r in active if r["key"].startswith(("ask/", "needs/", "request/", "handoff/")) and over(r)}  # the person's recorded answer cites the question
+        actions = [a for a in actions if a["key"] not in done]
         for key, (r, turn) in asks.items():  # the person's turn, unless the log shows it is over
             prs = re.findall(r"(?:[\w.-]+/)*[\w.-]*#\d+\b", turn)  # another repo has a #12 too: a watch counts only for owner/repo#12
             landed = prs and all(re.search(rf"(?<![\w/.-]){re.escape(pr)} (?:is )?merged\b", " ".join([r["body"], *(merged if "/" in pr else ())])) for pr in prs)
-            if not landed and not any(r["address"] in p["cites"] and p["seq"] > r["seq"] for p in said):
+            if not landed and not over(r):
                 actions = [a for a in actions if a["key"] != key] + [dict(notes[key], turn=turn)]
         connect(notes, {r["key"]: r for r in active})
         actions.sort(key=lambda a: -a["seq"])

@@ -11,11 +11,13 @@
 <div id="app">
  <nav id="side" aria-label="Fleet">
   <a class="brand" href="#/" aria-label="thinkzero"><svg class="mark" viewBox="3.5 3.5 17 17" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M6 6.5H18M6 17.5H18" stroke-width="1.26" stroke-opacity=".7"/><path d="M6 17.5C8 17.5 9 15 9.9 12.4C10.8 9.8 11.6 6.5 14.6 6.5" stroke-width="1.61"/><path class="hot" d="M9.4 17.5C12.4 17.5 13.2 14.2 14.1 11.6C15 9 16 6.5 18 6.5" stroke-width="1.61"/></svg><span aria-hidden="true">th<span class="wm-i">ı</span>nkzero</span></a>
+  <input id="find" type="text" placeholder="Find an agent" aria-label="Find an agent" autocomplete="off" spellcheck="false">
   <div id="nav"></div>
+  <div id="foot"></div>
   <button id="keysBtn" type="button" aria-expanded="false" aria-controls="keys"><kbd>?</kbd> Keys</button>
   <dl id="keys" aria-label="Keys" hidden>
    <div><dt>← →</dt><dd>page</dd></div><div><dt>J K</dt><dd>move</dd></div><div><dt>1 2</dt><dd>pick</dd></div><div><dt>↵</dt><dd>send or open</dd></div>
-   <div><dt>U</dt><dd>undo</dd></div><div><dt>Y</dt><dd>yes</dd></div><div><dt>W</dt><dd>write</dd></div><div><dt>S</dt><dd>sync</dd></div><div><dt>H</dt><dd>resume</dd></div><div><dt>A</dt><dd>agents</dd></div><div><dt>T</dt><dd>theme</dd></div>
+   <div><dt>U</dt><dd>undo</dd></div><div><dt>Y</dt><dd>yes</dd></div><div><dt>W</dt><dd>write</dd></div><div><dt>S</dt><dd>sync</dd></div><div><dt>H</dt><dd>resume</dd></div><div><dt>A</dt><dd>timeline</dd></div><div><dt>/</dt><dd>find agent</dd></div><div><dt>T</dt><dd>theme</dd></div>
   </dl>
   <div id="conn"><span id="connDot" class="dot"></span><span id="connText" role="status">Connecting</span><button id="reload" class="link" type="button">Refresh</button></div>
  </nav>
@@ -25,6 +27,7 @@
   <div id="notice" role="status" hidden></div>
   <main id="main" tabindex="-1"><p class="quiet">Reading the local fleet log…</p></main>
  </div>
+ <div id="veil" hidden></div>
  <aside id="peek" aria-label="Before you send" tabindex="-1" hidden></aside>
 </div>
 <dialog id="drawer" aria-label="Evidence"></dialog>
