@@ -169,5 +169,5 @@ export default function (pi) {
 | `trackReads` | `TZ_TRACK_READS` | on | Set the option to `false` or the variable to `0` to turn read interest off. It is also off when `trackWrites` is off |
 | `readTtl` | `TZ_READ_TTL` | `60` | Seconds a read interest lives when the file is not edited |
 | `claimTtl` | none | the fleet's policy, else 120 | Seconds a claim lives with no `tz` call |
-| `timeoutMs` | none | `300` | Deadline for each `tz` call before an edit or a run, in ms |
+| `timeoutMs` | none | `300` | Deadline for each `tz` call before an edit or a run, in ms. `tz brief` gets at least 3000 |
 | `briefMaxChars` | none | `2000` | Longest `tz brief` text added to a run |

@@ -98,6 +98,9 @@ export function pythonVersion(bin) {
   }
 }
 
+/** `tz brief` reads the whole log, so it takes longer than the calls before an edit: 0.34 s on a new fleet, on a busy Mac. */
+const BRIEF_MS = 3000;
+
 /**
  * Run one `tz` command with a hard deadline (default 300ms). Never throws and never waits past the
  * deadline: a slow, hung or missing `tz` gives `code: -1`, and the caller lets the agent go on.
@@ -498,7 +501,7 @@ export default function thinkzeroExtension(pi, opts = {}) {
     } else {
       try {
         const cwd = workDir || process.cwd();
-        const [brief, peek] = await Promise.all([tz(["brief", ...where], cwd), tzNow(peekArgs, cwd)]);
+        const [brief, peek] = await Promise.all([tz(["brief", ...where], cwd, Math.max(timeoutMs, BRIEF_MS)), tzNow(peekArgs, cwd)]);
         if (brief.code === 0 && brief.stdout) parts.push(cut(brief.stdout, opts.briefMaxChars ?? 2000));
         if (peek.code === 0 && peek.stdout) parts.push(peek.stdout);
       } catch {
