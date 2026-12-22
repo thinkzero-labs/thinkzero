@@ -441,6 +441,11 @@ def _lines(c: Calm, width: int, ink: Ink, row_cap: int, seat_cap: int, hold_cap:
             put([(" hidden   " if i == 0 else "          ", "dim"), (row, "dim")])
         tips = ["tz world --all  everything"] + ["tz brief  news and mail"] * bool(c.hidden.get("news") or c.hidden.get("unread")) + ["tz live  watch"]
         put([("          " + " · ".join(tips), "dim")])
+    if len(out) == 2:  # nobody has worked here: say how to start, not a blank screen
+        out.append("")
+        put([(" No agent has worked here yet.", "")])
+        put([("  tz init", "bold"), ("   sets this repo up. Then open your coding agents here", "dim")])
+        put([("  tz steer", "bold"), ('  "what to build" tells them all', "dim")])
     return out
 
 

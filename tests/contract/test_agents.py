@@ -346,6 +346,22 @@ class Relay(Seats):
         self.assertIn("over mcp", r["content"][0]["text"])
         self.assertEqual(self.ok(b, "recv").json(), {"ok": None})
 
+    def test_brief_json_recv_returns_mail_and_acknowledges_it(self) -> None:
+        a, b = self.seat(), self.seat()
+        self.tz(b, "me")
+        self.ok(a, "send", b, "first message")
+        self.ok(a, "send", b, "second message")
+        p = self._open(b)
+        self._init(p)
+        r = self._call(p, "brief", {"json": True, "recv": True, "keep": True})["result"]
+        self.assertFalse(r["isError"])
+        brief = json.loads(r["content"][0]["text"])
+        self.assertEqual([m["body"] for m in brief["received"]], ["first message", "second message"])
+        self.assertEqual({m["id"] for m in brief["received"]}, {m["id"] for m in brief["unread"]})
+        again = self._call(p, "brief", {"json": True, "recv": True, "keep": True})["result"]
+        self.assertFalse(again["isError"])
+        self.assertEqual(json.loads(again["content"][0]["text"])["received"], [])
+
     def test_failures_are_is_error_true_with_the_cli_stderr_text(self) -> None:
         a = self.seat()
         p = self._open(a)

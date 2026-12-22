@@ -34,6 +34,7 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Mapping
 
 from ..core.types import SYSTEM_NAMES
+from .text import clean_line
 from .top import _ts, age, short
 
 RUNNING_S = 300.0  # a write this recent makes a seat running. Reads do not count
@@ -54,8 +55,7 @@ class SeatState:
 
 
 def _clip(text: str, n: int = 60) -> str:
-    one = " ".join(str(text).split())
-    return one if len(one) <= n else one[: n - 1] + "…"
+    return clean_line(text, n, ellipsis="…")
 
 
 def seat_states(
@@ -129,23 +129,26 @@ def _one(seat: str, now: float, wrote: float | None, work: float, done: float, l
          sent: list[tuple[float, str, str]], arrived: list[tuple[float, str, str, str]], shut: frozenset[str] = frozenset()) -> SeatState:
     ago = lambda t: age(now - t)  # noqa: E731
     if closed and not live:
+        why = clean_line(closed)
         waits = f", {n} waiting for it" if (n := unread + sum(a[2].startswith("handed task") for a in arrived)) else ""  # mail it has not read, and work handed to it
         if closed.startswith(AUTO_CLOSE_PREFIX):
-            return SeatState("quiet", f"closed by the daemon ({closed}); it did not hand off{waits}")
-        return SeatState("finished", f"closed ({closed}){waits}")
+            return SeatState("quiet", f"closed by the daemon ({why}); it did not hand off{waits}")
+        return SeatState("finished", f"closed ({why}){waits}")
     holds = f"holds {len(live)} live claim{'s' * (len(live) != 1)}: {_clip(live[0], 40)}" if live else ""
     if live and wrote is not None and now - wrote <= RUNNING_S:
         return SeatState("running", f"{holds}, wrote {ago(wrote)} ago")
     if sent:
         ts, on, what = sent[0]
+        on_s = clean_line(on)
         oldest = min((x[0] for x in sent if x[1] not in shut), default=now)  # mail to a closed seat waits for it: never old
         more = f" (+{len(sent) - 1} more{f', oldest {ago(oldest)}' * (now - oldest >= OLD_ASK_S)})" if len(sent) > 1 else ""
         old = now - ts >= OLD_ASK_S and on not in shut
-        return SeatState("blocked", f"waits on {on} for {ago(ts)}{' (old)' * old}{' (closed, mail waits)' * (on in shut)}: {what}{more}", on, ts, what)
+        return SeatState("blocked", f"waits on {on_s} for {ago(ts)}{' (old)' * old}{' (closed, mail waits)' * (on in shut)}: {what}{more}", on_s, ts, what)
     fresh = [a for a in arrived if wrote is None or a[0] > wrote]
     if fresh:
         ts, giver, verb, what = fresh[0]
-        return SeatState("assigned", f"{giver} {verb} {ago(ts)} ago, nothing written since" + (f": {what}" if what else ""), giver, ts, what)
+        giver_s, verb_s = clean_line(giver), clean_line(verb)
+        return SeatState("assigned", f"{giver_s} {verb_s} {ago(ts)} ago, nothing written since" + (f": {what}" if what else ""), giver_s, ts, what)
     if live:  # a claim outlives the work on it: holding one without a recent write is not running
         return SeatState("quiet", f"{holds}, " + ("never wrote" if wrote is None else f"last wrote {ago(wrote)} ago"))
     if done and done >= work and (wrote is not None):

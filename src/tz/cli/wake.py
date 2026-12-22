@@ -32,7 +32,6 @@ WAKE_S = HOURS * 3600.0 - 120  # the wake hook ends before the hook timeout `tz 
 # this close to the end of its turn is not woken for later mail either.
 SAME_INSTANT_S = 3.0
 CAP = 4000
-BURST, BURST_S = 8, 600.0  # at most this many wakes of one session in this long, so two idle agents cannot answer each other all night
 
 
 def worth(row: dict[str, Any], everything: bool = False) -> bool:
@@ -326,21 +325,10 @@ def one_shot(environ: Mapping[str, str] | None = None, argv: Callable[[int], lis
     return env.get("CLAUDE_CODE_ENTRYPOINT") == "sdk-cli" and env.get("CLAUDE_CODE_SESSION_ATTENDED") != "1"
 
 
-def _burst(path: str, now: float) -> list[float]:
-    """When this session was woken in the last BURST_S, oldest first."""
-    try:
-        with open(path, encoding="utf-8") as fh:
-            return [t for t in map(float, fh.read().split()) if now - BURST_S < t <= now]
-    except (OSError, ValueError):
-        return []
-
-
 def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeout: float = WAKE_S, poll: float = POLL_S, out: TextIO | None = None) -> int:
     """`tz hook --wake`, which `tz init` wires to Claude Code's Stop event with asyncRewake: wait for mail in the background
     and exit 2 with it, which starts the idle session's next turn. Each turn end starts a new waiter. A waiter that sees a
     newer one for its session, whose session has exited, or whose seat closed, exits 0 quietly and reads nothing.
-    A session woken BURST times in BURST_S waits until the oldest of those has aged out, and its mail stays unread meanwhile:
-    each wake is a model turn that sends the whole conversation again.
     In a `claude -p` that exits after its answer, or under another harness, it does not wait at all."""
     from ..daemon.paths import fleet_dir
 
@@ -368,22 +356,11 @@ def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeo
         except OSError:
             return True
 
-    while len(past := _burst(path + ".woke", time.time())) >= BURST:
-        if newer():
-            return 0
-        time.sleep(min(poll, max(0.05, past[0] + BURST_S - time.time())))
     # The SessionEnd hook rewrites the mark only if it is there already, so a waiter that wrote it a moment later learns
     # of the leave from the log instead.
     got = wait_rows(name, home, seat, timeout=timeout, poll=poll, stop=newer, since=began - SAME_INSTANT_S)
     if got is None:
         return 0
-    now = time.time()
-    woke = [*_burst(path + ".woke", now), now]
-    try:
-        with open(path + ".woke", "w", encoding="utf-8") as fh:
-            fh.write(" ".join(map(str, woke)))
-    except OSError:
-        pass
     _show(seat, got[0], got[1], out)
     print("next: act on it. tz waits again when this turn ends", file=out)
     out.flush()

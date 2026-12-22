@@ -118,10 +118,16 @@ def judge(work: str, seat: str, raw: object, paths: list[str], when: object = No
     state = merged(work, foot["sha"], ref)
     if state is not False:
         return None, state is True
+    from ..ui.text import clean_line
+
     age = f", {_age((time.time() if now is None else now) - at)} ago" if (at := _epoch(when)) is not None else ""
-    shown = ", ".join(dict.fromkeys(paths))
-    return (f"unmerged: {seat} changed {shown} on branch {foot.get('branch')} ({foot['sha'][:7]}{age}), not in {ref} here. "
-            f"Expect a merge conflict. Ask: tz ask {seat} \"when does {foot.get('branch')} merge?\""), True
+    shown = ", ".join(clean_line(p) for p in dict.fromkeys(paths))
+    who = clean_line(seat)
+    branch = clean_line(foot.get("branch"))
+    sha = clean_line(foot["sha"][:7])
+    ref_s = clean_line(ref)
+    return (f"unmerged: {who} changed {shown} on branch {branch} ({sha}{age}), not in {ref_s} here. "
+            f"Expect a merge conflict. Ask: tz ask {who} \"when does {branch} merge?\""), True
 
 
 def _seat(key: str, agent: object) -> str:

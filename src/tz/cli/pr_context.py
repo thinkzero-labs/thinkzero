@@ -157,7 +157,9 @@ def render(view):
             lines.append(f"{t['id']} {t['status']} by {t['by']}{pin}")
     if view['state'] == 'CLOSED':
         lines.append(view['next'])
-    return '\n'.join(''.join(ch if ch.isprintable() else ' ' for ch in line) for line in lines)
+    from ..ui.text import clean_controls
+
+    return '\n'.join(clean_controls(line) for line in lines)
 
 
 def run_pr(fleet, home, url, *, json_out=False):

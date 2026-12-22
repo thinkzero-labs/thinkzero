@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import faulthandler
 import fcntl
+import gc
 import inspect
 import json
 import os
@@ -518,17 +519,23 @@ class Daemon:
         self._code_seen.clear()  # from here `tz doctor` sees this daemon as up, so the list must be its own, not the last one's
         self._note_code()
         try:
-            _check_log_readable(self.folder)
-            check_pinned_config(self.log_file, self.program.fleet, allow_config_change=self.allow_config_change)
-            prior_keys, prior_attached, _ = _log_snapshot(self.log_file)
-            for left in range(40, -1, -1):  # this daemon holds the pid lock, so a holder of the log is a no-daemon lease call that ends in well under a second
-                try:
-                    self.fleet = self._fleet_factory(self.program.name, self.home, **self.program.fleet)
-                    break
-                except Busy:
-                    if not left:
-                        raise
-                    time.sleep(0.05)
+            collecting = gc.isenabled()
+            gc.disable()  # the reads below hold the whole log in memory. At 500,000 events the collector walking that heap doubled the start time
+            try:
+                _check_log_readable(self.folder)
+                check_pinned_config(self.log_file, self.program.fleet, allow_config_change=self.allow_config_change)
+                prior_keys, prior_attached, _ = _log_snapshot(self.log_file)
+                for left in range(40, -1, -1):  # this daemon holds the pid lock, so a holder of the log is a no-daemon lease call that ends in well under a second
+                    try:
+                        self.fleet = self._fleet_factory(self.program.name, self.home, **self.program.fleet)
+                        break
+                    except Busy:
+                        if not left:
+                            raise
+                        time.sleep(0.05)
+            finally:
+                if collecting:
+                    gc.enable()
             self._fleet_opened = True
             if os.path.isfile(self.program.path):
                 _record_program(self.folder, self.program.path)
@@ -731,8 +738,8 @@ class Daemon:
                 signal.signal(sig, handler)
 
 
-def daemon_status(fleet_name: str, home: str | None = None) -> dict[str, Any]:
-    """Live stand status, trusting `stand.pid` ONLY while `flock` is held."""
+def daemon_status(fleet_name: str, home: str | None = None, *, seq: bool = True) -> dict[str, Any]:
+    """Live stand status, trusting `stand.pid` ONLY while `flock` is held. `seq=False` skips reading the whole log for callers that only ask whether it runs."""
     from .paths import fleet_dir
 
     folder = fleet_dir(fleet_name, home)
@@ -748,7 +755,7 @@ def daemon_status(fleet_name: str, home: str | None = None) -> dict[str, Any]:
         "socket_exists": os.path.exists(sock),
         "log": log_file,
         "log_exists": os.path.isfile(log_file),
-        "seq": _log_snapshot(log_file)[2] if os.path.isfile(log_file) else 0,
+        "seq": _log_snapshot(log_file)[2] if seq and os.path.isfile(log_file) else 0,
     }
 
 

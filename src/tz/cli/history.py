@@ -204,7 +204,9 @@ def graph(shown: list[Row], *, width: int = 100, color: bool = False) -> list[st
 
 def _safe(text: str) -> str:
     """Log text with control characters turned to spaces, so a record cannot drive the reader's terminal."""
-    return "".join(" " if ch < " " or "\x7f" <= ch <= "\x9f" else ch for ch in text)
+    from ..ui.text import clean_controls
+
+    return clean_controls(text)
 
 
 def plain(r: Row) -> str:

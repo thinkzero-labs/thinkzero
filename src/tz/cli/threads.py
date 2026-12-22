@@ -16,6 +16,7 @@ import os
 import sys
 from typing import Any, TextIO
 
+from ..ui.text import clean_line, safe_json
 from .cards import KEY_RE, MAX_VALUE, dump, parse
 
 PREFIX = "thread/"
@@ -44,7 +45,7 @@ def _fields(words: list[str]) -> dict[str, str] | str:
         key, sep, value = word.partition("=")
         if not sep or not KEY_RE.fullmatch(key):
             return word
-        got[key] = " ".join(value.split())[:MAX_VALUE]
+        got[key] = clean_line(value)[:MAX_VALUE]
     return got
 
 
@@ -62,17 +63,20 @@ def run_thread(fleet: str | None, home: str | None, action: str, name: str | Non
     known = threads_from(read_log(path)[0]) if os.path.isfile(path) else {}
     if action == "list":
         if json_out:
-            print(json.dumps({"fleet": fname, "threads": known}, ensure_ascii=False), file=w)
+            print(safe_json({"fleet": fname, "threads": known}), file=w)
             return 0
         if not known:
             print("No registered threads. Add one: tz thread add <name> title=\"...\" branch=<branch> touches=<path>", file=w)
             return 1
         for n, th in sorted(known.items()):
             c = th["card"]
-            print(f"{n}  {c.get('where', 'cloud')}  {c.get('title', '')}  (registered by {th['by']})".rstrip(), file=w)
+            where = clean_line(c.get("where") or "cloud") or "cloud"
+            title = clean_line(c.get("title") or "")
+            by = clean_line(th.get("by") or "?")
+            print(f"{clean_line(n)}  {where}  {title}  (registered by {by})".rstrip(), file=w)
             for k in ("branch", "touches", "pr", "plan"):
                 if c.get(k):
-                    print(f"  {k}: {c[k]}", file=w)
+                    print(f"  {k}: {clean_line(c[k])}", file=w)
         return 0
     if not name or not set(name) <= NAME_CHARS or len(name) > 63 or not name[0].isalnum():
         return fail("thread", f"{name!r} is not a thread name: lower case letters, digits, - _ and .", "tz thread add homepage title=\"Rewrite the homepage\"", out)

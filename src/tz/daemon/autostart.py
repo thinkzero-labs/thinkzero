@@ -506,7 +506,7 @@ def kick_daemon(fleet: str, home: str | None = None) -> bool:
         from .lifecycle import daemon_status
 
         folder = fleet_dir(fleet, home)
-        if not fleet_owner(fleet, home)[1] or daemon_status(fleet, home=home).get("running"):
+        if not fleet_owner(fleet, home)[1] or daemon_status(fleet, home=home, seq=False).get("running"):
             return False
         lock_fd = os.open(os.path.join(folder, "daemon.lock"), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
         try:
@@ -571,6 +571,15 @@ def daemon_command(fleet: str, home: str | None = None, *, check: bool = True) -
     return cmd
 
 
+def replay_wait(folder: str) -> float:
+    """Extra seconds to wait for a starting stand, which reads its whole log before it listens. Measured on a busy laptop at 5 to 9 MB a
+    second, for 36 MB (100,000 events) and for 183 MB alike, so 2 MB a second leaves room on a slower machine. Without it the first command on a large log failed and the second worked."""
+    try:
+        return os.path.getsize(os.path.join(folder, "log.jsonl")) / 2e6
+    except OSError:
+        return 0.0
+
+
 def ensure_daemon(fleet: str, *, home: str | None = None, timeout: float = 3.0) -> dict[str, Any]:
     """Return a live stand for `fleet`, respawning when the socket is dead."""
     from .lifecycle import daemon_status
@@ -593,11 +602,13 @@ def ensure_daemon(fleet: str, *, home: str | None = None, timeout: float = 3.0) 
         except OSError:
             check_state(folder)  # names a filesystem with no working locks
             raise
-        status = daemon_status(fleet, home=home)
-        wait_until = time.monotonic() + 10.0  # a stand holds its lock while it starts and while it writes its last backup
+        status = daemon_status(fleet, home=home, seq=False)
+        # A stand holds its lock while it starts and while it writes its last backup. One that another command started, such as a hook that was
+        # cut off at its time limit, may still be reading a large log, so this wait grows with the log as the wait below does
+        wait_until = time.monotonic() + 10.0 + replay_wait(folder)
         while status.get("running") and not _socket_alive(sock) and time.monotonic() < wait_until:
             time.sleep(0.05)
-            status = daemon_status(fleet, home=home)
+            status = daemon_status(fleet, home=home, seq=False)
         if status.get("running") and _socket_alive(sock):
             return {"ok": True, "fleet": fleet, "pid": status.get("pid"), "socket": sock, "spawned": False, "dir": folder}
         if not status.get("running"):
@@ -610,11 +621,11 @@ def ensure_daemon(fleet: str, *, home: str | None = None, timeout: float = 3.0) 
         except OSError:
             log_from = 0
         proc = popen_detached(cmd, log_out, _child_env())
-        deadline = time.monotonic() + max(0.2, float(timeout)) * (10 if "up" in cmd[:5] else 1)  # a program may import and run START
+        deadline = time.monotonic() + max(0.2, float(timeout)) * (10 if "up" in cmd[:5] else 1) + replay_wait(folder)  # a program may import and run START
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 break
-            info = daemon_status(fleet, home=home)
+            info = daemon_status(fleet, home=home, seq=False)
             if info.get("running") and _socket_alive(sock):
                 threading.Thread(target=proc.wait, name=f"tz-reap-{fleet}", daemon=True).start()
                 return {"ok": True, "fleet": fleet, "pid": info.get("pid"), "socket": sock, "spawned": True, "dir": folder}

@@ -386,7 +386,9 @@ def build_board(log_path_or_fleet: str | os.PathLike[str] | Any, *, now: float |
 
 
 def _cell(val: Any) -> str:
-    return " ".join(str(val if val is not None else "").replace("|", "/").split()) or "-"
+    from ..ui.text import clean_line
+
+    return clean_line(str(val if val is not None else "").replace("|", "/")) or "-"
 
 
 def _clist(items: list[str], limit: int = 2) -> str:

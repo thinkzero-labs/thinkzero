@@ -6,13 +6,14 @@ Each test takes fresh seat names and paths (Seats.seat, Seats.path), so the test
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
 import time
 import unittest
 
-from .harness import BIN, Seats, addr, env_for
+from .harness import BIN, Seats, addr, env_for, interpreter
 
 LEASE = r"lease=[0-9a-f]{16}"
 AT = r"at: \d+:[0-9a-f]{16}\n"
@@ -98,6 +99,36 @@ class Claim(Seats):
         r = self.tz(a, "done", k)
         self.assertEqual(r.rc, 0, self.show(r, "done", k))
         self.assertEqual(self.tz(a, "get", k).rc, 1)
+
+    def test_done_on_a_record_you_claimed_frees_the_claim_and_keeps_the_record(self) -> None:
+        a, b = self.seat(), self.seat()
+        for seat, ttl in ((a, "600"), (b, "1")):  # the writer with a live claim, then another seat whose claim lapsed
+            key = f"contract/{seat}"
+            self.ok(a, "put", key, "the text")
+            self.ok(seat, "claim", key, "edit it", "--ttl", ttl)
+            if ttl == "1":
+                time.sleep(1.5)
+            r = self.ok(seat, "done", key)
+            self.assertIn(f"ok done {key} released", r.out)
+            self.assertIn(f"the record {key} stays", r.out)
+            self.assertIn("the text", self.ok(b, "get", key).out)
+            self.assertEqual(self.tz(b, "get", f"claim/{seat}/{key}").rc, 1)
+        self.assertIn("closed", self.ok(a, "done", f"contract/{a}").out)  # no claim left: now it closes the record
+
+    def test_done_finds_the_claim_from_a_subfolder_with_a_slash_or_after_leaving(self) -> None:
+        a = self.seat()
+        key, sub = f"contract/{a}", os.path.join(self.repo, "sub", a)
+        os.makedirs(sub)
+        self.ok(a, "put", key, "the text")
+        for claimed, folder in ((key, sub), (key + "/", self.repo)):
+            for args in (("claim", claimed, "edit it", "--ttl", "600"), ("done", key)):
+                p = subprocess.run([*interpreter(), *([BIN] if BIN else ["-m", "tz"]), *args], cwd=folder, env=env_for(self.home, a), capture_output=True, text=True)
+                self.assertEqual(p.returncode, 0, p.stderr)
+            self.assertIn("released", p.stdout)
+            self.assertIn("the text", self.ok(a, "get", key).out)
+        self.ok(a, "claim", key, "edit it", "--ttl", "600")
+        self.ok(a, "leave", "back later")
+        self.assertIn("closed", self.ok(a, "done", key).out)  # leaving gave the claim up, so this closes the record
 
     def test_done_cites_keeps_the_revision_it_acted_on(self) -> None:
         a, b, k = self.seat(), self.seat(), f"k/{self.seat('n')}"
@@ -786,9 +817,12 @@ class Watch(Seats):
         with open(gh, "w", encoding="utf-8") as fh:
             fh.write(f"#!{sys.executable}\nimport json\nprint(json.dumps({{'merged_at': '2026-12-20T10:00:00Z', 'state': 'closed', 'html_url': 'https://github.com/o/r/pull/7', 'title': 'Fix'}}))\n")
         os.chmod(gh, os.stat(gh).st_mode | stat.S_IEXEC)
+        self.tz("watch", "me")
+        self.ok(b, "ask", "watch", "is the relay up?")
         self.ok("watch", "watch", "--run", "--once", "--gh", gh)
         fired = self.ok(b, "recv").json()["ok"]
         self.assertEqual(fired["from"], "watch")
+        self.assertEqual(self.tz(b, "get", f"ask/watch/{b}-1").rc, 0)  # the relay's mail is a notice: it answers no ask sent to seat watch
         self.assertTrue(fired["body"].startswith(f"[watch pr7-x] o/r#7 is merged. https://github.com/o/r/pull/7 Set for you by {a}."), fired["body"])
         self.assertEqual(self.ok(a, "recv").json(), {"ok": None})  # the setter keeps no promise and gets no mail
         self.assertRegex(self.ok(a, "watch").out, r"pr7-x +fired ")

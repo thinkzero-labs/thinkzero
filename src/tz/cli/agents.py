@@ -11,6 +11,7 @@ from typing import Any
 from ..core.types import SYSTEM_NAMES
 from .cards import cards_from, parent_of
 from ..ui.seat_state import RUNNING_S, SeatState, _clip, seat_states
+from ..ui.text import clean_line, safe_json
 from ..ui.top import Snap, age, short
 
 STALE_S = 600.0  # idle this long while claims, asks or mail wait on it: someone should know
@@ -81,7 +82,10 @@ def with_states(rows: list[dict[str, Any]], events: list[dict[str, Any]], snap: 
         st = got[r["seat"]]
         r["state"], r["state_reason"] = st.state, st.reason
         if r.get("thread"):  # the log cannot say what it is doing: say where it runs and who registered it
-            r["state"], r["state_reason"] = "unseen", f"{r.get('harness') or 'cloud'} thread registered by {r.get('parent') or '?'}: {r['card'].get('title') or r['card'].get('plan') or ''}".rstrip(": ")
+            where = clean_line(r.get("harness") or "cloud") or "cloud"
+            by = clean_line(r.get("parent") or "?") or "?"
+            title = clean_line(r["card"].get("title") or r["card"].get("plan") or "")
+            r["state"], r["state_reason"] = "unseen", f"{where} thread registered by {by}: {title}".rstrip(": ")
     return got
 
 
@@ -92,12 +96,15 @@ def pick(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def render(rows: list[dict[str, Any]], fleet: str, seq: int, hidden: list[dict[str, Any]]) -> str:
     cols = ("SEAT", "ACTED", "BEHIND", "UNREAD", "OWES", "HOLDS")
-    w = max([14] + [len(short(r["seat"])) for r in rows])
+    w = max([14] + [len(clean_line(short(r["seat"]))) for r in rows])
     t = lambda v: "-" if v is None else age(v)  # noqa: E731
-    lines = [f"tz agents  {fleet}  seq {seq}", f"{cols[0]:<{w}}  " + "  ".join(f"{c:>6}" for c in cols[1:]) + f"  {'STATE':<8}  WHY"]
+    lines = [f"tz agents  {clean_line(fleet)}  seq {seq}", f"{cols[0]:<{w}}  " + "  ".join(f"{c:>6}" for c in cols[1:]) + f"  {'STATE':<8}  WHY"]
     for r in rows:
         cells = (t(r["acted_s"]), "-" if r["behind"] is None else str(r["behind"]), str(r["unread"]), str(r["owes"]), str(r["holds"]))
-        lines.append(f"{short(r['seat']):<{w}}  " + "  ".join(f"{c:>6}" for c in cells) + f"  {r.get('state', '-'):<8}  {r.get('state_reason', '')}" + ("  stale" if r["stale"] else "") + (f"  closed ({r['closed']})" if r.get("closed") and str(r["closed"]) not in r.get("state_reason", "") else "") + ("" if r.get("joined", True) or r.get("thread") else "  no seat"))
+        seat = clean_line(short(r["seat"]))
+        reason = clean_line(r.get("state_reason", ""))
+        closed = clean_line(r["closed"]) if r.get("closed") else ""
+        lines.append(f"{seat:<{w}}  " + "  ".join(f"{c:>6}" for c in cells) + f"  {clean_line(r.get('state', '-')):<8}  {reason}" + ("  stale" if r["stale"] else "") + (f"  closed ({closed})" if closed and closed not in reason else "") + ("" if r.get("joined", True) or r.get("thread") else "  no seat"))
     if not rows:
         lines.append("no seat acted in the last hour")
     if hidden:
@@ -144,13 +151,23 @@ def tree(rows: list[dict[str, Any]]) -> list[tuple[int, dict[str, Any]]]:
 
 def render_tree(rows: list[dict[str, Any]], fleet: str, seq: int, hidden: int, closed: int = 0) -> str:
     placed = tree(rows)
-    names = ["  " * d + short(r["seat"]) for d, r in placed]
-    cells = [(n, r["card"].get("harness") or r.get("harness") or "-", r["card"].get("model", "-"), "@".join(x for x in (r["card"].get("worktree"), r["card"].get("branch")) if x) or "-") for n, (_d, r) in zip(names, placed)]
+    names = ["  " * d + clean_line(short(r["seat"])) for d, r in placed]
+    cells = [
+        (
+            n,
+            clean_line(r["card"].get("harness") or r.get("harness")) or "-",
+            clean_line(r["card"].get("model")) or "-",
+            "@".join(x for x in (clean_line(r["card"].get("worktree")), clean_line(r["card"].get("branch"))) if x) or "-",
+        )
+        for n, (_d, r) in zip(names, placed)
+    ]
     wide = [max([len(c[i]) for c in cells] + [4]) for i in range(4)]
-    lines = [f"tz agents  {fleet}  seq {seq}"]
+    lines = [f"tz agents  {clean_line(fleet)}  seq {seq}"]
     for c, (_d, r) in zip(cells, placed):
-        left = [f"holds {r['holds']}"] * bool(r["holds"]) + [f"owes {r['owes']}"] * bool(r["owes"]) + [f"unread {r['unread']}"] * bool(r["unread"]) + ["stale"] * r["stale"] + [f"closed ({r.get('closed')})"] * bool(r.get("closed")) + ["no seat"] * (not r.get("joined", True))
-        tail = [("-" if r["acted_s"] is None else age(r["acted_s"])), *([r["state"]] if r.get("state") else []), *left] + [f"plan: {p[:80]}" for p in (r["card"].get("plan"),) if p]
+        closed_s = clean_line(r.get("closed")) if r.get("closed") else ""
+        left = [f"holds {r['holds']}"] * bool(r["holds"]) + [f"owes {r['owes']}"] * bool(r["owes"]) + [f"unread {r['unread']}"] * bool(r["unread"]) + ["stale"] * r["stale"] + [f"closed ({closed_s})"] * bool(closed_s) + ["no seat"] * (not r.get("joined", True))
+        plan = clean_line(r["card"].get("plan"))
+        tail = [("-" if r["acted_s"] is None else age(r["acted_s"])), *([clean_line(r["state"])] if r.get("state") else []), *left] + ([f"plan: {plan[:80]}"] if plan else [])
         lines.append("  ".join(f"{v:<{w}}" for v, w in zip(c, wide)) + "  " + "  ".join(tail))
     if not rows:
         lines.append("no seat acted in the last hour")
@@ -201,7 +218,7 @@ def run_agents(fleet: str | None, home: str | None, *, every: bool = False, json
     name, snap, rows, _events, _now = got
     shown = rows if every else pick(rows)
     if json_out:
-        print(json.dumps({"fleet": name, "seq": snap.seq, "agents": shown}, ensure_ascii=False))
+        print(safe_json({"fleet": name, "seq": snap.seq, "agents": shown}))
     elif as_tree:
         print(render_tree(shown, name, snap.seq, len(rows) - len(shown), sum(1 for r in rows if r not in shown and r.get("closed"))))
     else:
@@ -215,18 +232,22 @@ def alive(row: dict[str, Any] | None, name: str, now: float) -> tuple[bool, str,
     open seat is unknown, since a session that sits in `tz wait --mail` makes no call."""
     from .wake import seat_state
 
+    seat = clean_line(name)
     if row is not None and row.get("thread"):  # tz cannot see it run, so it may well be working
-        return True, "thread", f"{name}: a {row.get('harness') or 'cloud'} thread registered by {row.get('parent') or '?'}, which tz cannot see run. Do not take over: ask {row.get('parent') or 'its coordinator'}"
+        where = clean_line(row.get("harness") or "cloud") or "cloud"
+        parent = clean_line(row.get("parent") or "?") or "?"
+        ask_who = clean_line(row.get("parent")) or "its coordinator"
+        return True, "thread", f"{seat}: a {where} thread registered by {parent}, which tz cannot see run. Do not take over: ask {ask_who}"
     if row is None:  # a name that wrote to the log without a seat (a lease, say) still has a row, and its state
-        return False, "absent", f"{name}: not in this fleet. Nothing to take over"
+        return False, "absent", f"{seat}: not in this fleet. Nothing to take over"
     acted, holds = row.get("acted_s"), int(row.get("holds") or 0)
     when = "never acted" if acted is None else f"last acted {age(acted)} ago"
     state = seat_state(row, now, None if acted is None else now - acted)
     if state == "closed":
-        return False, state, f"{name}: closed ({_clip(str(row['closed']), 60)}), {when}. Nobody runs it, so its work is free to take"
+        return False, state, f"{seat}: closed ({_clip(str(row['closed']), 60)}), {when}. Nobody runs it, so its work is free to take"
     if state == "active":
-        return True, state, f"{name}: active, {when}, holds {holds}. Do not take over: tz ask {name}"
-    return True, state, f"{name}: no reply yet, {when}, holds {holds}. It may still be running: tz ask {name} first"
+        return True, state, f"{seat}: active, {when}, holds {holds}. Do not take over: tz ask {seat}"
+    return True, state, f"{seat}: no reply yet, {when}, holds {holds}. It may still be running: tz ask {seat} first"
 
 
 def run_alive(fleet: str | None, home: str | None, names: list[str], *, json_out: bool = False) -> int:
@@ -242,7 +263,7 @@ def run_alive(fleet: str | None, home: str | None, names: list[str], *, json_out
         any_alive |= ok
         out.append({"name": seat, "alive": ok, "state": state, "says": line})
     if json_out:
-        print(json.dumps({"alive": any_alive, "seats": out}, ensure_ascii=False))
+        print(safe_json({"alive": any_alive, "seats": out}))
     else:
         print("\n".join(o["says"] for o in out))
     return 0 if any_alive else 1
@@ -293,10 +314,10 @@ def run_leave(fleet: str | None, home: str | None, target: str | None, why: str,
         old = "unknown tool" in text
         return fail(verb, "the daemon runs older code and does not know this call" if old else err, "tz doctor" if old else ("tz agents --all" if target else "tz doctor"))
     if json_out:
-        print(json.dumps({"fleet": name, **res}, ensure_ascii=False))
+        print(safe_json({"fleet": name, **res}))
         return 0
     n, c = int(res.get("asks_returned") or 0), int(res.get("asks_cancelled") or 0)
-    print(f"ok {verb} {res['agent']}: {res['closed']}" + (f". {n} open ask{'s' if n != 1 else ''} sent back to the asker" if n else "") + (f". {c} ask{'s' if c != 1 else ''} it sent cancelled" if c else "") + (f". Back to ready: {' '.join(back)}" if (back := res.get("tasks_returned")) else ""))
+    print(f"ok {verb} {clean_line(res['agent'])}: {clean_line(res['closed'])}" + (f". {n} open ask{'s' if n != 1 else ''} sent back to the asker" if n else "") + (f". {c} ask{'s' if c != 1 else ''} it sent cancelled" if c else "") + (f". Back to ready: {' '.join(clean_line(t) for t in back)}" if (back := res.get("tasks_returned")) else ""))
     next_step("tz agents" if target else "nothing. Your next tz call brings this seat back")
     return 0
 

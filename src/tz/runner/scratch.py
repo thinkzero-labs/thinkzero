@@ -14,7 +14,7 @@ from ..core.types import valid_name
 
 PARTS = ("home", "tmp", "state")
 # Each of these points tz at the live fleet or a live seat, and each beats TZ_HOME or TMPDIR, so a scratch env drops them.
-DROP = ("TZ_FLEET_HOME", "TZ_SEAT_FILE", "TZ_TICKET_FILE", "TZ_JOIN_CODE")
+DROP = ("TZ_FLEET_HOME", "TZ_AGENT", "TZ_HOLDER", "TZ_SEAT_FILE", "TZ_TICKET_FILE", "TZ_JOIN_CODE")
 
 
 def scratch_env(base: str, fleet: str) -> dict[str, str]:

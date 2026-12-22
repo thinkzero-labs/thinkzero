@@ -29,7 +29,7 @@ tz init       # wires .mcp.json, .claude/ hooks & skill, .claude-plugin/, and .c
 `tz init --remove` restores what init changed. The repo's daemon starts on the first call and exits after 15 idle minutes.
 
 The MCP server init registers lists five tools, the same verbs as the CLI: `brief`, `claim`, `put`, `get` and `done`:
-- `brief(keep?, json?, recv?)`: pending offers and what changed (`recv=true` also reads and acknowledges unread mail).
+- `brief(keep?, json?, recv?)`: pending offers and what changed. `recv=true` also receives and acknowledges mail. JSON puts returned mail in `received`. If receiving or acknowledging fails, the tool returns the brief with `isError=true` and a reason (`recv_error` in JSON).
 - `claim(target, intent?, mode?, ttl?, depends_on?)`: claim a path or `scheme://` scope (`advisory`, `exclusive`, or `quota`).
 - `put(key, fact, about?, notify?)`: store a keyed fact (`ask/<seat>` asks a question, `reply/<seat>` answers and closes an owed ask).
 - `get(target?, about?, full?)`: read a key, prefix, or everything stored about a file and who holds it.
@@ -153,7 +153,7 @@ stderr says how far the wake got, as `wake bob: <reach>`:
 | `delivery_unknown` | The driver went quiet mid-resume |
 | `resume_failed` | The resume failed 3 times. New mail tries again |
 
-Only bob's `--re` answer proves he read it. When you answer an ask that came with `--wake`, add no flag: your answer wakes the asker if a driver runs for the asker. A fleet takes 50 wakes an hour, and `tz put --notify` spends from the same budget, so wake only when the work waits on it.
+Only bob's `--re` answer proves he read it. When you answer an ask that came with `--wake`, add no flag: your answer wakes the asker if a driver runs for the asker. A fleet offers at most 50 wakes an hour to drivers. Mail with a wake is never refused for it: past 50, the wake waits in the inbox until a slot frees. Wake only when the work waits on it.
 
 A person starts wake drivers, not you. A driver runs a command each time mail arrives. Start one only when the user asks. A fresh-worker driver (`tz wake-driver --fresh SEAT --cap N -- <command>`) starts a worker as SEAT when an ask waits for it and nobody runs it. If you were started that way, run `tz brief` and answer your open asks.
 

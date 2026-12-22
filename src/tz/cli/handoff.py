@@ -227,7 +227,9 @@ def _now(direction: dict | None, handoffs: list[dict], needs: list[dict]) -> str
     if direction and (latest is None or latest["superseded"]):
         return f"Follow the direction from {direction['by']}: {direction['text']}" + (" It is newer than the handoff." if latest else "")
     if latest:
-        changed = [f["path"] for f in latest["inputs"] + latest["outputs"] if f["state"] in ("changed", "missing")]
+        from ..ui.text import clean_controls
+
+        changed = [clean_controls(f["path"]) for f in latest["inputs"] + latest["outputs"] if f["state"] in ("changed", "missing")]
         return (f"Files changed since the handoff ({', '.join(changed)}). Check them, then: {latest['next']}" if changed
                 else f"Continue the handoff from {latest['from']}: {latest['next']}") + (
                     f" {latest['decision']['by']} decided: {latest['decision']['text']}" if latest["decision"] else "")
@@ -295,10 +297,12 @@ def render(view: dict[str, Any], now: float | None = None, reader: str | None = 
             out.append(f"Decided by {h['decision']['by']} (seq {h['decision']['seq']}): {h['decision']['text']}")
         elif h["ask"]:
             out.append(f"Blocked on: {h['ask']}")
+        from ..ui.text import clean_controls
+
         for label, items in (("Made", h["outputs"]), ("Used", h["inputs"])):
             if items:
                 out.append(f"{label}: " + ", ".join(
-                    f"{f['path']} ({f['state']}{' in ' + f['root'] if f['state'] == 'elsewhere' else ''})" for f in items))
+                    f"{clean_controls(f['path'])} ({f['state']}{' in ' + clean_controls(f['root']) if f['state'] == 'elsewhere' else ''})" for f in items))
     if len(view["handoffs"]) > len(current[:3]):
         older = len(view["handoffs"]) - len(current[:3])
         out.append(f"\n{older} older handoff{'s' if older != 1 else ''}: tz get handoff/")

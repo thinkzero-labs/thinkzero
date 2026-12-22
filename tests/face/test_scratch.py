@@ -45,7 +45,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("$", out)  # literal paths: `export TMPDIR=x TZ_HOME=$TMPDIR/y` can never happen
         live = {"HOME": "/live/home", "TMPDIR": "/live/tmp", "TZ_HOME": "/live/state", "TZ_FLEET_HOME": "/live/fleets",
-                "TZ_SEAT_FILE": "/live/seat", "TZ_FLEET": "tz", "PATH": os.environ.get("PATH", "")}
+                "TZ_SEAT_FILE": "/live/seat", "TZ_AGENT": "amy", "TZ_FLEET": "tz", "PATH": os.environ.get("PATH", "")}
         shown = subprocess.run(["sh", "-c", out + 'env'], env=live, capture_output=True, text=True, check=True).stdout
         env = dict(line.split("=", 1) for line in shown.splitlines() if "=" in line)
         self.assertEqual(env["HOME"], os.path.join(path, "home"))
@@ -53,6 +53,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(env["TZ_HOME"], os.path.join(path, "state"))
         self.assertEqual(env["XDG_STATE_HOME"], os.path.join(path, "home", ".local", "state"))
         self.assertEqual(env["TZ_FLEET"], "b")
+        self.assertIn("TZ_AGENT", DROP)  # a scratch run names no seat
         for key in DROP:
             self.assertNotIn(key, env)
         self.assertEqual(sorted(os.listdir(path)), ["home", "state", "tmp"])

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Any, TextIO
 
 from ..core.types import SYSTEM_NAMES, head_line, overlap_scope
+from .text import BIDI as _BIDI, clean_controls
 
 ACTIVE_S = 120.0  # a seat is active if it wrote or held a live lease this recently
 SETTLED_S = 48 * 3600.0  # a lapsed claim or a settled handoff older than this is history, not work: no one has to sweep it
@@ -301,13 +302,10 @@ def _w(ch: str) -> int:
     return 2 if unicodedata.east_asian_width(ch) in ("W", "F") else 1
 
 
-_BIDI = frozenset("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
-
-
 def cut(text: str, width: int) -> str:
     """Cut plain text to `width` cells, ending in `…` when anything was dropped. Control characters become spaces,
     and so do the marks that reorder text on screen (bidi overrides and isolates)."""
-    text = "".join(" " if ch < " " or "\x7f" <= ch <= "\x9f" or ch in _BIDI else ch for ch in text)
+    text = clean_controls(text)
     if width <= 0:
         return ""
     if sum(_w(ch) for ch in text) <= width:

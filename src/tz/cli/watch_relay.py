@@ -81,10 +81,10 @@ class Store:
 
     def send(self, seat: str, body: str, wake: bool) -> tuple[bool, str, bool]:
         """(delivered, why not, try again next pass). A wake the fleet refuses is dropped and the mail goes plain."""
-        res = self.call([("send", {"to": seat, "body": body, "wake": wake})])[0]
+        res = self.call([("send", {"to": seat, "body": body, "wake": wake, "notice": True})])[0]  # the relay's words answer no ask the seat sent seat `watch`
         why = str(res.get("refused", ""))[:200]
         if why and wake and ("is closed" in why or "wake limit" in why):
-            res = self.call([("send", {"to": seat, "body": body, "wake": False})])[0]
+            res = self.call([("send", {"to": seat, "body": body, "wake": False, "notice": True})])[0]
             why = str(res.get("refused", ""))[:200]
         return not why, why, "limit" in why and "message" in why
 
