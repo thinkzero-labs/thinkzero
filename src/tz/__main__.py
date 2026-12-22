@@ -913,7 +913,7 @@ def _cmd_wait(args: argparse.Namespace) -> int:
     if args.mail:
         from .cli.wake import run_wait_mail
 
-        return run_wait_mail(args.fleet, args.home, everything=args.all, **({"timeout": args.timeout} if args.timeout is not None else {}))
+        return run_wait_mail(args.fleet, args.home, everything=args.all, parent=args.parent, **({"timeout": args.timeout} if args.timeout is not None else {}))
     from .cli.output import fail
     from .cli.verbs import run_wait
 
@@ -1483,6 +1483,7 @@ def build_parser() -> argparse.ArgumentParser:
     wt.add_argument("topic", nargs="?")
     wt.add_argument("--mail", action="store_true", help="Block until this seat gets watch mail, an ask it owes, or mail sent to it by name. Run it in the background before you end a turn. Works when the daemon socket is blocked")
     wt.add_argument("--all", action="store_true", help="With --mail: wake on broadcasts too")
+    wt.add_argument("--parent", type=int, default=None, metavar="PID", help="With --mail: stop once this process is gone, and leave the mail unread. For a plugin whose host may be killed")
     kinds = wt.add_mutually_exclusive_group()
     kinds.add_argument("--scope", action="store_const", dest="wait_kind", const="free")
     kinds.add_argument("--key", action="store_const", dest="wait_kind", const="changed")

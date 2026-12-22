@@ -610,6 +610,24 @@ class InitHooksTest(unittest.TestCase):
         out, err = waiting.communicate(timeout=30)
         self.assertEqual((waiting.returncode, out, err), (1, "", "tz wait: no mail for alice: every other seat left (bob), so nothing more will come. Try: tz brief\n"))
 
+    def test_a_mail_wait_ends_with_the_process_it_waits_for(self) -> None:
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        self.assertEqual(self.tz("bob", "recv").returncode, 0)
+        host = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(lambda: host.poll() is None and (host.kill(), host.wait()))
+        waiting = subprocess.Popen([sys.executable, "-m", "tz", "wait", "--mail", "--timeout", "60", "--parent", str(host.pid)], cwd=self.repo, env=self.env("alice"),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: waiting.poll() is None and (waiting.kill(), waiting.communicate()))
+        time.sleep(1.5)
+        self.assertIsNone(waiting.poll())
+        host.kill()
+        host.wait()
+        out, err = waiting.communicate(timeout=30)
+        self.assertEqual((waiting.returncode, out), (1, ""))
+        self.assertIn(f"process {host.pid} is gone", err)
+        self.assertEqual(self.tz("bob", "send", "alice", "late note").returncode, 0)
+        self.assertIn("late note", self.tz("alice", "recv").stdout)  # it is still unread
+
     def test_a_mail_wait_ends_when_its_own_seat_leaves(self) -> None:
         import time
 
