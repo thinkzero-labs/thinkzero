@@ -10,7 +10,7 @@ OPEN_STATUSES, FINAL_STATUSES = frozenset(("blocked", "ready", "running", "waiti
 CLAIM_KINDS, PRIORITIES, RIGHTS = ("evidence", "finding", "row", "decision", "question"), ("low", "high", "standing"), ("view", "steer")
 WAIT_MODES, SEAT_PHASES = ("all", "any", "first_pass", "top_k"), ("working", "waiting", "idle", "gone")
 HEAD_LEN, PREVIEW_LEN, MAX_DEPTH = 160, 4096, 100
-DEFAULT_LIMITS = {"tasks": 50_000, "children": 500, "depth": 3, "running": None, "messages": 5_000, "wakes": 50, "body": 65_536, "news": 50, "brief": 200, "wait": 600, "value": 32_768}
+DEFAULT_LIMITS = {"tasks": 50_000, "children": 500, "depth": 3, "running": None, "messages": 5_000, "wakes": None, "body": 65_536, "news": 50, "brief": 200, "wait": 600, "value": 32_768}
 
 class Refused(Exception): pass
 class Busy(Exception): pass

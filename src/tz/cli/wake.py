@@ -569,10 +569,12 @@ def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeo
                   codex: bool = False, paced: bool = False) -> int:
     """`tz hook --wake`, a Stop hook that runs in the background: wait for mail and start the idle session's next turn with
     it. Claude Code (asyncRewake, which `tz init` wires) and the Pi extension start one when this exits 2. A Codex async hook
-    cannot, so with `codex` the mail goes in through `codex queue`, and is marked read only once Codex took it. Claude Code
-    caps rapid wakes itself. For the others (`paced`), a session woken BURST times in BURST_S waits until the oldest of
-    those has aged out, and its mail stays unread meanwhile. Each turn end starts a new waiter. A waiter that sees a newer
-    one for its session, whose session has exited, or whose seat closed, exits 0 quietly and reads nothing.
+    cannot, so with `codex` the mail goes in through `codex queue`, and is marked read only once Codex took it. A session
+    woken BURST times in BURST_S waits until the oldest of those has aged out, and its mail stays unread meanwhile: each
+    wake is a model turn that sends the whole conversation again, and two idle agents that answer each other would go on.
+    `paced` names a harness other than Claude Code, where the `claude -p` check below does not apply. Each turn end starts
+    a new waiter. A waiter that sees a newer one for its session, whose session has exited, or whose seat closed, exits 0
+    quietly and reads nothing.
     In a `claude -p` that exits after its answer it does not wait at all."""
     from ..daemon.paths import fleet_dir, fleet_log_path
 
@@ -599,7 +601,7 @@ def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeo
             except OSError:
                 return True
 
-        while paced and len(past := _burst(path + ".woke", time.time())) >= BURST:
+        while len(past := _burst(path + ".woke", time.time())) >= BURST:
             if newer():
                 return 0
             time.sleep(min(poll, max(0.05, past[0] + BURST_S - time.time())))
@@ -614,14 +616,13 @@ def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeo
                 return 0  # not taken: the mail stays unread, and the next turn end tries again
             sent += [r["id"] for r in got[0][:n]]  # what did not fit goes at the next turn end
             _keep_sent(path + ".sent", sent)  # noted before it is marked read: that call can fail, and Codex has it
-        if paced:
-            now = time.time()
-            woke = [*_burst(path + ".woke", now), now]
-            try:
-                with open(path + ".woke", "w", encoding="utf-8") as fh:
-                    fh.write(" ".join(map(str, woke)))
-            except OSError:
-                pass
+        now = time.time()
+        woke = [*_burst(path + ".woke", now), now]
+        try:
+            with open(path + ".woke", "w", encoding="utf-8") as fh:
+                fh.write(" ".join(map(str, woke)))
+        except OSError:
+            pass
         if codex:
             # By id: a recv would also mark mail that came meanwhile, or that went to a role or a task, which Codex has not
             # seen. That stays unread, and Codex's next tz call or hook shows it.

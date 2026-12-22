@@ -165,7 +165,7 @@ stderr says how far the wake got, as `wake bob: <reach>`:
 | `delivery_unknown` | The driver went quiet mid-resume |
 | `resume_failed` | The resume failed 3 times. New mail tries again |
 
-Only bob's `--re` answer proves he read it. When you answer an ask that came with `--wake`, add no flag: your answer wakes the asker if a driver runs for the asker. A fleet offers at most 50 wakes an hour to drivers. Mail with a wake is never refused for it: past 50, the wake waits in the inbox until a slot frees. Wake only when the work waits on it.
+Only bob's `--re` answer proves he read it. When you answer an ask that came with `--wake`, add no flag: your answer wakes the asker if a driver runs for the asker. A fleet has no default wake cap. Optional `harness_wakes` in the fleet limits caps offers for one harness; past that cap, the wake waits in the inbox until a slot frees. Mail with a wake is never refused for it. Wake only when the work waits on it.
 
 A person starts wake drivers, not you. A driver runs a command each time mail arrives. Start one only when the user asks. A fresh-worker driver (`tz wake-driver --fresh SEAT --cap N -- <command>`) starts a worker as SEAT when an ask waits for it and nobody runs it. If you were started that way, run `tz brief` and answer your open asks.
 
