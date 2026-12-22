@@ -165,7 +165,7 @@ tz wake-driver --fresh coordinator --cap 3 -- claude -p "You are the coordinator
 
 ## Harnesses
 
-Codex, Grok Build, Pi and Cursor each ask you once before they run what `tz init` wrote. `tz init` names that step until the tool has run it in this fleet, and then says `Trusted` or `Approved`. So does `tz doctor`, except for Cursor.
+Codex, Grok Build, Pi and Cursor each ask you once before they run what `tz init` wrote. For Codex, setup ends with that step until it is done, because `codex exec` never asks. `tz init` names that step until the tool has run it in this fleet, and then says `Trusted` or `Approved`. So does `tz doctor`, except for Cursor.
 
 A tool that skips tz's hooks gives no error, so tz says it. `tz doctor` has a `guard` row for each tool whose agents joined this fleet, and `tz` and `tz live` show one line for the tools at work now. It goes by what ran, not by what is in a config file:
 
@@ -174,7 +174,7 @@ A tool that skips tz's hooks gives no error, so tz says it. `tz doctor` has a `g
 | `on` | The hook checked an edit there, and stops one to a file another agent holds |
 | `warns` | The agent is told who holds the file, and the edit goes through. Pi works this way. Cursor shows this too: tz says no to the edit, and no one has confirmed that Cursor obeys |
 | `ready` | tz's hooks run there. No edit has come yet |
-| `OFF` | Agents use tz there and its hooks never ran. `tz doctor` gives the fix |
+| `OFF` | Agents use tz there and its hooks never ran, or Codex has not run them since tz changed its edit check. `tz doctor` gives the fix |
 
 It counts per fleet, so one worktree where the hooks run shows its tool as `on` for all of them.
 

@@ -2279,19 +2279,50 @@ def _hooks_wired(path: str) -> bool:
     return isinstance(hooks, dict) and any(_is_tz_hook_entry(e) for e in (hooks.get("PreToolUse") or []))
 
 
+def _codex_edit_hook(text: str) -> list[Any]:
+    """tz's own entries for the edit check in a Codex hooks file."""
+    try:
+        return [e for e in json.loads(text)["hooks"]["PreToolUse"] if _is_tz_hook_entry(e)]
+    except (ValueError, KeyError, TypeError):
+        return []
+
+
+def codex_open(directory: str) -> str:
+    """What the person types to get Codex's question about tz's hooks. Codex runs a hook only after the person trusted it,
+    and asks again when it changes. Only its own window asks: `codex exec` skips the hook and prints nothing."""
+    from ..cli.claude_trust import trust_folder
+
+    return f"cd {shlex.quote(trust_folder(directory))} && codex"
+
+
+def codex_step(ready: Mapping[str, Any], person: bool) -> str:
+    """The last words of `tz init` while Codex waits for the person, or empty. An agent that ran init is asked to pass them on."""
+    if not any(mark == "todo" and name == "codex" for mark, name, _detail in ready["checks"]):
+        return ""
+    why = "One step left for Codex: trust tz's hooks once. Until then Codex skips them, and codex exec does so without telling you."
+    how = "Trust the folder if it asks, and when it says hooks need review, pick Trust all and continue."
+    opens = codex_open(ready["dir"])
+    return f"{why}\n    {opens}\n{how}" if person else f'tell the person: "{why} Run `{opens}`. {how}"'
+
+
 def harness_rows(env_rows: list[dict[str, Any]], *, directory: str = ".", environ: Mapping[str, str] | None = None,
                  home_dir: str | None = None, ran: Collection[str] = ()) -> list[tuple[str, str, str]]:
     """Codex, Grok Build and Pi: whether tz is in this repo's files for them, or in the person's own config. One (mark, harness, detail) each.
     `ran` names those that have run tz's hooks in this fleet (claude_trust.ran): the step left to the person is done there."""
     rows: list[tuple[str, str, str]] = []
     if _wants(directory, ".codex", "codex", env_rows):
-        trust = "Trusted: Codex has run them" if "codex" in ran else "Codex asks once to trust the hooks: pick Trust all and continue"
-        if _hooks_wired(os.path.join(directory, CODEX_HOOKS)):
+        from ..cli.claude_trust import trust_folder
+
+        mark, trust = ("ok", "Trusted: Codex has run them") if "codex" in ran else ("todo", f"Codex skips them until you trust them once: {codex_open(directory)}, then pick Trust all and continue")
+        main, plugin = trust_folder(directory), codex_plugin_on(environ, home_dir)
+        if main != os.path.realpath(directory) and _hooks_wired(os.path.join(directory, CODEX_HOOKS)) and not _hooks_wired(os.path.join(main, CODEX_HOOKS)) and not plugin:
+            rows.append(("fail", "codex", f"in a worktree Codex runs the hooks of the main checkout, and tz is not set up there. fix: cd {shlex.quote(main)} && tz init"))
+        elif _hooks_wired(os.path.join(directory, CODEX_HOOKS)):
             config = os.path.join(directory, CODEX_CONFIG)
             served = os.path.isfile(config) and _ours(config, CODEX_MARK)
-            rows.append(("ok", "codex", f"hooks{' + MCP server' if served else ''} ({CODEX_HOOKS}{', ' + CODEX_CONFIG if served else ''}). {trust}"))
-        elif codex_plugin_on(environ, home_dir):
-            rows.append(("ok", "codex", f"plugin {CODEX_PLUGIN}. {trust}"))
+            rows.append((mark, "codex", f"hooks{' + MCP server' if served else ''} ({CODEX_HOOKS}{', ' + CODEX_CONFIG if served else ''}). {trust}"))
+        elif plugin:
+            rows.append((mark, "codex", f"plugin {CODEX_PLUGIN}. {trust}"))
         else:
             rows.append(("fail", "codex", f"no tz hooks in {CODEX_HOOKS}. fix: tz init -v, then tz doctor"))
     if _wants(directory, ".grok", "grok", env_rows):
@@ -2468,6 +2499,14 @@ def run_init(
         os.unlink(stub)  # the person has since added the package: Pi would load both
     for rel, text in extra.items():
         os.makedirs(os.path.dirname(os.path.join(abs_dir, rel)), exist_ok=True)
+        if rel == CODEX_HOOKS:
+            from ..cli.claude_trust import forget_ran, trust_folder
+
+            before = ""
+            with contextlib.suppress(OSError, ValueError), open(os.path.join(abs_dir, rel), encoding="utf-8") as fh:
+                before = fh.read()
+            if _codex_edit_hook(before) != _codex_edit_hook(text) and trust_folder(abs_dir) == os.path.realpath(abs_dir):  # in a worktree Codex never reads this file
+                forget_ran(fleet, abs_home, "codex")
         _write_kept(os.path.join(abs_dir, rel), text)
     plugin_written = _write_plugin_manifest(plugin_path, fleet if named else None, hook_cmd, abs_home, which_fn=which_fn)
     skill_written = _write_skill_copy(abs_dir)

@@ -182,6 +182,11 @@ def _cmd_init(args: argparse.Namespace) -> int:
         return 2
     if not args.no_daemon:
         _print_mission(ready["fleet"], args.home, args.show, ready["width"])
+    from .daemon.autostart import person_name
+    from .hooks.install import codex_step
+
+    if step := codex_step(ready, person_name() is not None):  # last, where it is read
+        print(f"\n{step}")
     return 0
 
 
