@@ -3,6 +3,8 @@
 tz fills in what it can see (harness, worktree, branch, parent). The seat sets the rest with `tz me key=value`.
 Any key is allowed, so a harness, a team or an agent can add its own. Readers keep keys they do not know.
 A card counts only when the seat it names wrote it.
+The `agent` key is a mark the seat sets on itself (`tz me agent=yes`). Hooks, join, and `tz me` with no args never set it.
+Harness on the card is not that mark.
 """
 
 from __future__ import annotations

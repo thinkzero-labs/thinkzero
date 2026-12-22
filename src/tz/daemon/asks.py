@@ -15,14 +15,18 @@ nothing. Run under the fleet's lock.
 
 from __future__ import annotations
 
+import os
 from typing import Any
 
 from ..core.resources import _iso_to_ms
-from ..core.types import PROGRAM_CALLER, Refused
+from ..core.types import PROGRAM_CALLER, Caller, Refused
 
 STALE_MS = 48 * 3600 * 1000  # same as tz.ui.top.SETTLED_S
 HANDLED = "handled/"
 _SETTLE = ("done/", "handback/")
+QUIET_ASK_MS = 15 * 60 * 1000  # close only when an unread ask addressed to the seat is itself this old
+AGENT_MARK = "agent"  # seat card key the seat sets on itself; harness is not this mark
+MARKED = frozenset(("yes", "true", "1"))
 
 
 def parts(key: str) -> tuple[str, str] | None:
@@ -55,6 +59,98 @@ def moot(state: Any, now_ms: int) -> list[tuple[dict[str, Any], str]]:
         if age >= STALE_MS:
             out.append((c, f"no reply in {age // 86_400_000} days" if age >= 2 * 86_400_000 else "no reply in 2 days"))
     return out
+
+
+def _unknown_harness(fl: Any, name: str) -> bool:
+    """True when this seat ever joined with no known harness. A person at a plain shell looks like that."""
+    return any(s.get("agent") == name and s.get("harness") in (None, "unknown") for s in fl.state.seats.seats.values())
+
+
+def _self_marked_agent(fl: Any, name: str) -> bool:
+    """True when this seat wrote seat/<name> with agent=yes. Another writer's note is not a mark."""
+    from ..cli.cards import parse
+
+    cid = fl.state.claims.by_board_key.get((None, f"seat/{name}"))
+    claim = fl.state.claims.claims.get(cid) if cid else None
+    if not claim or not claim.get("active") or claim.get("agent") != name:
+        return False
+    body = claim.get("body")
+    if isinstance(body, dict):
+        body = body.get("head") or ""
+    return parse(body).get(AGENT_MARK) in MARKED
+
+
+def _may_quiet_close(fl: Any, name: str, given: set[str]) -> bool:
+    """Auto names, or a chosen name the seat marked as an agent's. Unmarked chosen names stay open."""
+    from .autostart import is_auto_name
+
+    return is_auto_name(name, given) or _self_marked_agent(fl, name)
+
+
+def _mail_waiter_alive(fl: Any, seat: str) -> bool:
+    """True when a wake hook or `tz wait --mail` on this machine is waiting for the seat."""
+    from ..cli.wake import waiting
+
+    try:
+        return seat in waiting(fl.name, os.path.dirname(fl.folder))
+    except OSError:
+        return False
+
+
+def _unread_ask_old(msg: dict[str, Any], now_ms: int) -> bool:
+    """True when this unread ask was sent to the seat by name and is itself at least 15 minutes old."""
+    if not msg.get("ask") or msg.get("target_kind") not in ("agent", "name"):
+        return False
+    try:
+        return now_ms - _iso_to_ms(str(msg.get("t") or "")) >= QUIET_ASK_MS
+    except (TypeError, ValueError):
+        return False
+
+
+def release_quiet_asks(fl: Any, now_ms: int, given: set[str] | None = None) -> list[str]:
+    """Close a quiet auto seat, or a chosen name marked as an agent's, when an unread ask is itself 15 minutes old.
+
+    An unmarked chosen name stays open, including copper, dana and lead. Harness is not the mark.
+    A seat that ever joined with harness None or unknown stays open: a person at a plain shell gets a name like sh4242.
+    Unread notes and an owed ask the seat already read do not close a seat. A live claim or a held task keeps it open.
+    A person seat and a captain stay open. Closing returns owed asks to their senders. Unread mail stays for when
+    the seat returns. The next tz call opens the seat again. A live `tz wait --mail` means the chat can still be
+    woken, so it is left alone.
+    """
+    from .autostart import given_names
+
+    closed: list[str] = []
+    st = fl.state
+    live = {g["holder"] for g in st.resources.active(now_ms=now_ms)}
+    names = given if given is not None else given_names(os.path.dirname(fl.folder))
+    for name, ag in list(st.seats.agents.items()):
+        if ag.get("closed") or not ag.get("seat") or not _may_quiet_close(fl, name, names):
+            continue
+        if name in st.captains or name in st._rights or name in live or st.tasks.open_held.get(name) or _unknown_harness(fl, name):
+            continue
+        heard = st.heard.get(name)
+        if heard is None:
+            continue
+        try:
+            quiet = now_ms - _iso_to_ms(heard)
+        except (TypeError, ValueError):
+            continue
+        if quiet < QUIET_ASK_MS:
+            continue
+        if _mail_waiter_alive(fl, name):
+            continue
+        try:
+            unread = st.messages.unread(Caller(name), st._boards, ag.get("inbox_mark") or 0, ag.get("inbox_ahead") or {})
+        except Exception:
+            continue
+        if not any(_unread_ask_old(m, now_ms) for m in unread):
+            continue
+        try:
+            fl.leave(name, "quiet with an unread ask at least 15m old and no mail waiter", _caller=PROGRAM_CALLER)
+            closed.append(name)
+        except (Refused, ValueError):
+            pass
+    return closed
 
 
 def expire(fl: Any, now_ms: int) -> list[str]:

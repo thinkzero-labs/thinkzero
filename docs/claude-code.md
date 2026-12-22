@@ -22,6 +22,8 @@ It starts the repository's daemon and writes:
 
 These files hold full paths to your Python, so keep them out of git. Each person runs `tz init`, and `tz init --remove` takes everything out again. Every worktree of the repository shares one fleet, `repo-<sha12>`. A worktree made with `git worktree add` after `tz init` gets these files too.
 
+Claude Code asks once whether you trust the repository. Open `claude` in the main checkout and accept: [its worktrees are covered](https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust). Until you do, an agent started there waits on that question, so it has no seat and hears no mail, and `claude --bg` from a script exits with `Workspace not trusted`. `tz doctor` reminds you while no Claude Code session has joined the fleet. It goes by the fleet's log: tz never opens Claude Code's own config, which also holds your login, and never answers for you. The Claude desktop app asks for the exact folder a session runs in, so start background agents in the checkout itself, not in a new folder each time.
+
 To use the hooks and the MCP server in every repository, install the plugin from the marketplace. It calls the `tz` on your PATH, so install tz first. In a repository tz has not been used in, the hooks stay quiet until the first tz command that writes, such as `tz put plan "..."`, or `tz init`:
 
 ```sh

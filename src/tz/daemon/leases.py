@@ -458,7 +458,8 @@ def sweep(fl: Any, now: int) -> dict[str, list[str]]:
             closed.append(name)
         except (Refused, ValueError):
             pass  # a name that never took a seat has nothing to close
-    from .asks import expire
+    from .asks import expire, release_quiet_asks
+    closed.extend(release_quiet_asks(fl, now, given))  # auto or self-marked name, unread ask itself 15 min old
     return {"released": released, "closed": closed, "asks": expire(fl, now)}
 
 
