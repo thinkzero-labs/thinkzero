@@ -100,16 +100,16 @@ class ViewTest(unittest.TestCase):
 
     def test_the_same_proposal_from_two_seats_is_one_entry(self) -> None:
         a = put(1, "claude", "proposal/steer-claude", {"text": "Human alignment is P0."})
-        b = put(2, "astra", "proposal/steer-astra", {"text": "human  alignment is P0."})
+        b = put(2, "ellen", "proposal/steer-ellen", {"text": "human  alignment is P0."})
         c = put(3, "codex", "proposal/steer-codex", {"text": "Ship the picker."})
         v = view([a, b, c])
-        self.assertEqual([(p["seat"], p["also"]) for p in v["proposals"]], [("codex", []), ("astra", ["claude"])])
+        self.assertEqual([(p["seat"], p["also"]) for p in v["proposals"]], [("codex", []), ("ellen", ["claude"])])
         text = render(v, now=0, reader="lead")
         self.assertEqual(text.casefold().count("alignment"), 1)
-        self.assertIn("astra (also claude) proposed: human alignment is P0. (waiting on a captain)", text)
+        self.assertIn("ellen (also claude) proposed: human alignment is P0. (waiting on a captain)", text)
         lead = render(view([put(0, "_tz", "x", None) | {"kind": "fleet.open", "body": {"captains": ["lead"]}}, a, b]), now=0, reader="lead")
-        self.assertIn("Proposed by astra (also claude)", lead)
-        self.assertIn("Accept: tz steer --accept astra:2", lead)
+        self.assertIn("Proposed by ellen (also claude)", lead)
+        self.assertIn("Accept: tz steer --accept ellen:2", lead)
 
     def test_pinned_files_are_checked_here_and_in_the_other_repository(self) -> None:
         handoff = {"next": "wire it", "workspace": "api",

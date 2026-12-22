@@ -52,21 +52,21 @@ class Pure(unittest.TestCase):
         self.assertEqual(alive(lease, "ci", 1000.0)[:2], (True, "active"))
 
     def test_a_registered_thread_may_be_working(self) -> None:
-        ok, state, line = alive({"seat": "homepage", "thread": True, "harness": "cloud", "parent": "meloj"}, "homepage", 0.0)
+        ok, state, line = alive({"seat": "homepage", "thread": True, "harness": "cloud", "parent": "megan"}, "homepage", 0.0)
         self.assertEqual((ok, state), (True, "thread"))
-        self.assertIn("ask meloj", line)
+        self.assertIn("ask megan", line)
 
     def test_threads_from_keeps_the_latest_and_drops_a_removed_one(self) -> None:
-        evs = [_note("meloj", "thread/homepage", "title: Homepage\nbranch: home"), _note("meloj", "thread/kit", "title: Setup kit"),
-               _note("ada", "thread/homepage", "title: Homepage v2\ntouches: site/"), _note("meloj", "thread/kit", None)]
+        evs = [_note("megan", "thread/homepage", "title: Homepage\nbranch: home"), _note("megan", "thread/kit", "title: Setup kit"),
+               _note("ada", "thread/homepage", "title: Homepage v2\ntouches: site/"), _note("megan", "thread/kit", None)]
         got = threads_from(evs)
         self.assertEqual(sorted(got), ["homepage"])
         self.assertEqual(got["homepage"]["card"], {"title": "Homepage v2", "touches": "site/"})
         self.assertEqual(got["homepage"]["by"], "ada")
 
     def test_a_registered_thread_is_a_seat_row_on_harness_cloud(self) -> None:
-        rows = seat_rows(Snap(fleet="f", now=0.0), [], 0.0, {}, {"homepage": {"card": {"title": "Homepage", "where": "cloud"}, "by": "meloj", "t": "1970-01-01T00:00:00Z"}})
-        self.assertEqual([(r["seat"], r["harness"], r["thread"], r["parent"]) for r in rows], [("homepage", "cloud", True, "meloj")])
+        rows = seat_rows(Snap(fleet="f", now=0.0), [], 0.0, {}, {"homepage": {"card": {"title": "Homepage", "where": "cloud"}, "by": "megan", "t": "1970-01-01T00:00:00Z"}})
+        self.assertEqual([(r["seat"], r["harness"], r["thread"], r["parent"]) for r in rows], [("homepage", "cloud", True, "megan")])
 
 
 class Cli(unittest.TestCase):

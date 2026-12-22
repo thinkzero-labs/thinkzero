@@ -59,8 +59,8 @@ class CardText(unittest.TestCase):
 
         now = 1_800_000_000.0
         events = [
-            at(_card("fakeb", "seat/fakeb", "plan: cut 2.6.0"), now - 600),
-            at(_card("kikev", "seat/kikev", "plan: tiered CI"), now - 60),
+            at(_card("erin", "seat/erin", "plan: cut 2.6.0"), now - 600),
+            at(_card("dana", "seat/dana", "plan: tiered CI"), now - 60),
             at(_card("me", "seat/me", "plan: mine"), now - 5),  # a seat's own plan is not news to it
             at(_card("old", "seat/old", "plan: done long ago"), now - PLAN_WINDOW_S - 1),  # no call in the window
             at(_card("gone", "seat/gone", "plan: left"), now - 30),
@@ -68,13 +68,13 @@ class CardText(unittest.TestCase):
             at(_card("nap", "seat/nap", "plan: back again"), now - 50),
             at({"kind": "seat.gone", "agent": "nap", "body": {"agent": "nap", "closed": True}}, now - 40),
             at({"kind": "seat.join", "agent": "nap", "body": {"agent": "nap"}}, now - 10),  # a join opens the seat again
-            at({"kind": "seat.gone", "agent": "kikev", "body": {"agent": "kikev", "by": "lead"}}, now - 1),  # a lost connection, not a close, and not kikev acting
+            at({"kind": "seat.gone", "agent": "dana", "body": {"agent": "dana", "by": "lead"}}, now - 1),  # a lost connection, not a close, and not dana acting
             at(_card("model", "seat/model", "model: m-1"), now - 5),  # no plan, no line
         ]
         self.assertEqual(plans(events, "me", now), [
             {"seat": "nap", "plan": "back again", "acted_s": 10},
-            {"seat": "kikev", "plan": "tiered CI", "acted_s": 60},
-            {"seat": "fakeb", "plan": "cut 2.6.0", "acted_s": 600},
+            {"seat": "dana", "plan": "tiered CI", "acted_s": 60},
+            {"seat": "erin", "plan": "cut 2.6.0", "acted_s": 600},
         ])
 
 
