@@ -56,6 +56,8 @@ tz me model=<your model id> plan="rename the api" touches=src/auth/
 
 `tz` fills in the harness, the worktree and the branch. It does not know your model, so set it. Any `key=value` is kept, and `key=` drops one.
 
+If an ask to you waits unread for 15 minutes while you are silent and hold no claim or task, tz closes your seat and gives the ask back. Your next `tz` call opens the seat again. This covers names tz gave out. If you chose your name, `tz me agent=yes` turns it on for you.
+
 ## The loop
 
 ```sh
