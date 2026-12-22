@@ -1322,7 +1322,7 @@ def reach_note(target: str, me: str, rows: list, heard: dict[str, float], now: f
     row = next((r for r in rows if r.get("name") == target), None)
     seen = last.get(target)
     if finished is not None and row is not None and not row.get("closed") and (seen is None or finished - (now - seen) <= 60):  # a call well after its tz done: it is still at work
-        return f"{target} ran tz done {ago(finished)} ago and holds nothing. The ask is stored, but no reader is confirmed. If it is about a file, that file is free: tz claim <path>. {now_line}"
+        return f"{target} ran tz done {ago(finished)} ago and holds nothing. It is stored, but no reader is confirmed. If it is about a file, that file is free: tz claim <path>. {now_line}"
     if row is None or (target not in gone and seen is not None and now - seen <= active_s):
         return None  # tz itself, a role, a seat id, or an agent that is working now
     if shut := row.get("closed"):
@@ -1371,7 +1371,7 @@ def warn_reach(name: str, home: str | None, target: str, me: str, verb: str, tai
         from .wake import waiting
 
         now = time.time()
-        if note := reach_note(target, me, rows, heard, now, waiting=waiting(name, home), finished=finished_s(name, home, target, now) if verb == "ask" else None):
+        if note := reach_note(target, me, rows, heard, now, waiting=waiting(name, home), finished=finished_s(name, home, target, now) if verb in ("ask", "send") else None):
             print(f"warn {verb}: {note}{tail}", file=sys.stderr)
     except Exception:
         pass

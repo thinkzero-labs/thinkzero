@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import os
 import stat
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from tests.docs import test_docs
@@ -21,7 +23,8 @@ class TestPiExtensionFixes(unittest.TestCase):
 
     def test_review_inputs_catches_changes_on_warm_claims_and_requires_full_reread(self) -> None:
         _, repo, env, tz = self._repo()
-        self.assertEqual(tz("producer", "put", "status/producer", "ready").returncode, 0)
+        put = tz("producer", "put", "status/producer", "ready")
+        self.assertEqual(put.returncode, 0, put.stderr)
         script = r"""
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -215,6 +218,57 @@ process.exit(0);
 """, cwd=repo, env={**env, "TZ_AGENT": "erin"})
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(json.loads(proc.stdout.strip().splitlines()[-1]), {"b": 3, "a": 0})  # session two still holds b.txt, session one gave a.txt back
+
+    def test_a_pi_that_quits_closes_its_seat_unless_another_window_still_uses_it(self) -> None:
+        _tmp, repo, env, tz = self._repo()
+        script = """
+import ext from INDEX;
+import readline from "node:readline";
+const hooks = new Map();
+ext({ registerMcpServer() {}, on(e, fn) { hooks.set(e, fn); } }, { agent: "erin", command: PYTHON, args: ["-m", "tz"], timeoutMs: 10000 });
+const ctx = { cwd: process.cwd() };
+const lines = readline.createInterface({ input: process.stdin })[Symbol.asyncIterator]();
+await hooks.get("before_agent_start")({ prompt: "go" }, ctx);
+await hooks.get("tool_call")({ toolName: "edit", toolCallId: "e1", input: { path: process.argv[1] } }, ctx);
+console.log("READY");
+for (let next; !(next = await lines.next()).done; ) {
+  await hooks.get("session_shutdown")({ reason: next.value }, ctx);
+  console.log("DONE");
+}
+process.exit(0);
+""".replace("INDEX", json.dumps(self.index_url)).replace("PYTHON", json.dumps(sys.executable))
+
+        def window(path: str) -> subprocess.Popen[str]:
+            proc = subprocess.Popen([self.node, "--input-type=module", "-e", script, path], cwd=repo, env={**env, "TZ_AGENT": "erin"}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+            self.addCleanup(lambda: (proc.kill(), proc.communicate()))
+            self.assertEqual(proc.stdout.readline().strip(), "READY")  # type: ignore[union-attr]
+            return proc
+
+        def end(proc: subprocess.Popen[str], reason: str) -> str:
+            proc.stdin.write(reason + "\n"), proc.stdin.flush()  # type: ignore[union-attr]
+            self.assertEqual(proc.stdout.readline().strip(), "DONE")  # type: ignore[union-attr]
+            deadline = time.monotonic() + 3  # the hook may outlive the second Pi gives it
+            while time.monotonic() < deadline and "erin is closed" not in (said := tz("carol", "send", "erin", "more to review").stderr):
+                time.sleep(0.2)
+            return said
+
+        one, two = window("a.txt"), window("b.txt")
+        self.assertNotIn("is closed", end(one, "quit"))  # window two still holds b.txt
+        self.assertNotIn("is closed", end(two, "reload"))  # the same session goes on
+        self.assertEqual(tz("erin", "claim", "c.txt", "by hand").returncode, 0)  # a claim with no process behind it: it may be another window's
+        self.assertNotIn("is closed", end(two, "quit"))
+        self.assertEqual(tz("erin", "done", "c.txt").returncode, 0)
+        tz("erin", "recv", "--all")
+        # another window of the seat waits for mail as Pi does: both windows' waits use the same mark
+        wait = subprocess.Popen([sys.executable, "-m", "tz", "hook", "--wake"], cwd=repo, env={**env, "TZ_AGENT": "erin"}, stdin=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        self.addCleanup(lambda: (wait.kill(), wait.wait(), wait.stderr.close()))
+        wait.stdin.write(json.dumps({"hook_event_name": "Stop", "harness": "pi", "session_id": "erin", "cwd": repo})), wait.stdin.close()  # type: ignore[union-attr]
+        time.sleep(1.5)
+        three = window("a.txt")
+        self.assertNotIn("is closed", end(three, "quit"))
+        self.assertEqual(wait.wait(timeout=20), 2)
+        self.assertIn("more to review", wait.stderr.read())  # it was left waiting, so the mail reached it
+        self.assertIn("erin is closed (left: session ended (quit))", end(window("a.txt"), "quit"))
 
 
 if __name__ == "__main__":

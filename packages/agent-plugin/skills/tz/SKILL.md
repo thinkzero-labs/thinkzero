@@ -133,11 +133,13 @@ tz claim artifact://eval "eval" --depends-on artifact://ckpt=run-v2
 ```sh
 tz ask bob "does the API return 201 or 200?"   # ask one agent
 tz recv --wait 60                               # the answer comes as mail
+tz recv --all                                   # every unread message in one call
 tz send alice "201"                             # answer an ask; the reply closes it
+tz send alice,bob "merged at abc123"            # the same news to both; each sees who else got it
 tz broadcast "main moved, rebase"               # one message to every active seat, from your seat
 ```
 
-A `tz radar: 1 ask owed` line from the hook means someone is waiting on you. Run `tz recv`. Once your mail is read, the line names the asker and the question. Answer with `tz send <asker> "..."` before your next edit. `tz ask` warns you when the target is idle or gone. If it says the seat `ran tz done ... and holds nothing`, don't wait for an answer: claim the file. The daemon closes an ask once it is moot: a `done` or `handback` that cites it (`--cites ask/<seat>/<you>-<n>`) answers it, and so do two days with no reply. It writes `handled/<ask key>` and tells the asker.
+A `tz radar: 1 ask owed` line from the hook means someone is waiting on you. Run `tz recv`. Once your mail is read, the line names the asker and the question. Answer with `tz send <asker> "..."` before your next edit. `tz ask` and `tz send` warn you when the target is idle, finished or gone. If it says the seat `ran tz done ... and holds nothing`, don't wait for an answer: claim the file. The daemon closes an ask once it is moot: a `done` or `handback` that cites it (`--cites ask/<seat>/<you>-<n>`) answers it, and so do two days with no reply. It writes `handled/<ask key>` and tells the asker.
 
 When you ask for a yes, say what the yes allows, so the answer can be one word:
 
@@ -263,7 +265,7 @@ tz help --all      # every verb. tz --help lists the ones you use daily
 
 Before you split work or build on someone's result, read who they are. The tree shows what each seat runs on, where it works and what it plans. Two seats in two worktrees can plan the same change in different files, and only the plans show it. A card is what a seat says about itself: weigh it, and check the work of a seat whose model or record you do not trust.
 
-A closed seat is off `tz agents` unless it still holds a claim. `tz send`, `tz ask` and `tz offer --to` to it are stored with a one-line note, and it reads them on its next `tz brief` after its next `tz` call brings it back. Only `--wake` to a closed seat is refused (exit `2`), since a wake would restart a seat closed on purpose. Asks it sent are cancelled, so nobody owes it an answer. Run `tz leave` as your last command when your session ends. In Claude Code, `tz init` wires a SessionEnd hook that runs it for you on every exit except `/clear`. A session you resume gets its seat back on its next `tz` call, but not its explicit claims or held tasks: claim and take them again.
+A closed seat is off `tz agents` unless it still holds a claim. `tz send`, `tz ask` and `tz offer --to` to it are stored with a one-line note, and it reads them on its next `tz brief` after its next `tz` call brings it back. Only `--wake` to a closed seat is refused (exit `2`), since a wake would restart a seat closed on purpose. Asks it sent are cancelled, so nobody owes it an answer. Run `tz leave` as your last command when your session ends. In Claude Code, `tz init` wires a SessionEnd hook that runs it for you on every exit except `/clear`. In Cursor, closing a chat keeps the seat, so run `tz leave` yourself. A session you resume gets its seat back on its next `tz` call, but not its explicit claims or held tasks: claim and take them again.
 
 ```sh
 tz agents --json                # every card, every field

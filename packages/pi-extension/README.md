@@ -35,6 +35,7 @@ For a standalone copy, `node bin/install.js --dry-run` previews the destination 
                                  exclusive hold     the edit is blocked, the reason says who holds it
  other tool     ──► tz renew                        claims stay alive between edits
  session ends   ──► tz done  ──► files freed
+ Pi quits       ──► tz hook  ──► seat closed        a teammate who writes to it learns nobody reads it now
 ```
 
 | Pi event | `tz` call | Result |
@@ -45,6 +46,7 @@ For a standalone copy, `node bin/install.js --dry-run` previews the destination 
 | `tool_call` on any other tool | `tz renew`, once a claim is half way to lapsing | Nothing is shown. |
 | `tool_result` | none | Adds the conflict text from the claim to the result of that read or edit. |
 | `session_shutdown` | `tz done` | Every file this session claimed or read is free. Files of another session with the same seat name stay held. |
+| `session_shutdown`, reason `quit` | `tz hook` | The seat leaves, as with `tz leave`: asks it owes go back to the asker, and `tz send` to it says it is closed. It stays open while another live session holds a file or waits for mail under the same name. |
 
 It also registers the `tz` MCP server (`tz relay`, `exposure: "direct"`, `timeout: 120`), so the agent can call `tz` tools.
 

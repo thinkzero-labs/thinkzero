@@ -340,7 +340,8 @@ function toolPath(event, cwd, tools) {
  *    meets nobody adds no text. Read interest never holds off an edit claim, not even an exclusive one.
  * 5. `agent_settled`: starts `tz hook --wake` in the background, which waits for mail to this seat. When mail comes,
  *    `pi.sendMessage` with `triggerTurn` starts the idle session's next turn with it.
- * 6. `session_shutdown`: runs `tz done`, which frees every file this session claimed or read.
+ * 6. `session_shutdown`: runs `tz done`, which frees every file this session claimed or read. When Pi quits it also
+ *    runs tz's session end hook, which closes the seat, so a teammate who writes to it learns that nobody reads it now.
  *
  * Every `tz` call before an edit or a run has a 300ms deadline. A slow or missing `tz` never blocks an edit.
  */
@@ -519,7 +520,12 @@ export default function thinkzeroExtension(pi, opts = {}) {
   const stopWaiting = () => {
     const child = waiter;
     waiter = null;
-    child?.kill();
+    if (!child) return undefined;
+    return new Promise((resolve) => { // until it is gone, so the exit hook below does not take it for another window's wait
+      const timer = setTimeout(resolve, 500);
+      child.once("close", () => { clearTimeout(timer); resolve(); });
+      child.kill();
+    });
   };
   registerHook("agent_settled", (_event, ctx) => {
     // `pi -p` and `--mode json` end after their run: nobody is left to wake.
@@ -704,8 +710,29 @@ export default function thinkzeroExtension(pi, opts = {}) {
     return patched(texts.join("\n"));
   });
 
-  registerHook("session_shutdown", async (_event, ctx) => {
+  // The end of the session, told once the files are free. It runs on by itself if Pi exits first, and holds the exit up to a second.
+  const closeSeat = (ctx) => new Promise((resolve) => {
+    if (missing) return resolve();
+    const timer = setTimeout(resolve, 1000);
+    const over = () => { clearTimeout(timer); resolve(); };
+    try {
+      const child = spawn(cmdSpec.command, [...cmdSpec.baseArgs, "hook", ...(fleet ? ["--fleet", fleet] : []), ...(home ? ["--home", String(home)] : [])],
+        { cwd: ctx?.cwd || workDir || process.cwd(), env: childEnv, windowsHide: true, detached: true, stdio: ["pipe", "ignore", "ignore"] });
+      child.on("error", over);
+      child.on("close", over);
+      child.stdin.on("error", () => {});
+      child.stdin.end(JSON.stringify({ hook_event_name: "SessionEnd", harness: "pi", reason: "quit", session_id: agent || `pi-${process.pid}`, cwd: ctx?.cwd || workDir || process.cwd() }));
+      child.unref();
+    } catch {
+      over();
+    }
+  });
+  registerHook("session_shutdown", async (event, ctx) => {
     review?.clear();
+    await freeFiles(ctx);
+    if (event?.reason === "quit") await closeSeat(ctx); // after a reload, a new session, a resume or a fork, Pi goes on as the same seat
+  });
+  const freeFiles = async (ctx) => {
     if (!touched) return;
     touched = false;
     const files = [...claims].filter(([, c]) => c.state !== "refused").map(([file]) => file); // the leases this session got
@@ -721,5 +748,5 @@ export default function thinkzeroExtension(pi, opts = {}) {
     edited = false;
     // Nobody waits on an edit here, so `done` gets up to a second. If it is cut, the leases still end with this process.
     await tz(["done", ...where, ...args], ctx?.cwd || workDir || process.cwd(), Math.max(timeoutMs, 1000));
-  });
+  };
 }
