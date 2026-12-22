@@ -84,6 +84,54 @@ class View(unittest.TestCase):
             self.act(op="undo", id=clash["id"])
         self.assertEqual(e.exception.code, "read")
 
+    def test_a_quiet_seat_that_nothing_wakes_and_that_owes_a_read_waits_for_the_person_to_drive(self) -> None:
+        says = lambda seat="kai": next(a["drive"] for a in self.w.view()["agents"] if a["seat"] == seat)
+        self.assertEqual(says(), "")  # nobody looked at who listens, so the page does not guess
+        self.w.ears = set
+        self.assertRegex(says(), r"^1 ask unread, for \d+ min\. Its session is not listening\.")
+        self.assertEqual(says("nova"), "")  # quiet, and it owes nothing
+        self.w.ears = lambda: {"kai"}
+        self.assertEqual(says(), "")
+        self.w.ears = set
+        mid = next(m["id"] for m in self.w.state.messages.messages.values() if m["target"] == "kai" and m["ask"])
+        self.d.read("kai", mid, 1200)  # it knows, so it is not stuck on being woken
+        self.assertEqual(says(), "")
+
+    def test_an_agent_that_asks_the_person_or_holds_a_task_keeps_its_place(self) -> None:
+        self.assertTrue(next(a["task"] for a in self.w.view()["agents"] if a["seat"] == "kai"))
+        self.d.join("copper", "cursor")
+        self.d.msg("copper", self.d.ME, "Which logo?", ask=True, ago=2 * 86400)
+        f = self.f()
+        f.s.heard["copper"] = f.s.messages.messages[f"m{self.d.mid}"]["t"]
+        self.assertIn("copper", [a["seat"] for a in f.view()["agents"]])
+        self.assertNotIn("copper", [a["seat"] for a in f.seats()])
+        row = next(r for r in f.view()["needs"] if r["seats"] == ["copper"])
+        needs.act(dict(op="send", id=row["id"], option="answer", text="The blue one."), lambda: f, self.d.say, lambda _: None)
+        f = self.f()
+        f.s.heard["copper"] = time.time() - 2 * 86400
+        self.assertFalse([r for r in f.needs() if r["seats"] == ["copper"]])
+        self.assertIn("copper", [a["seat"] for a in f.view()["agents"]])  # still there to send a correction
+
+    def test_an_agent_quiet_for_days_with_only_a_task_stays_listed(self) -> None:
+        f = self.f()
+        f.s.heard["kai"], f.grants = f.now - 8 * 86400, {}
+        self.assertIn("kai", [a["seat"] for a in f.seats()])
+        f.s.tasks.open_held.clear()
+        self.assertNotIn("kai", [a["seat"] for a in f.seats()])
+
+    def test_only_an_old_ask_counts_and_the_words_fit_the_harness(self) -> None:
+        self.w.ears = set
+        self.d.join("copper", "cursor")
+        self.d.ev("claim", dict(kind="question", id=str(self.d.n + 1), priority="low", body="Reading. Demo record.", key="status/copper"), "copper", 3000)
+        says = lambda: next((a["drive"] for a in self.w.view(time.time() + 1800)["agents"] if a["seat"] == "copper"), None)
+        self.d.msg("nova", "copper", "A note. Demo record.", ago=2400)
+        self.assertEqual(says(), "")  # nobody waits on a note
+        self.d.msg("nova", "copper", "Is the build done?", ask=True)
+        self.d.msg("claude", "copper", "May I take the build?", ask=True)
+        now = next(a["drive"] for a in self.w.view(time.time() + 600)["agents"] if a["seat"] == "copper")
+        self.assertEqual(now, "")  # ten minutes is not long
+        self.assertRegex(says(), r"^2 asks unread, the oldest for \d+ min\. Nothing on this computer can wake it\. Open its window")
+
     def test_ask_coordinator_to_resume_records_an_ask_and_kai_keeps_its_work(self) -> None:
         handoff = self.row("handoff", "kai")
         got = self.act(op="send", id=handoff["id"], option="handoff")
@@ -324,8 +372,36 @@ class View(unittest.TestCase):
         self.assertTrue(rec["key"].startswith("proposal/ada-price-"))
         self.assertNotIn("handback/price", self.turns())
         self.assertFalse(next(t for t in f.tracker() if t["id"] == row["id"])["undo"])
-        with self.assertRaisesRegex(Refused, "read"):
-            self.act(op="undo", id=row["id"])  # the record would still say it
+        with self.assertRaisesRegex(Refused, "stands"):
+            self.act(op="undo", id=row["id"])  # the record would still say it, seen or not
+
+    def test_a_question_that_is_only_a_record_takes_an_answer(self) -> None:
+        key = "ask/ada/nova-1"
+        row = self.row("record")
+        o, skip = row["options"]
+        self.assertEqual((row["record"]["key"], o["id"], o["messages"][0]["to"]["seat"], o["messages"][0]["text"], skip["id"]), (key, "answer", "nova", f"On {key}: ", "skip"))
+        got = self.act(op="send", id=row["id"], option="answer", text="Approved.")
+        f = self.f()
+        m = f.s.messages.messages[got["sent"][0]]
+        self.assertEqual((m["target"], m["body"], m["ask"], got["filed"]), ("nova", f"On {key}: Approved.", False, True))
+        rec = next(r for r in f.s.claims.claims.values() if r["active"] and r["key"] == o["record"]["key"])
+        self.assertEqual((rec["agent"], rec["key"].startswith("proposal/ada-ada-nova-1-"), rec["cites"]), (self.d.ME, True, [row["refs"][0], m["address"]]))
+        listed = lambda: [r["record"]["key"] for r in self.f().needs() if r["record"]]
+        self.assertNotIn(key, listed())
+        self.w.local.save(dict(self.w.local.BLANK))
+        self.assertNotIn(key, listed())  # the record ends it for everyone, not a note on this machine
+        self.d.note("nova", key, "Approve Stage 3 too? Demo record.", 0)
+        self.assertIn(key, listed())  # asked again since
+
+    def test_a_recorded_question_whose_author_closed_goes_to_the_coordinator_and_stays_aside(self) -> None:
+        self.d.note("kai", "needs/ada/budget", "Approve the 40 dollar run? Demo record.", 0)
+        self.d.note("kai", "request/ada/name", "Which name? Demo record.", 0)
+        find = lambda key: next((r for r in self.f().needs() if r["record"] and r["record"]["key"] == key), None)
+        self.act(op="send", id=find("request/ada/name")["id"], option="skip")
+        self.d.close("kai")
+        self.assertIsNone(find("request/ada/name"))
+        row = find("needs/ada/budget")
+        self.assertEqual((row["options"][0]["messages"][0]["to"]["seat"], row["sub"]), ("coordinator", "Asked by kai. kai has closed, so your answer goes to coordinator"))
 
     def test_an_answer_to_a_closed_author_is_a_question_to_the_coordinator(self) -> None:
         row = self.row("turn")
@@ -481,6 +557,51 @@ class View(unittest.TestCase):
             self.act(op="send", id=row["id"], option=b["id"])
         self.act(op="undo", id=row["id"])
         self.assertEqual(self.row("clash", "claude")["options"], row["options"])
+
+    def clash_at(self, later: float) -> dict | None:
+        """The row for the same two seats on the same file at a later time, both still holding it."""
+        for n, who in enumerate(("claude", "reed")):
+            self.d.ev("resource.tx", dict(op="acquire", id=f"l{later}{n}", scope="src/ledger/export.py", mode="advisory", holder=who, seat=self.d.seat[who],
+                                          expires_ms=int((later + 3600) * 1000), ttl_ms=3_600_000), who)
+        return next((r for r in self.w.fleet_read(later).needs() if r["kind"] == "clash"), None)
+
+    def act_later(self, hours: float, **data: str) -> dict:
+        """The same press, landing in the log this many hours from now."""
+        now = time.time()
+
+        def say(calls: list) -> list:
+            with mock.patch("tz.web.page.time.time", lambda: now + hours * 3600):
+                return self.d.say(calls)
+        return needs.act(data, self.f, say, self.w.set_aside)
+
+    def test_a_choice_that_went_in_two_halves_rests_a_day_from_the_second(self) -> None:
+        row, now = self.row("clash"), time.time()
+        data = dict(op="send", id=row["id"], option=row["options"][0]["id"])
+        with self.assertRaises(RuntimeError):
+            needs.act(data, self.f, lambda calls: [*self.d.say(calls[:1]), dict(refused="no")], self.w.set_aside)
+        self.act_later(23, **data)
+        self.assertIsNone(self.clash_at(now + 25 * 3600))  # the first half is over a day old, the choice is not
+        self.assertNotEqual(self.clash_at(now + 48 * 3600)["id"], row["id"])
+
+    def test_a_choice_taken_back_and_made_again_rests_a_day_from_the_second(self) -> None:
+        row, now = self.row("clash"), time.time()
+        data = dict(op="send", id=row["id"], option=row["options"][0]["id"])
+        self.act(**data)
+        self.act(op="undo", id=row["id"])
+        self.assertEqual(self.row("clash")["id"], row["id"])
+        self.act_later(23, **data)
+        self.assertIsNone(self.clash_at(now + 25 * 3600))
+
+    def test_undo_says_whether_it_was_seen_or_is_an_answer(self) -> None:
+        ask = next(r for r in self.f().needs() if r["kind"] == "answer")
+        self.act(op="send", id=ask["id"], option="answer", text="Both.")  # nobody has seen it
+        with self.assertRaisesRegex(Refused, "stands"):
+            self.act(op="undo", id=ask["id"])
+        clash = self.row("clash")
+        sent = self.act(op="send", id=clash["id"], option=clash["options"][0]["id"])["sent"]
+        self.d.read(self.f().s.messages.messages[sent[0]]["target"], sent[0])
+        with self.assertRaisesRegex(Refused, "read"):
+            self.act(op="undo", id=clash["id"])
 
     def test_a_question_that_waits_is_not_offered_again_until_a_day_later(self) -> None:
         listed = lambda f: [r["id"] for r in f.needs() if r["kind"] == "handoff" and r["seats"] == ["kai"]]

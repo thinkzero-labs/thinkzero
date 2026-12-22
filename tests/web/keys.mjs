@@ -50,6 +50,9 @@ class El extends Events {
   }
   setAttribute(k, v) { this.attrs[k] = String(v); if (k === 'readonly') this.readOnly = true; }
   getAttribute(k) { return this.attrs[k] ?? null; }
+  removeAttribute(k) { delete this.attrs[k]; }
+  getBoundingClientRect() { const y = this.id === 'bar' ? this.doc.bar || 0 : this.doc.far || 0; return { top: y, bottom: y }; }
+  get shut() { for (let n = this; n instanceof El; n = n.parentNode) if (n.inert || n.hidden) return true; return false; }   // behind a sheet, or hidden: no focus and no click
   get textContent() { return this.childNodes.map(n => n.textContent).join(''); }
   set textContent(t) { this.replaceChildren(String(t)); }
   append(...kids) { for (const k of kids) { const n = k?.nodeType ? k : new Text(k); if (n.parentNode) n.parentNode.childNodes = n.parentNode.childNodes.filter(x => x !== n); n.parentNode = this; this.childNodes.push(n); } }
@@ -59,7 +62,7 @@ class El extends Events {
   closest(s) { for (let n = this; n instanceof El; n = n.parentNode) if (test(n, s)) return n; return null; }
   querySelectorAll(s) { const out = [], walk = n => { for (const c of n.childNodes) if (c.nodeType === 1) { if (test(c, s)) out.push(c); walk(c); } }; walk(this); return out; }
   querySelector(s) { return this.querySelectorAll(s)[0] || null; }
-  focus() { if (this.doc.contains(this) && !this.disabled) this.doc.at = this; }
+  focus() { if (this.doc.contains(this) && !this.disabled && !this.shut) this.doc.at = this; }
   blur() { if (this.doc.at === this) this.doc.at = null; }
   click(detail = 0) { if (!this.disabled) this.fire('click', { detail }); }
   setSelectionRange() { }
@@ -82,17 +85,18 @@ class Doc extends Events {
 const wait = async f => { for (const end = Date.now() + 30000; Date.now() < end; await new Promise(r => setTimeout(r, 2))) if (!f()) return; throw Error('the page did not settle'); };
 const tick = () => new Promise(r => setImmediate(r));
 
-async function open() {
-  const doc = new Doc(), win = new Events(), html = fs.readFileSync(path.join(folder, 'fleet.html'), 'utf8'), p = { doc, sends: 0, landed: 0, wrong: [], before: null, inFlight: 0, held: 0, rows: new Map(), typed: new Map(), lost: [], jumped: false, titles: new Map() };
+async function open(small = false) {   // small: a window where the panel is a sheet
+  const doc = new Doc(), win = new Events(), html = fs.readFileSync(path.join(folder, 'fleet.html'), 'utf8'), p = { doc, sends: 0, landed: 0, wrong: [], before: null, inFlight: 0, held: 0, rows: new Map(), typed: new Map(), lost: [], jumped: false, titles: new Map(), small };
   for (const [, tag, attrs] of html.matchAll(/<(\w+)([^>]*\bid="[^>]*)>/g)) {
     const e = doc.createElement(tag); e.setAttribute('id', /\bid="([^"]+)"/.exec(attrs)[1]); e.hidden = /\shidden\b/.test(attrs); doc.body.append(e);
   }
+  for (const [box, ids] of [['col', ['bar', 'notice', 'main']], ['side', ['find', 'nav', 'foot', 'keysBtn', 'keys', 'conn']]]) for (const id of ids) doc.getElementById(box).append(doc.getElementById(id));
   let hash = '';
   const selection = { toString: () => doc.picked ? doc.picked.textContent : '', get anchorNode() { return doc.picked; }, removeAllRanges() { doc.picked = null; doc.fire('selectionchange'); } };
   const store = { getItem: () => null, setItem() { }, removeItem() { } };
   const ctx = vm.createContext({ document: doc, window: win, console, navigator: {}, localStorage: store, sessionStorage: store, CSS: { escape: s => s.replace(/["\\]/g, '\\$&') }, AbortSignal, URL,
-    location: { get hash() { return hash; }, set hash(h) { hash = h; win.fire('hashchange'); } }, matchMedia: () => ({ matches: false }), getComputedStyle: () => ({ position: 'sticky' }), getSelection: () => selection,
-    scrollY: 0, scrollTo() { }, setInterval(f) { p.second = f; }, setTimeout: () => 0, clearTimeout() { },
+    location: { get hash() { return hash; }, set hash(h) { hash = h; win.fire('hashchange'); } }, matchMedia: q => ({ get matches() { return /max-width/.test(q) && p.small; }, addEventListener(k, f) { p.resized = f; } }), innerHeight: 800, getSelection: () => selection,
+    scrollY: 0, scrollTo(x, y) { ctx.scrollY = y; }, setInterval(f) { p.second = f; }, setTimeout: () => 0, clearTimeout() { },
     fetch: async (url, o = {}) => {
       p.inFlight++;
       try {
@@ -110,7 +114,9 @@ async function open() {
       } finally { p.inFlight--; }
     } });
   p.run = code => vm.runInContext(code, ctx);
-  p.shown = () => doc.getElementById('peek').querySelectorAll('.card').map(c => [c.querySelector('.whom')?.textContent.replace(/^To | · as a question$/g, ''), c.querySelector('p')?.textContent]);
+  const words = () => p.box().value.trim().replace(/\s+/g, ' ');
+  p.shown = () => doc.getElementById('peek').hidden ? [] : doc.getElementById('peek').querySelector('.goes') ? doc.getElementById('peek').querySelectorAll('.goes b').map(b => [b.textContent, words()]) :   // only the person's words go: the box shows them
+    doc.getElementById('peek').querySelectorAll('.card').map(c => [c.querySelector('.whom')?.textContent.replace(/^To | · as a question$/g, ''), c.querySelector('p')?.textContent]);
   p.check = data => {   // what this send says, from the server's own row as the page had it, against the panel as it stood before the press
     const bad = goes => p.wrong.push({ after: p.last, op: data.op, goes, shown: p.before, title: p.title, jumped: p.jumped });
     if (data.op === 'undo') { p.undos = (p.undos || 0) + 1; if (p.target ? p.target !== data.id : p.titles.get(data.id) !== p.title) bad(data.id); return; }
@@ -132,7 +138,7 @@ async function open() {
   };
   p.hold = () => { let go; p.slow = new Promise(r => { go = r; }); p.land = async () => { p.slow = null; go(); await p.does('land', () => { }); }; };   // sends take a while
   p.idle = () => wait(() => p.inFlight > p.held || p.run('busy'));
-  p.does = async (name, f) => { const was = p.run('W') && chosen(); p.before = p.shown(); p.title = doc.getElementById('peek').querySelector('h3')?.textContent; p.last = name; p.changed = !!p.note(); for (const r of p.run('W ? [...W.needs, ...W.agents.map(a => a.row)] : []')) p.rows.set(r.id, r); for (const t of p.run('W?.tracker') || []) p.titles.set(t.id, t.title); f(); await tick(); await p.idle(); await tick(); p.kept(); p.jump(name, was); };
+  p.does = async (name, f) => { const was = p.run('W') && chosen(); p.before = p.shown(); p.title = doc.getElementById('peek').hidden ? doc.querySelector('li.on .title')?.textContent : doc.getElementById('peek').querySelector('h3')?.textContent; p.last = name; p.changed = !!p.note(); for (const r of p.run('W ? [...W.needs, ...W.agents.map(a => a.row)] : []')) p.rows.set(r.id, r); for (const t of p.run('W?.tracker') || []) p.titles.set(t.id, t.title); f(); await tick(); await p.idle(); await tick(); p.kept(); p.jump(name, was); };
   p.note = () => doc.getElementById('peek').querySelectorAll('.note').find(e => e.id === 'refused')?.textContent;
   p.toast = () => doc.getElementById('toast').textContent;
   p.key = (key, more) => p.does(key, () => {
@@ -154,9 +160,9 @@ async function open() {
 }
 
 const say = {};
-async function scene(name, f) {
+async function scene(name, f, small) {
   await change('reset');
-  const p = await open(), note = await f(p).catch(x => ({ failed: String(x?.stack || x) }));
+  const p = await open(small), note = await f(p).catch(x => ({ failed: String(x?.stack || x) }));
   say[name] = { sends: p.sends, landed: p.landed, wrong: p.wrong, lost: p.lost, broke: broke.splice(0), ...note };
 }
 const RENAME = /Rename the column/, NOVA = /nova asks you/;
@@ -500,6 +506,126 @@ await scene('K, S and Enter from a panel with no Send button', async p => {
   return { stuck: !!p.run('held') };
 });
 
+// ---------- on a small window the panel is a sheet: only the person opens it, and it leaves the page where it was
+const peek = p => p.doc.getElementById('peek'), at = p => ({ sheet: !peek(p).hidden, y: p.run('scrollY'), line: p.doc.activeElement.s?.id === p.run('sel?.id') });
+await scene('a sheet opens on a tap and leaves on Escape', async p => {
+  p.run('scrollY = 600'); const load = at(p).sheet; await p.key('j'); await p.key('j'); const moved = at(p).sheet; await p.click(p.line(NOVA));
+  const open = at(p).sheet, modal = peek(p).getAttribute('aria-modal'), behind = p.line(NOVA).shut; p.run('scrollY = 0');   // as a phone keyboard may move the page
+  await p.key('1'); await p.type('Keep both.'); await p.key('Escape'); const after = at(p); await p.key('1');
+  return { load, moved, open, modal, behind, after, free: !p.doc.getElementById('main').shut || peek(p).hidden, text: p.box().value };
+}, true);
+await scene('a sheet leaves after a send', async p => {
+  p.run('scrollY = 600'); await answer(p, NOVA, 'Keep both.'); p.run('scrollY = 0'); await p.key('Enter'); return { toast: p.toast(), after: at(p), now: kind(p), free: !p.doc.getElementById('main').shut };
+}, true);
+await scene('a sheet leaves on a tap beside it, on its cross and on Close, and not during a send', async p => {
+  const said = [], shut = { beside: () => p.doc.getElementById('veil'), cross: () => peek(p).querySelector('.x'), close: () => peek(p).querySelectorAll('button').find(b => /^Close/.test(b.textContent)) };
+  for (const f of Object.values(shut)) { p.run('scrollY = 600'); await p.click(p.line(NOVA)); await p.key('1'); if (!said.length) await p.type('Keep both.'); p.run('scrollY = 0'); await p.click(f()); said.push(at(p)); }
+  await p.key('1'); p.hold(); await p.key('Enter'); await p.click(shut.beside()); const busy = at(p).sheet, toast = p.toast(); await p.land(); return { said, busy, toast, after: at(p).sheet };
+}, true);
+await scene('the row under a sheet leaves', async p => {
+  p.run('scrollY = 600'); await p.click(p.line(/kai is quiet/)); const open = at(p).sheet; p.run('scrollY = 0'); await change('kai'); await p.poll(); const y = p.run('scrollY'); await p.key('j'); return { open, y, after: at(p).sheet };
+}, true);
+await scene('U on Agents, where no line shows the message, shows it first', async p => {
+  await p.go('#/agents'); await p.click(p.line(/^claude/)); await p.key('w'); await p.type('One.'); await p.key('Enter');
+  const after = at(p).sheet; await p.key('u'); const left = p.run('W.tracker').length, sheet = at(p).sheet, says = p.doc.getElementById('peek').textContent.includes('One.');
+  await p.key('u'); return { after, left, sheet, says, gone: p.run('W.tracker').length, end: at(p).sheet };
+}, true);
+await scene('U on a sent line that is off screen shows it first', async p => {
+  await p.key('1'); await p.key('Enter'); p.doc.far = 5000; await p.key('u'); const left = p.run('W.tracker').length, sheet = at(p).sheet; await p.key('u'); return { left, sheet, gone: p.run('W.tracker').length };
+}, true);
+await scene('U on a sent line under the top bar shows it first', async p => {
+  await p.key('1'); await p.key('Enter'); p.doc.bar = 85; p.doc.far = 40; await p.key('u'); return { left: p.run('W.tracker').length, sheet: at(p).sheet };
+}, true);
+await scene('an undo that lands on another page leaves the focus there', async p => {
+  await p.key('1'); await p.key('Enter'); p.hold(); p.does('u', () => p.doc.activeElement.fire('keydown', { key: 'u' })); await wait(() => !p.held);
+  await p.does('go', () => { p.run("go('#/new')"); p.doc.getElementById('main').querySelector('input').focus(); }); const typing = p.doc.activeElement.tagName; await p.land(); return { typing, then: p.doc.activeElement.tagName, left: p.run('W.tracker').length };
+}, true);
+await scene('a send that fails keeps the sheet and the words', async p => { await answer(p, NOVA, 'Keep both.'); p.down = true; await p.key('Enter'); p.down = false; return { sheet: at(p).sheet, text: p.box().value, note: p.note() }; }, true);
+await scene('Undo in the list opens no sheet', async p => {
+  await p.key('1'); await p.key('Enter'); await p.click(p.doc.getElementById('main').querySelectorAll('button').find(b => /^Undo/.test(b.textContent))); return { sheet: at(p).sheet, left: p.run('W.tracker').length };
+}, true);
+await scene('Enter opens a sheet on a line with nothing to send, and the window grows', async p => {
+  await p.key('1'); await p.key('Enter'); const sent = at(p).sheet; await p.key('Enter'); const open = at(p).sheet; p.small = false; await p.does('grow', () => p.resized());
+  return { sent, open, panel: !peek(p).hidden, free: !p.doc.getElementById('main').shut, veil: !p.doc.getElementById('veil').hidden };
+}, true);
+
+// ---------- what a row offers
+await scene('Send sits under the box, and one line says who gets the words', async p => {
+  const order = () => peek(p).childNodes.map(e => e.id === 'sendBtn' ? 'send' : e.tagName === 'TEXTAREA' ? 'box' : e.className).filter(x => /^(send|box|card|goes|pairs)$/.test(x));
+  await asked(p, 'reed', 'iris'); await answer(p, RENAME); const goes = peek(p).querySelector('.goes'), one = goes.textContent; await p.type('Yes.\nAnd soon.'); const two = goes.querySelectorAll('span')[0].hidden, plain = order(); await p.key('Escape');
+  await answer(p, /picks the flag name/); const filed = order(); await p.key('Escape'); await p.click(p.line(/^claude and reed/)); await p.key('1'); return { one: one.replace(', as one line', ''), two, plain, filed, clash: order() };
+});
+await scene('a question that is only a record is answered from its row', async p => {
+  await answer(p, /Approve Stage 2/, 'Approved.'); const cards = p.shown().map(([to, text]) => [to.replace(/-\d+$/, ''), text]); await p.key('Enter'); return { cards, toast: p.toast(), row: !!p.line(/Approve Stage 2/) };
+});
+await scene('a recorded question is replaced while its draft waits', async p => {
+  await answer(p, /Approve Stage 2/, 'Approved.'); await p.key('Escape'); await change('stage 3'); await p.poll(); await p.click(p.line(/Approve Stage 3/)); await p.key('1'); return { note: p.note(), text: p.box().value };
+});
+await scene('a row with nothing to send opens', async p => {
+  const line = p.line(/closed before answering/), says = line.querySelectorAll('button').map(b => b.textContent); await p.click(line.querySelectorAll('button')[0]); return { says, at: p.run('route.view') };
+});
+await scene('U on an answer that nobody has seen', async p => {
+  await answer(p, NOVA, 'Keep both.'); await p.key('Enter'); const seen = p.run('W.tracker[0].people[0].seen'), says = peek(p).textContent; await p.key('u'); return { seen, toast: p.toast(), panel: /An answer can’t be taken back/.test(says), left: p.run('W.tracker').length };
+});
+await scene('another window sends half of the other choice', async p => {
+  await p.key('1'); const q = await open(); await q.key('2'); await change('half'); await q.key('Enter'); await p.key('Enter'); const note = p.note(); await p.key('Escape'); const left = p.line(/^claude and reed/).querySelectorAll('button').length;
+  await p.key('1'); const cards = p.shown().length; await p.key('Enter'); return { note, left, cards, toast: p.toast(), other: q.wrong };
+});
+await scene('a quiet agent in a clash is not counted as working', async p => {
+  const work = p.doc.getElementById('main').querySelectorAll('section').find(s => s.getAttribute('aria-label') === 'Working now'), rows = work.querySelectorAll('div.line').map(e => e.s.id), clash = p.run("W.agents.filter(a => a.clash).map(a => a.state)");
+  return { clash, idle: rows.filter(s => p.run(`W.agents.find(a => a.seat === '${s}').state`) !== 'active'), same: p.doc.getElementById('statusSub').textContent.startsWith(rows.length + ' agent') && p.doc.getElementById('nav').textContent.includes('Working' + rows.length) };
+});
+await scene('the sidebar lists every agent once, by what it waits for', async p => {
+  const nav = p.doc.getElementById('nav'), names = () => nav.querySelectorAll('a.agent').map(e => e.getAttribute('href').slice(4)), kids = () => nav.childNodes.map(e => e.className === 'label' ? e.textContent : e.tagName === 'BUTTON' ? '+' + e.textContent : e.getAttribute('href')?.slice(4)).filter(Boolean);
+  const says = kids(); for (const b of nav.querySelectorAll('button').map(b => b.getAttribute('data-fid'))) await p.click(nav.querySelectorAll('button').find(e => e.getAttribute('data-fid') === b));
+  const all = names(), every = p.run('W.agents.map(a => a.seat)');
+  return { says, once: new Set(all).size === all.length && [...all].sort().join() === [...every].sort().join(), foot: p.doc.getElementById('foot').querySelectorAll('a').map(a => a.getAttribute('href')) };
+});
+await scene('a long agent list folds, and its number is the one on the page', async p => {
+  p.run("{ const a = W.agents.find(x => x.seat === 'coordinator'), as = (n, name, x) => Array.from({ length: n }, (_, i) => ({ ...a, seat: name + i, plan: '', ...x })); W.agents = [...W.agents.map(x => x.seat === 'nova' ? { ...x, state: 'active' } : x), ...as(8, 'w', {}), ...as(2, 'q', { state: 'quiet', files: ['a.py'] }), ...as(3, 'i', { state: 'quiet', files: [] })]; render(); }");
+  const nav = p.doc.getElementById('nav'), label = nav.querySelectorAll('div.label').at(-1).textContent, sub = p.doc.getElementById('statusSub').textContent.split(' · ')[0], more = () => nav.querySelectorAll('button').map(b => b.textContent), count = () => nav.querySelectorAll('a.agent').length;
+  const folds = more(), a = count(); await p.click(nav.querySelector('button')); const b = count(); await p.click(nav.querySelector('button')); return { label, sub, folds, a, b, c: count(), left: more() };
+});
+await scene('the finder narrows the list, and a message still goes where it was going', async p => {
+  await p.key('/'); const find = p.doc.getElementById('find'), at = p.doc.activeElement === find, nav = p.doc.getElementById('nav');
+  await answer(p, NOVA, 'Keep both.'); const before = JSON.stringify(p.shown());
+  await p.does('find', () => { find.focus(); find.value = 'kai'; find.fire('input'); }); const hits = nav.querySelectorAll('a.agent').length, same = JSON.stringify(p.shown()) === before;
+  await p.poll(); const kept = nav.querySelectorAll('a.agent').length; await p.key('Enter'); const view = p.run('route.view + route.seat'), text = Object.values(p.run('drafts'));
+  await p.does('find', () => { find.value = 'zzz'; find.fire('input'); }); return { at, hits, same, kept, view, text, none: /No agent matches/.test(nav.textContent) };
+});
+await scene('the finder opens the agent of that name before one whose plan says it', async p => {
+  const find = p.doc.getElementById('find'), out = [];
+  for (const words of ['nova', 'nov', 'ask']) {
+    p.run("W.agents.find(a => a.seat === 'claude').plan = 'ask nova'");
+    await p.does('find', () => { find.focus(); find.value = words; find.fire('input'); });
+    const top = p.doc.getElementById('nav').querySelector('a.agent').getAttribute('href').slice(4); await p.key('Enter'); out.push(top + ' ' + p.run('route.seat'));
+  } return { out };
+});
+await scene('the finder moves nothing on a wide window, and Escape there keeps an open answer', async p => {
+  await answer(p, NOVA, 'Keep both.'); p.doc.getElementById('main').focus(); await p.key('Escape'); await p.key('/'); const scrim = p.doc.getElementById('scrim').hidden; await p.click(p.line(NOVA)); await p.key('1');
+  p.doc.getElementById('find').focus(); await p.key('Escape'); return { scrim, open: p.run('held?.state'), text: p.box()?.value };
+});
+await scene('Enter after Escape in the finder sends no choice', async p => {
+  await p.key('1'); const was = p.run('held?.state'); p.doc.getElementById('find').focus(); await p.key('Escape'); const on = p.doc.activeElement.textContent; await p.key('Enter'); return { was, on };
+});
+await scene('an agent has its own page, and it can be answered and written to there', async p => {
+  await p.go('#/a/nova'); const main = p.doc.getElementById('main'), first = kind(p), lines = main.querySelectorAll('div.line').map(e => e.s.list);
+  await p.key('1'); await p.type('Keep both.'); await p.key('Enter'); const toast = p.toast(), now = kind(p), view = p.run('route.view');
+  await p.click(main.querySelectorAll('div.line').find(e => e.s.list === 'agent')); await p.key('w'); await p.type('Thanks.'); await p.key('Enter'); const wrote = p.toast(), sent = main.querySelectorAll('div.line').filter(e => e.s.list === 'sent').length;
+  await p.key('ArrowRight'); return { first, lines, toast, now, view, wrote, sent, right: p.run('route.view') };
+});
+await scene('W on the page of a quiet agent writes to that agent, from any line', async p => {
+  await p.go('#/a/kai'); const row = kind(p), to = []; await p.key('w'); to.push(p.shown()[0]?.[0]); await p.key('Escape');
+  for (const k of ['a', 'Enter']) await p.key(k); const view = p.run('route.view + route.seat'), enter = p.shown()[0]?.[0]; await p.key('Escape');   // letters of a message that has no box yet
+  p.line(/kai is quiet/).focus(); await p.key('w'); to.push(p.shown()[0]?.[0]); await p.type('a plan, please'); await p.key('Enter');
+  const toast = p.toast(); await p.go('#/a/iris'); await p.key('w'); return { row, to, view, enter, toast, went: p.sent, shut: p.toast(), none: !p.run('held') };
+});
+await scene('Projects is one link, and its pages are all there', async p => {
+  await p.click(p.doc.getElementById('foot').querySelectorAll('a').at(-1)); await p.go('#/projects'); const main = p.doc.getElementById('main'), hrefs = () => main.querySelectorAll('a').map(a => a.getAttribute('href'));
+  const real = hrefs(), out = [];
+  for (const h of hrefs()) { await p.go(h); out.push(p.run('route.view') + ' ' + main.querySelector('h1').textContent); } return { real, out };
+});
+
 // ---------- the page asks each second whether the log grew
 await scene('a second passes', async p => {
   const later = async ms => { p.run('lastTry -= ' + ms); const n = p.reads; await p.does('second', () => p.second()); return p.reads - n; };
@@ -513,22 +639,23 @@ await scene('before the first agent', async p => {
   return { says: main.querySelector('h1').textContent, copy: main.querySelectorAll('button').length, panel: !p.doc.getElementById('peek').hidden };
 });
 
-for (const seed of seeds) await scene('random keys, seed ' + seed, async p => {
+for (const small of [false, true]) for (const seed of seeds) await scene('random keys, seed ' + seed + (small ? ', small window' : ''), async p => {
   let x = Number(seed) * 2654435761 >>> 0, slow = 0, off = 0;
   const r = n => { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x % n; }, any = a => a[r(a.length)];
   for (let i = 0; i < 400; i++) {
     if (slow && !--slow) { p[any(['down', 'deaf', 'dark', '', '', ''])] = true; await p.land(); if (p.dark) { p.cut = false; await p.poll(); } p.down = p.deaf = p.dark = false; } else if (!slow && !r(12)) { slow = 2 + r(6); p.hold(); }
     if (off && !--off) { p.cut = false; await p.poll(); } else if (!off && !r(40)) { off = 1 + r(4); p.cut = true; }
     if (p.run('drawer.open || !BOARD.includes(route.view)')) { p.run('if (drawer.open) drawer.close()'); await p.go('#/'); }
-    const all = [...p.doc.getElementById('main').querySelectorAll('div.line, button.opt'), ...p.doc.getElementById('peek').querySelectorAll('button')].filter(e => !e.disabled), n = r(24);
+    const all = [...p.doc.getElementById('main').querySelectorAll('div.line, button.opt'), ...peek(p).querySelectorAll('button'), p.doc.getElementById('veil')].filter(e => !e.disabled && !e.shut && (small || e.className !== 'x')), n = r(24);
+    if (small && peek(p).hidden === (p.run('!!(held?.row || shown && sel)'))) p.wrong.push({ after: p.last, sheet: !peek(p).hidden });
     if (slow && p.box() && !r(3)) await p.click(p.box());   // back into an answer that is going out
     if (p.box() && p.doc.activeElement === p.box() && r(3)) await p.type('Answer ' + i);
-    else if (n < 11) await p.key(any(['j', 'j', 'k', '1', '2', 'y', 'Enter', 'Enter', 'Enter', 's', 'h', 'Escape', 'u', 'ArrowRight', ' ']), r(8) ? {} : { repeat: true });
+    else if (n < 11) await p.key(any(['/', 'j', 'j', 'k', '1', '2', 'y', 'Enter', 'Enter', 'Enter', 's', 'h', 'Escape', 'u', 'ArrowRight', ' ']), r(8) ? {} : { repeat: true });
     else if (n < 13 && all.length) any(all).focus();
     else if (n < 15 && all.length) { if (r(4)) await p.click(any(all)); else await p.does('click, no focus', () => any(all).click()); }
     else if (n === 15) p.select(any(p.doc.getElementById('main').querySelectorAll('div')) || null);
     else if (n === 16) p.select(p.doc.getElementById('peek').querySelector('h3'));
-    else if (n === 17) await p.poll();
+    else if (n === 17) { if (r(3)) await p.poll(); else await p.go(any(['#/a/nova', '#/a/claude', '#/a/kai', '#/'])); }
     else if (n === 18) { await change('any ' + r(1000)); if (r(2)) await p.poll(); }
     else if (n === 19) { await p.key(any(['1', '2', 's', 'y'])); await p.key('Enter'); }
     else if (n === 20) { await change(any(['reset', 'hand over', 'kai'])); await p.poll(); }
@@ -536,6 +663,6 @@ for (const seed of seeds) await scene('random keys, seed ' + seed, async p => {
     else if (p.box()) await p.click(p.box());
   }
   p.cut = false; if (slow) await p.land();
-});
+}, small);
 console.log('done ' + JSON.stringify(say));
 process.exit(0);

@@ -518,6 +518,7 @@ class World(reader.World):
     def __init__(self, path: str | Path, local: Local, fleet: str = "tz", me: str = "human", names: dict[str, str] | None = None,
                  only: set[str] | None = None, mode: str = "live", hint: str = "") -> None:
         self.local, self.mode, self.only, self.hint = local, mode, set(only or ()), hint
+        self.ears: Callable[[], set[str] | None] = lambda: None  # who something on this computer waits for mail as
         super().__init__(path, fleet, me, names, local.load()["also"])
 
     def reset(self) -> None:
@@ -647,7 +648,7 @@ class World(reader.World):
         owners = {p["name"]: p["coordinator"] or first for p in projects}
         owners[""] = next((p["coordinator"] for p in projects if p["threads"]), first)
         crew = any(n not in SYSTEM_NAMES and n != self.me for n in s.seats.agents)
-        self.reading = needs.Fleet(s, self.pulse, self.me, now, frozenset(local["aside"]), threads, base["needs"], local["caught"], self.label, self.called)
+        self.reading = needs.Fleet(s, self.pulse, self.me, now, frozenset(local["aside"]), threads, base["needs"], local["caught"], self.label, self.called, self.ears())
         return dict(self.reading.view(), mode=self.mode, fleet=self.fleet, seq=base["seq"], size=self.used, time=now, threads=threads, changes=base["changes"],
                     summaries=summaries(s, base["changes"], [p["name"] for p in projects], self.label, owners),
                     decisions=decisions, seats=seats, projects=projects, senders=voices, targets=targets, human=self.me,
@@ -793,6 +794,7 @@ class Demo:
         self.grant("claude", "src/ledger/export.py", .06 * H)
         self.note("claude", "status/claude", "Adding the CSV export button. Waiting on Ada to merge PR 50. Demo record.", .03 * H)
         self.ev("check.run", dict(commit="b41f0a", check="unit", ok=True, passed=48, failed_ids=[], seconds=21.0), "claude", .01 * H)
+        self.msg("nova", "kai", "Do the export tests cover an empty ledger?", ask=True, ago=.5 * H)  # kai has not read it, so it waits for the person to drive
         self.msg("nova", self.ME, "Ship the CSV export behind a flag, or to everyone at once?", ask=True, ago=.15 * H)
         self.msg("claude", self.ME, "Ship the CSV export behind a flag, or to everyone at once?", ask=True, ago=.1 * H)
         self.note("_tz", "handled/ask/iris/nova-9", "Closed ask ask/iris/nova-9 from nova to iris: no reply in 2 days. Demo record.", 1.1 * H)
@@ -1023,7 +1025,9 @@ class Web(BaseHTTPRequestHandler):
 def make(port: int = PORT, *, demo: bool = False, fleet: str = "tz", home: str | None = None, me: str = "human", only: set[str] | None = None,
          state: str | Path | None = None) -> Any:
     """A server bound to loopback, not yet serving. Port 0 picks a free one."""
+    from tz.cli.wake import waiting
     from tz.daemon.paths import fleet_log_path
+    from tz.daemon.remote import link_of
 
     server: Any = ThreadingHTTPServer((HOST, port), Web)
     server.lock = Lock()
@@ -1031,11 +1035,14 @@ def make(port: int = PORT, *, demo: bool = False, fleet: str = "tz", home: str |
     if demo:
         server.demo = Demo(tempfile.mkdtemp(prefix="tz-fleet-demo-"))
         server.world = World(server.demo.path, Local(server.demo.folder / "local.json"), Demo.FLEET, Demo.ME, Demo.NAMES, mode="demo")
+        server.world.ears = set  # nothing listens for a made-up agent
         server.send, server.run, server.say = server.demo.send, server.demo.run, server.demo.say
     else:
         log = Path(fleet_log_path(fleet, home))
         server.demo = None
         server.world = World(log, Local(state or log.parent / "page.json"), fleet, me, only=only, hint=first_name())
+        if link_of(str(log.parent)) is None:  # a copy of another computer's log: its seats wait over there
+            server.world.ears = lambda: waiting(fleet, home)
         server.send, server.run, server.say = wire(fleet, home), wire_tasks(fleet, home, me), wire_say(fleet, home, me)
     return server
 
