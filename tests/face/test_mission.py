@@ -143,6 +143,7 @@ class Mission(unittest.TestCase):
                 rc, out = self.tz("init", tty=tty, **env)
                 self.assertEqual(rc, 0, out)
                 self.assertIn("mission control, the page you steer from: tz fleet", out)
+                self.assertNotIn("[y/N]", out)  # nobody is there to answer
         self.assertIn("mission control, the page you steer from: tz fleet", self.tz("init", "--no-open")[1])
         self.assertEqual(self.urls(), [])
 

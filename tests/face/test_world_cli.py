@@ -248,6 +248,7 @@ class TestReachNote(unittest.TestCase):
     def test_a_seat_that_finished_is_said_to_be_finished(self) -> None:
         note = reach_note("mac", "me", self.ROWS, {"mac": 3590.0}, 3600.0, finished=15.0) or ""  # active seconds ago, and done
         self.assertIn("mac ran tz done 15s ago and holds nothing", note)
+        self.assertIsNone(reach_note("mac", "me", self.ROWS, {"mac": 3590.0}, 3600.0, finished=600.0))  # calls since: at work on something else
         self.assertIsNone(reach_note("mac", "me", self.ROWS, {"mac": 3590.0}, 3600.0, finished=15.0, waiting={"mac"}))
 
     def test_row_idle_wins_over_the_log(self) -> None:  # a seat that only reads mail writes no claim, but its calls count

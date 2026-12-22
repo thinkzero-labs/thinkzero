@@ -12,11 +12,12 @@ name. A broadcast does not wake it. `--all` wakes on everything.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from typing import Any, Callable, Iterator, Mapping, TextIO
 
 from ..core.types import SYSTEM_NAMES
@@ -278,6 +279,36 @@ def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = Fals
         time.sleep(poll)
 
 
+def _hold(path: str, text: str) -> TextIO:
+    """Write a waiter's mark and keep it locked until the file is closed or this process ends, however it ends. The lock
+    is shared, since the next turn's waiter writes the same mark while the last one is still stepping aside. Where the
+    disk has no locks the wait still works, and `tz send` just does not know of it."""
+    fh = open(path, "w+", encoding="utf-8")  # NFS wants a readable file for a shared lock, and a writable one for `_held`'s
+    try:
+        fh.write(text)
+        fh.flush()
+    except OSError:
+        fh.close()
+        raise
+    with suppress(OSError):
+        fcntl.flock(fh, fcntl.LOCK_SH)
+    return fh
+
+
+def _held(path: str) -> bool:
+    """Is a waiter still running behind this mark? Its lock says so. A pid could belong to another process by now."""
+    try:
+        fh = open(path, "r+", encoding="utf-8")
+    except OSError:  # a sandbox that only reads here
+        fh = open(path, encoding="utf-8")
+    with fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
 @contextmanager
 def _marked(name: str, home: str | None, seat: str) -> Iterator[None]:
     """Leave a mark beside the wake hooks' while a `tz wait --mail` runs, so `waiting` sees it. One that was killed leaves
@@ -285,27 +316,29 @@ def _marked(name: str, home: str | None, seat: str) -> Iterator[None]:
     from ..daemon.paths import fleet_dir, fleet_log_path
 
     folder = os.path.join(fleet_dir(name, home), "wake")
-    path = os.path.join(folder, f"wait-{os.getpid()}")
+    path, held = os.path.join(folder, f"wait-{os.getpid()}"), None
     try:
         if os.path.isfile(fleet_log_path(name, home)):
             os.makedirs(folder, exist_ok=True)
             for old in os.listdir(folder):
-                if old.startswith("wait-") and old[5:].isdigit():
-                    try:
-                        os.kill(int(old[5:]), 0)
-                    except ProcessLookupError:
-                        os.unlink(os.path.join(folder, old))
-            with open(path, "w", encoding="utf-8") as fh:
-                fh.write(f"{os.getpid()} {time.time()} {seat}")
+                mark = os.path.join(folder, old)
+                try:  # a minute old, so one that is being written now is left alone
+                    if old.startswith("wait-") and time.time() - os.stat(mark).st_mtime > 60 and not _held(mark):
+                        os.unlink(mark)
+                except OSError:
+                    pass
+            held = _hold(path, f"{os.getpid()} {time.time()} {seat}")
     except OSError:
         pass  # a sandbox may refuse the write: the wait still works
     try:
         yield
     finally:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        if held is not None:
+            held.close()
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
 
 
 def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = False, timeout: float = HOURS * 3600.0, poll: float = POLL_S, cwd: str | None = None, out: TextIO | None = None) -> int:
@@ -431,23 +464,26 @@ def waiting(name: str, home: str | None) -> set[str]:
     """The seats that a wake hook or a `tz wait --mail` on this machine is waiting for right now, so mail reaches them."""
     from ..daemon.paths import fleet_dir
 
+    def held(paths: list[str]) -> list[str]:
+        out = []
+        for path in paths:
+            with suppress(OSError):  # that waiter has ended, or its session has
+                if _held(path):
+                    out.append(path)
+        return out
+
     seats: set[str] = set()
+    folder = os.path.join(fleet_dir(name, home), "wake")
     try:
-        with os.scandir(os.path.join(fleet_dir(name, home), "wake")) as marks:
-            for mark in marks:
-                if mark.name.endswith((".woke", ".brief")):
-                    continue
-                try:
-                    with open(mark.path, encoding="utf-8") as fh:
-                        pid, began, seat = fh.read(400).split(" ", 2)
-                    if time.time() - float(began) > HOURS * 3600.0:
-                        continue  # longer than any wait: the pid is somebody else's by now
-                    os.kill(int(pid), 0)
-                except (OSError, ValueError):
-                    continue  # that waiter has ended
-                seats.add(seat)
+        marks = held([os.path.join(folder, m) for m in os.listdir(folder) if not m.endswith((".woke", ".brief"))])
     except OSError:
-        pass
+        return seats
+    if marks:
+        time.sleep(0.005)  # another `tz send` that looked at the same moment has let go by now
+    for path in held(marks):
+        with suppress(OSError, ValueError, IndexError):
+            with open(path, encoding="utf-8") as fh:
+                seats.add(fh.read(400).split(" ", 2)[2])
     return seats
 
 
@@ -470,45 +506,44 @@ def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeo
     me = f"{os.getpid()} {began} {seat}"
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as fh:
-            fh.write(me)
+        mark = _hold(path, me)
     except OSError:
         return 0
+    with mark:
+        parent = os.getppid()
 
-    parent = os.getppid()
+        def newer() -> bool:  # or the session that started this wait is gone: nobody is left to wake, so leave the mail unread
+            if os.getppid() != parent:
+                return True
+            try:
+                with open(path, encoding="utf-8") as fh:
+                    return fh.read() != me
+            except OSError:
+                return True
 
-    def newer() -> bool:  # or the session that started this wait is gone: nobody is left to wake, so leave the mail unread
-        if os.getppid() != parent:
-            return True
-        try:
-            with open(path, encoding="utf-8") as fh:
-                return fh.read() != me
-        except OSError:
-            return True
-
-    while paced and len(past := _burst(path + ".woke", time.time())) >= BURST:
-        if newer():
+        while paced and len(past := _burst(path + ".woke", time.time())) >= BURST:
+            if newer():
+                return 0
+            time.sleep(min(poll, max(0.05, past[0] + BURST_S - time.time())))
+        # The SessionEnd hook rewrites the mark only if it is there already, so a waiter that wrote it a moment later learns
+        # of the leave from the log instead.
+        got = wait_rows(name, home, seat, timeout=timeout, poll=poll, stop=newer, since=began - SAME_INSTANT_S, take=not codex)
+        if got is None:
             return 0
-        time.sleep(min(poll, max(0.05, past[0] + BURST_S - time.time())))
-    # The SessionEnd hook rewrites the mark only if it is there already, so a waiter that wrote it a moment later learns
-    # of the leave from the log instead.
-    got = wait_rows(name, home, seat, timeout=timeout, poll=poll, stop=newer, since=began - SAME_INSTANT_S, take=not codex)
-    if got is None:
-        return 0
-    if codex and not queue_codex(seat, session, got[0]):
-        return 0  # not taken: the mail stays unread, and the next turn end tries again
-    if paced:
-        now = time.time()
-        woke = [*_burst(path + ".woke", now), now]
-        try:
-            with open(path + ".woke", "w", encoding="utf-8") as fh:
-                fh.write(" ".join(map(str, woke)))
-        except OSError:
-            pass
-    if codex:
-        _receive(name, home, seat, got[0])
-        return 0
-    _show(seat, got[0], got[1], out)
-    print("next: act on it. tz waits again when this turn ends", file=out)
-    out.flush()
-    return 2
+        if codex and not queue_codex(seat, session, got[0]):
+            return 0  # not taken: the mail stays unread, and the next turn end tries again
+        if paced:
+            now = time.time()
+            woke = [*_burst(path + ".woke", now), now]
+            try:
+                with open(path + ".woke", "w", encoding="utf-8") as fh:
+                    fh.write(" ".join(map(str, woke)))
+            except OSError:
+                pass
+        if codex:
+            _receive(name, home, seat, got[0])
+            return 0
+        _show(seat, got[0], got[1], out)
+        print("next: act on it. tz waits again when this turn ends", file=out)
+        out.flush()
+        return 2

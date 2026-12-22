@@ -492,8 +492,30 @@ class InitHooksTest(unittest.TestCase):
                                ("perl -Mstrict -ne 'print' a.py", []), ("perl -Ilib -e'print if 1' a.py", []), ("perl -pi -e 's/x/y/' a.py", ["a.py"]), ("perl -0777 -i.bak -pe 's/x/y/' a.py", ["a.py"]),
                                ("sed -Ei '' 's/x/y/' a.py", ["a.py"]), ("sed -e's/i/x/' a.py", []),
                                ("tee -a b.py < c.py", ["b.py"]), ("tee b.py <<'EOF'\nx = 1\nEOF", ["b.py"]), ("tee b.py <<< c.py", ["b.py"]), ("tee b.py 0<c.py 2>&1", ["b.py"]),
-                               ("make > >(tee log.txt)", ["log.txt"]), ("diff <(sort a.py) b.py > out.txt", ["out.txt"])):
+                               ("make > >(tee log.txt)", ["log.txt"]), ("diff <(sort a.py) b.py > out.txt", ["out.txt"]),
+                               ("(echo a)>f", ["f"]), ("rm b.py;>g", ["b.py", "g"]), ("(a)&>f", ["f"]), ("(cd src && make)>out.log", ["out.log"]),  # no space before the redirect
+                               ("(cd src; rm x.py) && rm b.py", ["src/x.py", "b.py"]), ("echo $(cd src && ls) > f", ["f"])):
             self.assertEqual(named(command), files, command)
+
+        for folder in ("app/(group)", "app/[slug]"):  # how Next.js names its route folders
+            os.makedirs(os.path.join(self.repo, folder))
+            with open(os.path.join(self.repo, folder, "page.tsx"), "w") as f:
+                f.write("x")
+        with open(os.path.join(self.repo, "a&b.txt"), "w") as f:
+            f.write("x")
+        for command, files in (("sed -i '' 's/a/b/' 'app/(group)/page.tsx'", ["app/(group)/page.tsx"]), ("sed -i 's/a/b/' app/\\(group\\)/page.tsx", ["app/(group)/page.tsx"]),
+                               ("perl -pi -e 's/a/b/' 'a&b.txt'", ["a&b.txt"]), ("cd 'app/(group)' && echo x > f", ["app/(group)/f"]), ('mv a.py "app/(group)"', ["a.py", "app/(group)/a.py"]),
+                               ("sed -i 's/a/b/' 'app/[slug]/page.tsx'", ["app/[slug]/page.tsx"]), ("echo x > 'app/[slug]/new.tsx'", ["app/[slug]/new.tsx"]), ("echo x > ')'", [")"]), ("echo x > 'pages/[new].tsx'", ["pages/[new].tsx"]), ("echo x > pages/\\[new].tsx", ["pages/[new].tsx"]),
+                               ('echo x > "pages/$F.tsx"', []), ("echo x > 'a$b.txt'", ["a$b.txt"]), ('echo x > "a\\$b.txt"', ["a$b.txt"]), ("echo x > pages/[new].tsx", []),
+                               ("echo x > a\ufdd0b", []),
+                               ("cp lib/*.py src/", ["src"]), ("mv *.py src/", ["src"]), ("mv $F src/", ["src"]), ("cp $F b.py src", ["src", "src/b.py"])):  # which files land there is not known: the folder
+            self.assertEqual(named(command), files, command)
+        for platform, files in (("darwin", ["app"]), ("linux", ["app/src"])):  # macOS copies the contents of a folder named with a slash
+            with mock.patch("sys.platform", platform):
+                self.assertEqual(named("cp -r src/ app/"), files)
+        for platform, files in (("darwin", ["b/.bak", "b/a"]), ("linux", ["b"])):  # -S takes a word in GNU cp, and none on macOS
+            with mock.patch("sys.platform", platform):
+                self.assertEqual(named("cp -S .bak a b"), files)
 
         def shell(agent: str, command: str) -> subprocess.CompletedProcess[str]:
             return self.hook(agent, {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": command}, "turn_id": "t"}, "--claim")
@@ -528,6 +550,24 @@ class InitHooksTest(unittest.TestCase):
         self.assertIn("`TZ_AGENT=bob tz wait --mail` as a background command", said["reason"])
         for quiet in ({"stopHookActive": True}, {"reason": "shutdown"}, {"backgroundTasks": [{"id": "1", "type": "shell", "command": "TZ_AGENT=bob tz wait --mail"}]}):
             self.assertEqual(grok("Stop", "--wake", **stop | quiet).stdout, "", quiet)
+
+    def test_a_wait_works_on_a_disk_without_locks(self) -> None:
+        import errno
+
+        from tz.cli import wake
+
+        path = os.path.join(self.tmp, "mark")
+        with wake._hold(path, "1 2 bob"):
+            self.assertTrue(wake._held(path))
+        self.assertFalse(wake._held(path))
+        with mock.patch("fcntl.flock", side_effect=OSError(errno.ENOTSUP, "no locks")):
+            with wake._hold(path, "1 2 bob"), open(path) as f:
+                self.assertEqual(f.read(), "1 2 bob")
+            self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+            self.assertEqual(wake.waiting("ih", self.env("bob")["TZ_HOME"]), set())
+            with mock.patch.object(wake, "wait_rows", return_value=None) as wait:
+                wake.run_wake_hook("ih", self.env("bob")["TZ_HOME"], "bob", "s-bob", paced=True)
+            wait.assert_called_once()  # it waited all the same
 
     def test_wake_hook_never_holds_a_turn_open_in_a_harness_it_cannot_wake(self) -> None:
         # Grok Build and Copilot CLI read Claude Code's settings files. Neither knows asyncRewake, so a wait would hang the turn.
@@ -817,6 +857,13 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual(self.tz("alice", "send", "carl", "two").stderr, "")
         self.assertIn("from alice: two", waiting.communicate(timeout=30)[0])
         self.assertEqual(os.listdir(folder), [])  # the wait took its mark away
+        for left in ("wait-1", "s-dora"):  # waits that were killed. Pid 1 lives, and is somebody else's
+            with open(os.path.join(folder, left), "w") as f:
+                f.write(f"1 {time.time()} dora")
+        self.assertIn("no agent is named dora", self.tz("alice", "send", "dora", "three").stderr)
+        os.utime(os.path.join(folder, "wait-1"), (1, 1))
+        self.assertEqual(self.tz("carl", "wait", "--mail", "--timeout", "1").returncode, 1)
+        self.assertEqual(os.listdir(folder), ["s-dora"])  # the next wait clears the old one
 
     def test_session_end_after_tz_leave_does_not_open_the_seat_again(self) -> None:
         self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)

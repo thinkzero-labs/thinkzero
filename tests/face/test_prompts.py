@@ -163,12 +163,16 @@ class Prompts(unittest.TestCase):
         self.assertEqual(prompts.choice(FLEET, self.home), {})
 
     def test_init_asks_once(self) -> None:
-        def ask(answer: str) -> str:
+        def ask(answer: str, page: bool = True, stdin: bool = True) -> str:
             with contextlib.redirect_stdout(io.StringIO()) as out, mock.patch("tz.daemon.autostart.person_name", return_value="dana"), \
-                    mock.patch.object(out, "isatty", return_value=True, create=True), mock.patch("builtins.input", return_value=answer) as asked:
+                    mock.patch("tz.cli.mission.wants_page", return_value=page), mock.patch("sys.stdin", mock.Mock(isatty=lambda: stdin)), \
+                    mock.patch("builtins.input", return_value=answer) as asked:
                 prompts.ask_once(FLEET, self.home, self.repo)
             return f"{asked.call_count} {out.getvalue()}"
 
+        for page, stdin in ((False, True), (True, False)):  # ssh, CI or a script: say how, and do not wait
+            self.assertRegex(ask("y", page, stdin), r"^0 \nsave what you type .*: tz prompts on\n$")
+            self.assertEqual(prompts.choice(FLEET, self.home), {})
         self.assertTrue(ask("").startswith("1 Off."))
         self.assertEqual(ask("y"), "0 ")
         self.assertFalse(prompts.enabled(FLEET, self.home))
