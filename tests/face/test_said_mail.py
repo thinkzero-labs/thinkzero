@@ -9,7 +9,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
+from tz.cli import said_mail
 from tz.cli.said_mail import _line
 from tz.daemon.autostart import os_user
 from tz.daemon.lifecycle import stand_stop
@@ -133,6 +135,20 @@ class SaidMail(unittest.TestCase):
         self.assertEqual(said("ann"), 'message from ann (another agent): "stop and read the readme"')
         if person := os_user():  # the name a bare terminal and the Fleet page send as
             self.assertEqual(said(person), f'message from {person}: "stop and read the readme"')
+
+    def test_a_first_look_at_a_long_log_reads_only_its_end(self) -> None:
+        self.tz("ann", "send", "bob", "the old note")
+        for n in range(6):
+            self.tz("ann", "put", f"note/{n}", "z" * 300)
+        self.tz("ann", "send", "bob", NEWS)
+        with mock.patch.object(said_mail, "LOOK", 1500):  # it starts inside a line
+            said = "\n".join(said_mail.new_mail("sm", self.home, "bob", read=False))
+            self.assertIn(NEWS, said)
+            self.assertNotIn("the old note", said)
+            self.assertEqual(said_mail.new_mail("sm", self.home, "bob", read=False), [])
+        left = self.tz("bob", "recv", "--all")
+        self.assertIn("the old note", left)
+        self.assertIn(NEWS, left)
 
     def test_mail_that_was_read_or_was_not_for_this_seat_is_not_said(self) -> None:
         self.tz("ann", "send", "bob", NEWS)
