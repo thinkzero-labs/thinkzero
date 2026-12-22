@@ -12,24 +12,44 @@ The first `tz init` or `tz join` you run in a terminal opens this page by itself
 
 The page runs on your computer and listens on loopback only. It reads the fleet log. It sends one thing: a request you reviewed and clicked send on.
 
-## Fleet view
+## The page
 
-`/view` on the same page, linked as **Fleet view**, is for running the fleet rather than one project. It lists what needs you, what you sent and how it landed, what tz handled without you, and every agent on a two-hour line.
+The sidebar has four places. **Now** opens first: what needs you, what you sent and how it landed, who is working, your requests, and what tz handled without you. **Projects** lists each project with its threads. **Agents** shows every agent on a two-hour line. **Activity** has the summary, new reports and what tz did. Old links to `/view`, `/view#agents` and `/view#activity` open the same places here.
+
+## Needs you
+
+There is one list. A thing that two places name, such as a question and the record of that question, is one row.
 
 | Row | When | Buttons |
 |---|---|---|
 | Same file | Two seats hold a live claim on one file | `<a> first`, `<b> first`: one pauses with `tz wait <file>`, the other goes on |
+| Asked you | A seat's ask to you has no answer. The same question from two seats, word for word, is one row. An `ask/`, `needs/` or `request/` record addressed to you counts too | Yes when it suggests something, then Answer or Answer both. A record with no message opens instead |
+| Stopped | A thread's seat closed, its wake failed, its reply names no request, or two hours passed with no answer | Open it |
+| Your turn | A handback says you act next. Read from its text | Answer |
 | Quiet | A seat holds files or a task and has not acted in 15 minutes | Ask coordinator to resume, or Ask `<seat>` |
-| Asked you | A seat's ask to you has no answer. The same question from two seats, word for word, is one row | Answer, or Answer both |
-| Missed | A `change/` or `contract/` about a file a seat holds landed after its last act | Sync `<seat>`, or It does not matter |
+| Missed | A `change/` or `contract/` about a file a seat holds landed after its last act | Sync `<seat>` |
+| Names you | A recent report says it waits on you. A guess from its words | Open it |
+| Replied | A thread got a reply you have not verified | Open it |
 
-Buttons name seats. Work that may need a new owner goes to the fixed seat `coordinator`. A quiet seat is unknown, not gone: it may sit in `tz wait --mail` and make no call, so it keeps its work until it answers or closes. **Ask coordinator to resume** sends the coordinator a recorded question, as `tz ask` does: it stays open as `ask/coordinator/<you>-<n>` until answered, and asks the coordinator to check with the quiet seat first. If the coordinator seat is closed, a configured `tz wake-driver --fresh coordinator` may start one for it. Nothing moves work on its own.
+The panel shows the latest report of the agent that asks, as a link to the record, so you can answer from what it did.
 
-Every send shows first: the exact text, who gets it, that seat's state and the cost. The row's id seals those recipients and that text. If the row changed before you press Send, the send is refused and the page shows the new row. A second press of the same row sends nothing. Nothing wakes anyone and nothing costs money. A note goes from your seat as a notice, which never answers an ask that seat owes you. Only Answer closes an ask. `U` takes a send back while nobody has seen it, and taking back a question closes its record.
+Quiet and Missed are nudges to an agent, not decisions. They fold under **Can wait**, and no count includes them. An agent you owe a decision says **Waits on you** wherever it is listed.
+
+Every row but Same file and Quiet also has **Set aside**, which hides it on this computer and sends nothing.
+
+A question can say what kind of yes it wants (`tz ask --kind release --recommend "publish it now" --undo "yank it"`). The row then names the kind, the panel shows what it suggests and how to undo it, and **Yes** answers with `Yes: ` and those words. Yes has its own key, `Y`, so `1` always means Answer.
+
+**Answer** on Your turn does two things, and shows both before the press. It sends your words to the seat that wrote the handback, with the handback's name in front. It also files the same words as your decision, `proposal/<your name>-<handback>-<n>`, which cites the handback, so the row leaves for everyone and later seats can find what you said. When that seat has closed, the row says so and the words go to `coordinator` as a recorded question instead. If your words went out and the record could not be filed, the page says so and does not send them again. A filed answer cannot be taken back: send a correction. Words you typed for a handback that was replaced since come back with a note that says so. The page refuses text that looks like a password or a key.
+
+**Your turn** reads the text, so agents should write it one way: `Next: Ada merges #12`, with your name as a name. `Next actor:`, `Who acts next:` and `Ada acts next` work too, and so do a bullet, bold or `@ada`. So do `Waiting on Ada:`, `Open for Ada:`, `Left for Ada:` and `Needs Ada:`, with the colon and what for. "Next: reed reviews, then Ada merges" is reed's turn, and "Ada can try it" is an offer, so neither makes a row. The row leaves when the handback is replaced or withdrawn, when a later `proposal/<you>-*` cites it, when tz saw every pull request it names as `owner/repo#12` merge, or its own text says they merged, when you press **Catch up**, or after seven days. A question sent with `tz ask` stays until you answer it, so it is the better way to ask.
+
+Buttons name seats. Work that may need a new owner goes to the fixed seat `coordinator`. A quiet seat is unknown, not gone: it may sit in `tz wait --mail` and make no call, so it keeps its work until it answers or closes. **Ask coordinator to resume** sends the coordinator a recorded question, as `tz ask` does: it stays open as `ask/coordinator/<you>-<n>` until answered, and asks the coordinator to check with the quiet seat first. If the coordinator seat is closed, a configured `tz wake-driver --fresh coordinator` may start one for it. Nothing moves work on its own. A question that was asked today and has no answer yet is not offered again. When only part of a choice went out, the row stays and offers the rest of that choice.
+
+Every send shows first: the exact text, who gets it, that seat's state and the cost. Picking a choice opens a copy of that row, and nothing on the page changes the copy. Enter sends it and Escape closes it. The row's id seals its recipients and text, so if the row changed meanwhile the server refuses: nothing goes out, your words stay, the panel shows the new version, and the next press only goes on. One send goes out at a time, and until it lands nothing in it can be edited. A held key sends nothing. What you type stays with its question until the server takes those exact words, or you reload the page. When the line you chose leaves, nothing is chosen until you choose again. Nothing wakes anyone and nothing costs money. A note goes from your seat as a notice, which never answers an ask that seat owes you. Only Answer closes an ask. `U` takes a send back while nobody has seen it, and taking back a question closes its record.
 
 Sent rows track each recipient from the log alone: **Sent**, or **Queued** while a question is open, **Seen** (its tz call read it), **Replied** (it answered this message) and **Acted** (a later record of its cites this message, the only green). Other work by that seat does not count. Handled rows are `handled/` records the daemon wrote, like an ask it closed, and seats it closed. The page keeps which message each row sent in `page.json`.
 
-An agent's own row offers **Sync** and, when it has been quiet for 15 minutes, **Ask coordinator to resume**. The sidebar shows the coordinator seat's state. Keys: `J` `K` move, `1` `2` pick, Enter send, `U` undo, `S` sync, `H` ask coordinator to resume, `T` theme.
+An agent's own row offers **Write**, a message in your words that it reads on its next tz call, then **Sync** and, when it has been quiet for 15 minutes, **Ask coordinator to resume**. The sidebar shows the coordinator seat's state. An answer cannot be taken back, because it closed the question: send a correction instead. Keys: `←` `→` change page, `J` `K` move, `1` `2` pick, Enter send or open, Escape close, `U` undo the sent line you chose, `Y` yes, `W` write, `S` sync, `H` ask coordinator to resume, `A` agents, `T` theme, `?` list the keys.
 
 ## Model
 
@@ -55,11 +75,10 @@ Whoever started a project keeps it until you switch on the Hand off page. A proj
 
 ## Requests
 
-A request is one task. Its row on Today shows the latest question or result and one action for you.
+A request is one task. Its row on Now shows the latest question or result and one action for you. A question in a request is in Needs you instead. Set it aside there and the request is back under In progress.
 
 | Group | When | Action |
 |---|---|---|
-| Needs you | A message linked to the task asks you and has no answer | Answer |
 | Ready to review | It finished and you have not reviewed that result, or an input changed since | Review or Compare |
 | In progress | A worker holds it | Open |
 | Available | Nobody holds it yet | Open |
@@ -101,7 +120,7 @@ A read is not a resume. A wake driver that ran is not a resume either. Only a re
 
 Three more states cover failure. **Seat closed** means the seat closed before it answered. Unread mail waits for it if it comes back, but nothing wakes it. **Unmatched** means a message came back that names no request. **Cancelled** means the request was withdrawn.
 
-A request with no answer after two hours shows under Needs you.
+A thread with no answer after two hours shows under Needs you.
 
 ## Wakes
 
@@ -129,14 +148,14 @@ Each line can cite a record. A cited line opens that record. A line with no cite
 
 ## Local
 
-These stay in `page.json` beside the fleet log and never reach the fleet: goals, who coordinates each project, what you verified, what you set aside, and where you caught up to.
+These stay in `page.json` beside the fleet log and never reach the fleet: the other name agents call you, goals, who coordinates each project, what you verified, what you set aside, and where you caught up to.
 
 ## Flags
 
 | Flag | What it does |
 |---|---|
 | `--demo` | Open a made-up fleet |
-| `--me NAME` | The seat you send as. Default is your login name |
+| `--me NAME` | The seat you send as. Default is your login name. If agents call you something else, the page asks once and then reads for both names |
 | `--ask SEAT` | Only these seats can be asked. Repeat for more |
 | `--port N` | Default 8830, or 8831 with `--demo` |
 | `--no-open` | Print the address only |

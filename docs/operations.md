@@ -185,7 +185,7 @@ When a Claude Code session ends, each seat it used leaves, a subagent's `TZ_AGEN
 ```sh
 tz                        # terminal: banner + fleet screen; piped: <150-token JSON snapshot
 tz live                   # real-time fleet monitor: seat tree, 60m trends, holds, asks, filterable log
-tz fleet                  # the fleet as a browser page on this computer: what needs you, projects, threads. /view: the Fleet view. --demo to look around. --stop: close the page setup left running
+tz fleet                  # the fleet as a browser page on this computer: what needs you, projects, threads, agents. --demo to look around. --stop: close the page setup left running
 tz history [path]         # git-log-style lane view of landed work, claims, and commits
 tz agents --tree          # active seats, lag, unread mail, owed asks, and parent/worktree/model cards
 tz alive <seat>           # before a takeover: exit 1 only if it is closed or absent; quiet means ask it first

@@ -491,15 +491,18 @@ class Store(Base):
             with self.assertRaises(Refused):
                 apply(**bad)
         apply(op="goal", project="Ledger", text="  Show the pilot is fair  ")
-        apply(op="aside", id="n:24", on=True)
+        row = next(r["id"] for r in self.w.view()["needs"] if r["kind"] == "record")
+        apply(op="aside", id="fleet:" + row, on=True)
         apply(op="caught", seq=self.w.state.seq)
         v = self.w.view()
         self.assertEqual(v["projects"][0]["goal"]["text"], "Show the pilot is fair")
-        self.assertEqual((v["local"]["aside"], v["local"]["caught"]), (["n:24"], self.w.state.seq))
+        self.assertEqual((v["aside"], v["local"]["caught"]), (["fleet:" + row], self.w.state.seq))
+        self.assertNotIn(row, [r["id"] for r in v["needs"]])
         apply(op="goal", project="Ledger", text="")
-        apply(op="aside", id="n:24", on=False)
+        apply(op="aside", id="fleet:" + row, on=False)
         v = self.w.view()
-        self.assertEqual((v["projects"][0]["goal"], v["local"]["aside"]), (None, []))
+        self.assertEqual((v["projects"][0]["goal"], v["aside"]), (None, []))
+        self.assertIn(row, [r["id"] for r in v["needs"]])
         self.assertEqual(oct(self.w.local.path.stat().st_mode & 0o777), "0o600")
         self.w.local.path.write_text("not json")
         self.assertEqual(self.w.local.load()["caught"], 0)
@@ -528,10 +531,11 @@ class Http(unittest.TestCase):
                 self.assertNotIn("unsafe-inline", csp)
                 for header in [{"Host": "wrong.invalid"}, {"Origin": "https://other.invalid"}, {"Sec-Fetch-Site": "cross-site"}]:
                     self.assertEqual(call("/live.json", header)[0], 403)
+                    self.assertEqual(call("/size", header)[0], 403)
                 self.assertEqual(call("/", {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"})[0], 200)
                 for path in ("/fleet.py", "/state/fleet-ui.json", "/../live.py", "/live.html"):
                     self.assertEqual(call(path)[0], 404)
-                for path in ("/fleet.js", "/fleet.css", "/favicon.svg"):
+                for path in ("/fleet.js", "/board.js", "/fleet.css", "/favicon.svg"):
                     self.assertEqual(call(path)[0], 200)
                 good = dict(sender="nova", seat="claude", project="Ledger", title="Http", body="Check", rid="d" * 16, thread="d" * 16, after="")
                 self.assertEqual(call("/threads", verb="POST")[0], 403)
