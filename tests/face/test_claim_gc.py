@@ -36,15 +36,15 @@ class ClaimGC(unittest.TestCase):
         with Fleet("gc2", home=self.tmp.name, captains=["sh1"]) as fl:
             names = os.path.join(self.tmp.name, ".names")
             os.makedirs(names)
-            open(os.path.join(names, "kigin"), "w").close()  # tz gave this 5 letter name to a session
-            for who in ("sh42", "kigin", "alice", "sh1", "sh7"):
+            open(os.path.join(names, "kevin"), "w").close()  # tz gave this 5 letter name to a session
+            for who in ("sh42", "kevin", "alice", "sh1", "sh7"):
                 fl.join(who)
             fl.acquire_resource("busy.py", ttl_ms=2 * HOUR_MS, _caller=Caller("sh7"))  # still holds a live claim
             fl.send("sh42", "which port?", ask=True, _caller=Caller("alice"))
             out = sweep(fl, _now() + HOUR_MS + 1_000)
-            self.assertEqual(sorted(out["closed"]), ["kigin", "sh42"])  # alice is named, sh1 is a captain, sh7 holds a claim
+            self.assertEqual(sorted(out["closed"]), ["kevin", "sh42"])  # alice is named, sh1 is a captain, sh7 holds a claim
             agents = fl.state.seats.agents
-            self.assertTrue(agents["sh42"]["closed"] and agents["kigin"]["closed"])
+            self.assertTrue(agents["sh42"]["closed"] and agents["kevin"]["closed"])
             self.assertFalse(agents["alice"]["closed"] or agents["sh1"]["closed"] or agents["sh7"]["closed"])
             back = fl.recv(_caller=Caller("alice"))
             self.assertIn("sh42 is closed", back["body"])
@@ -105,15 +105,15 @@ class ClaimGC(unittest.TestCase):
         with Fleet("gc9", home=self.tmp.name) as fl:
             names = os.path.join(self.tmp.name, ".names")
             os.makedirs(names)
-            open(os.path.join(names, "kigin"), "w").close()
+            open(os.path.join(names, "kevin"), "w").close()
             fl.join("ada")
-            fl.join("kigin", harness="cursor")
-            fl.send("kigin", "which port?", ask=True, _caller=Caller("ada"))
+            fl.join("kevin", harness="cursor")
+            fl.send("kevin", "which port?", ask=True, _caller=Caller("ada"))
             self.assertEqual(sweep(fl, _now() + 14 * 60_000)["closed"], [])  # not yet 15 min
-            self.assertEqual(sweep(fl, _now() + 15 * 60_000 + 1_000)["closed"], ["kigin"])
-            self.assertTrue(fl.state.seats.agents["kigin"]["closed"])
+            self.assertEqual(sweep(fl, _now() + 15 * 60_000 + 1_000)["closed"], ["kevin"])
+            self.assertTrue(fl.state.seats.agents["kevin"]["closed"])
             back = fl.recv(_caller=Caller("ada"))
-            self.assertIn("kigin is closed", back["body"])
+            self.assertIn("kevin is closed", back["body"])
 
     def test_a_quiet_seat_with_a_mail_waiter_is_kept(self) -> None:
         from tz.cli.wake import _marked
@@ -121,35 +121,35 @@ class ClaimGC(unittest.TestCase):
         with Fleet("gc10", home=self.tmp.name) as fl:
             names = os.path.join(self.tmp.name, ".names")
             os.makedirs(names)
-            open(os.path.join(names, "kigin"), "w").close()
+            open(os.path.join(names, "kevin"), "w").close()
             fl.join("ada")
-            fl.join("kigin", harness="cursor")
-            fl.send("kigin", "which port?", ask=True, _caller=Caller("ada"))
-            with _marked("gc10", self.tmp.name, "kigin"):
+            fl.join("kevin", harness="cursor")
+            fl.send("kevin", "which port?", ask=True, _caller=Caller("ada"))
+            with _marked("gc10", self.tmp.name, "kevin"):
                 self.assertEqual(sweep(fl, _now() + 15 * 60_000 + 1_000)["closed"], [])
-            self.assertFalse(fl.state.seats.agents["kigin"].get("closed"))
+            self.assertFalse(fl.state.seats.agents["kevin"].get("closed"))
 
     def test_unread_notes_do_not_close_a_quiet_agent_seat(self) -> None:
         with Fleet("gc11", home=self.tmp.name) as fl:
             names = os.path.join(self.tmp.name, ".names")
             os.makedirs(names)
-            open(os.path.join(names, "hidaj"), "w").close()
+            open(os.path.join(names, "heidi"), "w").close()
             fl.join("ada")
-            fl.join("hidaj", harness="cursor")
-            fl.send("hidaj", "review this", _caller=Caller("ada"))
+            fl.join("heidi", harness="cursor")
+            fl.send("heidi", "review this", _caller=Caller("ada"))
             self.assertEqual(sweep(fl, _now() + 15 * 60_000 + 1_000)["closed"], [])
-            self.assertFalse(fl.state.seats.agents["hidaj"].get("closed"))
+            self.assertFalse(fl.state.seats.agents["heidi"].get("closed"))
 
     def test_a_broadcast_only_seat_stays_open(self) -> None:
         with Fleet("gc14", home=self.tmp.name) as fl:
             names = os.path.join(self.tmp.name, ".names")
             os.makedirs(names)
-            open(os.path.join(names, "famug"), "w").close()
+            open(os.path.join(names, "frank"), "w").close()
             fl.join("ada")
-            fl.join("famug", harness="cursor")
-            fl.send("famug", "(to every seat) pickup duty", _caller=Caller("ada"))
+            fl.join("frank", harness="cursor")
+            fl.send("frank", "(to every seat) pickup duty", _caller=Caller("ada"))
             self.assertEqual(sweep(fl, _now() + 15 * 60_000 + 1_000)["closed"], [])
-            self.assertFalse(fl.state.seats.agents["famug"].get("closed"))
+            self.assertFalse(fl.state.seats.agents["frank"].get("closed"))
 
     def test_an_unmarked_chosen_name_with_an_unread_ask_stays_open(self) -> None:
         with Fleet("gc12", home=self.tmp.name) as fl:
@@ -185,14 +185,14 @@ class ClaimGC(unittest.TestCase):
         with Fleet("gc21", home=self.tmp.name) as fl:
             names = os.path.join(self.tmp.name, ".names")
             os.makedirs(names)
-            open(os.path.join(names, "kigin"), "w").close()
+            open(os.path.join(names, "kevin"), "w").close()
             fl.join("ada")
-            fl.join("kigin", harness="cursor")
-            fl.send("kigin", "which port?", ask=True, _caller=Caller("ada"))
-            got = fl.recv(_caller=Caller("kigin"))
-            fl.state.seats.agents["kigin"]["inbox_ahead"][got["address"]] = got["seq"]  # Fleet.recv marks read only for the program caller
+            fl.join("kevin", harness="cursor")
+            fl.send("kevin", "which port?", ask=True, _caller=Caller("ada"))
+            got = fl.recv(_caller=Caller("kevin"))
+            fl.state.seats.agents["kevin"]["inbox_ahead"][got["address"]] = got["seq"]  # Fleet.recv marks read only for the program caller
             self.assertEqual(sweep(fl, _now() + 15 * 60_000 + 1_000)["closed"], [])
-            self.assertFalse(fl.state.seats.agents["kigin"].get("closed"))
+            self.assertFalse(fl.state.seats.agents["kevin"].get("closed"))
 
     def test_a_quiet_person_seat_with_an_owed_ask_is_kept(self) -> None:
         with Fleet("gc13", home=self.tmp.name) as fl:
@@ -218,41 +218,41 @@ class ClaimGC(unittest.TestCase):
         with Fleet("gc23", home=self.tmp.name) as fl:
             names = os.path.join(self.tmp.name, ".names")
             os.makedirs(names)
-            open(os.path.join(names, "kigin"), "w").close()
+            open(os.path.join(names, "kevin"), "w").close()
             fl.join("ada")
-            fl.join("kigin", harness="cursor")
-            fl.spawn("hold this", agent="kigin", _caller=Caller("ada"))
-            held = fl.state.tasks.take(fl, Caller("kigin"))
+            fl.join("kevin", harness="cursor")
+            fl.spawn("hold this", agent="kevin", _caller=Caller("ada"))
+            held = fl.state.tasks.take(fl, Caller("kevin"))
             self.assertIsNotNone(held)
-            self.assertTrue(fl.state.tasks.open_held.get("kigin"))
-            fl.send("kigin", "which port?", ask=True, _caller=Caller("ada"))
+            self.assertTrue(fl.state.tasks.open_held.get("kevin"))
+            fl.send("kevin", "which port?", ask=True, _caller=Caller("ada"))
             self.assertEqual(sweep(fl, _now() + 15 * 60_000 + 1_000)["closed"], [])
-            self.assertFalse(fl.state.seats.agents["kigin"].get("closed"))
-            self.assertTrue(fl.state.tasks.open_held.get("kigin"))
+            self.assertFalse(fl.state.seats.agents["kevin"].get("closed"))
+            self.assertTrue(fl.state.tasks.open_held.get("kevin"))
 
     def test_a_quiet_seat_with_a_live_claim_is_kept(self) -> None:
         with Fleet("gc16", home=self.tmp.name) as fl:
             names = os.path.join(self.tmp.name, ".names")
             os.makedirs(names)
-            open(os.path.join(names, "hidaj"), "w").close()
+            open(os.path.join(names, "heidi"), "w").close()
             fl.join("ada")
-            fl.join("hidaj", harness="cursor")
-            fl.send("hidaj", "which port?", ask=True, _caller=Caller("ada"))
-            fl.acquire_resource("held.py", ttl_ms=HOUR_MS, _caller=Caller("hidaj"))
+            fl.join("heidi", harness="cursor")
+            fl.send("heidi", "which port?", ask=True, _caller=Caller("ada"))
+            fl.acquire_resource("held.py", ttl_ms=HOUR_MS, _caller=Caller("heidi"))
             self.assertEqual(sweep(fl, _now() + 15 * 60_000 + 1_000)["closed"], [])
-            self.assertFalse(fl.state.seats.agents["hidaj"].get("closed"))
+            self.assertFalse(fl.state.seats.agents["heidi"].get("closed"))
 
     def test_a_fresh_ask_does_not_close_a_quiet_seat(self) -> None:
         with Fleet("gc17", home=self.tmp.name) as fl:
             names = os.path.join(self.tmp.name, ".names")
             os.makedirs(names)
-            open(os.path.join(names, "kigin"), "w").close()
+            open(os.path.join(names, "kevin"), "w").close()
             fl.join("ada")
-            fl.join("kigin", harness="cursor")
-            fl.state.heard["kigin"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 16 * 60))  # quiet 15m, not 1h
-            fl.send("kigin", "which port?", ask=True, _caller=Caller("ada"))
+            fl.join("kevin", harness="cursor")
+            fl.state.heard["kevin"] = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 16 * 60))  # quiet 15m, not 1h
+            fl.send("kevin", "which port?", ask=True, _caller=Caller("ada"))
             self.assertEqual(sweep(fl, _now())["closed"], [])
-            self.assertFalse(fl.state.seats.agents["kigin"].get("closed"))
+            self.assertFalse(fl.state.seats.agents["kevin"].get("closed"))
 
     def test_a_quiet_captain_with_an_owed_ask_is_kept(self) -> None:
         with Fleet("gc15", home=self.tmp.name, captains=["lead"]) as fl:

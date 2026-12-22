@@ -20,7 +20,7 @@ Install tz, then run `tz init` in your Git repository. You need Git, on macOS, L
 
 ```sh
 curl -LsSf https://thinkzero.ai/install | sh
-tz --version                 # tz 2.6.2
+tz --version                 # tz 2.6.3
 cd your-repo
 tz init
 ```
