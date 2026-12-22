@@ -105,15 +105,17 @@ def normalize_hook_path(raw_path: object, *, repo: str | None = None, cwd: str |
     if not isinstance(raw_path, str) or not (cleaned := raw_path.strip()):
         return None
     cwd_ok = cwd.strip() if isinstance(cwd, str) and cwd.strip() else None
+    from ..daemon.repos import spell
+
     base = os.path.abspath(repo) if repo else (os.path.abspath(cwd_ok) if cwd_ok else None)
     if os.path.isabs(cleaned):
         norm = os.path.normpath(cleaned)
         if base and (rel := _rel_inside(norm, base)) is not None:
-            return rel
+            return spell(base, rel)
         return norm.replace("\\", "/")
     if repo and cwd_ok:
         if (rel := _rel_inside(os.path.normpath(os.path.join(os.path.abspath(cwd_ok), cleaned)), os.path.abspath(repo))) is not None:
-            return rel
+            return spell(os.path.abspath(repo), rel)
     norm = os.path.normpath(cleaned).replace("\\", "/")
     while norm.startswith("./"):
         norm = norm[2:]
@@ -438,7 +440,7 @@ def query_overlaps(
     agent: str | None = None,
     ticket: str | None = None,
     self_agent: str | None = None,
-    space: str | None = None,
+    space: dict[str, Any] | None = None,
     timeout: float = HOOK_TIMEOUT,
 ) -> dict[str, Any] | None:
     """Single-RTT Unix-socket radar query (claims + active peer writes + optional footprint update & peek)."""
@@ -450,7 +452,12 @@ def query_overlaps(
     if self_agent:
         req["self_agent"] = self_agent
     if space:
-        req["space"] = space
+        from ..daemon.repos import space_name
+
+        # the daemon knows which space of the log this clone is in. One from before 2.6.3 reads `space`
+        req.update(repo=space["name"], git={k: v for k, v in space.items() if k != "name"}, space=space_name(space["name"]))
+        if path and os.path.isabs(path) and space.get("machine"):  # a file outside git, on a joined machine
+            req["path"] = f"{space['machine']}:{path}"
     if ticket:  # the daemon refuses a named seat without its ticket, so stay anonymous without one
         for k, v in (("session", session), ("seat", seat), ("agent", agent), ("ticket", ticket)):
             if v:
@@ -1455,9 +1462,9 @@ def run_hook(
         guess_self = self_agent or who or _session_seat(fleet_name, session_id, os.fspath(home) if home is not None else None)
         space = None
         if rel_path and lease_root and (not is_write or passive):
-            from ..daemon.leases import repo_id, repo_space
+            from ..daemon.remote import link_of, repo_facts
 
-            space = repo_space(repo_id(lease_root))
+            space = repo_facts(lease_root, link_of(fdir))
         cwd_root = lease_root or hook_cwd
         write_scopes = [rel_path] if (is_write and rel_path and not outside_scratch) else []
         fallback_warn = None
@@ -1895,6 +1902,8 @@ def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | Non
     _drop_seeded_mirror(root if certain else abs_dir, lines)
     from ..daemon.process import git_common_dir
     if common := git_common_dir(abs_dir):
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(common, "tz-repo"))  # what tz knew this clone by
         mark_path = os.path.join(common, "tz-fleet")
         try:
             with open(mark_path, encoding="utf-8") as fh:
@@ -2442,10 +2451,14 @@ def run_init(
         new_worktrees = install_post_checkout(abs_dir, hook_cmd)  # these files stay out of git, so a new worktree has none of them
     except OSError:
         new_worktrees = None
-    if named:
-        from ..daemon.autostart import mark_fleet
-        from ..daemon.process import git_common_dir
-        if common := git_common_dir(abs_dir):
+    from ..daemon.process import git_common_dir
+    if common := git_common_dir(abs_dir):
+        from ..daemon.repos import git_facts
+
+        git_facts(abs_dir, common, wait=10.0)  # the first commit of a large repo takes a while to find, so it is looked up here and not in a hook
+        if named:
+            from ..daemon.autostart import mark_fleet
+
             mark_fleet(common, fleet, abs_home, named_init=True)
 
     pid: int | None = None

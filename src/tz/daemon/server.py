@@ -613,11 +613,15 @@ class Server:
                             }
                         )
 
+            space = hello["space"] if isinstance(hello.get("space"), str) and hello["space"] else None  # a tz from before 2.6.3 works it out itself
+            if resources_store is not None and hello.get("repo") is not None:
+                from .leases import _repo_of, space_of
+
+                space = space_of(resources_store, _repo_of(hello))
             if rel_path and not is_write and resources_store is not None and not isolated:
                 self_names = {x for x in (found_agent, hello.get("self_agent")) if isinstance(x, str) and x}
                 seen_holders = {w["agent"] for w in writers}
-                space = hello.get("space")
-                for g in resources_store.active(rel_path, space=space if isinstance(space, str) and space else None):
+                for g in resources_store.active(rel_path, space=space):
                     holder = str(g.get("holder") or "")
                     scope = str(g.get("scope") or "")
                     if not holder or holder in seen_holders or holder in self_names or scope.startswith("read:"):
@@ -637,7 +641,7 @@ class Server:
                 names = {x for x in (found_agent, hello.get("self_agent")) if isinstance(x, str) and x}
                 if rel_path and is_write:  # a write learns who holds this file, so a passive hook can warn or deny without taking a lease
                     holds = [{"holder": str(g.get("holder") or ""), "scope": str(g.get("scope") or ""), "mode": g.get("mode"), "note": str(g.get("note") or "")}
-                             for g in resources_store.active(rel_path, space=hello.get("space") if isinstance(hello.get("space"), str) and hello.get("space") else None)
+                             for g in resources_store.active(rel_path, space=space)
                              if g.get("holder") and g["holder"] not in names and not str(g.get("scope") or "").startswith("read:")][:5]
             if resources_store is not None and found_agent:  # the seat's own count, so an isolated fleet renews its claims too
                 holding = sum(1 for g in resources_store.active() if g.get("holder") == found_agent)

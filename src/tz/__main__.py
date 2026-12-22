@@ -350,7 +350,7 @@ def _cmd_link_host(args: argparse.Namespace) -> int:
         if sys.stdout.isatty() or not os.environ.get("SSH_CONNECTION"):  # sshd sets it. An agent that runs this to look would get the fleet's key in its transcript
             print("tz link-host: this is the far end of tz join, and what it prints is secret. Run tz join on the other machine", file=sys.stderr)
             return 2
-        print(json.dumps(host_info(args.path, args.home)))
+        print(json.dumps(host_info(args.path, args.home, machine=args.machine, name=args.name)))
         return 0
     except (BrokenPipeError, KeyboardInterrupt):
         return 0
@@ -1482,6 +1482,8 @@ def build_parser() -> argparse.ArgumentParser:
     lh = sub.add_parser("link-host", help="Internal: the far end of tz join you@host:path")
     lh.add_argument("path", nargs="?", default=".")
     lh.add_argument("--stream", action="store_true")
+    lh.add_argument("--machine", default="")
+    lh.add_argument("--as", dest="name", default="")
     lh.add_argument("--fleet", "-f")
     lh.add_argument("--home")
     lh.set_defaults(fn=_cmd_link_host)

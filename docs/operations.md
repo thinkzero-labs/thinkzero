@@ -239,11 +239,23 @@ Run this in your clone of the repo on the second machine:
 tz join you@first-mac:path/to/repo
 ```
 
-It reaches the first machine over your own SSH, so that machine needs Remote Login (an SSH server) and your key, and tz installed. Nothing listens on the network. Both machines then share one fleet: claims, overlap warnings, asks, mail and facts cross both ways. The first machine keeps the log, and the second holds a copy of it that it can read at any time. A claim made on the second machine shows as `<its name>:/path`. Nothing on the second machine can write the copy: every tz writer refuses a fleet folder that holds a `link.json`.
+It reaches the first machine over your own SSH, so that machine needs Remote Login (an SSH server) and your key, and tz installed. Nothing listens on the network. Both machines then share one fleet: claims, overlap warnings, asks, mail and facts cross both ways. The first machine keeps the log, and the second holds a copy of it that it can read at any time. A claim made on the second machine shows as `<its name>:/path`. The first machine gives each joined machine one name and keeps it, so two laptops with the same host name stay apart. A file outside git, claimed by its full path, belongs to the machine it was claimed on. A claim lapses by the first machine's clock. Nothing on the second machine can write the copy: every tz writer refuses a fleet folder that holds a `link.json`.
 
 When the connection drops, tz reconnects by itself, and the next `tz` call hurries it. While the first machine cannot be reached, reads like `tz brief`, `tz get`, `tz find` and `tz live` answer from the copy and say so. Writes, and `tz recv`, which marks mail as read, are refused with exit `2`. An edit still goes through, and the hook says that nobody sees it. A joined agent that dies holds its files until the claim lapses, since the first machine cannot see its process. Records the second machine already had for this repo are kept, and the command prints where. Restart agents that were already open there, since they hold a seat in the old fleet. `tz up` is refused there, because the daemon lives on the first machine. Running the command again is safe. A checkout set to another named fleet, by `TZ_FLEET` or `tz init --fleet`, is refused with the command that clears it.
 
 `tz init --remove` on the second machine undoes the join: the repo there goes back to its own fleet and earlier records, and the copied key is deleted. The copy of the first machine's records is kept, and the command prints where. If a first join cannot connect, it undoes itself the same way.
+
+### Which clones are one repo
+
+Two seats meet on a file when their checkouts are the same repo, wherever the folders are. tz takes two clones as one repo when any of these holds:
+
+- They share a git dir: a checkout and its worktrees.
+- They have the same `origin`. `git@host:a/b.git` and `https://host/a/b` are the same, and a folder on this disk does not count.
+- They have the same first commit, and one has no `origin`, or both origins end in the same name (an SSH host alias, a mirror or a fork). Two projects started from one template have different names, so they stay apart.
+
+A shallow clone does not know its first commit, so its `origin` decides. tz keeps what it read in `tz-repo` in the git dir. Before 2.6.3 only checkouts that share a git dir met, or that `tz join` had paired. Two clones that claimed files under an older tz become one repo when each has claimed again.
+
+On a disk that ignores case (macOS, Windows), `tz claim readme.md` claims `README.md`, the name other machines see.
 
 ## Receipts and tz verify
 

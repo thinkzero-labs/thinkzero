@@ -18,6 +18,8 @@ from typing import Any, TextIO
 
 from ..daemon.leases import repo_id
 from ..daemon.process import git_text
+from ..daemon.remote import repo_facts
+from ..daemon.repos import same_clone
 
 _REFS = ("origin/HEAD", "origin/main", "origin/master", "main", "master")
 _MAX_PATHS = 64
@@ -45,7 +47,7 @@ def footprint(work: str) -> dict[str, Any] | None:
     paths = [p for p in git_text(work, ["diff", "--name-only", base, sha]).splitlines() if p.strip()]
     if not paths:
         return None
-    return {"branch": branch, "sha": sha, "base": base, "ref": ref, "repo": repo_id(git_text(work, ["rev-parse", "--show-toplevel"]).strip() or work),
+    return {"branch": branch, "sha": sha, "base": base, "ref": ref, **_repo_part(_here(work)),
             "paths": paths[:_MAX_PATHS], "more": max(0, len(paths) - _MAX_PATHS)}
 
 
@@ -95,12 +97,24 @@ def _patch_ids(work: str, diff: str) -> set[str]:
     return {line.split()[0] for line in proc.stdout.splitlines() if line.strip()}
 
 
-def _here(work: str) -> str:
-    return repo_id(git_text(work, ["rev-parse", "--show-toplevel"]).strip() or work)
+def _here(work: str) -> dict[str, Any]:
+    root = git_text(work, ["rev-parse", "--show-toplevel"]).strip() or work
+    return {**(repo_facts(root) or {}), "name": repo_id(root)}  # on a joined machine: the folder `tz join` paired it with
+
+
+def _repo_part(repo: dict[str, Any]) -> dict[str, Any]:
+    """How the record names its repo: the folder here, and what a clone on another machine shares with it."""
+    git = {k: repo[k] for k in ("url", "roots") if repo.get(k)}
+    return {"repo": repo.get("name"), **({"git": git} if git else {})}
+
+
+def _elsewhere(foot: dict[str, Any], here: dict[str, Any]) -> bool:
+    git = foot.get("git") if isinstance(foot.get("git"), dict) else {}
+    return bool(foot.get("repo") and here) and not same_clone(here, {"names": [foot["repo"]], "urls": [git["url"]] if git.get("url") else [], "roots": git.get("roots") or []})
 
 
 def judge(work: str, seat: str, raw: object, paths: list[str], when: object = None, *,
-          ref: str | None = None, here: str | None = None, now: float | None = None) -> tuple[str | None, bool]:
+          ref: str | None = None, here: dict[str, Any] | None = None, now: float | None = None) -> tuple[str | None, bool]:
     """The unmerged: line for one branch/ record, and whether the answer is settled (merged, or another repo).
     An unknown sha is not settled: a fetch here may bring it."""
     try:
@@ -113,7 +127,7 @@ def judge(work: str, seat: str, raw: object, paths: list[str], when: object = No
     if not ref:
         return None, False
     here = here if here is not None else _here(work)
-    if foot.get("repo") and here and foot["repo"] != here:
+    if _elsewhere(foot, here):
         return None, True
     state = merged(work, foot["sha"], ref)
     if state is not False:

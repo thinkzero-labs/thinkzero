@@ -15,7 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 from tz.daemon.autostart import hook_touch
 from tz.daemon.lifecycle import daemon_status, daemon_stop
-from tz.daemon.remote import _far, _same_repo, _origin, link_of, parse_target
+from tz.daemon.remote import _far, _same_repo, link_of, parse_target
+from tz.daemon.repos import origin_url
 
 SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 
@@ -82,8 +83,7 @@ class TestTarget(unittest.TestCase):
             self.assertIsNone(parse_target(text), text)
 
     def test_the_same_repo_is_known_by_its_first_commit_or_its_origin(self) -> None:
-        self.assertEqual(_origin("git@github.com:a/b.git"), _origin("https://github.com/a/b"))
-        self.assertEqual(_origin("ssh://git@github.com:22/a/b.git"), "github.com/a/b")
+        self.assertEqual(origin_url("git@github.com:a/b.git"), origin_url("https://github.com/a/b"))
         row = lambda roots, origin: {"roots": roots, "origin": origin}  # noqa: E731
         self.assertTrue(_same_repo(row(["1"], ""), row(["1"], "x/y")))
         self.assertTrue(_same_repo(row([], "x/y"), row(["1"], "x/y")))
@@ -179,6 +179,62 @@ class TestJoin(unittest.TestCase):
             import hashlib
 
             self.assertIn(f"sha256:{hashlib.sha256(fh.read()).hexdigest()}".encode(), self.logs(fleet)[1], "done records the file as the second machine has it")
+
+    def test_a_clone_the_join_never_saw_is_the_same_repo_and_another_repo_is_not(self) -> None:
+        fleet = self.join()
+        self.assertEqual(self.tz(self.far, "claim", "src/a.py", "rename", agent="alice").returncode, 0)
+        _git(self.near, "clone", "-q", os.path.join(self.far, "app"), "late")
+        met = self.tz(self.near, "claim", "-f", fleet, "src/a.py", "use it", cwd="late")
+        self.assertEqual(met.returncode, 3, met.stdout + met.stderr)
+        self.assertIn("alice", met.stdout + met.stderr)
+        self.assertEqual(self.tz(self.near, "done", "-f", fleet, "src/a.py", cwd="late").returncode, 0)
+        other = os.path.join(self.near, "other")
+        shutil.copytree(os.path.join(self.near, "app", "src"), os.path.join(other, "src"))
+        _git(other, "init", "-q")
+        _git(other, "add", ".")
+        _git(other, "commit", "-qm", "another project")
+        got = self.tz(self.near, "claim", "-f", fleet, "src/a.py", "mine", cwd="other")
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+
+    def test_a_file_outside_git_belongs_to_one_machine(self) -> None:
+        fleet = self.join()
+        notes = os.path.join(self.tmp, "notes.md")
+        with open(notes, "w", encoding="utf-8") as fh:
+            fh.write("one\n")
+        for home in (self.near, self.far):  # the same full path on both machines, as two Macs of one person have
+            os.symlink(notes, os.path.join(home, "app", "notes.md"))
+        self.assertEqual(self.tz(self.far, "claim", "notes.md", "edit", agent="alice").returncode, 0)
+        got = self.tz(self.near, "claim", "notes.md", "edit")
+        self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        again = self.tz(self.near, "claim", "notes.md", "edit", agent="cy")
+        self.assertEqual(again.returncode, 3, again.stdout + again.stderr)
+        self.assertIn("bob", again.stdout + again.stderr)
+        done = self.tz(self.near, "done", "notes.md", "edited")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.same_log(fleet)
+        scopes = [json.loads(raw)["body"] for raw in self.logs(fleet)[1].splitlines() if b'"op":"acquire"' in raw]
+        here = link_of(os.path.join(self._homes()[0], fleet))["here"]
+        self.assertEqual([b["scope"] for b in scopes], [notes, f"{here}:{notes}", f"{here}:{notes}"])
+        ended = [json.loads(raw)["body"] for raw in self.logs(fleet)[1].splitlines() if b'"op":"release"' in raw]
+        self.assertTrue(str(ended[0]["etag"]).startswith("sha256:"), ended)
+
+    def test_a_claim_lapses_by_the_clock_of_the_machine_that_writes_the_log(self) -> None:
+        from tz.core.log import read_log
+        from tz.daemon.leases import rows_from_events
+
+        fleet = self.join()
+        self.assertEqual(self.tz(self.far, "claim", "src/a.py", "rename", agent="alice").returncode, 0)
+        self.same_log(fleet)
+        folder = os.path.join(self._homes()[0], fleet)
+        with open(os.path.join(folder, "link.clock"), encoding="ascii") as fh:
+            self.assertLess(abs(float(fh.read())), 2.0)
+        events, fast = read_log(os.path.join(folder, "log.jsonl"))[0], time.time() + 1000  # this machine's clock is 1,000 s ahead
+        self.assertEqual([r["status"] for r in rows_from_events(fleet, events, fast, self._homes()[0]).values()], ["stale"])
+        with open(os.path.join(folder, "link.clock"), "w", encoding="ascii") as fh:
+            fh.write("-1000.0")
+        row = next(iter(rows_from_events(fleet, events, fast, self._homes()[0]).values()))
+        self.assertEqual(row["status"], "live")
+        self.assertLess(abs(fast - row["updated_t"]), 60, "its age is told on this machine's clock")
 
     def test_a_down_first_machine_refuses_writes_and_the_link_comes_back(self) -> None:
         fleet = self.join()
@@ -430,7 +486,7 @@ class TestJoin(unittest.TestCase):
         got = self.tz(self.near, "join", "me@far:app")
         self.assertEqual(got.returncode, 2, got.stdout)
         self.assertIn("from before", self.tz(self.near, "get", "contract/mine").stdout)
-        self.assertEqual(sorted(os.listdir(self._homes()[0])), before)
+        self.assertEqual([n for n in sorted(os.listdir(self._homes()[0])) if n != ".machine"], before)  # the id this machine will join with next time stays
         self.assertIn("Nothing changed here", got.stderr)
         self.assertNotIn("copy here", got.stderr)
 
