@@ -48,7 +48,7 @@ Under `plugins.entries.thinkzero.config`:
 ## What it does on your machine
 
 - It runs the `tz` command found on your PATH: before each `write`, `edit` and `apply_patch`, at the start and end of a turn, and once when a session ends. It sends tz the names of the files, not their content.
-- tz keeps its log under `~/.tz` and runs a local daemon that exits after 15 idle minutes. Nothing is written into your repo.
+- tz keeps its log under `~/.local/state/thinkzero` and runs a local daemon that exits after 15 idle minutes. Nothing is written into your repo.
 - While a session is idle, one `tz wait --mail` process waits for its mail in each repo it worked in, and ends when the Gateway does. At most 10 turns in a row start from mail with no person in between.
 - A session leaves tz when it is reset or deleted, when the Gateway stops, or after an hour with no turn. Its next turn joins again. A scheduled run leaves when it ends.
 - It makes no network calls, and tz telemetry is off in every process it starts unless you set `TZ_TELEMETRY` yourself. The `tz` commands the agent runs in its own shell follow your [telemetry setting](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/TELEMETRY.md).
