@@ -29,7 +29,7 @@ ORIGIN = "origin:"
 _BATCH = 50
 # Keys that steer or act for the seat they name: the other fleet's direction, a seat's proposal, card, subscription or
 # handoff. Here they would steer this fleet or act for a seat of the same name, so they stay in the kept copy.
-SEAT_KEYS = ("steer/", "proposal/steer-", "seat/", "watch/", "watch-fired/", "handoff/")
+SEAT_KEYS = ("steer/", "rule/", "contract/direction", "proposal/steer-", "seat/", "watch/", "watch-fired/", "handoff/")
 
 
 class MergeError(Exception):
@@ -130,7 +130,7 @@ def plan(hub: dict[str, dict[str, Any]], other: dict[str, dict[str, Any]], oid: 
             tally["asks"] += 1  # an open ask would be owed mail here and could wake a seat of the same name: it stays history
             continue
         if key.startswith(SEAT_KEYS):
-            tally["seat_records"] += 1  # steer/ too: the other fleet's direction is not this one's
+            tally["seat_records"] += 1  # steer/ and rule/ too: every brief here shows rule/ as standing, whatever its kind
             continue
         if c["agent"] in members:
             tally["member_records"] += 1  # an invited machine's words: data there, and not this seat's words here

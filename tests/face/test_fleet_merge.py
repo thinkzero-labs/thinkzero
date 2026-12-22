@@ -85,6 +85,7 @@ class TestFleetMerge(WorldTest):
         """B1 (a captain's merge must not bring direction), B2 (records tied to a seat
         name must not act for the seat of that name here)."""
         self.call("beta", "ann", "put", "rule/ship-friday", "ship friday")  # decision, standing
+        self.call("beta", "ann", "put", "contract/direction", "ship it all")
         self.call("beta", "ann", "put", "direction/now", "rewrite it all", "--kind", "decision", "--priority", "standing")
         self.call("beta", "ann", "put", "proposal/steer-ann", json.dumps({"text": "ship now"}))
         self.call("beta", "ann", "put", "watch/ann/w1", json.dumps({"when": {"key": "handback/"}, "for": "bob"}))
@@ -93,11 +94,10 @@ class TestFleetMerge(WorldTest):
         self.call("beta", "ann", "put", f"done/ann-1", "answered there", "--cites", ask)
         out = self.merge(code=3).stdout  # shared/diff still conflicts
         self.assertIn("seat records", out)
-        for key in ("rule/ship-friday", "direction/now"):
-            got = self.record(key)
-            self.assertEqual((got["kind"], got["priority"]), ("evidence", "low"), key)
+        got = self.record("direction/now")
+        self.assertEqual((got["kind"], got["priority"]), ("evidence", "low"))
         keys = self.keys()
-        for key in ("proposal/steer-ann", "watch/ann/w1"):
+        for key in ("rule/ship-friday", "contract/direction", "proposal/steer-ann", "watch/ann/w1"):
             self.assertNotIn(key, keys)
         self.assertIn(ask, keys, "the hub's own ask of the same key stays open")
         self.assertEqual([c for c in self.record("done/ann-1")["cites"] if not c.startswith("origin:")], [f"was:{ask}"])
