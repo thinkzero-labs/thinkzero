@@ -26,6 +26,7 @@ def scratch_env(base: str, fleet: str) -> dict[str, str]:
         "TZ_HOME": os.path.join(base, "state"),
         "XDG_STATE_HOME": os.path.join(home, ".local", "state"),
         "TZ_FLEET": fleet,
+        "TZ_NO_OPEN": "1",  # a throwaway fleet opens no browser
     }
 
 

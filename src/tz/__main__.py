@@ -81,6 +81,9 @@ def _cmd_stop(args: argparse.Namespace) -> int:
         print(f"tz stop: {err}. Check it: tz doctor", file=sys.stderr)
         return 1
     name = info.get("fleet") or "this fleet"
+    from .cli.mission import stop_page
+
+    stop_page(info.get("fleet") or args.fleet, args.home)  # the page setup opened goes with its daemon
     if info.get("stopped"):
         print(f"tz stop: stopped the daemon of fleet {name} (pid {info['pid']}). The log is kept. Views like tz brief, tz agents, tz doctor and a bare tz do not start it again. tz claim, put, get, send and the other verbs that ask it do, or start it now: tz up", file=sys.stderr)
         return 0
@@ -160,7 +163,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
         if args.remove:
             run_init_remove(directory=args.dir, fleet=args.fleet, home=args.home)
             return 0
-        run_init(
+        ready = run_init(
             directory=args.dir,
             fleet=args.fleet,
             home=args.home,
@@ -170,7 +173,40 @@ def _cmd_init(args: argparse.Namespace) -> int:
     except Exception as err:
         print(f"tz init: {err}", file=sys.stderr)
         return 2
+    if not args.no_daemon:
+        _print_mission(ready["fleet"], args.home, args.show, ready["width"])
     return 0
+
+
+def _print_mission(fleet: str, home: str | None, open_it: bool = True, width: int = 0) -> None:
+    """Setup is done either way, so a page that cannot start is never an error."""
+    from .cli.mission import after_setup
+
+    try:
+        text = after_setup(fleet, home, open_it=open_it)
+    except Exception:
+        text = "mission control: tz fleet"
+    print(("fleet".ljust(width) if width else "") + text)  # init prints it as the last row of its list
+
+
+def _cmd_fleet(args: argparse.Namespace) -> int:
+    from .cli import mission
+    from .daemon.autostart import resolve_repo_fleet
+    from .web.page import run
+
+    args.fleet = resolve_repo_fleet(fleet=args.fleet)[0]
+    if args.stop:
+        up = mission.stop_page(args.fleet, args.home)
+        print("tz fleet: closed the page setup opened. tz fleet brings it back" if up else "tz fleet: no page is running in the background", file=sys.stderr)
+        return 0 if up else 1
+    plain = not (args.demo or args.port is not None or args.me or args.ask)
+    if plain and mission.answers(mission.saved(args.fleet, args.home)) and (url := mission.start_page(args.fleet, args.home)):
+        # setup left it running: one address, not a second page on another port. After an upgrade it starts again on the new tz
+        print(f"tz fleet: {url}  fleet {args.fleet}, already up. Stop it: tz fleet --stop", flush=True)
+        if args.show and sys.stdout.isatty() and not os.environ.get("TZ_NO_OPEN", "").strip():
+            mission.show(url)
+        return 0
+    return run(args.fleet, args.home, demo=args.demo, port=args.port, me=args.me, only=args.ask, show=args.show)
 
 
 def _cmd_telemetry(args: argparse.Namespace) -> int:
@@ -292,6 +328,55 @@ def _cmd_link(args: argparse.Namespace) -> int:
     )
 
 
+def _cmd_link_host(args: argparse.Namespace) -> int:
+    from .daemon.remote import host_info, host_stream
+
+    try:
+        if args.stream:
+            return host_stream(args.fleet, args.home)
+        if sys.stdout.isatty() or not os.environ.get("SSH_CONNECTION"):  # sshd sets it. An agent that runs this to look would get the fleet's key in its transcript
+            print("tz link-host: this is the far end of tz join, and what it prints is secret. Run tz join on the other machine", file=sys.stderr)
+            return 2
+        print(json.dumps(host_info(args.path, args.home)))
+        return 0
+    except (BrokenPipeError, KeyboardInterrupt):
+        return 0
+    except Exception as err:
+        print(f"tz link-host: {err}", file=sys.stderr)
+        return 2
+
+
+def _join_machine(args: argparse.Namespace) -> int:
+    """`tz join you@host:path`: this checkout shares the fleet of the same repo on another machine."""
+    import io
+
+    from .daemon.remote import join_machine
+    from .hooks.install import run_init
+
+    try:
+        got = join_machine(args.code, home=args.home)
+        ready = run_init(directory=got["dir"], home=args.home, stream=io.StringIO())
+    except (RuntimeError, OSError, ValueError) as err:
+        print(f"tz join: {err}", file=sys.stderr)
+        return 2
+    if args.jsonl:
+        print(json.dumps({"ok": {k: got[k] for k in ("fleet", "host", "here", "there", "dir", "aside")}}))
+        return 0
+    print(f"joined {got['there']}: agents here and there now see each other's claims, mail and facts (fleet {got['fleet']})")
+    for mark, name, detail in ready["checks"]:
+        if mark != "ok":
+            print(f"{name}: {detail}")
+    if got["aside"]:
+        old = os.path.basename(got["aside"])
+        print(f"this machine's own earlier records for this repo are kept in {got['aside']}. Read them: tz find --fleet {old}")
+        print("agents already open here still use those. Restart them")
+    if not got["ready"]:
+        print(f"agents on {got['there']} are not set up yet. There, run: tz init")
+    print("next: open your agent here, or run tz brief. To undo this: tz init --remove")
+    _print_mission(got["fleet"], args.home)
+    return 0
+
+
 def _cmd_git_hook(args: argparse.Namespace) -> int:
     from .hooks.git_commit import emit_post_commit, install_post_commit_hook
 
@@ -322,6 +407,12 @@ def _cli_call_helper(args: argparse.Namespace, calls: list[tuple[str, dict]], *,
             timeout=timeout,
         )
     except (TicketError, RuntimeError, OSError, ValueError) as err:
+        from .cli.logview import blocked, can_serve, serve
+
+        if code is None and not args.socket and not getattr(args, "ticket_file", None) and not return_ack and can_serve(calls) and blocked(err):  # a read, and the log is here
+            from .cli.verbs import _held_agent
+
+            return serve(args.fleet, args.home, calls, _held_agent(args.fleet, args.home))
         if "ticket expired" not in str(err):
             print(f"tz {args.cmd}: {err}", file=sys.stderr)
             raise SystemExit(2) from None
@@ -333,6 +424,10 @@ def _cli_call_helper(args: argparse.Namespace, calls: list[tuple[str, dict]], *,
 
 def _cmd_join(args: argparse.Namespace) -> int:
     from .cli.client import emit_output
+    from .daemon.remote import parse_target
+
+    if parse_target(args.code):
+        return _join_machine(args)
 
     ack, replies = _cli_call_helper(args, [("tasks", {}), ("find", {"kind": "claim", "limit": 200})], code=args.code, return_ack=True)
     tasks_res, find_res = replies[0], replies[1]
@@ -1114,6 +1209,7 @@ def build_parser() -> argparse.ArgumentParser:
     ini.add_argument("--no-daemon", action="store_true", help="Write workspace files and invite without starting daemon")
     ini.add_argument("--remove", action="store_true", help="Undo tz init here: restore the files it changed, drop the ones it made")
     ini.add_argument("--verbose", "-v", action="store_true", help="Print everything init found and did: harness checks, join code, each file")
+    ini.add_argument("--no-open", dest="show", action="store_false", help="Do not open mission control in a browser. Only the first init a person runs in a terminal opens it")
     ini.set_defaults(fn=_cmd_init)
 
     tl = sub.add_parser("telemetry", help="Anonymous daily usage counts: status (what is sent), on, or off. TZ_TELEMETRY=0 always wins")
@@ -1181,7 +1277,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp_cmd.add_argument("--jsonl", action="store_true", help="Compact 1-line JSONL output for UNIX piping")
 
     jn = sub.add_parser("join", help="Join a fleet from shell and cache the agent's credentials")
-    jn.add_argument("code", help="One-time join code (xxxx-xxxx-xxxx)")
+    jn.add_argument("code", metavar="code|you@host:path", help="A one-time join code (xxxx-xxxx-xxxx), or this repo on your other machine, reached over your own SSH")
     _add_client_flags(jn)
     jn.set_defaults(fn=_cmd_join)
 
@@ -1319,6 +1415,13 @@ def build_parser() -> argparse.ArgumentParser:
     bn.add_argument("--json", action="store_true", help="Emit raw JSON scorecard only")
     bn.set_defaults(fn=_cmd_bench)
 
+    lh = sub.add_parser("link-host", help="Internal: the far end of tz join you@host:path")
+    lh.add_argument("path", nargs="?", default=".")
+    lh.add_argument("--stream", action="store_true")
+    lh.add_argument("--fleet", "-f")
+    lh.add_argument("--home")
+    lh.set_defaults(fn=_cmd_link_host)
+
     ss = sub.add_parser("stand-serve", help="Internal repo-scoped stand (CollisionRules, score on)")
     ss.add_argument("--fleet", "-f", required=True)
     ss.add_argument("--home")
@@ -1403,7 +1506,8 @@ def build_parser() -> argparse.ArgumentParser:
     fl.add_argument("--me", default=None, metavar="NAME", help="The seat name you send as and get replies under (default: your login name)")
     fl.add_argument("--ask", action="append", default=[], metavar="SEAT", help="Only these seats can be asked from the page. Repeat for more (default: every agent)")
     fl.add_argument("--no-open", dest="show", action="store_false", help="Print the address and do not open a browser")
-    fl.set_defaults(fn=lambda a: __import__("tz.web.page", fromlist=["run"]).run(a.fleet, a.home, demo=a.demo, port=a.port, me=a.me, only=a.ask, show=a.show))
+    fl.add_argument("--stop", action="store_true", help="Stop the page that setup left running in the background")
+    fl.set_defaults(fn=_cmd_fleet)
     hi = sub.add_parser("history", help="What landed, newest first, one lane per seat, like git log for the fleet. Give paths to see what happened to those files")
     _world_flags(hi)
     hi.add_argument("paths", nargs="*", metavar="PATH", help="Files or folders: show their claims, releases and done records")

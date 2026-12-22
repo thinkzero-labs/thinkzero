@@ -1039,7 +1039,7 @@ def run(fleet: str | None, home: str | None, *, demo: bool = False, port: int | 
     url = f"http://{server.addr}/"
     what = "a made-up demo fleet. Nothing here reaches a real agent" if demo else f"fleet {name}, as {person}. It sends only on a reviewed click"
     print(f"tz fleet: {url}  {what}. Ctrl-C stops it.", flush=True)
-    if show and sys.stdout.isatty():
+    if show and sys.stdout.isatty() and not os.environ.get("TZ_NO_OPEN", "").strip():
         import webbrowser
 
         webbrowser.open(url)

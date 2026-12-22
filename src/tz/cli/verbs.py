@@ -82,7 +82,7 @@ def perception(fleet: str, home: str | None = None, agent: str | None = None) ->
     def to_hand_over(rec: dict[str, Any], path: str) -> bool:
         """A stale claim matters only while its file has uncommitted work. Unknown root: keep showing it."""
         root = rec.get("root")
-        if not isinstance(root, str):
+        if not isinstance(root, str) or not os.path.isabs(root):  # `host:/path`: a joined machine's checkout, which this one cannot see
             return True
         if root not in dirty_by_root:  # a folder that is gone has nothing to hand over; outside git, or when git fails, nobody can say
             dirty_by_root[root] = (git_dirty_or_none(root) if os.path.lexists(os.path.join(root, ".git")) else None) if os.path.isdir(root) else []
@@ -235,16 +235,22 @@ def format_snapshot(snap: dict[str, Any], budget: int = 150) -> str:
     return dump()
 
 
+_BLOCKED: list[Any] = [float("-inf"), OSError()]  # when a read here last found no daemon to ask, and why
+
+
 def _rpc(fleet: str, home: str | None, calls: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
     from .client import call_cli
+    from .logview import blocked, can_serve, serve
 
     try:
+        if can_serve(calls) and time.monotonic() - _BLOCKED[0] < 10:
+            raise _BLOCKED[1]  # this command already waited once: its other reads do not wait again
         out = call_cli(auto_join(fleet, home), calls, home=home)
     except Exception as err:
-        from .logview import blocked, can_serve, serve
-
         if not (can_serve(calls) and blocked(err)):
             raise
+        if err is not _BLOCKED[1]:
+            _BLOCKED[:] = [time.monotonic(), err]
         name = resolve_repo_fleet(fleet=fleet)[0]
         return serve(name, home, calls, _held_agent(name, home))  # a sandbox that blocks the socket can still read the log
     return list(out) if isinstance(out, list) else [out]
@@ -484,7 +490,7 @@ def _typed_here(rec: dict[str, Any], path: str) -> str:
     """A claimed path as `tz claim` takes it from the current folder: the spelling it was typed with, made relative when it lies under here."""
     label = rec.get("labels")
     shown = str(label[path]) if isinstance(label, dict) and isinstance(label.get(path), str) and label[path] else path
-    if not os.path.isabs(path) and isinstance(rec.get("root"), str):  # a scope is spelled from the repo root, and the hint runs from here
+    if not os.path.isabs(path) and isinstance(rec.get("root"), str) and os.path.isabs(rec["root"]):  # a scope is spelled from the repo root, and the hint runs from here
         rel = os.path.relpath(os.path.join(rec["root"], path), os.getcwd())
         if rel != os.pardir and not rel.startswith(os.pardir + os.sep):
             return rel
@@ -633,13 +639,19 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
         from .worktrees import brief_line  # inbox 0 = worktrees 0: merged ones to retire, stale ones to sync
 
         wt_line = brief_line(os.getcwd())
+        if not since and not lines and not short:  # this seat's first look, and nothing waits on it: say where it is, not that a list is empty
+            others = sorted({_short(r["seat"]) for r in at_work} | {_short(h["seat"]) for h in held_by_others})
+            where = os.path.basename(os.path.dirname(_root) if os.path.basename(_root) == ".git" else _root) or name
+            also = f"Also here: {', '.join(others[:5])}{f' and {len(others) - 5} more' if len(others) > 5 else ''}." if others else "No other agent is working here yet."
+            lines = [f"You are {me} in {where} (fleet {name}). {also} No direction is set and no mail waits.",
+                     'Before you edit: tz claim <path> "what you will change". When you finish: tz done "what changed"']
         w.write("\n".join(([wt_line] if wt_line else []) + (lines or [f"Nothing else is new for {me} since seq {since}." if short else f"nothing new for {me} since seq {since}. Every stored key: tz get"]) + plan_lines + held_lines) + "\n")
     w.flush()
     if not keep:
         save_seen(name, home, me, seq=tip)
     if mail:
         next_step("tz recv")
-    return 0 if (offers or mail or fresh or shared or lapsed or leases_status != "ok") else EXIT_MISS
+    return 0 if (offers or mail or fresh or shared or lapsed or leases_status != "ok" or not since) else EXIT_MISS
 
 
 def run_sub(fleet: str | None, home: str | None, *, about: list[str], keys: list[str], clear: bool = False) -> int:

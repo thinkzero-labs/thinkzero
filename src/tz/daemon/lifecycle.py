@@ -515,6 +515,10 @@ class Daemon:
         self.backup_path: str | None = None
 
     def start(self) -> Daemon:
+        from .remote import link_of
+
+        if link := link_of(self.folder):
+            raise DaemonError(f"fleet {self.program.name!r} lives on {link['host']}. Start it there")
         self._lock_fd = acquire_pid_lock(self.folder, self.program.name)
         self._code_seen.clear()  # from here `tz doctor` sees this daemon as up, so the list must be its own, not the last one's
         self._note_code()

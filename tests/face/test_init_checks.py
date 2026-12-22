@@ -97,7 +97,7 @@ class InitChecks(unittest.TestCase):
             labels = [ln.split(" ")[0] for ln in text.splitlines()]
             self.assertIn("next", labels)
             self.assertNotIn("try", labels)
-        self.assertIn('tz steer "what to build"', next(ln for ln in short.splitlines() if ln.startswith("next ")))
+        self.assertIn('tz steer "what to build"', next(ln for ln in short.splitlines() if ln.startswith("steer ")))
 
     def test_exclude_block_written_once_and_git_sees_nothing(self) -> None:
         with open(self.exclude, "a", encoding="utf-8") as f:

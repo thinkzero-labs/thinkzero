@@ -417,7 +417,7 @@ def call_cli(
         except FileNotFoundError:
             # Codes work once. Re-running `tz join CODE` with the seat file it made reuses that seat.
             if saved.get("code") != code or not isinstance(saved.get("ticket"), str):
-                raise TicketError(f"join code not found or already used: {code}") from None
+                raise TicketError(f"join code not found or already used: {code}. A code works on the machine that made it. From another machine: tz join you@that-machine:path/to/repo") from None
             ticket = saved["ticket"]
         if saved.get("ticket") == ticket and saved.get("code") in (None, code):
             seat_id = saved.get("seat")

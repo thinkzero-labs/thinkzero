@@ -196,7 +196,7 @@ def _load_rows(fleet: str | None, home: str | None, verb: str) -> tuple[str, Any
         print(f"tz {verb}: fleet {name} has no log yet. Start: tz claim <path> \"what you will change\"", file=sys.stderr)
         return None
     events = read_log(log_path)[0]
-    snap = build(name, events, rows_from_events(name, events, now), now, daemon=daemon_up(name, home))
+    snap = build(name, events, rows_from_events(name, events, now, home), now, daemon=daemon_up(name, home))
     try:
         core = build_agents(State.from_events(name, events), PROGRAM_CALLER, include_gone=True)  # the log alone answers, the same with the daemon up or down
     except (KeyError, TypeError, ValueError, AttributeError):

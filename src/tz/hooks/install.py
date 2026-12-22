@@ -1536,7 +1536,7 @@ def _drop_seeded_mirror(abs_dir: str, lines: list[str]) -> None:
 
 
 def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | None = None, home: str | os.PathLike[str] | None = None, stream: TextIO | None = None) -> list[str]:
-    """Undo `tz init` in `directory` by content: take out what tz wrote, keep the rest. `fleet` and `home` are unused."""
+    """Undo `tz init` in `directory` by content: take out what tz wrote, keep the rest. Also undoes a join to another machine. The log stays."""
     abs_dir = os.path.abspath(os.fspath(directory))
     mcp_path = os.path.join(abs_dir, ".mcp.json")
     cursor_path = os.path.join(abs_dir, CURSOR_MCP)
@@ -1548,6 +1548,18 @@ def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | Non
     def done(path: str, verb: str) -> None:
         lines.append(f"{verb} {os.path.relpath(path, abs_dir)}")
 
+    try:  # first: the files below say which fleet this is
+        from ..cli.mission import stop_page
+        from ..daemon.autostart import resolve_repo_fleet
+
+        if stop_page(resolve_repo_fleet(abs_dir, fleet=fleet)[0], None if home is None else os.fspath(home)):
+            lines.append("closed the mission control page")
+    except (OSError, ValueError):
+        pass
+    from ..daemon.remote import leave_machine
+
+    if left := leave_machine(abs_dir, home=os.fspath(home) if home else None):
+        lines.append(f"left {left['there']}: agents here no longer share its fleet. {f"The copy of its records is in {left['copy']}" if left['copy'] else ''}".rstrip())
     for path in (mcp_path, cursor_path):
         data = docs[path]
         if isinstance(data.get("mcpServers"), dict) and _is_tz_server(data["mcpServers"].get("tz")):
@@ -1905,6 +1917,18 @@ def verify_init(
     return rows
 
 
+_OPEN = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor", "pi": "Pi"}
+
+
+def open_commands(which_fn: Callable[[str], str | None] | None = None) -> list[dict[str, str]]:
+    """The coding tools on this computer and what to type to open each: `{"name", "label", "command"}`. Cursor's app
+    alone has no command, so that one is empty. The Fleet page shows this while no agent is here yet."""
+    which = which_fn or shutil.which
+    typed = {"claude": "claude", "codex": "codex", "pi": "pi", "cursor": "cursor-agent"}
+    return [{"name": r["name"], "label": _OPEN[r["name"]], "command": typed[r["name"]] if which(typed[r["name"]]) else ""}
+            for r in inspect_environment(which_fn=which_fn) if r["installed"] and r["name"] in _OPEN]
+
+
 def run_init(
     *,
     directory: str | os.PathLike[str] = ".",
@@ -2014,7 +2038,7 @@ def run_init(
             pass  # the brief is still one `tz brief` away
 
     out = stream if stream is not None else sys.stdout
-    from ..ui.top import DIM, RST, cut, frame, load, supports_style
+    from ..ui.top import DIM, RST, frame, load, supports_style
 
     styled = supports_style(out, environ=environ)
     s_mut, s_rst = (DIM, RST) if styled else ("", "")
@@ -2037,7 +2061,9 @@ def run_init(
                          spec=_mcp_server_spec(fleet, home, which_fn=which_fn), which_fn=which_fn, environ=environ, home_dir=home_dir)
     glyph = _glyphs(out)
     left_row = None if plugin_written else ("left", ".claude-plugin/plugin.json is not thinkzero's, so init did not touch it")
-    first = [("next", 'tz steer "what to build", then tz brief. When you stop: tz handoff "where you got to"'), ("watch", "tz world")]
+    opens = [_OPEN[r["name"]] for r in env_rows if r.get("installed") and r["name"] in _OPEN]
+    agents = f"{', '.join(opens[:-1])} or {opens[-1]}" if len(opens) > 1 else (opens or ["your agent"])[0]
+    first = [("next", f"open {agents} here, as many as you like"), ("steer", 'tz steer "what to build" tells them all')]  # a command starts its row, so wrapping never splits it
     auth_row = None
     if not any(r["status"] == "ready" for r in env_rows) and (need := next((r for r in env_rows if r["status"] == "auth_needed"), None)):
         auth_row = ("auth", f"{need['name']}: {need['hint']}")
@@ -2048,18 +2074,26 @@ def run_init(
         if getattr(out, "isatty", lambda: False)():  # a join code goes to a terminal only, never into a log or a pipe
             rows.append(("invite", f"captain agent -> {invite['code']}{f' --home {abs_home}' if abs_home else ''}"))
         rows += check_rows + [r for r in (auth_row, left_row) if r] + [("undo", "tz init --remove"), ("watch", "tz agents"), ("claim", 'TZ_AGENT=<your name> tz claim <path> "what you will change"')]
-        rows += [first[0], ("world", "tz world")]
+        rows += [*first, ("world", "tz world")]
     else:  # what a first-time person must read: that it is on, what it wired and what is left, what to type. A second machine joins with `tz invite`
         kept = ["fleet_program.py"] if named and os.path.exists(prog_path) else []
         names = ", ".join([*kept, ".mcp.json", ".claude/", *(["git pre-commit hook"] if pre_commit == "wrote" else []), *([".claude-plugin/"] if plugin_written else []), *([".cursor/"] if cursor_path else [])])
         up = daemon_line if no_daemon else "daemon up" if health_ok else f"daemon starting (pid {pid}, socket pending)"
-        rows = [("ready", f"{fleet}, {up}"), *check_rows, ("wrote", (f"{git_note}: " if git_note else "") + names), ("undo", "tz init --remove")]
+        rows = [("ready", f"{fleet}, {up}" if named else f"{os.path.basename(abs_dir) or abs_dir}, {up} (fleet {fleet})"), *check_rows, ("wrote", (f"{git_note}: " if git_note else "") + names), ("undo", "tz init --remove")]
         rows += [r for r in (auth_row, left_row) if r] + first
     cols = shutil.get_terminal_size((100, 30)).columns - 1
     width = max(10, *(len(label) + 2 for label, _ in rows))
     whole = {label for label, _ in check_rows}  # a cut command cannot be pasted
-    lines = [s_mut + label.ljust(width) + s_rst + (value if verbose or label in whole else cut(value, cols - width)) for label, value in rows]
-    out.write("\n".join(lines) + "\n\n" + frame(load(fleet, abs_home), cols, color=styled) + "\n")  # what init did comes first, the fleet view after
+    import textwrap
+
+    def fold(value: str) -> str:  # wrapped, never cut: the end of a row is often the command to type
+        return ("\n" + " " * width).join(textwrap.wrap(value, max(20, cols - width), break_long_words=False, break_on_hyphens=False) or [""])
+
+    lines = [s_mut + label.ljust(width) + s_rst + (value if verbose or label in whole else fold(value)) for label, value in rows]
+    view = load(fleet, abs_home)
+    out.write("\n".join(lines) + "\n")
+    if verbose or view.work or view.asks or view.done:  # what init did comes first, the fleet view after. A new fleet has nothing to show yet
+        out.write("\n" + frame(view, cols, color=styled) + "\n")
     out.flush()
 
     return {
@@ -2076,6 +2110,7 @@ def run_init(
         "env": env_rows,
         "checks": checks,
         "excluded": excluded,
+        "width": width,
     }
 
 

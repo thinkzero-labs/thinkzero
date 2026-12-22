@@ -18,7 +18,7 @@ from typing import Any, Mapping, TextIO
 from ..ui.text import clean_line, safe_json
 
 PREFIX = "seat/"
-FIRST = ("harness", "harness_version", "model", "parent", "worktree", "branch", "plan", "touches")  # printed in this order; other keys follow in the order written
+FIRST = ("harness", "harness_version", "model", "parent", "machine", "worktree", "branch", "plan", "touches")  # printed in this order; other keys follow in the order written
 KEY_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 MAX_VALUE = 240
 PLAN_WINDOW_S = 3600.0  # another seat's plan shows in a brief while that seat made a tz call this recently
@@ -150,6 +150,17 @@ def detect(env: Mapping[str, str], cwd: str) -> tuple[dict[str, str], dict[str, 
     return tidy(seen), tidy(hints)
 
 
+def _here(fleet: str, home: str | None, cwd: str) -> tuple[dict[str, str], dict[str, str]]:
+    """`detect` for this process, plus `machine` when this fleet lives on another one (`tz join you@host:path`)."""
+    from ..daemon.paths import fleet_dir
+    from ..daemon.remote import link_of
+
+    seen, hints = detect(os.environ, cwd)
+    if link := link_of(fleet_dir(fleet, home)):
+        seen["machine"] = link["here"]
+    return seen, hints
+
+
 def _stored(fleet: str, home: str | None, me: str) -> tuple[dict[str, str], bool]:
     """This seat's card from the log, and whether another seat wrote over its key last."""
     from ..core.log import read_log
@@ -220,7 +231,7 @@ def touch(fleet: str, home: str | None, me: str, cwd: str | None = None) -> None
             return  # no fleet yet: a read like tz brief must not make one
         if not os.environ.get("TZ_AGENT") and held_ticket(fleet).get("agent") != me:
             return  # not joined as this seat yet: the card would land under the wrong name
-        seen, hints = detect(os.environ, cwd or os.getcwd())
+        seen, hints = _here(fleet, home, cwd or os.getcwd())
         memo = _memo_load(fleet, me, log_id)
         if memo.get("seen") == seen:
             return
@@ -256,7 +267,7 @@ def run_me(fleet: str | None, home: str | None, sets: list[str], *, json_out: bo
         if not os.environ.get("TZ_AGENT") and not held_ticket(name).get("agent"):
             _rpc(name, home, [("find", {"key": PREFIX, "limit": 1})])  # a join code joins on the first call, and only then is the name known
         me = _held_agent(name, home)
-        (old, squatted), (seen, hints) = _stored(name, home, me), detect(os.environ, os.getcwd())
+        (old, squatted), (seen, hints) = _stored(name, home, me), _here(name, home, os.getcwd())
         new = {k: v for k, v in (hints | old | seen | asked).items() if v}
         if new != old or squatted:  # another seat wrote over the key: put the real card back
             _write(name, home, me, new)

@@ -288,7 +288,7 @@ def load_world(fleet: str, home: str | None, now: float, events: list[dict], me:
     from ..ui.top import build, daemon_up
     from .cards import cards_from
 
-    snap = build(fleet, events, rows_from_events(fleet, events, now), now, daemon=daemon_up(fleet, home))
+    snap = build(fleet, events, rows_from_events(fleet, events, now, home), now, daemon=daemon_up(fleet, home))
     damaged = False
     try:
         core = build_agents(State.from_events(fleet, events), PROGRAM_CALLER, include_gone=True)

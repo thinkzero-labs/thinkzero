@@ -92,6 +92,9 @@ class Log:
         except OSError:
             os.close(lease_fd)
             raise Busy(f"{self.path}: another process holds this fleet log") from None
+        if os.path.exists(os.path.join(os.path.dirname(self.lease_path), "link.json")):  # `tz join you@host:path` put it there
+            os.close(lease_fd)
+            raise Busy(f"{self.path} is a copy: this fleet lives on another machine, and only that one writes its log")
         self._lease_fd, self._pid, self._fd, self.tap = lease_fd, os.getpid(), None, None  # tap(ev, line): called after each write, under the writer's lock
         try:
             self._fd = os.open(self.path, os.O_RDWR | os.O_APPEND | os.O_CREAT | os.O_CLOEXEC, 0o600)
