@@ -1,6 +1,6 @@
 {
   "name": "@thinkzero/openclaw",
-  "version": "2.6.3",
+  "version": "2.6.4",
   "description": "Keep OpenClaw in sync with every other agent in your repo: one agent per file, and mail between agents.",
   "license": "Apache-2.0",
   "type": "module",
