@@ -41,6 +41,8 @@ In a repository where you also ran `tz init`, the plugin's hooks step aside, so 
 | `Stop`, in the background | Waits for mail to this seat. When mail comes, it starts the idle session's next turn (`asyncRewake`). `claude -p` exits after its answer, so there it does not wait |
 | `SessionEnd` | Each seat the session used leaves, the same as `tz leave`. `/clear` is skipped, since the session goes on |
 
+Cursor also runs these hooks when the repo has `.claude/settings.local.json`. There, `Stop` prompts once for each unread question and never again, and the background wait ends at once, because Cursor has no idle wake.
+
 ## Names
 
 Each session gets a five-letter seat name from its session id, such as `gigen`. Ask each Claude to run `tz me model=<id> plan="<task>"` once. Then `tz agents --tree` shows who runs what, and where. A subagent that runs tz with its own `TZ_AGENT` gets its own seat.

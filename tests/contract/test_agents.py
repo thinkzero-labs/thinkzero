@@ -218,16 +218,6 @@ class InitHooks(Seats):
         self.assertEqual(self._event(b, stop).__dict__, {"rc": 0, "out": "", "err": ""})  # read and answered: Stop lets go
         self.assertEqual(self._event(b, {**stop, "stop_hook_active": True}).__dict__, {"rc": 0, "out": "", "err": ""})  # never a loop
 
-    def test_stop_does_not_reinject_an_unread_question(self) -> None:
-        a, b = self.seat(), self.seat()
-        self.tz(b, "me")
-        self.ok(a, "ask", b, "which port?")
-        stop = {"hook_event_name": "Stop", "stop_hook_active": False}
-        first = self._event(b, stop)
-        self.assertEqual(first.json()["decision"], "block")
-        again = self._event(b, stop)
-        self.assertEqual(again.__dict__, {"rc": 0, "out": "", "err": ""})  # still unread, already delivered
-
     def test_wake_hook_exits_2_with_the_mail_when_it_comes(self) -> None:
         a, b = self.seat(), self.fresh()
         self.assertEqual(self._event(b, {"hook_event_name": "PreToolUse", "tool_name": "Edit", "tool_input": {"file_path": "x.py"}}, "--wake").__dict__,

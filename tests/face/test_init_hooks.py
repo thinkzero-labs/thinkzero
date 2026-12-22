@@ -148,11 +148,11 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual(json.loads(self.tz("bob", "brief", "--json").stdout)["unread"], [])
 
     def test_cursor_stop_injects_an_unread_question_only_once(self) -> None:
-        def chook(agent: str, payload: dict) -> subprocess.CompletedProcess[str]:
+        def chook(agent: str, payload: dict, *flags: str) -> subprocess.CompletedProcess[str]:
             env = {k: v for k, v in self.env(agent).items() if not k.startswith("CURSOR_")}
-            body = {"conversation_id": f"conv-{agent}", "workspace_roots": [self.repo], **payload}
+            body = {"session_id": f"conv-{agent}", "conversation_id": f"conv-{agent}", "workspace_roots": [self.repo], **payload}
             return subprocess.run(
-                [sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih"],
+                [sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih", *flags],
                 input=json.dumps(body), cwd=self.repo, env=env, capture_output=True, text=True, timeout=60,
             )
 
@@ -173,9 +173,12 @@ class InitHooksTest(unittest.TestCase):
 
         self.assertEqual(self.tz("alice", "ask", "bob", "and the host?").returncode, 0)
         err = chook("bob", {"hook_event_name": "stop", "status": "error", "loop_count": 0})
-        self.assertEqual((err.returncode, err.stdout), (0, ""))  # failed: do not inject
-        retry = chook("bob", {"hook_event_name": "stop", "status": "completed", "loop_count": 0})
-        self.assertEqual((retry.returncode, retry.stdout), (0, ""))  # already failed: still silent
+        self.assertEqual((err.returncode, err.stdout), (0, ""))  # a failed turn starts no other
+        good = {"hook_event_name": "stop", "status": "completed", "loop_count": 0}
+        self.assertIn("1 unread question from alice", json.loads(chook("bob", good).stdout)["followup_message"])  # the next good turn asks
+        self.assertEqual(chook("bob", good).stdout, "")
+        wait = chook("bob", good, "--wake")  # Cursor drops asyncRewake, so the background wait must not hold its Stop
+        self.assertEqual((wait.returncode, wait.stdout, wait.stderr), (0, "", ""))
 
     def commit(self, agent: str, rel: str) -> subprocess.CompletedProcess[str]:
         """The pre-commit check with `rel` staged."""
