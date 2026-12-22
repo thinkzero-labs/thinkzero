@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -338,7 +338,9 @@ function toolPath(event, cwd, tools) {
  *    `read:<path>`. If another agent is reading or editing that file, the read's result says who, so the
  *    agent knows before it plans. A read is never blocked or held up past the deadline, and a read that
  *    meets nobody adds no text. Read interest never holds off an edit claim, not even an exclusive one.
- * 5. `session_shutdown`: runs `tz done`, which frees every file this session claimed or read.
+ * 5. `agent_settled`: starts `tz hook --wake` in the background, which waits for mail to this seat. When mail comes,
+ *    `pi.sendMessage` with `triggerTurn` starts the idle session's next turn with it.
+ * 6. `session_shutdown`: runs `tz done`, which frees every file this session claimed or read.
  *
  * Every `tz` call before an edit or a run has a 300ms deadline. A slow or missing `tz` never blocks an edit.
  */
@@ -351,6 +353,7 @@ export default function thinkzeroExtension(pi, opts = {}) {
   const serverName = opts.serverName || "tz";
   const trackWrites = opts.trackWrites !== undefined ? Boolean(opts.trackWrites) : env.TZ_TRACK_WRITES !== "0";
   const trackReads = opts.trackReads !== undefined ? Boolean(opts.trackReads) : env.TZ_TRACK_READS !== "0";
+  const wake = opts.wake !== undefined ? Boolean(opts.wake) : env.TZ_WAKE !== "0";
   const readTtl = Number(opts.readTtl ?? env.TZ_READ_TTL) > 0 ? Number(opts.readTtl ?? env.TZ_READ_TTL) : 60;
   const timeoutMs = opts.timeoutMs ?? opts.peekTimeoutMs ?? 300;
   const claimMode = opts.claimMode || env.TZ_CLAIM_MODE || "";
@@ -466,6 +469,23 @@ export default function thinkzeroExtension(pi, opts = {}) {
     return `tz conflict on ${note.target}.${what} Read this before the next edit:\n${note.text}`;
   };
 
+  // What the person typed. `tz hook` saves it only when they said yes to `tz prompts on`, and nothing waits for it.
+  // `pi -p` calls its prompt interactive too, but a program may have written that one.
+  registerHook("input", (event, ctx) => {
+    if (missing || ctx?.mode !== "tui" || event?.source !== "interactive" || typeof event.text !== "string" || !event.text.trim()) return;
+    try {
+      const cwd = ctx?.cwd || workDir || process.cwd();
+      const child = spawn(cmdSpec.command, [...cmdSpec.baseArgs, "hook", ...(fleet ? ["--fleet", fleet] : []), ...(home ? ["--home", String(home)] : [])],
+        { cwd, env: childEnv, windowsHide: true, stdio: ["pipe", "ignore", "ignore"] });
+      child.on("error", () => {});
+      child.stdin.on("error", () => {});
+      child.stdin.end(JSON.stringify({ hook_event_name: "UserPromptSubmit", harness: "pi", source: "interactive", prompt: event.text,
+        session_id: agent || `pi-${process.pid}`, conversation: ctx?.sessionManager?.getSessionId?.(), cwd }));
+    } catch {
+      // never hold up the run
+    }
+  });
+
   registerHook("before_agent_start", async (event, ctx) => {
     workDir = ctx?.cwd || workDir;
     const prompt = typeof event?.prompt === "string" ? event.prompt.trim().split("\n")[0].trim() : "";
@@ -492,6 +512,39 @@ export default function thinkzeroExtension(pi, opts = {}) {
     if (!parts.length) return undefined;
     return { message: { customType: "tz-alert", content: parts.join("\n"), display: true } };
   });
+
+  // The mail wait. One runs while the session is open, from the end of its first run. `tz hook --wake` holds the rules:
+  // which mail wakes a seat, how often, and when to stop. It exits 2 with the mail on stderr, and 0 with nothing to say.
+  let waiter = null;
+  const stopWaiting = () => {
+    const child = waiter;
+    waiter = null;
+    child?.kill();
+  };
+  registerHook("agent_settled", (_event, ctx) => {
+    // `pi -p` and `--mode json` end after their run: nobody is left to wake.
+    if (!wake || missing || waiter || typeof pi.sendMessage !== "function" || (ctx?.mode !== "tui" && ctx?.mode !== "rpc")) return;
+    let child;
+    try {
+      child = spawn(cmdSpec.command, [...cmdSpec.baseArgs, "hook", ...(fleet ? ["--fleet", fleet] : []), ...(home ? ["--home", String(home)] : []), "--wake"],
+        { cwd: ctx.cwd || workDir || process.cwd(), env: childEnv, windowsHide: true, stdio: ["pipe", "ignore", "pipe"] });
+    } catch {
+      return;
+    }
+    waiter = child;
+    let mail = "";
+    child.stderr.setEncoding("utf8").on("data", (text) => (mail += text));
+    child.on("error", () => { if (waiter === child) waiter = null; });
+    child.on("close", (code) => {
+      if (waiter !== child) return; // the session ended
+      waiter = null;
+      if (code !== 2 || !mail.startsWith("ok wait mail:")) return; // 2 is also how argparse refuses a flag an older tz lacks
+      pi.sendMessage({ customType: "tz-mail", content: mail.trim(), display: true }, { triggerTurn: true, deliverAs: "followUp" });
+    });
+    child.stdin.on("error", () => {}); // it may be gone already
+    child.stdin.end(JSON.stringify({ hook_event_name: "Stop", harness: "pi", session_id: agent || `pi-${process.pid}`, cwd: ctx.cwd || workDir || process.cwd() }));
+  });
+  registerHook("session_shutdown", stopWaiting);
 
   let review = null;
   if (trackWrites && opts.reviewInputs !== undefined) review = inputReview(opts.reviewInputs);

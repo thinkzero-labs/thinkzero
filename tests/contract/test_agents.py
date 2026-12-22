@@ -225,7 +225,7 @@ class InitHooks(Seats):
         cmd = [BIN] if BIN else [sys.executable, "-m", "tz"]
         stop = json.dumps({"session_id": f"s-{b}", "cwd": self.repo, "hook_event_name": "Stop", "stop_hook_active": False})
         waiter = subprocess.Popen([*cmd, "hook", "--fleet", FLEET, "--wake"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                  text=True, encoding="utf-8", env={**env_for(self.home, b), "CLAUDECODE": "1"}, cwd=self.repo)
+                                  text=True, encoding="utf-8", env=env_for(self.home, b) | {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": f"s-{b}"}, cwd=self.repo)
         self.addCleanup(lambda: waiter.poll() is None and (waiter.kill(), waiter.communicate()))
         with self.assertRaises(subprocess.TimeoutExpired):
             waiter.communicate(stop, timeout=1.5)  # no mail yet: still waiting
@@ -233,7 +233,7 @@ class InitHooks(Seats):
         out, err = waiter.communicate(timeout=30)
         self.assertEqual((waiter.returncode, out), (2, ""))  # exit 2 is what wakes the idle session
         self.assertEqual(err, f"ok wait mail: 1 for {b}\nfrom {a}: rebase on main please\nnext: act on it. tz waits again when this turn ends\n")
-        self.assertEqual(self.ok(b, "recv").json(), {"ok": None})  # the wake was the read
+        self.assertIsNone(self.ok(b, "recv").json()["ok"])  # the wake was the read
 
 
 EXPECTED_TOOLS = {

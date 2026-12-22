@@ -151,6 +151,7 @@ def init_plan(directory: str, fleet: str | None, home: str | None) -> list[str]:
     name = resolve_repo_fleet(directory, fleet=fleet)[0]
     abs_home = os.path.abspath(os.path.expanduser(home)) if home else None
     hook_cmd = ih._hook_command(name, abs_home)
+    typed = __import__("tz.cli.prompts", fromlist=["choice"]).choice(name, abs_home).get("on") is True
     plan: list[str] = []
     if named and not os.path.exists(os.path.join(directory, "fleet_program.py")) and not daemon_status(name, home=abs_home).get("running"):
         plan.append("make fleet_program.py")
@@ -161,7 +162,7 @@ def init_plan(directory: str, fleet: str | None, home: str | None) -> list[str]:
     for rel, build in (
         (".mcp.json", relay),
         *([(ih.CURSOR_MCP, relay)] if use_cursor else []),
-        (".claude/settings.local.json", lambda d: d.__setitem__("hooks", ih.claude_hooks(d["hooks"] if isinstance(d.get("hooks"), dict) else {}, hook_cmd))),
+        (".claude/settings.local.json", lambda d: d.__setitem__("hooks", ih.claude_hooks(d["hooks"] if isinstance(d.get("hooks"), dict) else {}, hook_cmd, prompts=typed))),
         (".claude-plugin/plugin.json", None),
     ):
         path = os.path.join(directory, rel)
@@ -186,6 +187,19 @@ def init_plan(directory: str, fleet: str | None, home: str | None) -> list[str]:
                         plan.append(f"change {ih.SKILL_REL}")
             except OSError:
                 pass
+    spec = ih._mcp_server_spec(name if named else None, abs_home)
+    try:
+        extra = ih.harness_files(directory, ih.inspect_environment(), spec, hook_cmd, fleet=name if named else None, home=abs_home, prompts=typed)
+    except (OSError, ValueError):
+        extra = {}
+        plan.append(f"refuse {ih.CODEX_HOOKS} (not a JSON object)")
+    for rel, text in extra.items():
+        try:
+            with open(os.path.join(directory, rel), encoding="utf-8") as fh:
+                if fh.read() != text:
+                    plan.append(f"change {rel}")
+        except (OSError, ValueError):
+            plan.append(f"make {rel}")
     if use_cursor:
         crule = os.path.join(directory, ih.CURSOR_RULE)
         if not os.path.exists(crule):
@@ -348,7 +362,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
         except (OSError, ValueError):
             return {}
 
-    from ..hooks.install import _is_tz_hook_entry, _mcp_server_spec, harness_rows, inspect_environment
+    from ..hooks.install import _is_tz_hook_entry, harness_rows, inspect_environment
 
     for door, rel in (("hook", ".claude/settings.local.json"), ("plugin", ".claude-plugin/plugin.json")):
         entries = (load(rel).get("hooks") or {}).get("PreToolUse") or []
@@ -368,7 +382,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
             rows.append((door, "", "not wired"))
     for door, name, how in rows:
         print(f"{door:<8} {name or '-':<20} {how}", file=w)
-    harnesses = harness_rows(cli, _mcp_server_spec(cli, home), inspect_environment(), directory=root)
+    harnesses = harness_rows(inspect_environment(), directory=root)
     for mark, name, detail in harnesses:
         print(f"{name:<8} {'ok: ' if mark == 'ok' else ''}{detail}", file=w)
     status = daemon_status(cli, home=home)
@@ -418,8 +432,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
         print(f"ok: the cli uses {cli}. Some doors are not wired.", file=w)
         next_step("tz init")
     else:
-        away = [name for _mark, name, detail in harnesses if "is set to fleet" in detail]  # one config for every repo, so not an error here
-        print(f"ok: every door uses {cli}" + (f", but {', '.join(away)} is set to another fleet: see its row." if away else "."), file=w)
+        print(f"ok: every door uses {cli}.", file=w)
     return 0
 
 
@@ -428,13 +441,13 @@ _GROUPS = (
     ("Work", ("brief", "steer", "handoff", "claim", "renew", "put", "get", "ask", "wait", "watch", "done", "sub", "send", "broadcast", "recv", "me", "wt", "leave", "close")),
 )
 _MORE = (  # `tz help --all`
-    ("Setup", ("init", "up", "stop", "join", "invite", "thread", "board", "stats", "optimize", "narrate", "telemetry", "scratch")),
+    ("Setup", ("init", "up", "stop", "join", "invite", "thread", "board", "stats", "narrate", "prompts", "telemetry", "scratch")),
     ("Tasks", ("offer", "take", "note", "finish", "tasks", "cancel", "publish", "alive")),
-    ("Plumbing", ("hook", "peek", "head", "verify", "relay", "git-hook", "link", "check-agent", "wake-driver")),
-    ("Bench", ("gym", "bench", "audit-tasks")),
+    ("Plumbing", ("hook", "peek", "head", "verify", "relay", "git-hook", "link", "wake-driver")),
+    ("Bench", ("gym", "bench")),
 )
 _INTERNAL = ("stand-serve", "link-host", "help")  # run by tz itself, or this very verb
-_HIDDEN = ("status", "dogfood")  # off the help, kept for scripts until a release drops them
+_HIDDEN = ("status", "dogfood", "optimize", "check-agent", "audit-tasks")  # off the help, kept for scripts until a release drops them
 _LIST_ONLY = {  # the verb list only: these verbs keep their full parser help on -h
     "agents": "Every seat: last act, mail, asks owed, claims held. --tree: who started whom",
     "alive": "Before a takeover: is that seat still working? Exit 0 yes, 1 no",
@@ -466,6 +479,7 @@ _SHORT = {  # the verb list and -h
     "doctor": "Show the fleet each door uses, machine checks, and what init would change",
     "world": "Same as a bare tz: one calm screen on a terminal (--all: the long view), JSON when piped. --screen: plain fleet screen, --agent: JSON snapshot",
     "init": "Wire this repo's hook, MCP and plugin to its fleet. --remove undoes it",
+    "prompts": "Save what you type to agents here, on this machine only: on, off, show, clear",
     "telemetry": "Anonymous daily usage counts: status to see what is sent, on, or off",
     "scratch": "A throwaway fleet home: own HOME, TMPDIR, TZ_HOME. eval its exports, or tz scratch [DIR] -- CMD",
     "up": "Start a fleet daemon by hand (claim starts one for you)",

@@ -12,6 +12,8 @@ pi install npm:@thinkzero/pi
 pi list
 ```
 
+`tz init` in a repo loads the copy of this extension that ships inside tz, with no npm. Install the package to have it in every repo.
+
 For a local installation, use `pi install ./packages/pi-extension` from the [Thinkzero clone](https://github.com/thinkzero-labs/thinkzero) in place of the registry command. Keep that directory in place.
 
 Start `pi` in your repo and type **`/tz`**. It runs `tz --version` and shows your seat, fleet setting, claims and input review without a model call. If the command is missing, check `pi list` and restart Pi. If the CLI is missing, set `TZ_BIN` to its absolute path before starting Pi. Run `tz doctor` from the same directory to check the fleet.

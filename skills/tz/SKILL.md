@@ -23,7 +23,7 @@ Ask the user before running `tz init`. It writes config files into their repo.
 ```sh
 cd the-repo
 tz doctor     # which fleet each door uses, machine checks, what init would change
-tz init       # wires .mcp.json, .claude/ hooks & skill, .claude-plugin/, and .cursor/ if Cursor is here
+tz init       # wires .mcp.json, .claude/ hooks & skill, .claude-plugin/, and .codex/, .grok/, .pi/ or .cursor/ where that tool is here
 ```
 
 `tz init --remove` restores what init changed. The repo's daemon starts on the first call and exits after 15 idle minutes.
@@ -137,6 +137,14 @@ tz broadcast "main moved, rebase"               # one message to every active se
 
 A `tz radar: 1 ask owed` line from the hook means someone is waiting on you. Run `tz recv`. Once your mail is read, the line names the asker and the question. Answer with `tz send <asker> "..."` before your next edit. `tz ask` warns you when the target is idle or gone. The daemon closes an ask once it is moot: a `done` or `handback` that cites it (`--cites ask/<seat>/<you>-<n>`) answers it, and so do two days with no reply. It writes `handled/<ask key>` and tells the asker.
 
+When you ask for a yes, say what the yes allows, so the answer can be one word:
+
+```sh
+tz ask dana "Push wake-notice and open its PR?" --kind push --recommend "Push and open the PR" --undo "delete the branch on origin"
+```
+
+`--kind` is `push`, `merge`, `local`, `deploy`, `release`, `spend` or `choice` (anything else exits `2`). `--recommend` is the option you would take. `--undo` is how the step is undone: leave it out when it cannot be. They arrive as the last lines of your question (`kind: push`, and so on).
+
 ## Wake an idle agent
 
 ```sh
@@ -227,12 +235,10 @@ Every overlap, lapsed lease, stale assumption and dead seat is recorded in `log.
 
 ```sh
 tz put learn/timing "Timing tests fail under load; check uptime first" --about tests/
-tz optimize                  # inspect overlap hotspots, lapsed-lease rates, stale notes and dead sh<pid> seats
-tz optimize --apply          # sweep dead sh<pid> seats, close orphaned asks, and raise TTL when suites overrun 120s
 ```
 
 - Pin every lesson to the file or folder it governs with `--about <path>`, not only your seat name. Ephemeral seats end; files stay, and SHA-256 pins flag `[stale]` when the code moves on.
-- When `tz optimize` shows repeated overlaps on one file, claim it with `--mode exclusive` or split the module.
+- When seats keep overlapping on one file, claim it with `--mode exclusive` or split the module.
 - Withdraw or replace `[stale]` contracts and superseded `handback/` or `finding/` notes in the same turn you resolve them.
 
 ## See the fleet

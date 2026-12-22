@@ -1,0 +1,75 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v tz >/dev/null 2>&1 || { echo \"The tz plugin is on, but the tz command is not installed. Tell the user to run: uv tool install thinkzero\"; exit 0; }; exec tz hook"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Edit|Write|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v tz >/dev/null 2>&1 || exit 0; exec tz hook --claim"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -z \"$CLAUDE_CODE_SESSION_ID\" ] || exit 0; command -v tz >/dev/null 2>&1 || exit 0; exec tz hook --claim"
+          }
+        ]
+      },
+      {
+        "matcher": "read_file|list_dir",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v tz >/dev/null 2>&1 || exit 0; exec tz hook --claim"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v tz >/dev/null 2>&1 || exit 0; exec tz hook"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v tz >/dev/null 2>&1 || exit 0; exec tz hook --wake",
+            "async": true,
+            "asyncRewake": true,
+            "timeout": 43200
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "command -v tz >/dev/null 2>&1 || exit 0; exec tz hook"
+          }
+        ]
+      }
+    ]
+  }
+}

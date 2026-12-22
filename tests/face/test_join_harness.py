@@ -180,12 +180,28 @@ class TestJoinHarness(unittest.TestCase):
         self.assertEqual(detect_harness("cursor-vscode", {}), "cursor")
         self.assertEqual(detect_harness(None, {"CLAUDECODE": "1", "CURSOR_AGENT": "1"}), "claude")  # Claude Code run inside a Cursor shell
 
+    def test_codex_mcp_calls_act_as_the_seat_of_their_thread(self) -> None:
+        from tz.daemon.autostart import session_seat
+
+        clean = {k: v for k, v in _clean_env(TMPDIR=self.tmp).items() if k not in (*SESSION_VARS, "TZ_AGENT", "TZ_SEAT_FILE")}
+        with Fleet("demo", home=self.tmp) as fleet, serve(fleet, home=self.tmp), mock.patch.dict(os.environ, clean, clear=True):
+            want = [session_seat("demo", thread, self.tmp) for thread in ("thread-1", "thread-2")]
+            h = RelayHarness(run_join_relay, "demo", home=self.tmp)
+            try:
+                h.rpc(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "codex-mcp-client", "version": "0.179.0"}})
+                for i, thread in enumerate(("thread-1", "thread-2")):
+                    h.rpc(2 + i, "tools/call", {"name": "put", "arguments": {"key": f"note/{i}", "fact": "x"}, "_meta": {"threadId": thread}})
+            finally:
+                h.close()
+            wrote = [ev["agent"] for ev in read_log(fleet.path)[0] if ev["kind"] == "claim.put" or (ev.get("body") or {}).get("key", "").startswith("note/")]
+            self.assertEqual(wrote, want)  # the seats the hooks of these two threads claim as
+
     def test_two_cursor_chats_in_one_terminal_are_two_sessions(self) -> None:
         from tz.daemon.paths import session_id
 
         one, two = ({"CURSOR_CONVERSATION_ID": c, "TERM_SESSION_ID": "same-window"} for c in ("tab-1", "tab-2"))
         self.assertNotEqual(session_id(one), session_id(two))
-        self.assertEqual(session_id({"TERM_SESSION_ID": "t", "CODEX_THREAD_ID": "c"}), "t")  # Codex in a terminal keeps its 2.0 seat
+        self.assertEqual(session_id({"TERM_SESSION_ID": "t", "CODEX_THREAD_ID": "c"}), "c")  # the id a Codex hook is given, so its shell is the same seat
 
 
 if __name__ == "__main__":

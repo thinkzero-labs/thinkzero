@@ -22,61 +22,8 @@
       "command": "tz",
       "args": [
         "relay"
-      ]
+      ],
+      "env_vars": ["TZ_HOME", "XDG_STATE_HOME", "TZ_FLEET", "TZ_FLEET_HOME", "TZ_AGENT", "TZ_MODEL", "TZ_TELEMETRY", "DO_NOT_TRACK"]
     }
-  },
-  "hooks": {
-    "SessionStart": [
-      {
-        "matcher": "startup|resume|compact",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "tz hook"
-          }
-        ]
-      }
-    ],
-    "PreToolUse": [
-      {
-        "matcher": "Edit|Write",
-        "hooks": [
-          {
-            "type": "command",
-            "command": "tz hook --claim"
-          }
-        ]
-      }
-    ],
-    "Stop": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "tz hook"
-          }
-        ]
-      },
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "tz hook --wake",
-            "asyncRewake": true,
-            "timeout": 43200
-          }
-        ]
-      }
-    ],
-    "SessionEnd": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "tz hook"
-          }
-        ]
-      }
-    ]
   }
 }

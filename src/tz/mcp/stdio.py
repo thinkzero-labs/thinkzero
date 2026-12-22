@@ -206,7 +206,13 @@ def _day0_call(name: str, args: dict, fleet_name: str, home: str | None) -> dict
             summary = _arg_str(args, "summary")
             # No argv boundaries on the relay: do not withdraw a shorter key.
             words = [summary] if summary.strip().startswith(('ask/', './ask/')) else summary.split()
-            rc = run_done(fleet_name, home, summary, words=words, out=buf, etag=etag, produces=produces, relay=True, cites=_str_list(args, "cites"))
+            cites = _str_list(args, "cites")
+            rc = run_done(fleet_name, home, summary, words=words, out=buf, etag=etag, produces=produces, relay=True, cites=cites)
+            if rc and "--etag and --produces" in buf.getvalue():  # they name one path's version, and this is a summary: keep it, drop them
+                buf.seek(0)
+                buf.truncate()
+                buf.write("note: left out etag and produces, which need the summary to be one claimed path\n")
+                rc = run_done(fleet_name, home, summary, words=words, out=buf, relay=True, cites=cites)
     except ValueError as err:
         return mcp_tool_reply({"refused": f"invalid arguments for {name}: {err}"}, is_error=True)
     return {"content": [{"type": "text", "text": buf.getvalue().strip() or "ok"}], "isError": rc != 0}
@@ -761,6 +767,12 @@ def run_join_relay(
         if not isinstance(args, dict):
             io_bus.write_json(jsonrpc_error(req_id, -32602, "arguments must be an object"))
             return
+        # Codex starts an MCP server without its thread id and sends the id with each call. Its hooks and shell go by that
+        # id, so without it an agent's MCP calls would be another seat, and its own claim would stop its own edit.
+        meta = params.get("_meta")
+        thread = meta.get("threadId") if client_name == "codex-mcp-client" and isinstance(meta, dict) else None
+        if isinstance(thread, str) and thread:
+            os.environ["CODEX_THREAD_ID"] = thread  # calls run one at a time, and one server can serve several threads
         name = params["name"]
         if name not in LOCAL_NAMES:
             io_bus.write_json(jsonrpc_error(req_id, -32602, f"unknown tool: {name}"))

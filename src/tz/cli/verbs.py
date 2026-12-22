@@ -10,7 +10,7 @@ import shlex
 import shutil
 import sys
 import time
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import datetime
 from typing import Any, TextIO
 
@@ -560,12 +560,17 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
                       if r.get("seat") != me and r.get("status") == "live" for p in r.get("paths") or [] if (str(r.get("seat")), p) not in overlapped]
     held_by_others = [h for i, h in enumerate(held_by_others) if (h["seat"], h["path"]) not in {(g["seat"], g["path"]) for g in held_by_others[:i]}]  # one line per seat and file, newest first
     at_work = __import__("tz.cli.cards", fromlist=["plans"]).plans(events, me, time.time())  # what other open seats said they are doing, so work with no file shows too
+    from . import prompts
+
+    told = [] if seen.get("sub") else prompts.recent(name, home, me, str(seen.get("told") or ""))  # what the person typed to other sessions, once they said yes to saving it
     if json_out:
         doc: dict[str, Any] = {"fleet": name, "seat": me, "since": since, "seq": tip, "offers": offers, "unread": mail, "news": fresh, "facts": new_facts, "leases_status": leases_status, "overlaps": overlaps_out, "lapsed": lapsed_out, "held": held_by_others if leases_status == "ok" else None}
         if landed:  # a new key, present only while another seat finished something since the last look
             doc["done"] = landed
         if at_work:  # a new key, present only while another open seat has a plan
             doc["plans"] = at_work
+        if told:  # a new key, present only while the person saves what they type and another session was told something
+            doc["typed"] = {"note": prompts.LABEL, "sessions": told}
         try:  # a new key, present only while a steer proposal is open
             from .handoff import _loader, fold, proposals_of
 
@@ -624,6 +629,10 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
             fresh = fresh or [{}]  # a teammate finished something: exit 0
             shown_done = landed if show_all else landed[:BRIEF_DONE_MAX]
             lines += [f"done {_clean(_short(d['agent']), 40)} {row.rsplit(' ', 1)[-1]}: {_clean(d['head'], 120)}" for row, d in zip(news_rows(shown_done), shown_done)]
+        if told:
+            fresh = fresh or [{}]  # exit 0
+            lines += [f"typed to {_short(r['seat'])} {ago(prompts.age(r['t']))}: {_clean(r['text'], 240)}" + (f" ({r['messages']} messages)" if r["messages"] > 1 else "") for r in told]
+            lines.append(f"{prompts.LABEL} All of it: tz prompts show {_short(told[0]['seat'])}")
         if short:
             if short_new:
                 fresh = fresh or [{}]  # a new direction or handoff, or a decision still open: exit 0
@@ -648,7 +657,7 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
         w.write("\n".join(([wt_line] if wt_line else []) + (lines or [f"Nothing else is new for {me} since seq {since}." if short else f"nothing new for {me} since seq {since}. Every stored key: tz get"]) + plan_lines + held_lines) + "\n")
     w.flush()
     if not keep:
-        save_seen(name, home, me, seq=tip)
+        save_seen(name, home, me, seq=tip, **({"told": told[0]["t"]} if told else {}))
     if mail:
         next_step("tz recv")
     return 0 if (offers or mail or fresh or shared or lapsed or leases_status != "ok" or not since) else EXIT_MISS
@@ -1252,7 +1261,7 @@ def run_get_raw(fleet: str | None, home: str | None, key: str | None, *, cwd: st
     return 0
 
 
-TZ_WIRING = (".mcp.json", ".claude/", ".claude-plugin/", ".cursor/mcp.json", ".cursor/rules/tz.mdc")
+TZ_WIRING = (".mcp.json", ".claude/", ".claude-plugin/", ".cursor/mcp.json", ".cursor/rules/tz.mdc", ".codex/hooks.json", ".codex/config.toml", ".grok/hooks/tz.json", ".pi/extensions/tz.js")
 
 
 def agent_dirty(work: str) -> list[str]:
@@ -1291,13 +1300,17 @@ def ask_key(target: str, asker: str, taken: list[str]) -> str:
     return f"{base}{max(used, default=0) + 1}"
 
 
-def reach_note(target: str, me: str, rows: list, heard: dict[str, float], now: float, active_s: float = 120.0) -> str | None:
-    """Why mail to `target` may sit unread, or None when it is active. Pure.
+def reach_note(target: str, me: str, rows: list, heard: dict[str, float], now: float, active_s: float = 120.0, waiting: Collection[str] = (),
+               finished: float | None = None) -> str | None:
+    """Why mail to `target` may sit unread, or None when it is active or in `waiting`, the seats a hook wakes on mail. Pure.
 
     A seat keeps its seat id after it leaves, so only its phase and its last call say whether anyone reads.
     A row's `idle` (seconds since its last call) wins; without view rights, `heard` from the log stands in.
+    `finished`: seconds since `target` ran `tz done`, if it has written nothing since and holds nothing.
     """
     rows = [r for r in rows if isinstance(r, dict)]
+    if target in waiting and not any(r.get("closed") for r in rows if r.get("name") == target):  # a wait on a closed seat ends without reading
+        return None
     known = set(SYSTEM_NAMES) | {str(v) for row in rows for v in (row.get("agent"), row.get("name"), row.get("role"), row.get("seat")) if v}
     last = dict(heard)
     last.update({str(r["name"]): now - float(r["idle"]) for r in rows if r.get("name") and isinstance(r.get("idle"), (int, float))})
@@ -1308,6 +1321,8 @@ def reach_note(target: str, me: str, rows: list, heard: dict[str, float], now: f
         return f"no agent is named {target}. It is stored, nobody is told. {now_line}"
     row = next((r for r in rows if r.get("name") == target), None)
     seen = last.get(target)
+    if finished is not None and row is not None and not row.get("closed"):
+        return f"{target} ran tz done {ago(finished)} ago and holds nothing. The ask is stored, but no reader is confirmed. If it is about a file, that file is free: tz claim <path>. {now_line}"
     if row is None or (target not in gone and seen is not None and now - seen <= active_s):
         return None  # tz itself, a role, a seat id, or an agent that is working now
     if shut := row.get("closed"):
@@ -1315,6 +1330,30 @@ def reach_note(target: str, me: str, rows: list, heard: dict[str, float], now: f
     when = f"last active {ago(now - seen)} ago" if seen is not None else "never active"
     left = ", its connection is gone" if target in gone else ""
     return f"{target} is idle ({when}{left}). Nothing wakes it: it sees this on its next tz call. {now_line}"
+
+
+def finished_s(name: str, home: str | None, seat: str, now: float) -> float | None:
+    """Seconds since `seat` ran `tz done`, or None if it holds a file, never did, or wrote anything after it."""
+    if any(r.get("seat") == seat and r.get("status") == "live" for r in LeaseStore(name, home=home).reap().get("leases", {}).values()):
+        return None
+    try:
+        with open(fleet_log_path(name, home), "rb") as fh:
+            fh.seek(max(0, fh.seek(0, os.SEEK_END) - 1024 * 1024))  # a seat that finished further back than this is idle anyway
+            tail = fh.read()
+    except OSError:
+        return None
+    for line in reversed(tail.split(b"\n")):
+        if seat.encode() not in line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
+        if ev.get("agent") != seat or ev.get("kind") not in ("claim", "msg", "seat.join") or (ev["kind"] == "claim" and body.get("body") is None):
+            continue  # reads, and the releases `tz done` writes after its note
+        return max(0.0, now - datetime.fromisoformat(str(ev.get("t")).replace("Z", "+00:00")).timestamp()) if body.get("key") == f"done/{seat}" else None
+    return None
 
 
 def warn_reach(name: str, home: str | None, target: str, me: str, verb: str, tail: str = "") -> None:
@@ -1329,7 +1368,10 @@ def warn_reach(name: str, home: str | None, target: str, me: str, verb: str, tai
             from ..ui.top import load
 
             heard = load(name, home).heard
-        if note := reach_note(target, me, rows, heard, time.time()):
+        from .wake import waiting
+
+        now = time.time()
+        if note := reach_note(target, me, rows, heard, now, waiting=waiting(name, home), finished=finished_s(name, home, target, now) if verb == "ask" else None):
             print(f"warn {verb}: {note}{tail}", file=sys.stderr)
     except Exception:
         pass

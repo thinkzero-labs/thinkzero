@@ -77,6 +77,22 @@ console.log("OK");
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), "OK")
 
+    def test_a_message_typed_in_the_window_is_saved_and_a_programs_is_not(self) -> None:
+        _, repo, env, tz = self._repo()
+        self.assertEqual(tz("dora", "prompts", "on", "--said", "yes").returncode, 0)
+        proc = self._node(f"""
+import ext from {json.dumps("file://" + os.path.join(PI_DIR, "index.js"))};
+const hooks = new Map();
+ext({{ registerMcpServer() {{}}, on(e, fn) {{ hooks.set(e, fn); }} }}, {{ agent: "dora", command: {json.dumps(sys.executable)}, args: ["-m", "tz"] }});
+const say = (text, mode, source) => hooks.get("input")({{ text, source }}, {{ cwd: process.cwd(), mode, sessionManager: {{ getSessionId: () => "c1" }} }});
+say("typed", "tui", "interactive");
+say("pi -p", "print", "interactive");
+say("another extension", "tui", "extension");
+""", cwd=repo, env={**env, "TZ_AGENT": "dora"})
+        self.assertEqual(proc.returncode, 0, proc.stderr)  # node ends when the hooks it started have ended
+        rows = [json.loads(line) for line in tz("dora", "prompts", "show", "--json").stdout.splitlines()]
+        self.assertEqual([(r["text"], r["session"], r["harness"]) for r in rows], [("typed", "c1", "pi")])
+
     def test_an_edit_claim_does_not_wait_behind_queued_reads(self) -> None:
         tmp, repo, env, tz = self._repo()
         shim = os.path.join(tmp, "slow_tz.py")
