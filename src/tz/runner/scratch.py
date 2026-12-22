@@ -66,8 +66,21 @@ def split_rest(rest: list[str], fleet: str) -> tuple[str | None, str, list[str]]
     return path, fleet, cmd
 
 
+def stop_stands(base: str) -> None:
+    """Stop every fleet daemon whose folder is under `base`: the command's own, and those of tests it ran."""
+    from ..daemon.lifecycle import PID_FILE, DaemonError, daemon_stop
+
+    for folder, _dirs, files in os.walk(base):
+        if PID_FILE in files and not os.path.islink(os.path.join(folder, PID_FILE)):  # a link could name a fleet elsewhere
+            try:
+                daemon_stop(os.path.basename(folder), os.path.dirname(folder), wait=5.0)
+            except (DaemonError, OSError, ValueError):  # it did not stop in time, or this is no fleet folder
+                pass
+
+
 def run_scratch(rest: list[str], fleet: str = "scratch", *, out: TextIO | None = None, err: TextIO | None = None) -> int:
-    """With no command, print `export` lines for `eval`. With `-- CMD`, run it in the scratch env and return its exit code."""
+    """With no command, print `export` lines for `eval`. With `-- CMD`, run it in the scratch env and return its exit code.
+    With no DIR nobody comes back to the folder, so its daemons stop with the command. The next call there starts them again."""
     w, e = out or sys.stdout, err or sys.stderr
     try:
         path, fleet, cmd = split_rest(rest, fleet)
@@ -87,6 +100,9 @@ def run_scratch(rest: list[str], fleet: str = "scratch", *, out: TextIO | None =
             return subprocess.run(cmd, env=full).returncode
         except OSError as error:
             return fail("scratch", f"cannot run {cmd[0]}: {error.strerror or error}", "tz scratch -- <command>", out=e)
+        finally:
+            if path is None:
+                stop_stands(base)
     for key, value in env.items():
         print(f"export {key}={shlex.quote(value)}", file=w)
     print(f"unset {' '.join(DROP)}", file=w)

@@ -298,4 +298,4 @@ PYTHONPATH=src python3 -m tz scratch -- python3 -W error -m unittest discover -s
 PYTHONPATH=src python3 -W error -m tz.gym.replay
 ```
 
-To try tz without touching your fleet, run `eval "$(tz scratch)"`. It gives the shell its own `HOME`, `TMPDIR` and `TZ_HOME` in a new temp folder, with fleet `scratch`. `tz scratch DIR -- CMD` runs one command in the scratch fleet at `DIR` instead, and `tz scratch DIR -- tz stop` stops its daemon.
+To try tz without touching your fleet, run `eval "$(tz scratch)"`. It gives the shell its own `HOME`, `TMPDIR` and `TZ_HOME` in a new temp folder, with fleet `scratch`. `tz scratch DIR -- CMD` runs one command in the scratch fleet at `DIR` instead, and `tz scratch DIR -- tz stop` stops its daemon. Without `DIR`, `tz scratch -- CMD` stops the daemons it started when `CMD` ends.

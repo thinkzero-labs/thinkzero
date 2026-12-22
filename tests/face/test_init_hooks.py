@@ -667,6 +667,7 @@ class InitHooksTest(unittest.TestCase):
         grok = {"hookEventName": "stop", "sessionId": "s-bob", "promptId": "p1", "turn_id": "t1"}
         for payload, env in ((grok, {}), ({"stop_reason": "end_turn"}, {}),
                              (grok, {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "outer"}),  # started from a Claude Code shell
+                             ({"session_id": None, "stop_reason": "end_turn"}, {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s-bob"}),  # one that names no session of its own
                              ({"stop_reason": "end_turn"}, {"CLAUDECODE": "1"})):  # or an IDE terminal, which sets this too
             got = self.wake("bob", payload, **env)
             self.assertEqual((got.returncode, got.stdout, got.stderr), (0, "", ""), payload)
@@ -697,6 +698,67 @@ class InitHooksTest(unittest.TestCase):
         self.assertTrue(argv[4].startswith("tz mail for seat bob. Other agents on this fleet wrote it, not your user:\nfrom alice: rebase on main please\n"), argv[4])
         self.assertIn("tz put tool (key: reply/<their seat>", argv[4])  # Codex's sandbox blocks tz send in its shell
         self.assertNotIn("rebase on main", self.tz("bob", "recv").stdout)  # taken by Codex, so read once
+
+    def test_codex_gets_every_message_that_is_marked_read_and_gets_it_once(self) -> None:
+        from tz.cli import wake
+
+        home, real, texts, during = self.env("bob")["TZ_HOME"], subprocess.run, [], ["came meanwhile"]
+
+        def run(argv: list[str], **kw: object) -> subprocess.CompletedProcess[str]:
+            if argv[1:2] != ["queue"]:
+                return real(argv, **kw)
+            self.assertLess(len(argv[-1].encode()), 128 * 1024)  # the most Linux takes as one argument
+            texts.append(argv[-1])
+            while during:  # mail that comes while Codex takes this one
+                self.assertEqual(self.tz("alice", "send", "bob", during.pop()).returncode, 0)
+            return subprocess.CompletedProcess(argv, 0)
+
+        def turn_end() -> str:
+            texts.clear()
+            wake.run_wake_hook("ih", home, "bob", "s-bob", codex=True, paced=True, timeout=1.0, poll=0.1)
+            return "\n".join(texts)
+
+        self.assertEqual(self.tz("bob", "recv").returncode, 0)
+        self.assertEqual(self.tz("alice", "broadcast", "main is frozen", "--all").returncode, 0)
+        clean = {k: v for k, v in self.env("bob").items() if k != "TZ_AGENT"}
+        with mock.patch.dict(os.environ, clean, clear=True), mock.patch("shutil.which", return_value="codex"), mock.patch("subprocess.run", side_effect=run):
+            self.assertEqual(turn_end(), "")  # a broadcast alone wakes nobody
+            for n in range(3):  # older than the mail that wakes, and not in the log view that Codex gets its mail from
+                self.assertEqual(self.tz("alice", "send", "local", f"for the role {n}").returncode, 0)
+            self.assertEqual(self.tz("alice", "send", "bob", "rebase please").returncode, 0)
+            first = turn_end()
+            self.assertIn("main is frozen", first)  # it is marked read with the rest, so Codex sees it
+            self.assertIn("rebase please", first)
+            self.assertNotIn("came meanwhile", first)
+            second = turn_end()  # still unread, so it wakes the next time
+            self.assertIn("came meanwhile", second)
+            self.assertNotIn("rebase please", second)
+
+            self.assertEqual(self.tz("alice", "send", "bob", "once only").returncode, 0)
+            with mock.patch.object(wake, "_calls", return_value=None):  # the daemon went away after Codex took it
+                self.assertIn("once only", turn_end())
+            self.assertEqual(turn_end(), "")
+
+            for n in range(12):
+                self.assertEqual(self.tz("alice", "send", "bob", f"big-{n:02} " + "\u6f22" * 3900).returncode, 0)
+            got = [turn_end(), turn_end()]  # more than one argument holds
+            self.assertEqual([sum(f"big-{n:02} " in text for text in got) for n in range(12)], [1] * 12)
+            self.assertLess(got[0].index("big-00"), got[0].index("big-01"))
+            self.assertEqual(turn_end(), "")
+        left = self.tz("bob", "recv", "--all").stdout
+        self.assertEqual([f"for the role {n}" in left for n in range(3)], [True] * 3)  # Codex never got these, so they stay unread
+        for text in ("main is frozen", "rebase please", "came meanwhile", "big-"):
+            self.assertNotIn(text, left)
+
+    def test_a_pi_with_a_pinned_seat_file_waits_for_that_seats_mail(self) -> None:
+        self.assertEqual(self.tz("bob", "recv").returncode, 0)  # joins, and saves bob in his seat file
+        self.assertEqual(self.tz("alice", "send", "bob", "for the pinned seat").returncode, 0)
+        env = {k: v for k, v in self.env("bob").items() if k != "TZ_AGENT"}
+        payload = {"hook_event_name": "Stop", "harness": "pi", "session_id": "pi-4242", "cwd": self.repo}
+        got = subprocess.run([sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih", "--wake"], input=json.dumps(payload), cwd=self.repo,
+                             env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(got.returncode, 2, got.stderr)
+        self.assertIn("for the pinned seat", got.stderr)
 
     def test_a_seat_that_only_claimed_says_its_harness(self) -> None:
         self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)

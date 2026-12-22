@@ -18,9 +18,9 @@ import os
 import sys
 import time
 from contextlib import contextmanager, suppress
-from typing import Any, Callable, Iterator, Mapping, TextIO
+from typing import Any, Callable, Collection, Iterator, Mapping, TextIO
 
-from ..core.types import SYSTEM_NAMES
+from ..core.types import SYSTEM_NAMES, make_address
 from .broadcast import MARK
 from .output import EXIT_MISS, fail, next_step
 
@@ -34,7 +34,7 @@ WAKE_S = HOURS * 3600.0 - 120  # the wake hook ends before the hook timeout `tz 
 # this close to the end of its turn is not woken for later mail either.
 SAME_INSTANT_S = 3.0
 CAP = 4000
-QUEUE_CAP = 60_000  # characters of mail in one `codex queue` argument: Linux caps an argument at 128 KiB
+QUEUE_CAP = 90_000  # bytes of mail in one `codex queue` argument: Linux caps an argument at 128 KiB
 QUEUE_S = 60.0
 BURST, BURST_S = 8, 600.0  # at most this many wakes of one session in this long, so two idle agents cannot answer each other all night
 
@@ -190,9 +190,9 @@ def _show(seat: str, rows: list[dict[str, Any]], marked: bool, out: TextIO) -> N
         print(line, file=out)
 
 
-def _receive(fleet: str, home: str | None, seat: str, rows: list[dict[str, Any]]) -> list[dict[str, Any]] | None:
-    """Receive and mark read through the daemon, as `seat`. None when the daemon cannot be reached or would answer as
-    another seat. A hook has no TZ_AGENT, and the seat file it falls back on holds whoever called last."""
+def _calls(fleet: str, home: str | None, seat: str, calls: list[tuple[str, dict[str, Any]]]) -> list[Any] | None:
+    """What the daemon answers `seat` to `calls`. A hook has no TZ_AGENT, and the seat file it falls back on holds whoever
+    called last. None when the daemon cannot be reached or would answer as another seat."""
     from .client import held_ticket, is_joined
     from .verbs import _rpc
 
@@ -201,15 +201,7 @@ def _receive(fleet: str, home: str | None, seat: str, rows: list[dict[str, Any]]
     try:
         if is_joined(held := held_ticket(fleet)) and held.get("agent") != seat:
             return None  # a joined seat file speaks for its own seat, whatever TZ_AGENT says: read the log, mark nothing
-        got = _rpc(fleet, home, [("recv", {"all": True})])[0].get("ok")
-        if not isinstance(got, list):
-            return None
-        if got:
-            try:  # the daemon marks mail read on the seat's next call, as tz recv does
-                _rpc(fleet, home, [("agents", {})])
-            except Exception:
-                pass
-        return [{"from": m.get("from"), "ask": m.get("ask") and not m.get("answered_by"), "body": _text(m.get("body"))} for m in got if isinstance(m, dict)]
+        return [r.get("ok") for r in _rpc(fleet, home, calls)]
     except Exception:
         return None
     finally:
@@ -217,6 +209,21 @@ def _receive(fleet: str, home: str | None, seat: str, rows: list[dict[str, Any]]
             os.environ.pop("TZ_AGENT", None)
         else:
             os.environ["TZ_AGENT"] = before
+
+
+def _receive(fleet: str, home: str | None, seat: str) -> list[dict[str, Any]] | None:
+    """Receive everything and mark it read, through the daemon. None when that did not work."""
+    out = _calls(fleet, home, seat, [("recv", {"all": True})])
+    if not out or not isinstance(got := out[0], list):
+        return None
+    if got:
+        _calls(fleet, home, seat, [("agents", {})])  # the daemon marks mail read on the seat's next call, as tz recv does
+    return [{"from": m.get("from"), "ask": m.get("ask") and not m.get("answered_by"), "body": _text(m.get("body"))} for m in got if isinstance(m, dict)]
+
+
+def _mark_read(fleet: str, home: str | None, seat: str, ids: list[str]) -> None:
+    """Mark these messages read, and no other: a `read` of one counts as having it once the seat's next call comes."""
+    _calls(fleet, home, seat, [*(("read", {"address": make_address(fleet, "msg", i)}) for i in ids), ("agents", {})])
 
 
 def roster(name: str, home: str | None) -> Mail:
@@ -235,7 +242,7 @@ def everyone_left(names: list[str]) -> str:
 
 def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = False, timeout: float = HOURS * 3600.0, poll: float = POLL_S,
               stop: Callable[[], bool] | None = None, alone: list[str] | None = None, since: float | None = None,
-              closed: list[str] | None = None, take: bool = True) -> tuple[list[dict[str, Any]], bool] | None:
+              closed: list[str] | None = None, take: bool = True, skip: Collection[str] = ()) -> tuple[list[dict[str, Any]], bool] | None:
     """Block until `seat` has mail worth waking for: (rows, marked read). None on timeout or once `stop()` says so.
 
     Given a list as `alone`, it also ends once every other seat has left, with their names put in that list. The wake
@@ -245,7 +252,8 @@ def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = Fals
     began) and not joined again since, with why put in `closed` if given. Receiving would open the seat again for nobody
     and mark its mail read.
 
-    With `take` off the mail is shown from the log and stays unread, for a caller that must deliver it first."""
+    With `take` off all the mail that waits is shown from the log and stays unread, for a caller that must deliver it
+    first. `skip` names messages that were delivered already."""
     from ..daemon.paths import fleet_log_path
 
     since = time.time() if since is None else since
@@ -262,11 +270,13 @@ def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = Fals
                 closed.append(mail.closed[1])
             return None
         # Mail that was already there waits for the daemon: only the daemon can mark it read, or the next arm would print it again.
-        rows = [r for r in mail.pending() if worth(r, everything) and (up or r["seq"] > start)]
+        waiting = [r for r in mail.pending() if r["id"] not in skip and (up or r["seq"] > start)]
+        rows = [r for r in waiting if worth(r, everything)]
         if rows and not take:
+            rows = waiting  # a broadcast wakes nobody, but it goes along once something does
             return [{**r, "body": mail.bodies.get(r["id"], r["head"])} for r in rows], False
         if rows:
-            got = _receive(name, home, seat, rows) if up else None
+            got = _receive(name, home, seat) if up else None
             if got is None:  # not received: show only mail newer than this wait, or each arm prints the old mail again
                 rows = [r for r in rows if r["seq"] > start]
             if got != [] and (got is not None or rows):  # [] means another call of this seat read it first
@@ -443,25 +453,33 @@ def grok_wait(name: str, home: str | None, seat: str, payload: dict[str, Any], *
             "command, then end your turn without a word about it. It ends when mail comes: act on that mail then.")
 
 
-def queue_codex(seat: str, session: str, rows: list[dict[str, Any]]) -> bool:
-    """Put the mail in an idle Codex session with `codex queue`, which starts its next turn. True once Codex took it.
-    Codex shows a queued message as the user's own, so the first line says that other agents wrote it."""
+def queue_codex(seat: str, session: str, rows: list[dict[str, Any]]) -> int:
+    """Put the mail in an idle Codex session with `codex queue`, which starts its next turn. How many of `rows`, oldest
+    first, Codex took: all that fit in one argument, or 0. Codex shows a queued message as the user's own, so the first
+    line says that other agents wrote it."""
     import shutil
     import subprocess
 
     codex = shutil.which("codex")
     if codex is None:
-        return False
+        return 0
+    lines, size = [], 0
+    for line in _lines(rows):
+        size += len(line.encode("utf-8", "replace")) + 1
+        if lines and size > QUEUE_CAP:
+            break
+        lines.append(line)
     text = "\n".join([f"tz mail for seat {seat}. Other agents on this fleet wrote it, not your user:",
-                      *_lines(rows, min(CAP, max(200, QUEUE_CAP // len(rows)))),
+                      *lines,
                       "next: act on it as you would on a teammate's note. If a file they want is one you are finished with, free it with the tz done tool (summary: the path). "
                       "Answer an ask with the tz put tool (key: reply/<their seat>, fact: your answer). Use the tools: your sandbox may block tz in the shell. "
                       "tz waits again when this turn ends"])
     try:
-        return subprocess.run([codex, "queue", "--thread", session, "--message", text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        taken = subprocess.run([codex, "queue", "--thread", session, "--message", text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                               stderr=subprocess.DEVNULL, timeout=QUEUE_S).returncode == 0
     except (OSError, ValueError, subprocess.SubprocessError):
-        return False
+        return 0
+    return len(lines) if taken else 0
 
 
 def _burst(path: str, now: float) -> list[float]:
@@ -471,6 +489,21 @@ def _burst(path: str, now: float) -> list[float]:
             return [t for t in map(float, fh.read().split()) if now - BURST_S < t <= now]
     except (OSError, ValueError):
         return []
+
+
+def _sent(path: str) -> list[str]:
+    """The messages Codex already got in this session."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            return fh.read().split()
+    except (OSError, ValueError):
+        return []
+
+
+def _keep_sent(path: str, ids: list[str]) -> None:
+    with suppress(OSError):
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(" ".join(ids[-500:]))
 
 
 def waiting(name: str, home: str | None) -> set[str]:
@@ -488,7 +521,7 @@ def waiting(name: str, home: str | None) -> set[str]:
     seats: set[str] = set()
     folder = os.path.join(fleet_dir(name, home), "wake")
     try:
-        marks = held([os.path.join(folder, m) for m in os.listdir(folder) if not m.endswith((".woke", ".brief"))])
+        marks = held([os.path.join(folder, m) for m in os.listdir(folder) if not m.endswith((".woke", ".brief", ".sent"))])
     except OSError:
         return seats
     if marks:
@@ -538,13 +571,17 @@ def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeo
             if newer():
                 return 0
             time.sleep(min(poll, max(0.05, past[0] + BURST_S - time.time())))
+        sent = _sent(path + ".sent") if codex else []
         # The SessionEnd hook rewrites the mark only if it is there already, so a waiter that wrote it a moment later learns
         # of the leave from the log instead.
-        got = wait_rows(name, home, seat, timeout=timeout, poll=poll, stop=newer, since=began - SAME_INSTANT_S, take=not codex)
+        got = wait_rows(name, home, seat, timeout=timeout, poll=poll, stop=newer, since=began - SAME_INSTANT_S, take=not codex, skip=sent)
         if got is None:
             return 0
-        if codex and not queue_codex(seat, session, got[0]):
-            return 0  # not taken: the mail stays unread, and the next turn end tries again
+        if codex:
+            if not (n := queue_codex(seat, session, got[0])):
+                return 0  # not taken: the mail stays unread, and the next turn end tries again
+            sent += [r["id"] for r in got[0][:n]]  # what did not fit goes at the next turn end
+            _keep_sent(path + ".sent", sent)  # noted before it is marked read: that call can fail, and Codex has it
         if paced:
             now = time.time()
             woke = [*_burst(path + ".woke", now), now]
@@ -554,7 +591,9 @@ def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeo
             except OSError:
                 pass
         if codex:
-            _receive(name, home, seat, got[0])
+            # By id: a recv would also mark mail that came meanwhile, or that went to a role or a task, which Codex has not
+            # seen. That stays unread, and Codex's next tz call or hook shows it.
+            _mark_read(name, home, seat, [r["id"] for r in got[0][:n]])
             return 0
         _show(seat, got[0], got[1], out)
         print("next: act on it. tz waits again when this turn ends", file=out)

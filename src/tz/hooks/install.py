@@ -1241,15 +1241,15 @@ def _codex_payload(payload: dict[str, Any]) -> bool:
     return bool(payload.get("turn_id")) or (isinstance(path, str) and os.path.basename(path).startswith("rollout-"))
 
 
-def _wake_route(payload: dict[str, Any], session: str) -> str | None:
+def _wake_route(payload: dict[str, Any]) -> str | None:
     """How a mail wait can wake the session that ran this hook: `claude` (exit 2 from an asyncRewake hook), `codex`
     (`codex queue`), `pi` (exit 2, read by the tz extension), or None when it cannot, so the hook must not wait.
 
     Other harnesses read Claude Code's settings files too (Grok Build, Copilot CLI). To one that does not know
     asyncRewake this is an ordinary Stop hook, and a 12-hour wait would hold its turn open. Claude Code gives a hook its
     own session id in the environment. A harness started from a Claude Code shell inherits that id, but its own session
-    has another. Only Codex puts a `turn_id` in a Stop payload."""
-    if os.environ.get("CLAUDE_CODE_SESSION_ID") == session:
+    has another, or it names none. Only Codex puts a `turn_id` in a Stop payload."""
+    if (ours := os.environ.get("CLAUDE_CODE_SESSION_ID")) and str(payload.get("session_id") or "").strip() == ours:
         return "claude"
     if payload.get("harness") == "pi":  # the tz extension writes this payload itself
         return "pi"
@@ -1337,8 +1337,12 @@ def run_hook(
                 if say := grok_wait(fleet_name, h, who or session_seat(fleet_name, session_id, h), payload):
                     print(json.dumps({"decision": "block", "reason": say}), file=stream if stream is not None else sys.stdout)
                 return 0
-            if (route := _wake_route(payload, session_id)) is None:
+            if (route := _wake_route(payload)) is None:
                 return 0
+            if route == "pi" and os.environ.get("TZ_SEAT_FILE") and not os.environ.get("TZ_AGENT"):
+                from ..cli.verbs import _held_agent
+
+                who = _held_agent(fleet_name, h)  # the user pinned this Pi's seat, and its other tz calls act as it
             return run_wake_hook(fleet_name, h, who or session_seat(fleet_name, session_id, h), session_id, codex=route == "codex", paced=route != "claude")
         if event_low == "sessionend":
             return _session_end(fleet_name, home, payload, session_id, who)
