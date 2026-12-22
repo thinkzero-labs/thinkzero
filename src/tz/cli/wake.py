@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import sys
 import time
 from typing import Any, Callable, Mapping, TextIO
@@ -289,8 +290,13 @@ def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = Fal
         return fail("wait", err, "tz doctor")
     alone: list[str] = []
     closed: list[str] = []
-    got = wait_rows(name, home, seat, everything=everything, timeout=timeout, poll=poll, alone=alone, closed=closed, stop=None if parent is None else lambda: not _alive(parent))
+    stopped: list[int] = []
+    if parent is not None:  # a plugin stops this wait when a turn starts: end between two looks, so mail marked read is always printed
+        signal.signal(signal.SIGTERM, lambda signum, _frame: stopped.append(signum))
+    got = wait_rows(name, home, seat, everything=everything, timeout=timeout, poll=poll, alone=alone, closed=closed, stop=None if parent is None else lambda: bool(stopped) or not _alive(parent))
     if got is None:
+        if stopped:
+            return EXIT_MISS
         if parent is not None and not _alive(parent):
             return fail("wait", f"process {parent} is gone, so the mail for {seat} stays unread", "tz wait --mail", code=EXIT_MISS)
         if closed:

@@ -7,6 +7,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
@@ -759,10 +760,15 @@ def _resolved_scope(path, root):
     return os.path.relpath(actual, root) if os.path.commonpath((actual, root)) == root else actual
 
 
-def _patch_scopes(tool_input, root, cwd):
+def _patch_scopes(tool_input, root, cwd, loose=False):
+    """The files a patch names, or [] when it is not a patch. `loose` reads it as Hermes does: its first and last line may
+    be missing, and spaces may vary."""
     text = tool_input.get("patch") or tool_input.get("patchText") or tool_input.get("command") or tool_input.get("input")
     if not isinstance(text, str):
         return []
+    if loose:
+        named = re.findall(r"^\*\*\*\s*(Update|Add|Delete|Move)\s+File:[ \t]*(\S.*?)\s*$", text, re.M)
+        text = "\n".join(["*** Begin Patch", *(f"*** {verb} File: {re.sub(r'\s*->\s*', ' -> ', name) if verb == 'Move' else name}" for verb, name in named), "*** End Patch"])
     lines = text.strip().splitlines()
     if lines[:1] != ["*** Begin Patch"] or lines[-1:] != ["*** End Patch"]:
         return []
@@ -1126,7 +1132,7 @@ def run_hook(
             files = [rel_path] if is_write and rel_path else []
             if tool_low in _PATCH_TOOLS and not files:
                 lease_root = _file_top(".", hook_cwd)
-                files = _patch_scopes(tool_input, lease_root or hook_cwd, hook_cwd)
+                files = _patch_scopes(tool_input, lease_root or hook_cwd, hook_cwd, loose=tool_low == "patch")
             if lease_root is None:
                 files = [f for f in files if not os.path.isabs(f)]
             if not files:
@@ -1145,7 +1151,7 @@ def run_hook(
                 read_warning = None
         if not after and tool_low in _PATCH_TOOLS and not rel_path:
             root = repo or lease_root or _file_top(".", hook_cwd) or hook_cwd
-            scopes = _patch_scopes(tool_input, root, hook_cwd)
+            scopes = _patch_scopes(tool_input, root, hook_cwd, loose=tool_low == "patch")
             if scopes and block:
                 return _strict_gate(fleet_name, home, socket_path, session_id, who, scopes, stream, exit_2) or 0
             elif scopes and not leases_on:

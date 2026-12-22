@@ -139,6 +139,10 @@ class InitHooksTest(unittest.TestCase):
                 self.assertIn("tz: a.py is held by alice", held.stderr)  # the held file, not the first one in the patch
         moved = patch("bob", "*** Move File: b.py -> a.py", tool="patch", key="patch", event="pre_tool_call")
         self.assertEqual(moved.returncode, 2)
+        for bare in ("*** Update File: b.py\n@@\n-x\n+y\n*** Update File: a.py\n@@\n-x\n+y", "***Begin Patch\n***  Update  File:a.py\n@@\n-x\n+y\n*** End Patch"):
+            with self.subTest(patch=bare):  # Hermes takes a patch without its first and last line, and with loose spaces
+                loose = self.hook("bob", {"hook_event_name": "pre_tool_call", "tool_name": "patch", "tool_input": {"patch": bare}}, "--claim")
+                self.assertEqual(loose.returncode, 2, loose.stderr)
         env = patch("bob", "*** Environment ID: e1", *both)
         self.assertEqual(env.returncode, 2)
         self.assertEqual(self.edit("carol", "b.py").returncode, 0)  # a refused patch took nothing
@@ -642,6 +646,26 @@ class InitHooksTest(unittest.TestCase):
         self.assertIn(f"process {host.pid} is gone", err)
         self.assertEqual(self.tz("bob", "send", "alice", "late note").returncode, 0)
         self.assertIn("late note", self.tz("alice", "recv").stdout)  # it is still unread
+
+    def test_a_mail_wait_that_is_stopped_prints_what_it_read(self) -> None:
+        """A plugin stops its wait when a turn starts. Mail the wait has marked read by then must still reach the plugin."""
+        from tz.cli import wake
+
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        self.assertEqual(self.tz("bob", "recv").returncode, 0)
+        script = ("import os, signal, sys; from tz.cli import wake; real = wake._receive\n"
+                  "def receive(*a):\n    got = real(*a); os.kill(os.getpid(), signal.SIGTERM); return got\n"
+                  "wake._receive = receive; sys.exit(wake.run_wait_mail(None, None, timeout=30, parent=os.getppid()))")
+        waiting = subprocess.Popen([sys.executable, "-c", script], cwd=self.repo, env=self.env("alice"), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: waiting.poll() is None and (waiting.kill(), waiting.communicate()))
+        self.assertEqual(self.tz("bob", "send", "alice", "the port moved").returncode, 0)
+        self.assertIn("the port moved", waiting.communicate(timeout=30)[0])
+        idle = subprocess.Popen([sys.executable, "-m", "tz", "wait", "--mail", "--timeout", "60", "--parent", str(os.getpid())], cwd=self.repo, env=self.env("alice"),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(1.5)
+        idle.terminate()
+        idle.communicate(timeout=wake.POLL_S + 5)  # it still stops soon
+        self.assertNotEqual(idle.returncode, 0)
 
     def test_a_mail_wait_ends_when_its_own_seat_leaves(self) -> None:
         import time
