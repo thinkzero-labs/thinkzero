@@ -845,14 +845,34 @@ def _claim_gate(fleet, home, rel_path, session, who, cwd):
     return 2
 
 
+def _is_cursor_stop(payload: dict[str, Any]) -> bool:
+    """Cursor also runs the hooks in `.claude/settings.local.json`. Its Stop sends `loop_count`, never `stop_hook_active`."""
+    return "loop_count" in payload
+
+
+def _stop_marks(fleet: str, home: str | None, agent: str) -> tuple[str, list[str]]:
+    """The file of the questions a Cursor seat was already prompted for, and their ids."""
+    from ..daemon.paths import fleet_dir
+
+    path = os.path.join(fleet_dir(fleet, home), "seen", _safe_token(agent, 80) + ".stop.json")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            rows = json.load(fh).get("delivered")
+    except (OSError, ValueError, AttributeError):
+        rows = None
+    return path, [x for x in rows if isinstance(x, str)] if isinstance(rows, list) else []
+
+
 def _session_event(event, fleet, home, payload, session, who, stream):
     """SessionStart prints `tz brief` into the session. Stop keeps this seat's claims live, and blocks once while
-    the seat has an unread question: another seat is waiting on the answer. Both read the log, never the socket."""
+    the seat has an unread question: another seat is waiting on the answer. Cursor has no flag for a turn a hook started
+    and no loop limit on these hooks, so there each question prompts once ever. Both read the log, never the socket."""
     from ..daemon.autostart import renew_seat, session_seat
 
     h = os.fspath(home) if home is not None else None
     out = stream if stream is not None else sys.stdout
     me = who or session_seat(fleet, session, h)
+    cursor = _is_cursor_stop(payload)
     if event == "sessionstart":
         from ..cli.verbs import run_brief
 
@@ -877,8 +897,10 @@ def _session_event(event, fleet, home, payload, session, who, stream):
         renew_seat(fleet, me, h)
     except Exception:
         pass
-    if payload.get("stop_hook_active"):
+    if payload.get("stop_hook_active") or payload.get("loop_count"):
         return 0  # asked once this turn already: never hold a session in a loop
+    if cursor and payload.get("status") in ("aborted", "error"):
+        return 0  # a turn that failed or was stopped must not start another. The question waits for the next good one
     try:
         from ..cli.inbox import unread
         from ..core.log import read_log
@@ -888,6 +910,9 @@ def _session_event(event, fleet, home, payload, session, who, stream):
         asks = [m for m in unread(read_log(log_path)[0], me) if m.get("ask")] if os.path.isfile(log_path) else []
     except Exception:
         return 0
+    if cursor:
+        mark_path, told = _stop_marks(fleet, h, me)
+        asks = [m for m in asks if str(m.get("id")) not in told]
     if not asks:
         return 0
     names = ", ".join(dict.fromkeys(_clean(m.get("from"), 40) for m in asks))
@@ -896,7 +921,11 @@ def _session_event(event, fleet, home, payload, session, who, stream):
     answer = f'tz send {_clean(first.get("from"), 40)} "<answer>" --re {_clean(first.get("id"), 40)}'
     reason = (f"tz: seat {me} has {n} unread question{'s' if n != 1 else ''} from {names}, and they are waiting on the answer. "
               f"Read with tz recv, answer each with {answer}, then stop.")
-    out.write(json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False) + "\n")
+    if cursor:  # marked before it is sent: a prompt that is lost once beats one that repeats
+        os.makedirs(os.path.dirname(mark_path), mode=0o700, exist_ok=True)
+        _write_json(mark_path, {"delivered": (told + [str(m.get("id")) for m in asks])[-MAX_SEEN_ENTRIES:]})
+    reply = {"followup_message": reason} if cursor else {"decision": "block", "reason": reason}
+    out.write(json.dumps(reply, ensure_ascii=False) + "\n")
     out.flush()
     return 0
 
@@ -1063,7 +1092,7 @@ def run_hook(
             pass  # a repo that moved is not worth losing the write check
         event_low = event_name.replace("_", "").lower()
         if wake:
-            if event_low != "stop" or not session_id:
+            if event_low != "stop" or not session_id or _is_cursor_stop(payload):  # Cursor would run this wait as a plain hook, for hours
                 return 0
             from ..cli.wake import run_wake_hook
             from ..daemon.autostart import session_seat

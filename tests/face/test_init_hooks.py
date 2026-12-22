@@ -147,6 +147,39 @@ class InitHooksTest(unittest.TestCase):
         self.assertEqual((fresh.returncode, fresh.stdout), (0, ""))  # the next turn's Stop is quiet too
         self.assertEqual(json.loads(self.tz("bob", "brief", "--json").stdout)["unread"], [])
 
+    def test_cursor_stop_injects_an_unread_question_only_once(self) -> None:
+        def chook(agent: str, payload: dict, *flags: str) -> subprocess.CompletedProcess[str]:
+            env = {k: v for k, v in self.env(agent).items() if not k.startswith("CURSOR_")}
+            body = {"session_id": f"conv-{agent}", "conversation_id": f"conv-{agent}", "workspace_roots": [self.repo], **payload}
+            return subprocess.run(
+                [sys.executable, "-P", "-m", "tz", "hook", "--fleet", "ih", *flags],
+                input=json.dumps(body), cwd=self.repo, env=env, capture_output=True, text=True, timeout=60,
+            )
+
+        self.assertEqual(self.tz("bob", "me").returncode, 0)
+        self.assertEqual(self.tz("alice", "ask", "bob", "which port?").returncode, 0)
+        first = chook("bob", {"hook_event_name": "stop", "status": "completed", "loop_count": 0})
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertTrue(first.stdout.strip(), first.stderr)
+        doc = json.loads(first.stdout)
+        self.assertIn("1 unread question from alice", doc["followup_message"])
+        self.assertNotIn("decision", doc)
+        second = chook("bob", {"hook_event_name": "stop", "status": "completed", "loop_count": 0})
+        self.assertEqual((second.returncode, second.stdout), (0, ""))  # still unread, already delivered
+        looped = chook("bob", {"hook_event_name": "stop", "status": "completed", "loop_count": 1})
+        self.assertEqual((looped.returncode, looped.stdout), (0, ""))
+        failed = chook("bob", {"hook_event_name": "stop", "status": "error", "loop_count": 0})
+        self.assertEqual((failed.returncode, failed.stdout), (0, ""))
+
+        self.assertEqual(self.tz("alice", "ask", "bob", "and the host?").returncode, 0)
+        err = chook("bob", {"hook_event_name": "stop", "status": "error", "loop_count": 0})
+        self.assertEqual((err.returncode, err.stdout), (0, ""))  # a failed turn starts no other
+        good = {"hook_event_name": "stop", "status": "completed", "loop_count": 0}
+        self.assertIn("1 unread question from alice", json.loads(chook("bob", good).stdout)["followup_message"])  # the next good turn asks
+        self.assertEqual(chook("bob", good).stdout, "")
+        wait = chook("bob", good, "--wake")  # Cursor drops asyncRewake, so the background wait must not hold its Stop
+        self.assertEqual((wait.returncode, wait.stdout, wait.stderr), (0, "", ""))
+
     def commit(self, agent: str, rel: str) -> subprocess.CompletedProcess[str]:
         """The pre-commit check with `rel` staged."""
         subprocess.run(["git", "add", rel], cwd=self.repo, check=True, env=self.env(agent))
@@ -294,6 +327,41 @@ class InitHooksTest(unittest.TestCase):
         self.assertIn("from alice: rebase on main please", err)
         self.assertIn("tz waits again when this turn ends", err)
         self.assertNotIn("rebase on main", self.tz("bob", "recv").stdout)  # received once, not again
+
+    def test_wake_hook_is_paced(self) -> None:
+        import time
+
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        self.tz("bob", "brief")
+        self.assertEqual(self.tz("alice", "send", "bob", "ack, and you?").returncode, 0)
+        woke = os.path.join(self.home, "ih", "wake", "s-bob.woke")
+        os.makedirs(os.path.dirname(woke), exist_ok=True)
+        with open(woke, "w", encoding="utf-8") as f:
+            f.write(" ".join([str(time.time() - 700)] + [str(time.time() - 594)] * 8))
+        began = time.time()
+        waiter = self.waiter("bob", 1)
+        err = waiter.communicate(timeout=30)[1]
+        self.assertGreater(time.time() - began, 3.0)  # two sessions that answer each other stop at eight wakes in ten minutes
+        self.assertEqual(waiter.returncode, 2, err)
+        self.assertIn("ack, and you?", err)  # and the mail was only held
+        with open(woke, encoding="utf-8") as f:
+            self.assertEqual(len(f.read().split()), 1)  # the aged ones are gone, this one is kept
+
+    def test_the_plugin_wakes_nobody_with_a_tz_that_has_no_wake_hook(self) -> None:
+        # argparse refuses an unknown flag with exit 2, which Claude Code reads as mail: every turn end would start a turn.
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        with open(os.path.join(root, ".claude-plugin", "plugin.json"), encoding="utf-8") as f:
+            stop = json.load(f)["hooks"]["Stop"]
+        command = next(h["command"] for entry in stop for h in entry["hooks"] if "--wake" in h["command"])
+        bin_dir = os.path.join(self.tmp, "stub")
+        os.makedirs(bin_dir)
+        for usage, says in (("[--claim]", 0), ("[--claim] [--wake]", 2)):
+            with open(os.path.join(bin_dir, "tz"), "w", encoding="utf-8") as f:
+                f.write(f'#!/bin/sh\n[ "$2" = --help ] && echo "usage: tz hook {usage}" && exit 0\necho "$(cat)" >&2; exit 2\n')
+            os.chmod(os.path.join(bin_dir, "tz"), 0o755)
+            got = subprocess.run(["sh", "-c", command], input="payload", text=True, capture_output=True, timeout=20, check=False,
+                                 env={"PATH": bin_dir + os.pathsep + os.environ["PATH"]})
+            self.assertEqual((got.returncode, got.stderr.strip()), (says, "payload" if says else ""), usage)
 
     def test_wake_hook_receives_as_its_own_seat_not_the_shared_seat_file(self) -> None:
         # A hook has no TZ_AGENT. It names its seat from the session, while the CLI seat file may hold whoever called last.
