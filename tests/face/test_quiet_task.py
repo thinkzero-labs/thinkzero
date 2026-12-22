@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -85,6 +86,65 @@ class QuietTaskVerbs(base.WorldTest):
         done = self.tz("carol", "finish", "v2 price", "--attempt", attempt, "--input", f"request/pricing={new}")
         self.assertRegex(done.stdout, r"^ok finish tz://\S+ completed\n$")
 
+    def _paste(self, agent: str, said: str) -> subprocess.CompletedProcess[str]:
+        """Run printed commands as an agent would, one after the other."""
+        done = None
+        for cmd in said.strip().split(" && "):
+            words = shlex.split(cmd)
+            self.assertEqual(words[0], "tz", said)
+            done = self.tz(agent, *words[1:])
+        assert done is not None
+        return done
+
+    def test_a_pinned_task_prints_the_finish_that_works(self) -> None:
+        self.assertEqual(self.tz("lead", "put", "request/pricing", "v1").returncode, 0)
+        self._track(resolve_repo_fleet(self.repo)[0], self.home)
+        self.assertEqual(self.tz("lead", "offer", "quote the price").returncode, 0)
+        took = self.tz("bob", "take", "--input", "request/pricing").stdout
+        finish = re.search(r"^finish: (tz finish result --attempt \d+ --input request/pricing=\d+)$", took, re.M)
+        assert finish is not None, took
+        bare = self.tz("bob", "finish", "the price")
+        self.assertEqual(bare.returncode, 1)
+        self.assertIn("Try: tz finish 'the price' --attempt N --input KEY=REV, with the numbers tz take printed", bare.stderr)
+        self.assertNotRegex(bare.stderr, r"--attempt \d")  # a replaced worker reads this too
+        miss = self.tz("bob", "finish", "x", *finish[1].split()[3:5])
+        self.assertIn(f"Try: tz finish x {' '.join(finish[1].split()[3:5])} --input request/pricing=REV, with", miss.stderr)
+        self.assertRegex(self._paste("bob", finish[1]).stdout, r"^ok finish tz://\S+ completed\n$")
+        self.assertEqual(self.tz("lead", "offer", "guarded", "--protect").returncode, 0)
+        self.assertRegex(self.tz("bob", "take").stdout, r"(?m)^finish: tz finish result --attempt \d+$")
+        self.assertIn("Try: tz finish x --attempt N, with the numbers tz take printed", self.tz("bob", "finish", "x").stderr)
+
+    def test_a_changed_input_prints_the_commands_that_get_past_it(self) -> None:
+        for key in ("contract/plan", "contract/api"):
+            self.assertEqual(self.tz("lead", "put", key, "v1").returncode, 0)
+        self._track(resolve_repo_fleet(self.repo)[0], self.home)
+        self.assertEqual(self.tz("lead", "offer", "build the plan").returncode, 0)
+        took = self.tz("bob", "take", "--input", "contract/plan", "--input", "contract/api").stdout
+        finish = re.search(r"^finish: (.+)$", took, re.M)[1].replace("result", "'built it'")  # type: ignore[index]
+        self.assertEqual(self.tz("lead", "put", "contract/plan", "v2").returncode, 0)
+        stale = self._paste("bob", finish)
+        self.assertEqual(stale.returncode, 1)
+        new = json.loads(self.tz("lead", "get", "contract/plan", "--jsonl").stdout.splitlines()[-1])["seq"]
+        see, again = stale.stderr.strip().split("Try: ", 1)[1].split(", and if your result still holds: ")
+        self.assertIn(f"now {new}", stale.stderr)
+        self.assertIn("v2", self._paste("bob", see).stdout)
+        self.assertRegex(self._paste("bob", again).stdout, r"^ok finish tz://\S+ completed\n$")  # both inputs are named, not only the moved one
+
+    def test_naming_the_new_revision_without_a_check_prints_the_same_way_out(self) -> None:
+        self.assertEqual(self.tz("lead", "put", "contract/plan", "v1").returncode, 0)
+        self._track(resolve_repo_fleet(self.repo)[0], self.home)
+        self.assertEqual(self.tz("lead", "offer", "build the plan").returncode, 0)
+        attempt = re.search(r"attempt (\d+)", self.tz("bob", "take", "--input", "contract/plan").stdout)[1]  # type: ignore[index]
+        self.assertEqual(self.tz("lead", "put", "contract/plan", "v2").returncode, 0)
+        new = json.loads(self.tz("lead", "get", "contract/plan", "--jsonl").stdout.splitlines()[-1])["seq"]
+        hasty = self.tz("bob", "finish", "x", "--attempt", attempt, "--input", f"contract/plan={new}")
+        self.assertEqual(hasty.returncode, 1)
+        again = hasty.stderr.strip().split("still holds: ", 1)[1]
+        self.assertEqual(self.tz("lead", "put", "contract/plan", "v3").returncode, 0)
+        late = self._paste("bob", again.split(" && ")[0])  # it moved again before the note: the note says so with the next number
+        self.assertRegex(late.stderr, r"Try: tz get contract/plan --full, then tz note .* --input contract/plan=\d+\n$")
+        self.assertEqual(self._paste("bob", late.stderr.strip().rsplit(", then ", 1)[1]).returncode, 0)
+
     def test_done_on_a_pinned_task_frees_the_files_and_says_how_to_finish(self) -> None:
         self.assertEqual(self.tz("lead", "put", "request/pricing", "v1").returncode, 0)
         self._track(resolve_repo_fleet(self.repo)[0], self.home)
@@ -94,7 +154,7 @@ class QuietTaskVerbs(base.WorldTest):
         done = self.tz("bob", "done", "priced")
         self.assertEqual(done.returncode, 2, done.stdout)
         self.assertRegex(done.stderr, r"released 1 file, but tz://\S+ is pinned to inputs, so done cannot finish it\. "
-                                      r'Try: tz finish "priced" --attempt N, with the attempt tz take printed\n$')
+                                      r'Try: tz finish "priced" --attempt N --input KEY=REV, with the numbers tz take printed\n$')
         self.assertEqual(self.tz("carol", "claim", "a.txt", "next").returncode, 0)  # the file is free
         rev = json.loads(self.tz("lead", "get", "request/pricing", "--jsonl").stdout.splitlines()[-1])["seq"]
         fin = self.tz("bob", "finish", "priced", "--attempt", attempt, "--input", f"request/pricing={rev}")

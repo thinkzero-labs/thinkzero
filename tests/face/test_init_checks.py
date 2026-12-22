@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -48,7 +50,6 @@ class InitChecks(unittest.TestCase):
         self.assertEqual([c[1] for c in result["checks"]][:2], ["claude code", "codex"])
 
     def test_init_wires_codex_grok_and_pi_in_the_repo_and_remove_takes_it_out(self) -> None:
-        import json
         import tomllib
 
         both = lambda n: f"/bin/{n}" if n in ("codex", "pi", "grok") else None  # noqa: E731
@@ -97,6 +98,46 @@ class InitChecks(unittest.TestCase):
         self.assertIn("plugin tz@thinkzero", own["✓ codex"])
         self.assertIn("settings.json", own["✓ pi"])
         self.assertEqual([os.path.lexists(at(rel)) for rel in (".codex/hooks.json", ".pi")], [False, False])
+
+    def test_a_step_the_person_has_done_shows_as_done(self) -> None:
+        """Each tool runs what init wrote only after the person says yes there, so its first run settles the row."""
+        both = lambda n: f"/bin/{n}" if n in ("codex", "pi", "grok") else None  # noqa: E731
+        home = os.path.join(self.tmp, "h")
+        os.makedirs(os.path.join(self.repo, ".cursor"))
+        before = self._init(which=both)[0]
+        for ask in ("Codex asks once", "/hooks-trust", "Pi asks once", "approve once"):
+            self.assertIn(ask, before)
+
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CODEX", "CLAUDE", "GROK", "CURSOR"))}, "TZ_HOME": home,
+               "TZ_TELEMETRY": "0", "HOME": self.tmp, "PYTHONPATH": os.path.abspath(git_exclude.__file__).rsplit(os.sep + "tz" + os.sep, 1)[0]}
+
+        def hook(payload: dict, **more: str) -> None:
+            ran = subprocess.run([sys.executable, "-m", "tz", "hook", "--fleet", "chk", "--home", home, "--claim"], input=json.dumps({"cwd": self.repo, **payload}),
+                                 text=True, capture_output=True, env={**env, **more}, cwd=self.repo, timeout=20)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+
+        read = {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {}, "session_id": "s1"}
+        hook(read)  # Claude Code's own hook settles nothing for the others
+        self.assertIn("Codex asks once", self._init(which=both)[0])
+        hook({**read, "turn_id": "t1", "model": "gpt-5", "permission_mode": "default"}, CODEX_THREAD_ID="s1")
+        hook(read, GROK_SESSION_ID="s1")
+        hook({"hook_event_name": "SessionEnd", "harness": "pi", "reason": "quit", "session_id": "pi-1"})
+        after = self._init(which=both)[0]
+        for ask, done in (("Codex asks once", "Trusted: Codex has run them"), ("/hooks-trust", "Trusted: Grok has run them"), ("Pi asks once", "Trusted: Pi has run it")):
+            self.assertNotIn(ask, after)
+            self.assertIn(done, after)
+        self.assertIn("approve once", after)
+        call = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "cursor-vscode"}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "get", "arguments": {"key": "note/none"}}}]
+        relay = lambda env: subprocess.run([sys.executable, "-m", "tz", "relay", "--fleet", "chk", "--home", home], text=True, capture_output=True, env=env, cwd=self.repo, timeout=30,  # noqa: E731
+                                           input="".join(json.dumps(c) + "\n" for c in call))
+        call[0]["params"]["clientInfo"]["name"] = "other"
+        relay({**env, "CURSOR_AGENT": "1"})  # another client in a Cursor shell: Cursor itself approved nothing
+        self.assertIn("approve once", self._init(which=both)[0])
+        call[0]["params"]["clientInfo"]["name"] = "cursor-vscode"
+        relay(env)
+        subprocess.run([sys.executable, "-m", "tz", "stop", "chk", "--home", home], capture_output=True, env=env, cwd=self.repo, timeout=20)
+        self.assertIn("Approved: Cursor has used it", self._init(which=both)[0])
 
     def test_a_broken_file_reads_back_as_a_fail_row_with_a_fix(self) -> None:
         from tz.hooks.install import verify_init

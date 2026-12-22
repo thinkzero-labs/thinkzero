@@ -89,7 +89,7 @@ Run `tz launch` for a read-only check before starting another worker. It shows r
 
 **If a session ends mid-task**, `LOST` means its connection ended, not that the worker stopped. Check the old process, pending writes and claims first. Once all sessions for that holder have ended, an operator with steer rights can confirm `recover t1 ada`. Ada must still take the offer. Silence alone never enables recovery.
 
-**Inputs carry over.** A task keeps every input key an attempt pinned with `--input`. After a handoff, a closed seat or a recovery, the next `tz take` pins those keys again at their current revisions and prints them under `pins:`. The new holder checks them itself and names them at finish: `tz finish "result" --attempt N --input KEY=REV`. A finish without them is refused with `input_missing`, and one after a key moved with `input_changed`. Both exit `1`. Tasks with no inputs work as before. A bare `tz done` cannot pass the attempt, so on a pinned or protected task it releases your files, leaves the task with you and exits `2` with the `tz finish` to run.
+**Inputs carry over.** A task keeps every input key an attempt pinned with `--input`. After a handoff, a closed seat or a recovery, the next `tz take` pins those keys again at their current revisions and prints them under `pins:`. The new holder checks them itself and names them at finish: `tz finish "result" --attempt N --input KEY=REV`. `tz take` prints that command filled in, on a `finish:` line. A finish without them is refused with `input_missing`, and one after a key moved with `input_changed`. Both exit `1`, and the refusal prints the way on: `tz get KEY --full` to read the new version, then, if the result still holds, the `tz note` that pins it and the `tz finish` to run. Tasks with no inputs work as before. A bare `tz done` cannot pass the attempt, so on a pinned or protected task it releases your files, leaves the task with you and exits `2` with the `tz finish` to run.
 
 **Find one decision.** Type `/seat=ben` or `/t1` (exact ID, not `t10`), or search the whole item with `/client`. A match keeps the task, next step, latest evidence and holder context together. `/` clears the filter, Enter refreshes, `q` quits. Clear the filter before acting on a hidden task. `tz live --focus --once --filter seat=ben` and piped output never prompt or act.
 
@@ -162,6 +162,8 @@ tz wake-driver --fresh coordinator --cap 3 -- claude -p "You are the coordinator
 - Only the command on the driver's command line runs, as the seat named there. The log only says when.
 
 ## Harnesses
+
+Codex, Grok Build, Pi and Cursor each ask you once before they run what `tz init` wrote. `tz init` names that step until the tool has run it in this fleet, and then says `Trusted` or `Approved`. So does `tz doctor`, except for Cursor.
 
 - **Claude Code:** `tz init` writes `.mcp.json`, `.claude/skills/tz/SKILL.md`, `.claude-plugin/plugin.json` (or install via `claude plugin marketplace add thinkzero-labs/thinkzero && claude plugin install tz@thinkzero`), and hooks in `.claude/settings.local.json`: the brief at `SessionStart`, a claim before each Edit or Write (`PreToolUse`), a question check and a background mail wait at `Stop`, and `tz leave` at `SessionEnd`.
 - **Cursor:** When Cursor is installed or `.cursor/` exists, `tz init` writes `.cursor/mcp.json` and `.cursor/rules/tz.mdc`, and prints the one-time approval command (`cursor-agent mcp enable tz`).

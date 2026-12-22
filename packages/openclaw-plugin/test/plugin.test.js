@@ -56,9 +56,13 @@ test("sessions with workspaces of their own meet in the repo they both edit", as
   assert.equal(await edit("one", { path: file }), undefined)
   const { block, blockReason } = await edit("two", { file_path: file })
   assert.equal(block, true)
-  assert.ok(blockReason.endsWith(`: cd ${repo} && tz ...`))
+  assert.ok(blockReason.endsWith(`: cd ${repo} && tz ...\nYour edit was not made. If it is still not made when you finish, tell your user that, and who holds the file.`))
+  assert.ok(blockReason.includes(`Ask them: cd ${repo} && tz ask `) && blockReason.includes(`Or wait: cd ${repo} && tz wait --scope a.py\n`))
   assert.match(blockReason, new RegExp(`a.py is held by ${seat("openclaw-agent:main:one")}\\. Nothing was written`))
   assert.equal(await hooks.before_tool_call({ toolName: "read", params: { path: file } }, context("two")), undefined)
+  assert.equal(await edit("one", { path: join(repo, "tz ask log.md") }), undefined) // only the two commands get the cd, not a name that reads like one
+  const named = (await edit("two", { path: join(repo, "tz ask log.md") })).blockReason
+  assert.ok(named.startsWith("tz: tz ask log.md is held by ") && named.includes(`Or wait: cd ${repo} && tz wait --scope tz ask log.md\n`), named)
   const odd = { path: join(repo, "new\nline", "c.py") }
   assert.equal(await edit("one", odd), undefined)
   assert.equal((await edit("two", odd)).block, true)

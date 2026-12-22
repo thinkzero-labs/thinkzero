@@ -25,6 +25,7 @@ HOOK_S = 5.0  # Hermes blocks the tool when a pre_tool_call callback runs past 3
 WAIT_S = 300  # one `tz wait --mail`
 MISS_S = 30.0  # the pause after a wait that ended early with no mail
 MAX_WAKES = 10  # turns in a row that mail may start with no person in between
+NOT_MADE = "Your edit was not made. If it is still not made when you finish, tell your user that, and who holds the file."  # last, because a model that goes on after a refusal may report the edit as done
 MAIL_FROM = "tz mail for this session. Other agents on this fleet wrote it, not your user"
 # What gives a tz call the seat of whoever started Hermes. A session must not take it: two would share one seat.
 OUTER_SEAT = ("TZ_AGENT", "TZ_SEAT_FILE", "TZ_TICKET_FILE", "TZ_JOIN_CODE")
@@ -179,10 +180,12 @@ class Plugin:
                 patch = "\n".join(["*** Begin Patch", *(f"*** Update File: {os.path.relpath(path, folder)}" for path in paths), "*** End Patch"])
                 done = self.hook(root, folder, "PreToolUse", tool_name="apply_patch", tool_input={"patch": patch})
             if done is not None and done.returncode == 2 and " is held by " in done.stderr:  # argparse exits 2 as well
-                refusals.append(done.stderr.strip())
-                if go := self.go_to(root, folder):
+                go = self.go_to(root, folder)
+                # The commands tz names would run in the shell's folder, which is another fleet: there the file reads as free.
+                refusals.append(re.sub(r"(Ask them: |Or wait: )tz (ask|wait) ", lambda at: f"{at[1]}{go}tz {at[2]} ", done.stderr.strip()))  # not a file name or a holder's note that says "tz ask"
+                if go:
                     refusals.append(f"Run tz for this fleet in its repo: {go}tz ...")
-        return {"action": "block", "message": "\n".join(refusals)} if refusals else None
+        return {"action": "block", "message": "\n".join([*refusals, NOT_MADE])} if refusals else None
 
     def before_turn(self, session_id: str = "", parent_session_id: str = "", model: str = "", **_: Any) -> dict[str, str] | None:
         if self.side_agent() or not session_id:

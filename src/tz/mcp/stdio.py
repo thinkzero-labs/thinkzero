@@ -777,6 +777,10 @@ def run_join_relay(
         if name not in LOCAL_NAMES:
             io_bus.write_json(jsonrpc_error(req_id, -32602, f"unknown tool: {name}"))
             return
+        if detect_harness(client_name, {}) == "cursor":  # by the client's own name, not a Cursor shell's environment: Cursor starts the server only once the person approved it
+            from ..cli.claude_trust import mark_ran
+
+            mark_ran(fleet_name, os.fspath(home) if home is not None else None, "cursor")
         if name != "join":
             home_s = os.fspath(home) if home is not None else None
             result = day0_call(name, args, fleet_name, home_s) if name in DAY0_NAMES else local_call(name, args, fleet_name, home_s, resolved_sock)

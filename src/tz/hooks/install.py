@@ -17,7 +17,7 @@ import stat
 import sys
 import time
 import unicodedata
-from typing import Any, Callable, Mapping, TextIO
+from typing import Any, Callable, Collection, Mapping, TextIO
 
 from .. import __version__
 from ..core.types import head_line, overlap_scope, valid_name
@@ -1333,6 +1333,10 @@ def run_hook(
         grok = bool(session_id and os.environ.get("GROK_SESSION_ID") == session_id)  # Grok Build sets it for its hooks alone
         if (label := "grok" if grok else _codex_payload(payload) and "codex") and not os.environ.get("TZ_HARNESS"):
             os.environ["TZ_HARNESS"] = label  # a hook gets none of the markers the harness sets for its shell
+        if label := label or (payload.get("harness") == "pi" and "pi"):
+            from ..cli.claude_trust import mark_ran
+
+            mark_ran(fleet_name, os.fspath(home) if home is not None else None, label)
         if wake:
             if event_low != "stop" or not session_id or _is_cursor_stop(payload):  # Cursor would run this wait as a plain hook, for hours
                 return 0
@@ -2251,11 +2255,12 @@ def _hooks_wired(path: str) -> bool:
 
 
 def harness_rows(env_rows: list[dict[str, Any]], *, directory: str = ".", environ: Mapping[str, str] | None = None,
-                 home_dir: str | None = None) -> list[tuple[str, str, str]]:
-    """Codex, Grok Build and Pi: whether tz is in this repo's files for them, or in the person's own config. One (mark, harness, detail) each."""
+                 home_dir: str | None = None, ran: Collection[str] = ()) -> list[tuple[str, str, str]]:
+    """Codex, Grok Build and Pi: whether tz is in this repo's files for them, or in the person's own config. One (mark, harness, detail) each.
+    `ran` names those that have run tz's hooks in this fleet (claude_trust.ran): the step left to the person is done there."""
     rows: list[tuple[str, str, str]] = []
     if _wants(directory, ".codex", "codex", env_rows):
-        trust = "Codex asks once to trust the hooks: pick Trust all and continue"
+        trust = "Trusted: Codex has run them" if "codex" in ran else "Codex asks once to trust the hooks: pick Trust all and continue"
         if _hooks_wired(os.path.join(directory, CODEX_HOOKS)):
             config = os.path.join(directory, CODEX_CONFIG)
             served = os.path.isfile(config) and _ours(config, CODEX_MARK)
@@ -2266,7 +2271,7 @@ def harness_rows(env_rows: list[dict[str, Any]], *, directory: str = ".", enviro
             rows.append(("fail", "codex", f"no tz hooks in {CODEX_HOOKS}. fix: tz init -v, then tz doctor"))
     if _wants(directory, ".grok", "grok", env_rows):
         if _hooks_wired(os.path.join(directory, GROK_HOOKS)):
-            rows.append(("ok", "grok", f"hooks (.claude/settings.local.json, {GROK_HOOKS}). In Grok, trust this folder once: /hooks-trust"))
+            rows.append(("ok", "grok", f"hooks (.claude/settings.local.json, {GROK_HOOKS}). {'Trusted: Grok has run them' if 'grok' in ran else 'In Grok, trust this folder once: /hooks-trust'}"))
         else:
             rows.append(("fail", "grok", f"no tz hooks in {GROK_HOOKS}. fix: tz init -v, then tz doctor"))
     if _wants(directory, ".pi", "pi", env_rows):
@@ -2274,7 +2279,7 @@ def harness_rows(env_rows: list[dict[str, Any]], *, directory: str = ".", enviro
         if at := pi_package_at(directory, environ, home_dir):
             rows.append(("ok", "pi", f"extension ({at})"))
         elif os.path.isfile(stub) and _ours(stub, PI_MARK):
-            rows.append(("ok", "pi", f"extension ({PI_EXTENSION}). Pi asks once to trust this folder"))
+            rows.append(("ok", "pi", f"extension ({PI_EXTENSION}). {'Trusted: Pi has run it' if 'pi' in ran else 'Pi asks once to trust this folder'}"))
         else:
             rows.append(("fail", "pi", f"no tz extension in {PI_EXTENSION}. fix: tz init -v, then tz doctor"))
     return rows
@@ -2292,6 +2297,7 @@ def verify_init(
     which_fn: Callable[[str], str | None] | None = None,
     environ: Mapping[str, str] | None = None,
     home_dir: str | None = None,
+    ran: Collection[str] = (),
 ) -> list[tuple[str, str, str]]:
     """Read back what `tz init` wrote: one (mark, harness, detail) per harness. mark is ok, fail (detail ends in a
     fix) or todo (a step init leaves to the person, such as Codex's own config). The same reads `tz doctor` makes."""
@@ -2317,10 +2323,10 @@ def verify_init(
         rows.append(("ok", "claude code", f"hooks + MCP server{' + skill' if skill else ''} ({settings}, .mcp.json)"))
     if cursor:
         if served(CURSOR_MCP):
-            rows.append(("ok", "cursor", f"MCP server ({CURSOR_MCP}), approve once: cursor-agent mcp enable tz, or switch tz on in Cursor Settings, MCP"))  # Cursor loads a project MCP server only after the user approves it
+            rows.append(("ok", "cursor", f"MCP server ({CURSOR_MCP}){'. Approved: Cursor has used it' if 'cursor' in ran else ', approve once: cursor-agent mcp enable tz, or switch tz on in Cursor Settings, MCP'}"))  # Cursor loads a project MCP server only after the user approves it
         else:
             rows.append(("fail", "cursor", f"no tz server in {CURSOR_MCP}. fix: tz init -v, then tz doctor"))
-    rows += harness_rows(env_rows, directory=directory, environ=environ, home_dir=home_dir)
+    rows += harness_rows(env_rows, directory=directory, environ=environ, home_dir=home_dir, ran=ran)
     if pre_commit == "wrote":
         rows.append(("ok", "git", "pre-commit claim check, for Codex, Pi and a shell"))
     elif pre_commit == "kept":
@@ -2511,8 +2517,10 @@ def run_init(
         excluded = git_exclude.add(abs_dir, wrote_rels)  # None outside git
     except OSError:
         excluded = None
+    from ..cli.claude_trust import ran
+
     checks = verify_init(abs_dir, env_rows=env_rows, cursor=bool(cursor_path), skill=skill_written, pre_commit=pre_commit, new_worktrees=new_worktrees, hook_cmd=hook_cmd,
-                         which_fn=which_fn, environ=environ, home_dir=home_dir)
+                         which_fn=which_fn, environ=environ, home_dir=home_dir, ran=ran(fleet, abs_home))
     glyph = _glyphs(out)
     left_row = None if plugin_written else ("left", ".claude-plugin/plugin.json is not thinkzero's, so init did not touch it")
     other_row = ("left", f"fleet_program.py is for fleet {other}, so init did not use it for {fleet}") if other else None
