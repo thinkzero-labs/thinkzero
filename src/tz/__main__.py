@@ -994,7 +994,12 @@ def _cmd_claim(args: argparse.Namespace) -> int:
 def _say_mail(args: argparse.Namespace, words: list[str], code: int) -> int:
     from .cli.said_mail import after_verb
 
-    sys.stdout.write(after_verb(args.fleet, args.home, words))
+    said = after_verb(args.fleet, args.home, words, read=False)  # a shell may cut or drop this, so it stays unread
+    try:
+        sys.stdout.write(said)
+        sys.stdout.flush()
+    except BrokenPipeError:  # `tz claim x | head -1`: the claim stands, and so does its exit code
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
     return code
 
 

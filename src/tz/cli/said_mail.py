@@ -1,8 +1,9 @@
 """An unread message, said once at the seat's next `tz claim`, `tz done` or edit.
 
 An agent that only claims and finishes files never runs `tz brief` or `tz recv`, so a teammate's `tz send` would wait unseen
-until it had stopped. What was said here is marked read, so no wait wakes the seat for it again. A question stays unread: the
-Stop hook still asks for its answer.
+until it had stopped. The edit hook and MCP mark it read, so no wait wakes the seat for it again. The two shell verbs leave it
+unread: a shell may cut or drop what they print (`| head -1`, a harness's deadline), and then `tz recv` still has it. A question
+stays unread everywhere: the Stop hook still asks for its answer.
 """
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ def _line(row: dict[str, Any], body: str, fleet: str) -> str:
     return f'message from {sender} (another agent): "{text[:CAP]}{"…" if len(text) > CAP else ""}"{more}{reply}'
 
 
-def new_mail(fleet: str, home: str | None, seat: str) -> list[str]:
+def new_mail(fleet: str, home: str | None, seat: str, *, read: bool = True) -> list[str]:
     """The lines to print, or none. It reads only what the log gained since the last look, so with nothing new it is quick. A seat
     whose place in the log cannot be saved hears nothing here: it would hear the same message at every call."""
     from ..daemon.paths import fleet_log_path
@@ -44,12 +45,12 @@ def new_mail(fleet: str, home: str | None, seat: str) -> list[str]:
     if not rows or load_seen(fleet, home, note).get("at") != here:
         return []
     shown = rows[:MOST]
-    if read := [r["id"] for r in shown if not r["ask"]]:
-        _mark_read(fleet, home, seat, read)
+    if read and (ids := [r["id"] for r in shown if not r["ask"]]):
+        _mark_read(fleet, home, seat, ids)
     return [_line(r, mail.bodies.get(r["id"], r["head"]), fleet) for r in shown] + ([f"{len(rows) - MOST} more: tz recv --all"] if len(rows) > MOST else [])
 
 
-def after_verb(fleet: str | None, home: str | None, words: list[str]) -> str:
+def after_verb(fleet: str | None, home: str | None, words: list[str], *, read: bool = True) -> str:
     """What `tz claim` and `tz done` add after their own text, or "". A call that names a `read:` scope is a harness's own (the Pi
     extension's), and it drops the output."""
     if any(re.match(r"read:(?!//)", w) for w in words):
@@ -59,6 +60,6 @@ def after_verb(fleet: str | None, home: str | None, words: list[str]) -> str:
         from .verbs import _held_agent
 
         name = resolve_repo_fleet(fleet=fleet, root_needed=False)[0]
-        return "".join(line + "\n" for line in new_mail(name, home, _held_agent(name, home)))
+        return "".join(line + "\n" for line in new_mail(name, home, _held_agent(name, home), read=read))
     except Exception:
         return ""  # the claim or the done stands whatever happens here

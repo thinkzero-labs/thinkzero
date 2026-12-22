@@ -53,14 +53,29 @@ class SaidMail(unittest.TestCase):
     def edit(self, agent: str, rel: str, **more: object) -> str:
         return self.hook(agent, "PreToolUse", "--claim", tool_name="Edit", tool_input={"file_path": os.path.join(self.repo, rel)}, **more)
 
-    def test_a_claim_says_it_once_and_marks_it_read(self) -> None:
+    def test_a_claim_says_it_once(self) -> None:
         self.assertNotIn("message", self.tz("bob", "claim", "b.py", "work"))
         self.tz("ann", "send", "bob", NEWS)
         said = self.tz("bob", "claim", "b.py", "more work")
         self.assertIn(f'message from ann (another agent): "{NEWS}"', said)
         self.assertTrue(said.startswith("ok claim b.py"), said)  # the grant stays the first line, which callers read
-        for args in (("claim", "b.py", "again"), ("done", "b.py"), ("recv", "--all")):
+        for args in (("claim", "b.py", "again"), ("done", "b.py")):
             self.assertNotIn(NEWS, self.tz("bob", *args))
+
+    def test_a_shell_that_drops_the_text_loses_no_message_and_no_exit_code(self) -> None:
+        self.tz("ann", "send", "bob", NEWS)
+        cut = subprocess.run(["bash", "-c", 'set -o pipefail; "$0" -m tz claim b.py work | head -1', sys.executable], cwd=self.repo, env=self.env("bob"), capture_output=True, text=True, timeout=60)
+        self.assertEqual(cut.returncode, 0, cut.stderr)
+        self.assertNotIn("Broken pipe", cut.stderr)
+        self.assertTrue(cut.stdout.startswith("ok claim b.py"), cut.stdout)
+        self.assertIn(NEWS, self.tz("bob", "recv", "--all"))
+        self.tz("ann", "send", "bob", "the second note")
+        gone, end = os.pipe()
+        os.close(gone)  # nobody reads: what a harness that stopped waiting leaves behind
+        with os.fdopen(end, "w") as out:
+            shut = subprocess.run([sys.executable, "-m", "tz", "claim", "c.py", "work"], cwd=self.repo, env=self.env("bob"), stdout=out, stderr=subprocess.PIPE, text=True, timeout=60)
+        self.assertNotIn("Traceback", shut.stderr)
+        self.assertIn("the second note", self.tz("bob", "recv", "--all"))
 
     def test_a_done_says_it(self) -> None:
         self.tz("bob", "claim", "b.py", "work")
@@ -75,6 +90,7 @@ class SaidMail(unittest.TestCase):
         self.assertIn("rename the cookie", text)
         self.assertIn(NEWS, text)
         self.assertEqual(self.edit("bob", "b.py"), "")
+        self.assertNotIn(NEWS, self.tz("bob", "recv", "--all"))  # the harness shows it to the agent, so it is read
         self.assertNotIn(NEWS, self.tz("bob", "claim", "c.py", "work"))  # the hook and the verbs share one place in the log
 
     def test_a_harness_or_a_program_that_drops_the_text_leaves_it_unread(self) -> None:
