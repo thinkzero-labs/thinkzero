@@ -824,8 +824,9 @@ class InitHooksTest(unittest.TestCase):
                 self.assertIn("once only", turn_end())
             self.assertEqual(turn_end(), "")
 
+            wide = "\u6f22" if sys.getfilesystemencoding() == "utf-8" else "x"  # an ASCII shell cannot pass the first one
             for n in range(12):
-                self.assertEqual(self.tz("alice", "send", "bob", f"big-{n:02} " + "\u6f22" * 3900).returncode, 0)
+                self.assertEqual(self.tz("alice", "send", "bob", f"big-{n:02} " + wide * 3900).returncode, 0)
             got = [turn_end(), turn_end()]  # more than one argument holds
             self.assertEqual([sum(f"big-{n:02} " in text for text in got) for n in range(12)], [1] * 12)
             self.assertLess(got[0].index("big-00"), got[0].index("big-01"))

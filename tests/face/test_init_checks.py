@@ -147,7 +147,7 @@ class InitChecks(unittest.TestCase):
         env = {**{k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CODEX", "CLAUDE", "GROK", "CURSOR"))}, "TZ_HOME": home, "TZ_TELEMETRY": "0", "HOME": self.tmp, "PYTHONPATH": src}
 
         def tz(*args: str, text: str = "", **more: str) -> str:
-            got = subprocess.run([sys.executable, "-m", "tz", *args], input=text, text=True, capture_output=True, env={**env, "TZ_FLEET": "chk", **more}, cwd=self.repo, timeout=30)
+            got = subprocess.run([sys.executable, "-m", "tz", *args], input=text, encoding="utf-8", capture_output=True, env={**env, "TZ_FLEET": "chk", **more}, cwd=self.repo, timeout=30)
             return got.stdout
 
         for harness in ("claude", "codex"):
