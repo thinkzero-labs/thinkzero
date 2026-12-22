@@ -592,6 +592,8 @@ def _unknown(verb: str, sub: Any) -> tuple[str, str | None, str | None]:
         return "unknown verb", None, {"who": "tz agents", "log": "tz history"}.get(verb, "tz live")
     if verb in ("reply", "answer", "respond"):  # an agent that owes an ask types this first
         return "unknown verb. Answer with tz send, naming the message tz recv showed", None, 'tz send <seat> "text" --re m123'
+    if verb == "tell":  # `tz put --notify` says "told ana", so agents type this
+        return "unknown verb. Send a message with tz send", None, 'tz send <seat> "text"'
     if verb == "spawn":
         return (
             "unknown verb. Ask an existing seat from the CLI or create a task with Python Fleet.spawn()",

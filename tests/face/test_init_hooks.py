@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
+import shlex
 import re
 import shutil
 import subprocess
@@ -472,6 +474,61 @@ class InitHooksTest(unittest.TestCase):
         git("update-index", "--assume-unchanged", "d.py")
         stop("alice")
         self.assertEqual(self.edit("bob", "d.py").returncode, 2)  # git was told not to look, so it cannot vouch for it
+
+    def test_a_killed_window_frees_its_files_at_once(self) -> None:
+        self.assertEqual(self.tz("alice", "put", "plan", "start").returncode, 0)
+        codex = os.path.join(self.repo, "codex")
+        os.symlink("/bin/bash", codex)
+        edit = json.dumps({"hook_event_name": "PreToolUse", "session_id": "s-alice", "cwd": self.repo, "tool_name": "Edit", "tool_input": {"file_path": os.path.join(self.repo, "a.py")}})
+        run = f"{shlex.quote(sys.executable)} -P -m tz hook --fleet ih --claim"
+
+        def window(name: str, *argv: str, **extra: str) -> subprocess.Popen[str]:
+            """A session that has edited a.py and sits idle in its window. Its hook runs under a shell, as some harnesses do it."""
+            p = subprocess.Popen([*argv, "-c", f"sh -c {shlex.quote(run + '; exit $?')} <<< {shlex.quote(edit)}; echo $?; read x"], cwd=self.repo, env=self.env("alice", **extra),
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+            self.addCleanup(lambda: (p.kill(), p.wait(), p.stdin.close(), p.stdout.close()))
+            self.assertEqual(p.stdout.readline(), "0\n", name)
+            return p
+
+        for name, argv, frees in (("codex", [codex], True), ("a harness tz does not know", ["bash"], False)):
+            p = window(name, *argv)
+            self.assertEqual(self.edit("bob", "a.py").returncode, 2, name)  # idle, not gone
+            p.kill()
+            p.wait()
+            self.assertEqual(self.edit("bob", "a.py").returncode, 0 if frees else 2, name)
+            self.tz("bob", "done", "x")
+        # two live windows of one seat: neither one's end frees the file, whichever edited last
+        for gone in (0, 1):
+            pair = [window("codex", codex), window("codex again", codex)]
+            self.assertEqual(self.edit("alice", "a.py").returncode, 0)
+            pair[gone].kill()
+            pair[gone].wait()
+            self.assertEqual(self.edit("bob", "a.py").returncode, 2, gone)
+            pair[1 - gone].kill()
+            pair[1 - gone].wait()
+            self.assertEqual(self.tz("alice", "done", "a.py").returncode, 0)
+        # an agent that a live Claude Code session started edits, then exits: the session keeps the file
+        child = window("a codex that claude started", codex, CLAUDE_PID=str(os.getpid()))
+        child.kill()
+        child.wait()
+        self.assertEqual(self.edit("bob", "a.py").returncode, 2)
+        self.assertEqual(self.tz("alice", "done", "a.py").returncode, 0)
+        # the same seat goes on in a new window after the first was killed: the claim is the new window's
+        first = window("codex", codex)
+        first.kill()
+        first.wait()
+        second = window("codex, resumed", codex)
+        self.assertEqual(self.edit("bob", "a.py").returncode, 2)
+        second.kill()
+        second.wait()
+        self.assertEqual(self.edit("bob", "a.py").returncode, 0)
+        self.assertEqual(self.tz("bob", "done", "a.py").returncode, 0)
+        # claimed by the agent itself, so it stays held after the window is gone
+        third = window("codex", codex)
+        self.assertEqual(self.tz("alice", "claim", "a.py", "edit").returncode, 0)
+        third.kill()
+        third.wait()
+        self.assertEqual(self.edit("bob", "a.py").returncode, 2)
 
     def test_a_file_written_from_the_shell_is_claimed_too(self) -> None:
         from tz.hooks.install import _shell_writes
@@ -949,6 +1006,15 @@ class InitHooksTest(unittest.TestCase):
         self.assertIn(os.path.join(self.home, "ih", "face", "sock"), rows["claude"])
         self.assertIn("writable_roots", rows["codex"])
         self.assertIn("network_access = true", rows["codex"])
+        env = self.env("a") | {"GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@x", "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a@x"}
+        tree = os.path.join(self.tmp, "tree")
+        for args in (("commit", "-q", "--allow-empty", "-m", "x"), ("worktree", "add", "-q", tree)):
+            subprocess.run(["git", *args], cwd=self.repo, env=env, check=True)
+        git = os.path.join(self.repo, ".git")
+        for top, folders in ((self.repo, [git]), (tree, [git, os.path.join(git, "worktrees", "tree")]), (self.tmp, [])):  # what a commit there writes
+            with contextlib.chdir(top):
+                codex = dict(sandbox_rows("ih", self.home))["codex"]
+            self.assertEqual(re.findall(r'"([^"]*\.git[^"]*)"', codex), folders)
 
 
 if __name__ == "__main__":
