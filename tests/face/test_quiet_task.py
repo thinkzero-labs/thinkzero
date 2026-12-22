@@ -1,6 +1,7 @@
 """Task verbs print one line, a sibling editor is named, a hand to a stranger says why."""
 from __future__ import annotations
 
+import argparse
 import json
 import re
 import os
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import unittest
 
+from tz.__main__ import _pin_hint, _task_cmd
 from tz.core import Fleet
 from tz.daemon.autostart import resolve_repo_fleet
 
@@ -113,6 +115,13 @@ class QuietTaskVerbs(base.WorldTest):
         self.assertEqual(self.tz("lead", "offer", "guarded", "--protect").returncode, 0)
         self.assertRegex(self.tz("bob", "take").stdout, r"(?m)^finish: tz finish result --attempt \d+$")
         self.assertIn("Try: tz finish x --attempt N, with the numbers tz take printed", self.tz("bob", "finish", "x").stderr)
+
+    def test_a_printed_command_keeps_a_bare_input_and_the_commit(self) -> None:
+        self.assertEqual(_task_cmd("take", None, None, {"contract/plan": None}), "tz take --input contract/plan")
+        args = argparse.Namespace(result="x", input=["contract/plan=3"], task=None, attempt=7, sha="abc123")
+        for reason in ("t1 is pinned to inputs. Pass the attempt", "input_changed: contract/plan pinned at 3, now 9."):
+            self.assertIn("--sha abc123", _pin_hint("finish", reason, args))
+        self.assertNotIn("--sha", _pin_hint("finish", reason, args).split(" && ")[0])  # the note names no commit
 
     def test_a_changed_input_prints_the_commands_that_get_past_it(self) -> None:
         for key in ("contract/plan", "contract/api"):

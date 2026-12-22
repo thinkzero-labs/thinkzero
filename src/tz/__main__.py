@@ -587,13 +587,13 @@ def _task_extras(args: argparse.Namespace, out: dict[str, object]) -> dict[str, 
     return out
 
 
-def _task_cmd(verb: str, text: str | None, attempt: object, inputs: dict[str, object], task: str | None = None) -> str:
+def _task_cmd(verb: str, text: str | None, attempt: object, inputs: dict[str, object], task: str | None = None, sha: str | None = None) -> str:
     """The command as a person types it. A long or many-line text is shown as `result`: the seat has it already."""
     import shlex
 
     said = [] if text is None else [shlex.quote(text) if len(text) <= 80 and "\n" not in text else "result"]
     return " ".join(["tz", verb, *said, *(["--task", shlex.quote(task)] if task else []), *([f"--attempt {attempt}"] if attempt is not None else []),
-                     *(f"--input {shlex.quote(f'{k}={v}')}" for k, v in inputs.items())])
+                     *(f"--input {shlex.quote(k if v is None else f'{k}={v}')}" for k, v in inputs.items()), *([f"--sha {shlex.quote(sha)}"] if sha else [])])
 
 
 def _pin_hint(verb: str, reason: str, args: argparse.Namespace) -> str:
@@ -603,10 +603,10 @@ def _pin_hint(verb: str, reason: str, args: argparse.Namespace) -> str:
 
     text = getattr(args, "result", None) or getattr(args, "text", None)
     named: dict[str, object] = dict(_pins(getattr(args, "input", None) or []))
-    task, attempt = getattr(args, "task", None), getattr(args, "attempt", None)
+    task, attempt, sha = getattr(args, "task", None), getattr(args, "attempt", None), getattr(args, "sha", None)
     if re.search(r" is (protected|pinned to inputs)\. Pass the attempt", reason) or "input_missing: finish must name" in reason:
         keys = [k for k in reason.split("the pinned inputs ", 1)[1].split(", ") if k] if "the pinned inputs " in reason else ["KEY"] if "pinned to inputs" in reason and not named else []
-        return _task_cmd(verb, text, attempt if attempt is not None else "N", {**named, **({k: "REV" for k in keys} if verb == "finish" else {})}, task) + ", with the numbers tz take printed"
+        return _task_cmd(verb, text, attempt if attempt is not None else "N", {**named, **({k: "REV" for k in keys} if verb == "finish" else {})}, task, sha) + ", with the numbers tz take printed"
     if now := re.search(r"^input_changed: (.+) pinned at \d+, now (\d+)\.", reason):
         moved = [now[1]]
         named[now[1]] = int(now[2])
@@ -615,7 +615,7 @@ def _pin_hint(verb: str, reason: str, args: argparse.Namespace) -> str:
     else:
         return "tz tasks"
     see = ", ".join(f"tz {'read' if k.startswith('tz://') else 'get'} {shlex.quote(k)}{' --full' if not k.startswith('tz://') else ''}" for k in moved) or "tz tasks"
-    again = _task_cmd(verb, text, attempt, named, task)
+    again = _task_cmd(verb, text, attempt, named, task, sha)
     if verb == "finish" and attempt is not None:  # the task holds the old pin until a note moves it
         again = _task_cmd("note", f"checked {', '.join(moved)}", attempt, {k: named[k] for k in moved}, task) + " && " + again
     return f"{see}, and if your result still holds: {again}" if verb == "finish" else f"{see}, then {again}"

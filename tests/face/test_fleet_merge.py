@@ -1,8 +1,10 @@
 """`tz fleet merge`: two real fleets, one brought into the other, checked through the CLI and tz verify."""
 
+import io
 import json
 import os
 from pathlib import Path
+from unittest.mock import patch
 
 from .test_world_cli import WorldTest
 
@@ -116,6 +118,26 @@ class TestFleetMerge(WorldTest):
         hub = {"tz://h/claim/9": {**claim(9, None, "ann", "unkeyed", cites=["origin:oid:3:bea"])}}
         again = plan(hub, other, "oid", 0, self.tmp)  # merged/<id> never written: upto is 0
         self.assertEqual([args.get("key") for _, args in again["calls"]], ["notes/a"])
+
+    def test_a_key_written_while_the_merge_runs_is_kept(self):
+        """ann may replace any record here, so only the read position keeps her merge from replacing bob's newer one."""
+        from tz.cli import fleetmerge
+
+        self.merge(code=3)
+        self.call("beta", "bea", "put", "only/beta", "b2")
+        self.call("beta", "bea", "put", "late/key", "from beta")
+        plan, out = fleetmerge.plan, io.StringIO()
+
+        def write_then_plan(*args):  # both logs are read by now, and nothing is written yet
+            self.call("alpha", "ann", "put", "only/beta", "settled here")
+            self.call("alpha", "bob", "put", "late/key", "from bob")
+            return plan(*args)
+
+        with patch.dict(os.environ, {"TZ_AGENT": "ann"}), patch.object(fleetmerge, "plan", write_then_plan):
+            fleetmerge.run_merge("alpha", self.tmp, "beta", out=out)
+        self.assertEqual((self.record("only/beta")["body"], self.record("late/key")["body"]), ("settled here", "from bob"))
+        self.assertIn("refused only/beta: ", out.getvalue())
+        self.assertIn("refused late/key: ", out.getvalue())
 
     def test_a_fleet_cannot_merge_itself(self):
         out = self.call("alpha", "ann", "fleet", "merge", "alpha", code=2)

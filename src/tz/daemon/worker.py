@@ -65,7 +65,12 @@ def check_harness_wakes(limits):
     if table is None:
         return
     check(isinstance(table, dict), "harness_wakes must be an object of harness to cap")
+    named: dict[str, str] = {}
     for name, cap in table.items():
+        harness = clean_harness(name)
+        check(harness != "unknown" or name == "unknown", f"harness_wakes: {name!r} is not a harness name")
+        check(harness not in named, f"harness_wakes names {harness} twice: {named.get(harness)!r} and {name!r}")
+        named[harness] = name
         check(cap is None or (type(cap) is int and cap >= 0), f"harness_wakes[{name!r}] must be a non-negative integer or null")
 
 
@@ -74,9 +79,7 @@ def cap_for(limits, harness):
     check_harness_wakes(limits)
     table = (limits or {}).get("harness_wakes")
     name = clean_harness(harness)
-    if isinstance(table, dict) and name in table:
-        return table[name]
-    return None
+    return next((cap for key, cap in (table or {}).items() if clean_harness(key) == name), None)
 
 
 def check(ok, message):
