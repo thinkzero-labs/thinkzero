@@ -130,7 +130,8 @@ class Plugin:
         seat = sess.seat(folder)
         if not seat.joined:
             seat.joined = True
-            self.run(root, folder, "me", *([f"model={sess.model}"] if sess.model else []))
+            done = self.run(root, folder, "me", *([f"model={sess.model}"] if sess.model else []))
+            seat.joined = done is not None and done.returncode == 0  # no seat yet: the next edit or brief asks again
 
     def shared(self, root: str, path: str, cwd: str) -> str:
         """Where agents share `path`: its git repo, or `cwd` once a fleet is named. Empty for a folder of its own."""

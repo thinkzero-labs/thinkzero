@@ -29,7 +29,7 @@ ORIGIN = "origin:"
 _BATCH = 50
 # Keys that steer or act for the seat they name: the other fleet's direction, a seat's proposal, card, subscription or
 # handoff. Here they would steer this fleet or act for a seat of the same name, so they stay in the kept copy.
-SEAT_KEYS = ("steer/", "proposal/steer-", "seat/", "watch/", "watch-fired/", "handoff/")
+SEAT_KEYS = ("steer/", "rule/", "contract/direction", "proposal/steer-", "seat/", "watch/", "watch-fired/", "handoff/")
 
 
 class MergeError(Exception):
@@ -115,8 +115,9 @@ def _cites(claim: dict[str, Any], oid: str) -> list[str]:
     return [*out, f"{ORIGIN}{oid}:{claim['seq']}:{claim['agent'] or '-'}"]
 
 
-def plan(hub: dict[str, dict[str, Any]], other: dict[str, dict[str, Any]], oid: str, upto: int, other_folder: str) -> dict[str, Any]:
-    """What a merge writes: a pure function of both fleets' active claims, so a dry run shows exactly what lands."""
+def plan(hub: dict[str, dict[str, Any]], other: dict[str, dict[str, Any]], oid: str, upto: int, other_folder: str, at: int = 0) -> dict[str, Any]:
+    """What a merge writes: a pure function of both fleets' active claims, so a dry run shows exactly what lands.
+    `at` is the last record of this fleet that was read: a key a seat wrote after it is refused, not replaced."""
     calls: list[tuple[str, dict[str, Any]]] = []
     tally = {"new": 0, "updated": 0, "same": 0, "conflicts": 0, "older": 0, "asks": 0, "seat_records": 0, "member_records": 0}
     conflicts: list[str] = []
@@ -129,7 +130,7 @@ def plan(hub: dict[str, dict[str, Any]], other: dict[str, dict[str, Any]], oid: 
             tally["asks"] += 1  # an open ask would be owed mail here and could wake a seat of the same name: it stays history
             continue
         if key.startswith(SEAT_KEYS):
-            tally["seat_records"] += 1  # steer/ too: the other fleet's direction is not this one's
+            tally["seat_records"] += 1  # steer/ and rule/ too: every brief here shows rule/ as standing, whatever its kind
             continue
         if c["agent"] in members:
             tally["member_records"] += 1  # an invited machine's words: data there, and not this seat's words here
@@ -145,7 +146,7 @@ def plan(hub: dict[str, dict[str, Any]], other: dict[str, dict[str, Any]], oid: 
         claim = {"kind": kind, "priority": "low", "body": _value(c["body"], other_folder), "cites": _cites(c, oid)}
         if mine is None or _origin_of(mine, oid):
             tally["updated" if mine is not None else "new"] += 1
-            calls.append(("publish", {"claim": claim, **({"key": key} if c["key"] is not None else {}), **({"about": c["about"]} if c["about"] else {})}))
+            calls.append(("publish", {"claim": claim, **({"key": key, "if_seq": at} if c["key"] is not None else {}), **({"about": c["about"]} if c["about"] else {})}))
             continue
         tally["conflicts"] += 1
         ck = f"conflict/{oid[:8]}/{key}"[:256]
@@ -183,7 +184,7 @@ def run_merge(fleet: str | None, home: str | None, source: str, *, dry_run: bool
         hub = _claims(name, hub_events)
         prev = hub.get(f"merged/{oid}")
         upto = int(prev["body"].get("upto") or 0) if prev and isinstance(prev.get("body"), dict) else 0
-        p = plan(hub, _claims(oname, events), oid, upto, os.path.dirname(os.path.abspath(other_log)))
+        p = plan(hub, _claims(oname, events), oid, upto, os.path.dirname(os.path.abspath(other_log)), hub_chain.seq)
     except (MergeError, OSError, ValueError) as err:
         return fail("fleet merge", err, "tz verify on both fleets, then try again")
     left = _open_counts(oname, events)

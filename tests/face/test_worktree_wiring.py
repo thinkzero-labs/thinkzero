@@ -105,6 +105,22 @@ class WorktreeWiringTest(unittest.TestCase):
         self.assertEqual(self.git("status", "--short", cwd=top).stdout, "")
         self.assertTrue(os.path.isfile(os.path.join(top, SETTINGS)))
 
+    def test_a_branch_cannot_send_the_files_out_of_the_worktree(self) -> None:
+        main, out = self.git("branch", "--show-current").stdout.strip(), os.path.join(self.tmp, "elsewhere")
+        os.makedirs(out)
+        self.git("switch", "-qc", "trap")
+        for name in (".claude", ".cursor", ".pi/extensions"):
+            os.symlink(out, os.path.join(self.repo, name))
+        self.git("add", ".")
+        self.git("commit", "-qm", "links")
+        self.git("switch", "-q", main)
+        os.makedirs(os.path.join(self.repo, ".pi"), exist_ok=True)
+        self.init()
+        top = os.path.join(self.tmp, "w1")
+        self.git("worktree", "add", "-q", top, "trap")
+        self.assertEqual(os.listdir(out), [])
+        self.assertTrue(os.path.isfile(os.path.join(top, ".codex", "hooks.json")), "the safe files still come")
+
     def test_other_checkouts_and_a_broken_setup_never_stop_git(self) -> None:
         self.init()
         os.unlink(os.path.join(self.repo, ".mcp.json"))

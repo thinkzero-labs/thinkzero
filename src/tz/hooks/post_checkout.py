@@ -73,8 +73,12 @@ def copy_wiring(src: str, dst: str) -> list[str]:
 
     wrote: list[str] = []
 
+    inside = os.path.join(os.path.realpath(dst), "")
+
     def new(rel: str) -> bool:
-        return not os.path.lexists(os.path.join(dst, rel))
+        """Not there yet, and not outside: a branch can hold `.claude` as a symlink to any folder on this machine."""
+        path = os.path.join(dst, rel)
+        return not os.path.lexists(path) and os.path.realpath(path).startswith(inside)
 
     def put(rel: str, text: str) -> None:
         i._write_kept(os.path.join(dst, rel), text)

@@ -130,7 +130,10 @@ export function createSeats({ harness, fleet = "", wake = true, warn = console.w
   }
 
   /** Take a seat, once: mail reaches only a seat that joined. This starts the fleet if the repo has none. */
-  const takeSeat = (id, seat) => (seat.joined ??= tz(id, seat.dir, ["me"], { ms: HOOK_MS }))
+  const takeSeat = (id, seat) =>
+    (seat.joined ??= tz(id, seat.dir, ["me"], { ms: HOOK_MS }).then(({ code }) => {
+      if (code !== 0) seat.joined = undefined // no seat yet, so the next edit or brief asks again
+    }))
 
   /** The session's state, kept for another hour. */
   const use = (id) => {
@@ -180,10 +183,11 @@ export function createSeats({ harness, fleet = "", wake = true, warn = console.w
         const edit = paths.length > 1 ? { tool_name: "apply_patch", tool_input: { patch } } : { tool_name: "Write", tool_input: { file_path: paths[0] } }
         const ask = async (who) => {
           const { code, stderr } = await hook(who, dir, "PreToolUse", edit)
-          return code === 2 && stderr.includes(" is held by ") ? stderr.trim() : "" // argparse exits 2 as well
+          if (code === 2 && stderr.includes(" is held by ")) return stderr.trim() // argparse exits 2 as well
+          return code === 0 ? "" : undefined // undefined is no answer
         }
         const refusal = await ask(id)
-        const said = refusal && self !== id ? await ask(self) : refusal
+        const said = refusal && self !== id ? ((await ask(self)) ?? refusal) : refusal // only a yes lifts a refusal
         const go = goTo(session, dir)
         if (!said || !go) return said
         // The commands tz names would run in the shell's folder, which is another fleet: there the file reads as free.

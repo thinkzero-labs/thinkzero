@@ -2,7 +2,7 @@
 // with this checkout's tz on PATH. Only OpenCode's side of the plugin API is stood in for here.
 import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
-import { mkdtempSync, realpathSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -82,6 +82,29 @@ test("a file another session holds is refused by name, until that session is del
   await assert.rejects(edit("three", "write", { path: "c.py" }), /c.py is held/)
   emit("session.deleted", "one")
   await until(() => edit("two", "write", { path: "a.py" }).then(() => true, () => false))
+})
+
+test("a check that gives no answer does not lift a refusal, and a failed join is tried again", async (t) => {
+  const bin = mkdtempSync(join(tmpdir(), "tzf"))
+  const joins = join(bin, "joined-once")
+  // Holds a.py against the session, breaks for its subagent, and fails the first join.
+  writeFileSync(
+    join(bin, "tz"),
+    `#!/bin/sh
+case "$1" in
+me) [ -e "${joins}" ] && touch "${joins}-twice"; [ -e "${joins}" ] || { touch "${joins}"; exit 1; } ;;
+hook) cat > /dev/null; [ "$TZ_SESSION" = child ] && exit 1; echo "tz: a.py is held by bob." >&2; exit 2 ;;
+esac
+`,
+    { mode: 0o755 },
+  )
+  const { edit } = await opencode(t)
+  const path = process.env.PATH
+  process.env.PATH = `${bin}:${path}`
+  t.after(() => (process.env.PATH = path))
+  await assert.rejects(edit("child", "write", { path: "a.py" }), /a.py is held by bob/)
+  await assert.rejects(edit("child", "write", { path: "a.py" }), /a.py is held by bob/)
+  assert.ok(existsSync(`${joins}-twice`))
 })
 
 test("mail starts a turn in an idle session, and a session's own turn stops the wait", async (t) => {

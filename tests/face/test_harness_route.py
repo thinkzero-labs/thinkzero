@@ -24,6 +24,10 @@ class HarnessCap(unittest.TestCase):
         self.assertIsNone(cap_for({"wakes": 1, "harness_wakes": {"pi": 2}}, "claude"))
         self.assertEqual(cap_for({"harness_wakes": {"claude": 3}}, "claude"), 3)
         self.assertIsNone(cap_for({"harness_wakes": {"claude": None}}, "claude"))
+        self.assertEqual(cap_for({"harness_wakes": {"Claude": 3}}, "claude"), 3)
+        for table in ({"Open Code!": 0}, {"Claude": None, "claude": 3}):  # one would cap unknown seats, the other hides a cap
+            with self.assertRaises(ValueError):
+                cap_for({"harness_wakes": table}, "claude")
         self.assertIsNone(cap_for({}, "pi"))
 
     def test_a_bad_cap_is_refused(self):

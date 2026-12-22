@@ -180,6 +180,18 @@ class HermesPluginTest(unittest.TestCase):
         self.assertEqual(len(log.output), 1)
         self.assertIn("the installed tz is older than this plugin needs", log.output[0])
 
+    def test_a_failed_join_is_tried_again(self) -> None:
+        ctx = self.load()
+        plugin = ctx.hooks["pre_tool_call"].__self__
+        with mock.patch.object(plugin, "run", return_value=None) as run:
+            for _ in range(2):
+                self.edit(ctx, "one")
+        self.assertEqual([c.args[2] for c in run.call_args_list].count("me"), 2)
+        with mock.patch.object(plugin, "run", wraps=plugin.run) as run:
+            for _ in range(2):
+                self.edit(ctx, "one")
+        self.assertEqual([c.args[2] for c in run.call_args_list].count("me"), 1)
+
     def test_the_brief_is_shown_when_it_says_something_new(self) -> None:
         ctx = self.load()
         turn = lambda: ctx.hooks["pre_llm_call"](session_id="one", is_first_turn=False)
