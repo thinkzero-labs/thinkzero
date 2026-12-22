@@ -451,7 +451,9 @@ flowchart TD
 
 ## Paths
 
-Every door stores a file path relative to the nearest folder at or above the file that holds `.git` (`git_top` in `daemon/autostart.py`). So `tz claim README.md` in a worktree and a hook call from the parent folder both store `README.md`, and the overlap is seen. A claim whose paths sit in two repos or worktrees is refused with exit `2`. The same relative path in another worktree is a different root, and the warning names the root.
+Every door stores a file path relative to the nearest folder at or above the file that holds `.git` (`git_top` in `daemon/autostart.py`). So `tz claim README.md` in a worktree and a hook call from the parent folder both store `README.md`, and the overlap is seen. On a disk that ignores case the path is spelled as the disk has it (`spell` in `daemon/repos.py`). A claim whose paths sit in two repos or worktrees is refused with exit `2`. The same relative path in another worktree is a different root, and the warning names the root.
+
+Which repo that root belongs to is the grant's `space`, an opaque id. A client sends what it knows of its clone (git dir, `origin`, first commits) and the daemon picks the space of a clone it has seen before, or a new one. Facts the log does not have yet go in the grant's `meta.git`, so a replay rebuilds the same table and each fact is written once. A tz from before 2.6.3 sends only the git dir, which still matches.
 
 ## Feed
 
@@ -584,6 +586,7 @@ What a shell agent can read and fake is in [Shell limits](PROTOCOL.md#shell-limi
 | `src/tz/daemon/lifecycle.py` | Daemon: pid lock, pinned config, grace, idle exit, backups, `tz up`, `tz stop` |
 | `src/tz/daemon/autostart.py` | Fleet and agent resolution, `ensure_daemon`, `hook_touch` |
 | `src/tz/daemon/leases.py` | Path leases as grants in the log: `LeaseStore`, socket requests, the no-daemon fallback |
+| `src/tz/daemon/repos.py` | Which clones are one repo (`git_facts`, `space_of`), and one spelling per path (`spell`) |
 | `src/tz/daemon/worker.py` | Worker RPC behind the four worker tools, for the Unix and hosted transports |
 | `src/tz/daemon/auth.py` | HMAC tickets, join codes, key file, socket path, `WIRE` |
 | `src/tz/daemon/paths.py` | Fleet home and folder paths. `session_id` names the harness session |

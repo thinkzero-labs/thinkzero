@@ -27,9 +27,12 @@ from typing import Any
 
 from .checks import EnvError
 from .paths import fleet_dir
+from .repos import git_facts
 
 LINK_FILE = "link.json"
 REPO_MARK = "tz-link"  # in a git common dir: `<inode> <the same repo's git dir on the machine the fleet lives on>`
+MACHINES_FILE = "machines.json"  # in the fleet folder: machine id -> its name in this fleet. "" is the machine the fleet lives on
+_ID = re.compile(r"[0-9a-f]{16}")
 WAIT = 2.0  # seconds a call may wait on the far daemon, where a local one gets milliseconds
 OPEN_S = 30.0  # a line that says nothing this long before it is up is dropped and dialled again
 KEEP_S = 8 * 3600.0  # a link with no new record this long closes. The next tz call opens it again
@@ -58,14 +61,80 @@ def link_of(folder: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) and all(isinstance(data.get(k), str) for k in ("host", "sock", "here", "there")) else None
 
 
-def linked_repo(common: str) -> str:
-    """The name the fleet knows this git dir by: its path on the machine the fleet lives on, else its own path."""
+def _mark_of(common: str) -> str | None:
+    """The path `tz join` paired this git dir with, on the machine the fleet lives on."""
     try:
         with open(os.path.join(common, REPO_MARK), encoding="utf-8") as fh:
             ino, _, path = fh.read(4200).strip().partition(" ")
-        return path if path and ino == str(os.stat(common).st_ino) else common  # a copied checkout is another repo
+        return path if path and ino == str(os.stat(common).st_ino) else None  # a copied checkout is another repo
     except (OSError, ValueError):
-        return common
+        return None
+
+
+def linked_repo(common: str) -> str:
+    """The name the fleet knows this git dir by: its path on the machine the fleet lives on, else its own path."""
+    return _mark_of(common) or common
+
+
+def repo_facts(root: str | None, link: dict[str, Any] | None = None, *, wait: float = 1.0) -> dict[str, Any] | None:
+    """What a claim says about its repo: `name`, the folder of its git dir, and its origin and first commits when it has them.
+    On a joined machine (`link`) a folder that `tz join` did not pair says which machine it is on."""
+    from .process import git_common_dir
+
+    if not root:
+        return None
+    common = git_common_dir(root) if os.path.exists(os.path.join(root, ".git")) else None
+    name = common or os.path.realpath(root)
+    if link is not None:
+        name = (_mark_of(common) if common else None) or f"{link['here']}:{name}"
+    return {"name": name, **({"machine": link["here"]} if link else {}), **(git_facts(root, common, wait=wait) if common else {})}
+
+
+def skew_of(folder: str) -> float:
+    """Seconds the other machine's clock is ahead of this one, as the link last saw it. Under two seconds is travel time."""
+    try:
+        with open(os.path.join(folder, "link.clock"), encoding="ascii") as fh:
+            ahead = float(fh.read(40))
+        return ahead if 2.0 <= abs(ahead) < 1e10 else 0.0
+    except (OSError, ValueError):
+        return 0.0
+
+
+def machine_id(home: str | None = None) -> str:
+    """A random id this machine keeps, so it gets the same name each time it joins a fleet, whatever its host is called that day."""
+    path = os.path.join(os.path.dirname(fleet_dir("x", home)), ".machine")
+    try:
+        with open(path, encoding="ascii") as fh:
+            if _ID.fullmatch(got := fh.read(64).strip()):
+                return got
+    except (OSError, ValueError):
+        pass
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _private(path, (new := os.urandom(8).hex()).encode())
+    return new
+
+
+def name_machine(folder: str, mid: str, want: str) -> tuple[str, str]:
+    """(this machine's name, the name for machine `mid`) in one fleet. No two machines share one, and each keeps its own."""
+    path = os.path.join(folder, MACHINES_FILE)
+    lock = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                names = {k: v for k, v in json.load(fh).items() if isinstance(v, str)}
+        except (OSError, ValueError, AttributeError):
+            names = {}
+        was = dict(names)
+        mine = names.setdefault("", short_host())
+        if mid not in names:
+            base, taken = re.sub(r"[^A-Za-z0-9._-]", "", want)[:40] or "machine", {n.casefold() for n in names.values()}
+            names[mid] = next(n for i in range(1, 10_000) if (n := base if i == 1 else f"{base}-{i}").casefold() not in taken)
+        if names != was:
+            _private(path, json.dumps(names).encode())
+        return mine, names[mid]
+    finally:
+        os.close(lock)
 
 
 def short_host() -> str:
@@ -74,7 +143,7 @@ def short_host() -> str:
 
 def _repos(base: str) -> dict[str, dict[str, Any]]:
     """The git checkouts at `base` and one folder below it: relative path -> git dir, first commits and origin."""
-    from .process import git_common_dir, git_text
+    from .process import git_common_dir
 
     out: dict[str, dict[str, Any]] = {}
     try:
@@ -87,25 +156,20 @@ def _repos(base: str) -> dict[str, dict[str, Any]]:
             if rel != "." or not os.path.isfile(os.path.join(top, ".git")):
                 continue
         if common := git_common_dir(top):
-            out[rel] = {"common": common, "roots": git_text(top, ["rev-list", "--max-parents=0", "HEAD"], timeout=20.0).split(),
-                        "origin": _origin(git_text(top, ["config", "--get", "remote.origin.url"]).strip())}
+            facts = git_facts(top, common, wait=20.0)
+            out[rel] = {"common": common, "roots": facts.get("roots") or [], "origin": facts.get("url") or ""}
     return out
 
 
-def _origin(url: str) -> str:
-    """`git@host:a/b.git` and `https://host/a/b` as one string."""
-    m = re.fullmatch(r"(?:[a-z+]+://)?(?:[^@/]+@)?([^:/]+)(?::\d+/|[:/])/*(.+?)/*(?:\.git)?/*", url)
-    return f"{m[1].lower()}/{m[2]}" if m else url
-
-
 def _same_repo(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    """The person named both folders, so one shared first commit is enough here, also for a fork."""
     return bool(set(a["roots"]) & set(b["roots"])) or bool(a["origin"] and a["origin"] == b["origin"])
 
 
 # ---- the machine the fleet lives on: run by the other one over ssh ----
 
 
-def host_info(path: str, home: str | None = None) -> dict[str, Any]:
+def host_info(path: str, home: str | None = None, *, machine: str = "", name: str = "") -> dict[str, Any]:
     """What a second machine needs to join the fleet of `path`. Holds the fleet's key, so it goes down the ssh pipe only."""
     from .auth import ensure_key, sock_path
     from .autostart import ensure_daemon, git_top, mark_fleet, resolve_repo_fleet
@@ -122,7 +186,8 @@ def host_info(path: str, home: str | None = None) -> dict[str, Any]:
     mark_fleet(root, fleet, home)
     from .. import __version__
 
-    return {"tz": __version__, "fleet": fleet, "base": base, "sock": sock_path(folder), "name": short_host(), "key": ensure_key(folder).hex(),
+    ours, yours = name_machine(folder, machine, name) if _ID.fullmatch(machine) else (short_host(), None)
+    return {"tz": __version__, "fleet": fleet, "base": base, "sock": sock_path(folder), "name": ours, "you": yours, "key": ensure_key(folder).hex(),
             "repos": _repos(base), "ready": os.path.isfile(os.path.join(base, ".mcp.json"))}
 
 
@@ -175,7 +240,7 @@ def _host_stream(fleet: str, home: str | None, have: dict[str, Any], out: Any) -
         size = int(have.get("size") or 0)
         head = log.read(size)
         pos = size if len(head) == size and hashlib.sha256(head).hexdigest() == have.get("sha256") else 0
-        say({"$from": pos})
+        say({"$from": pos, "now": time.time()})
         if pos and b'"$value"' in head:  # a value the other side lost, or never got before its line dropped
             for sha in _VALUE.findall(head):
                 ship(sha.decode())
@@ -241,10 +306,10 @@ def _why(host: str, code: int, err: str) -> str:
     return f"{host} said: {said.removeprefix('tz link-host: ') or f'exit {code}'}"
 
 
-def _ask_host(host: str, path: str) -> dict[str, Any]:
+def _ask_host(host: str, path: str, home: str | None = None) -> dict[str, Any]:
     ssh = shlex.split(os.environ.get("TZ_SSH") or "ssh")
     asks = sys.stdin.isatty()  # a person can accept the host key or type a password; a script must not hang on it
-    proc = subprocess.run([*ssh, *_SSH, *([] if asks else ["-o", "BatchMode=yes"]), host, _far(["link-host", "--", path])], stdin=None if asks else subprocess.DEVNULL, capture_output=True)
+    proc = subprocess.run([*ssh, *_SSH, *([] if asks else ["-o", "BatchMode=yes"]), host, _far(["link-host", "--machine", machine_id(home), "--as", short_host(), "--", path])], stdin=None if asks else subprocess.DEVNULL, capture_output=True)
     if proc.returncode:
         raise LinkError(_why(host, proc.returncode, proc.stderr.decode("utf-8", "replace")))
     try:
@@ -264,7 +329,7 @@ def join_machine(target: str, *, directory: str = ".", home: str | None = None) 
     host, path = parse_target(target) or (_ for _ in ()).throw(LinkError(f"{target!r} is not user@host:path"))
     here = os.path.realpath(directory)
     here = git_top(here) or here
-    info = _ask_host(host, path)
+    info = _ask_host(host, path, home)
     fleet, there = info["fleet"], info["repos"]
     mine = _repos(here)
     pairs = [(mine[rel]["common"], there[rel]["common"]) for rel in mine if rel in there and _same_repo(mine[rel], there[rel])]
@@ -287,10 +352,8 @@ def join_machine(target: str, *, directory: str = ".", home: str | None = None) 
         os.rename(folder, aside)
     elif old is None:  # another path, another name: that fleet stays where it is, and no tz call here reads it any more
         aside = next((d for n in was.values() if os.path.isfile(os.path.join(d := fleet_dir(n, home), "log.jsonl")) and not link_of(d)), None)
-    link = {"host": host, "path": path, "sock": info["sock"], "here": short_host(), "there": info["name"],
+    link = {"host": host, "path": path, "sock": info["sock"], "here": info.get("you") or short_host(), "there": info["name"],
             "aside": aside or (old or {}).get("aside"), "was": {**was, **((old or {}).get("was") or {})}}
-    if link["here"] == link["there"]:
-        link["here"] += "-2"
     os.makedirs(folder, mode=0o700, exist_ok=True)
     _private(os.path.join(folder, LINK_FILE), json.dumps(link).encode())  # first: from here nothing on this machine writes a log in this folder
     ensure_face_dir(folder)
@@ -530,7 +593,10 @@ class _Line:
                 for raw in lines:
                     if out is None:  # a login file may print above the link's first line
                         if raw.startswith(b'{"$from":'):
-                            size = json.loads(raw)["$from"]
+                            first = json.loads(raw)
+                            size = first["$from"]
+                            if type(first.get("now")) in (int, float):
+                                _private(os.path.join(self.folder, "link.clock"), f"{first['now'] - time.time():.3f}".encode())
                             if size not in (0, have["size"]):
                                 raise ValueError("the other machine sent a wrong start")
                             whole = size == 0  # a whole copy is built beside the old one

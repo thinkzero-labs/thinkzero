@@ -884,12 +884,14 @@ def hook_holders(fleet: str, paths: list[str], *, home: str | None = None, sessi
     nothing and writes nothing. [] when clear or there is no fleet, None when the log cannot be read. `ahead`: only seats
     that held a path before this one did. A later shared claim must not stop the first holder, or each waits for the other."""
     from .leases import LeaseStore, _inside, repo_id
+    from .remote import link_of, repo_facts
+    from .repos import same_clone
 
     if not os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")):
         return []
     me = (_agent_name(agent) if agent else None) or session_seat(fleet, session, home)
     try:
-        mine = repo_id(worktree_root(os.path.abspath(cwd or os.getcwd())))
+        mine = repo_facts(worktree_root(os.path.abspath(cwd or os.getcwd())), link_of(fleet_dir(fleet, home)))
     except Exception:
         return []
     try:
@@ -902,7 +904,7 @@ def hook_holders(fleet: str, paths: list[str], *, home: str | None = None, sessi
         if rec.get("status") != "live" or not isinstance(rec.get("paths"), list):
             continue
         root = rec.get("root") if isinstance(rec.get("root"), str) else None
-        if mine and root and not rec.get("any_root") and (rec.get("repo") or repo_id(root)) != mine:
+        if mine and root and not rec.get("any_root") and not same_clone(mine, rec.get("known") or {"names": [rec.get("repo") or repo_id(root)]}):
             continue
         since = first if type(first := rec.get("first")) is int else at  # an older daemon sends no `first`, but its rows come in order
         held = [p for p in rec["paths"] if isinstance(p, str)]

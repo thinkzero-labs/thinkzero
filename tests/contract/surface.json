@@ -47,7 +47,7 @@
   "launch": {"flags": {"--fleet|-f": {"kind": "Store"}, "--home": {"kind": "Store"}}, "positionals": []},
   "leave": {"flags": {"--fleet|-f": {"kind": "Store"}, "--home": {"kind": "Store"}, "--json": {"kind": "StoreTrue"}}, "positionals": [{"name": "why", "nargs": "?"}]},
   "link": {"flags": {"--fleet|-f": {"kind": "Store"}, "--home": {"kind": "Store"}, "--host": {"kind": "Store"}, "--remote-dir": {"kind": "Store"}, "--socket": {"kind": "Store"}, "--ssh": {"kind": "Store"}}, "positionals": [{"name": "far", "nargs": "..."}]},
-  "link-host": {"flags": {"--fleet|-f": {"kind": "Store"}, "--home": {"kind": "Store"}, "--stream": {"kind": "StoreTrue"}}, "positionals": [{"name": "path", "nargs": "?"}]},
+  "link-host": {"flags": {"--as": {"kind": "Store"}, "--fleet|-f": {"kind": "Store"}, "--home": {"kind": "Store"}, "--machine": {"kind": "Store"}, "--stream": {"kind": "StoreTrue"}}, "positionals": [{"name": "path", "nargs": "?"}]},
   "live": {"flags": {"--all": {"kind": "StoreTrue"}, "--filter": {"kind": "Store"}, "--fleet|-f": {"kind": "Store"}, "--focus": {"kind": "StoreTrue"}, "--home": {"kind": "Store"}, "--once": {"kind": "StoreTrue"}, "-n|--every": {"kind": "Store"}}, "positionals": []},
   "me": {"flags": {"--fleet|-f": {"kind": "Store"}, "--home": {"kind": "Store"}, "--json": {"kind": "StoreTrue"}}, "positionals": [{"name": "sets", "nargs": "*"}]},
   "narrate": {"flags": {"--dry-run": {"kind": "StoreTrue"}, "--every": {"kind": "Store"}, "--fleet|-f": {"kind": "Store"}, "--home": {"kind": "Store"}, "--hours": {"kind": "Store"}, "--least": {"kind": "Store"}, "--model": {"kind": "Store"}}, "positionals": []},

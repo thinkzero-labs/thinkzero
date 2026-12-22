@@ -32,6 +32,7 @@ from ..daemon.autostart import (
     worktree_root,
 )
 from ..daemon.leases import LeaseStore, OldDaemonError, repo_id
+from ..daemon.repos import spell
 from .output import _KIND_RULES, EXIT_MISS, EXIT_OVERLAP, _clean, ago, drift_line, fail, held_for, next_step, overlap_line
 
 _TOKEN = re.compile(r"\w+|[^\w\s]", re.UNICODE)
@@ -829,7 +830,7 @@ def _under(root: str, spot: str) -> str | None:
     """
     real = os.path.realpath(spot)
     if real == root or real.startswith(root + os.sep):
-        return os.path.relpath(real, root)
+        return spell(root, os.path.relpath(real, root))
     here = spot
     while (up := os.path.dirname(here)) != here:  # typed through the workspace, under any spelling of it
         here = up
@@ -1574,7 +1575,8 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
         if named:
             spot, path = token, token
         elif spot == root or spot.startswith(root + os.sep):
-            path = "." if spot == root else os.path.relpath(spot, root) + ("/" if token.endswith("/") else "")
+            path = "." if spot == root else spell(root, os.path.relpath(spot, root)) + ("/" if token.endswith("/") else "")
+            spot = os.path.normpath(os.path.join(root, path))
         disp = token if named or (work != root and not work.startswith(root + os.sep)) else path
         matched_root: str | None = root if not named and (spot == root or spot.startswith(root + os.sep)) else None
         leases = [] if question else list(LeaseStore(name, home=home).reap().get('leases', {}).values())

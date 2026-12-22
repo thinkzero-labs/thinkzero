@@ -48,6 +48,7 @@ class ResourceStore:
         self.grants: dict[str, dict[str, Any]] = {}
         self.by_request: dict[tuple[str, str | None, str], str] = {}
         self.etags: dict[tuple[str | None, str], dict[str, Any]] = {}
+        self.one: dict[str, str] = {}  # spaces found to be one repo -> the first of them, set by the daemon
         self.refused: set[tuple[str, str]] = set()  # (asker, the grant in its way): one log line each, however often it retries
 
     def _busy(self, fleet: Any, caller: Caller, scope: str, board: str | None, reason: str, others: list[dict[str, Any]], deps: dict[str, str], **extra: Any) -> dict[str, Any]:
@@ -66,12 +67,13 @@ class ResourceStore:
     def active(self, scope: str | None = None, *, board: str | None = None, now_ms: int | None = None, space: str | None = None) -> list[dict[str, Any]]:
         t = _now_ms(now_ms)
         out = []
+        here = self.one.get(space or "", space)
         for g in self.grants.values():
             if g["released_seq"] is not None or g["expires_ms"] <= t:
                 continue
             if board is not None and g["board"] != board:
                 continue
-            if space is not None and g["space"] not in (None, space):
+            if space is not None and self.one.get(g["space"], g["space"]) not in (None, here):
                 continue
             if scope is None or _hits(g["scope"], scope, tails=space is None or g["space"] is None):
                 out.append(dict(g))
@@ -100,7 +102,7 @@ class ResourceStore:
 
     def acquire(self, fleet: Any, caller: Caller, scope: str, *, mode: str | None = None, capacity: int | None = None, ttl_ms: int | None = None, request_id: str | None = None, board: str | None = None, depends_on: dict[str, str] | None = None, note: str = "", meta: dict[str, Any] | None = None, space: str | None = None, now_ms: int | None = None, sub: str | None = None) -> dict[str, Any]:
         """`sub` names one editor under the seat (a child agent): two subs of one holder still conflict.
-        `space` names the tree a scope lives in (one repo). Grants in two different spaces never meet; a grant with none meets all."""
+        `space` names the tree a scope lives in (one repo). Grants in two spaces meet only when `one` joins them; a grant with none meets all."""
         sc = _clean_scope(scope)
         bname = clean_board(board)
         check_board_access(caller, bname, fleet.state._boards)

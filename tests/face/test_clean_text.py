@@ -211,7 +211,7 @@ class ScreenSanitizationTests(unittest.TestCase):
         })
         assert_clean(self, md)
 
-        with mock.patch.object(unmerged, "merged", return_value=False), mock.patch.object(unmerged, "_here", return_value="repo"):
+        with mock.patch.object(unmerged, "merged", return_value=False), mock.patch.object(unmerged, "_here", return_value={"name": "repo"}):
             line, _settled = unmerged.judge(
                 "/tmp",
                 f"bob{EVIL}",
@@ -219,7 +219,7 @@ class ScreenSanitizationTests(unittest.TestCase):
                 [f"src/{EVIL}.py"],
                 NOW - 10,
                 ref=f"origin/{EVIL}",
-                here="repo",
+                here={"name": "repo"},
                 now=NOW,
             )
             assert line is not None
