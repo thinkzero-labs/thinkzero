@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shlex
 import socketserver
 import subprocess
@@ -31,6 +32,7 @@ from . import door, hosts, needs, reader
 from .reader import DAY, clean, safe
 
 HOST, DEMO_PORT = "127.0.0.1", 8831
+PORTS = range(20000, 60000)  # where a page with no fixed port picks one
 STATIC = Path(__file__).resolve().parent / "static"
 HARNESS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor", "pi": "Pi"}
 PROJECT = r"[A-Za-z][A-Za-z0-9_-]{0,23}"
@@ -993,6 +995,23 @@ class Server(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
+def bound(port: int) -> Server:
+    """A server on this port, or on one picked at random when it is 0. The system hands out free ports nearly in order, so
+    the next one could be guessed. A picked port is taken without address reuse: with it, macOS lets us bind over another program."""
+    for want in [port] if port else [*(secrets.choice(PORTS) for _ in range(20)), 0]:
+        server = Server((HOST, want), Web, bind_and_activate=False)
+        server.allow_reuse_address = bool(port)
+        try:
+            server.server_bind()
+            server.server_activate()
+            return server
+        except OSError:
+            server.server_close()
+            if want == port:
+                raise
+    raise AssertionError("the last try returns or raises")
+
+
 class Web(BaseHTTPRequestHandler):
     """Loopback only. A request from another site, or with another Host, is refused before anything is read. So is one without
     the page's key, except for the page's own files and for trading a code for the key."""
@@ -1098,13 +1117,13 @@ class Web(BaseHTTPRequestHandler):
 
 def make(port: int = 0, *, demo: bool = False, fleet: str = "tz", home: str | None = None, me: str = "human", only: set[str] | None = None,
          state: str | Path | None = None) -> Any:
-    """A server bound to loopback, not yet serving. Port 0 picks a free one."""
+    """A server bound to loopback, not yet serving. Port 0 picks a free one at random."""
     from tz.cli.wake import driven, waiting
     from tz.daemon.autostart import os_user
     from tz.daemon.paths import fleet_log_path
     from tz.daemon.remote import link_of
 
-    server: Any = Server((HOST, port), Web)
+    server: Any = bound(port)
     server.lock = Lock()
     server.addr = f"{HOST}:{server.server_port}"
     server.door = door.Door()

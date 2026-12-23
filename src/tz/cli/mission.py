@@ -73,7 +73,7 @@ def stop_page(fleet: str, home: str | None) -> bool:
             os.kill(got["pid"], signal.SIGTERM)
         except OSError:
             live = False
-    return live  # the file stays: setup opens the page once, and the next start takes the same address
+    return live  # the file stays: setup opens the page once, and the next start writes its own address there
 
 
 def start_page(fleet: str, home: str | None) -> str | None:
@@ -159,7 +159,7 @@ def serve(fleet: str, home: str | None, idle_s: float = IDLE_S) -> int:
                 seen[0] = time.monotonic()
             return ok
 
-    # A free port, new at each start. On an address that comes back, another program could have served its own files while
+    # A free port, picked at random at each start. On an address that comes back, another program could have served its own files while
     # this was down, and a browser that saw them can keep them and run them later in the real page
     try:
         server = make(0, fleet=fleet, home=home, me=os_user() or "human")

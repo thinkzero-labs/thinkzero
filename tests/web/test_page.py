@@ -514,6 +514,22 @@ class Store(Base):
 
 
 class Http(unittest.TestCase):
+    def test_a_page_with_no_port_picks_one_at_random(self):
+        import socket
+
+        with socket.socket() as other:  # another program, on every address of this computer
+            other.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            other.bind(("", 0))
+            other.listen()
+            taken = other.getsockname()[1]
+            with fleet.bound(0) as free:
+                want = free.server_port
+            self.assertIn(want, fleet.PORTS)
+            with mock.patch.object(fleet.secrets, "choice", side_effect=[taken] + [want] * 19), fleet.bound(0) as s:
+                self.assertEqual(s.server_port, want)  # not over the other program
+            with mock.patch.object(fleet.secrets, "choice", return_value=taken), fleet.bound(0) as s:
+                self.assertNotIn(s.server_port, (0, taken))  # nothing picked was free: the system gives one
+
     def test_http(self):
         with fleet.make(0, demo=True) as s:
             t = threading.Thread(target=s.serve_forever, daemon=True)

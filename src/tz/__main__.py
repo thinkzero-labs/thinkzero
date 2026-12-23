@@ -407,7 +407,7 @@ def _cmd_fleet(args: argparse.Namespace) -> int:
             mission.show(args.fleet, args.home)
         return 0
     if alone:
-        return fail("fleet", "the page did not start in the background", "tz fleet --port 8830, which serves it until you stop it")
+        return fail("fleet", "the page did not start in the background", "tz fleet --port 0, which serves it until you stop it")
     return run(args.fleet, args.home, demo=args.demo, port=args.port, me=args.me, only=args.ask, show=args.show)
 
 

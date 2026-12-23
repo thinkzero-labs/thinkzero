@@ -249,5 +249,5 @@ These stay in `page.json` beside the fleet log and never reach the fleet: the ot
 - It does not write summaries, switch harnesses or move work. A handoff is a note you paste.
 - Reports are filed under a project by keyword. That is a guess, not ownership.
 - Text that looks like a key, a login or a signed link is hidden on the page and refused in a request. The check is a pattern match. It can miss a secret, so keep them out of the fleet. It also hides some plain text: a 40-character commit id, a link with `?`, the words after "password". A title or project name with such a word is refused too, so say "sign-in reset", not "password reset".
-- A program that runs as you can read the key and act as you on the page. Other users of the computer and other sites cannot.
-- A tab you leave open after the page stopped keeps asking the same address. If another program takes that address, it can show things in that tab, but it cannot read or send. Close the tab and run `tz fleet`.
+- A program that runs as you can read the key and act as you on the page. Other sites cannot. Another user of the computer cannot while the page runs. After it stops, do not reload an old tab: close it and run `tz fleet`.
+- A tab you leave open after the page stopped keeps asking the same address. If another program takes that address, it can show things in that tab and read what you type there, but it cannot reach your fleet. Close the tab and run `tz fleet`.
