@@ -102,9 +102,9 @@ TZ_AGENT=bob tz wake-driver -- your-agent --resume "$BOB_SESSION" "New tz mail a
 - A [handoff](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/handoff.md) passes the task. Each tool keeps its own conversation, files and running processes.
 - A seat outside Claude Code, Codex, Pi, Hermes, OpenCode and OpenClaw wakes only while a driver runs for it. A driver for one session stops when the daemon restarts, and a `--fresh` one reconnects.
 
-## Protocol engineering
+## Coordination engineering
 
-Prompt engineering asked what to say. Context engineering asked what the model sees. Harness engineering asked what loop to wrap around one model. All three stop at the edge of one agent. tz works on the layer every harness stands on: what each agent reads before it acts, what it writes after, and how it waits for and wakes the others, whichever harness it runs in. How it works: [Architecture](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/ARCHITECTURE.md).
+Prompt engineering asked what to say. Context engineering asked what the model sees. Harness engineering asked what loop to wrap around one model. All three stop at the edge of one agent. Coordination engineering, a form of protocol engineering, starts there. tz works on the layer every harness stands on: what each agent reads before it acts, what it writes after, and how it waits for and wakes the others, whichever harness it runs in. How it works: [Architecture](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/ARCHITECTURE.md).
 
 ## Docs
 

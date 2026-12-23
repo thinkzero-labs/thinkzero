@@ -1,6 +1,6 @@
 # Design
 
-How tz fits the harness you already use, why it is built this way, what we don't know yet and what comes next.
+How tz fits the harness you already use, why it is built this way, what we don't know yet and what comes next. We call this work coordination engineering. It is also a form of protocol engineering.
 
 [Harnesses](#how-tz-fits-your-harness) · [Design choices](#design-choices) · [Open questions](#open-questions) · [Roadmap](#roadmap) · [Architecture](ARCHITECTURE.md)
 
