@@ -19,7 +19,7 @@ from tz.cli import handoff
 from tz.cli.asks import with_fields
 from tz.core.fleet import State
 from tz.core.log import encode_line
-from tz.daemon.autostart import os_user
+from tz.daemon.autostart import os_user, person_seats
 from tz.daemon.paths import fleet_log_path
 from tz.web import needs, tools
 from tz.web.page import Demo, Local, Refused, World, be, make, person_of, wire_say
@@ -1410,6 +1410,17 @@ class RealDaemon(unittest.TestCase):
                 self.assertEqual([(a["question"], a["covered"]) for a in w.fleet_read().view()["away"]], [("Name it total?", True)])
             finally:
                 page.server_close()
+
+    def test_an_agents_seat_is_not_kept_as_the_persons_name(self) -> None:
+        home = os.path.join(self.tmp, "home")
+        self.assertEqual(self.tz("bob", "me", "model=m-1").returncode, 0)
+        self.assertEqual(self.tz("sal", "put", "note/s", "read for sal").returncode, 0)  # an agent wrote under the person's name, with no card
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            for name in ("bob", "lead", "Lead", "coordinator"):
+                self.assertFalse(be("vw", home, name), name)
+            self.assertNotIn("bob", person_seats("vw", home))
+            self.assertTrue(be("vw", home, "sal"))
+            self.assertEqual(person_seats("vw", home)[0], "sal")
 
     def test_the_page_of_a_real_fleet_looks_for_the_coordinators_driver_and_seldom_again_after_a_no(self) -> None:
         import fcntl

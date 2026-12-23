@@ -1156,12 +1156,21 @@ def person_of(fleet: str, home: str | None) -> str:
     return next(iter(person_seats(fleet, home)), "human")
 
 
+def agents_seat(fleet: str, home: str | None, name: str) -> bool:
+    """Is this name an agent's: `lead`, the coordinator, or a seat whose own card names a harness, a model or a parent. A harness at its
+    join alone does not count, since an agent that reads the person's mail for them joins under the person's name."""
+    from tz.cli.cards import _stored
+
+    return name.lower() in {"lead", needs.COORDINATOR} or not {"harness", "model", "parent"}.isdisjoint(_stored(fleet, home, name)[0])
+
+
 def be(fleet: str, home: str | None, me: str) -> bool:
-    """Keep `me` as the seat the person sends as. False when that name can't be one, or there is no fleet yet."""
+    """Keep `me` as the seat the person sends as. False when that name can't be one or is an agent's, or there is no fleet yet.
+    The kept name has the person's say (see `person_seats`), so an agent's name would give that agent the same."""
     from tz.daemon.paths import fleet_log_path
 
     log = Path(fleet_log_path(fleet, home))
-    if not named_seat(me) or not log.is_file():
+    if not named_seat(me) or not log.is_file() or agents_seat(fleet, home, me):
         return False
     local = Local(log.parent / "page.json")
     local.save(local.load() | dict(me=me))

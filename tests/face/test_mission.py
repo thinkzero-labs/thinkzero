@@ -222,6 +222,9 @@ class Mission(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "as eve"):  # an agent named in the environment gets a page of its own, also in a terminal
             self.tz("fleet", "--me", "eve", "--no-open", TZ_AGENT="eve")
         self.assertEqual((self.tz("fleet")[0], self.addr()["me"]), (0, "dana"))
+        with self.assertRaisesRegex(AssertionError, "lead is an agent's seat, so it is not kept.*as lead"):  # typed by the person: that page only
+            self.tz("fleet", "--me", "lead", "--no-open")
+        self.assertEqual((self.tz("fleet")[0], self.addr()["me"]), (0, "dana"))
         rc, out = self.tz("fleet", "--me", "not a name")
         self.assertEqual((rc, "take seat names" in out), (2, True), out)
         page = subprocess.Popen([sys.executable, "-P", "-m", "tz", "fleet", "--me", "eve", "--no-open"], cwd=self.repo, env=self.env | {"CLAUDECODE": "1"}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
