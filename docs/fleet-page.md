@@ -8,7 +8,7 @@ tz fleet            # your fleet
 tz fleet --stop     # stop the page that runs in the background
 ```
 
-The first `tz init` or `tz join` you run in a terminal opens this page by itself and leaves it running in the background. `tz fleet` then opens the same page again and gives your prompt back. With no page running, `tz fleet` serves it until you press Ctrl-C. When its output is not a terminal, as when an agent or a script runs it, nobody can press Ctrl-C, so it starts the page in the background, prints the link and returns. `tz fleet --port N`, `--demo`, `--me` and `--ask` always serve until stopped, so an agent runs them in the background.
+The first `tz init` or `tz join` you run in a terminal opens this page by itself and leaves it running in the background. `tz fleet` then opens the same page again and gives your prompt back. With no page running, `tz fleet` serves it until you press Ctrl-C. When its output is not a terminal, as when an agent or a script runs it, nobody can press Ctrl-C, so it starts the page in the background, prints the link and returns. `tz fleet --port N`, `--demo` and `--ask` always serve until stopped, and so does `--me` when an agent gives it, so an agent runs them in the background.
 
 The page runs on your computer and listens on loopback only. It reads the fleet log. It sends and sets only what you pressed for, after it showed who gets it or the exact text.
 
@@ -238,7 +238,7 @@ These stay in `page.json` beside the fleet log and never reach the fleet: the ot
 | Flag | What it does |
 |---|---|
 | `--demo` | Open a made-up fleet |
-| `--me NAME` | The seat you send as. Default is your login name. If agents call you something else, the page asks once and then reads for both names |
+| `--me NAME` | The seat you send as. Default is your login name. Typed by you in a terminal it is kept for this fleet, so plain `tz fleet` and the background page use it too. If agents call you something else, the page asks once and then reads for both names |
 | `--ask SEAT` | Only these seats can be asked. Repeat for more |
 | `--port N` | Default: a new one at each start, or 8831 with `--demo`. A port you fix yourself is only for a computer that nobody else uses |
 | `--no-open` | Print the link only |

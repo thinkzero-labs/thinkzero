@@ -79,12 +79,13 @@ def stop_page(fleet: str, home: str | None) -> bool:
 def start_page(fleet: str, home: str | None) -> str | None:
     """The address of this fleet's page, starting it if it is not up. None when it did not start."""
     from .. import __version__
+    from ..web.page import person_of
 
     got = saved(fleet, home)
     if answers(got):
-        if got.get("version") == __version__ and got.get("key"):
+        if got.get("version") == __version__ and got.get("key") and got.get("me") == person_of(fleet, home):
             return f"http://127.0.0.1:{got['port']}/"
-        stop_page(fleet, home)  # an older tz serves it
+        stop_page(fleet, home)  # an older tz serves it, or it sends under the name the person had before
     root = str(Path(__file__).resolve().parents[2])
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys([root, *filter(None, env.get("PYTHONPATH", "").split(os.pathsep))]))
@@ -141,9 +142,8 @@ def after_setup(fleet: str, home: str | None, *, open_it: bool = True) -> str:
 def serve(fleet: str, home: str | None, idle_s: float = IDLE_S) -> int:
     """The background process. It leaves when nobody has asked for the page in `idle_s`, or when another took its place."""
     from .. import __version__
-    from ..daemon.autostart import os_user
     from ..web.door import proof
-    from ..web.page import Web, make
+    from ..web.page import Web, make, person_of
 
     seen, me = [time.monotonic()], os.urandom(8).hex()
 
@@ -162,7 +162,7 @@ def serve(fleet: str, home: str | None, idle_s: float = IDLE_S) -> int:
     # A free port, picked at random at each start. On an address that comes back, another program could have served its own files while
     # this was down, and a browser that saw them can keep them and run them later in the real page
     try:
-        server = make(0, fleet=fleet, home=home, me=os_user() or "human")
+        server = make(0, fleet=fleet, home=home, me=(person := person_of(fleet, home)))
     except OSError:
         return 1
     server.RequestHandlerClass = Page
@@ -170,7 +170,7 @@ def serve(fleet: str, home: str | None, idle_s: float = IDLE_S) -> int:
         server.world.read()
     except (OSError, ValueError):
         pass  # the page says the fleet cannot be read
-    path, mine = addr_path(fleet, home), {"id": me, "pid": os.getpid(), "port": server.server_port, "version": __version__, "key": server.door.key}
+    path, mine = addr_path(fleet, home), {"id": me, "pid": os.getpid(), "port": server.server_port, "version": __version__, "key": server.door.key, "me": person}
     tmp = path.with_name(f"{ADDR}.{os.getpid()}")
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
         json.dump(mine, fh)

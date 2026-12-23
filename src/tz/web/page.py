@@ -440,7 +440,7 @@ def summaries(state: Any, changes: list[dict[str, Any]], names: list[str], label
 
 class Local:
     """What the person decided on this page. Kept in one local file, never on the fleet."""
-    BLANK: dict[str, Any] = dict(verified={}, goals={}, coordinators={}, aside=[], caught=0, caught_at=0, reviewed={}, also="", theme="", home={})
+    BLANK: dict[str, Any] = dict(verified={}, goals={}, coordinators={}, aside=[], caught=0, caught_at=0, reviewed={}, also="", theme="", home={}, me="")
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -1148,6 +1148,27 @@ def make(port: int = 0, *, demo: bool = False, fleet: str = "tz", home: str | No
     return server
 
 
+def person_of(fleet: str, home: str | None) -> str:
+    """The seat the person sends as on this fleet: the name they last gave `tz fleet --me`, else their login name."""
+    from tz.daemon.autostart import os_user
+    from tz.daemon.paths import fleet_log_path
+
+    kept = Local(Path(fleet_log_path(fleet, home)).parent / "page.json").load()["me"]
+    return kept if named_seat(kept) else os_user() or "human"
+
+
+def be(fleet: str, home: str | None, me: str) -> bool:
+    """Keep `me` as the seat the person sends as. False when that name can't be one, or there is no fleet yet."""
+    from tz.daemon.paths import fleet_log_path
+
+    log = Path(fleet_log_path(fleet, home))
+    if not named_seat(me) or not log.is_file():
+        return False
+    local = Local(log.parent / "page.json")
+    local.save(local.load() | dict(me=me))
+    return True
+
+
 def first_name() -> str:
     """What agents may call the person at this computer: "ada" when the seat is `adalovelace`. The page asks before it reads for it, since it may be someone else's name."""
     try:
@@ -1159,12 +1180,11 @@ def first_name() -> str:
 
 
 def run(fleet: str | None, home: str | None, *, demo: bool = False, port: int | None = None, me: str | None = None, only: list[str] | None = None, show: bool = True) -> int:
-    from tz.core.types import valid_name
     from tz.daemon.autostart import os_user, resolve_repo_fleet
     from tz.daemon.paths import fleet_log_path
 
     name = fleet or resolve_repo_fleet()[0]
-    person = me or os_user() or "human"
+    person = me or (os_user() or "human" if demo else person_of(name, home))
     if not valid_name(person) or any(not valid_name(n) for n in only or ()):
         print("tz fleet: --me and --ask take seat names, like ada or claude-2", file=sys.stderr)
         return 2

@@ -208,6 +208,27 @@ class Mission(unittest.TestCase):
         rc, out = self.tz("fleet", TZ_NO_OPEN="1")
         self.assertEqual((rc, len(self.urls())), (0, 1), out)
 
+    def test_the_name_you_give_once_is_kept_and_an_agents_is_not(self) -> None:
+        self.tz("init")
+        [url] = self.urls()
+        was = self.addr()["me"]
+        rc, out = self.tz("fleet", "--me", "dana")
+        self.assertEqual((rc, "you are dana on this fleet" in out, self.addr()["me"]), (0, True, "dana"), out)
+        self.assertNotEqual(was, "dana")
+        self.gone(url)  # that page sent under the old name
+        pid = self.addr()["pid"]
+        self.assertEqual(self.tz("fleet")[0], 0)
+        self.assertEqual((self.addr()["me"], self.addr()["pid"]), ("dana", pid))
+        rc, out = self.tz("fleet", "--me", "not a name")
+        self.assertEqual((rc, "take seat names" in out), (2, True), out)
+        page = subprocess.Popen([sys.executable, "-P", "-m", "tz", "fleet", "--me", "eve", "--no-open"], cwd=self.repo, env=self.env | {"CLAUDECODE": "1"}, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        try:
+            self.assertIn("as eve", page.stdout.readline() if page.stdout else "")
+        finally:
+            page.kill()
+            page.communicate()
+        self.assertEqual((self.tz("fleet")[0], self.addr()["me"]), (0, "dana"))
+
     def test_nobody_else_gets_a_browser(self) -> None:
         for why, tty, env in (("a pipe", False, {}), ("an agent", True, {"CLAUDECODE": "1"}), ("ssh", True, {"SSH_CONNECTION": "a 1 b 2"}), ("ci", True, {"CI": "true"}), ("scratch", True, {"TZ_NO_OPEN": "1"})):
             with self.subTest(why):

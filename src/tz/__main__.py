@@ -385,9 +385,9 @@ def _print_mission(fleet: str, home: str | None, open_it: bool = True, width: in
 def _cmd_fleet(args: argparse.Namespace) -> int:
     from .cli import mission
     from .cli.output import fail
-    from .daemon.autostart import resolve_repo_fleet
+    from .daemon.autostart import person_name, resolve_repo_fleet
     from .daemon.paths import fleet_log_path
-    from .web.page import run
+    from .web.page import be, run
 
     if args.dry_run or args.json:  # without merge these would serve the page, and a caller that waits for an answer hangs
         return fail("fleet", f"{'--dry-run' if args.dry_run else '--json'} goes with merge", "tz fleet merge OTHER --dry-run")
@@ -396,6 +396,9 @@ def _cmd_fleet(args: argparse.Namespace) -> int:
         up = mission.stop_page(args.fleet, args.home)
         print("tz fleet: closed the page setup opened. tz fleet brings it back" if up else "tz fleet: no page is running in the background", file=sys.stderr)
         return 0 if up else 1
+    if args.me and not args.demo and person_name() and be(args.fleet, args.home, args.me):  # typed by the person, so it holds from now on. An agent's --me is for its own page only
+        print(f"tz fleet: you are {args.me} on this fleet. Plain tz fleet opens as {args.me} from now on", file=sys.stderr)
+        args.me = None
     plain = not (args.demo or args.port is not None or args.me or args.ask)
     up, tty = plain and mission.answers(mission.saved(args.fleet, args.home)), sys.stdout.isatty()
     # nobody at a terminal to press Ctrl-C: an agent that ran the page here would wait on it until its own timeout
