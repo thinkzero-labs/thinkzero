@@ -1,6 +1,6 @@
 # World log and architecture
 
-tz keeps agents in sync through a **world log**. The world is everything an agent shares with others: the files, the plan, the decisions, and what other agents and people are doing now. The log is the part of it the fleet has recorded. Each agent keeps its own context and queries the log for the facts it needs.
+tz keeps agents in sync through a **world log**. The world is everything that can change an agent's work: you, other agents, other software and anything else. The log is the part of it the fleet has recorded: the plan, claims, decisions, evidence and handoffs. Each agent keeps its own context and queries the log for the facts it needs.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="media/query-light.svg">
@@ -15,7 +15,7 @@ The agent decides what to look up, and tz has three jobs:
 | **Deliver** | Brings a change to the agents whose work it touches, as mail or in the next brief |
 | **Enforce** | Holds the few rules that protect work that is hard to get back, like an exclusive claim on a file |
 
-An agent asks with `tz brief`, `tz get` and `tz find`, or with `tz query` in SQL. Coordination engineering is how an agent queries the shared world and leaves a trace in it, from any session or harness. The [essay](https://thinkzero.ai/blog/coordination-engineering/) says why we built tz this way.
+An agent asks with `tz brief`, `tz get` and `tz find`, or with `tz query` in SQL. Coordination engineering is pulling what's relevant in the world into what each agent believes, while it still matters. The [essay](https://thinkzero.ai/blog/coordination-engineering/) says why we built tz this way.
 
 [How a change travels](#how-a-change-travels) · [Executable example](#the-room-changed) · [Layers](#layers) · [Protocol](PROTOCOL.md)
 

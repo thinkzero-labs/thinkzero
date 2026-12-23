@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" width="880" height="340" role="img" aria-label="thinkzero. Keep your agents in sync. Claude Code, Codex, Pi, Grok Build and any shell connect through tz to one shared world.">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 340" width="880" height="340" role="img" aria-label="thinkzero. Keep your agents in sync. Claude Code, Codex, Pi, Grok Build and any shell connect through tz to one shared log.">
 <style>
 text { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Segoe UI', Arial, sans-serif; fill: #161616; }
 .mono { font-family: 'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace; }
@@ -17,8 +17,8 @@ text { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 
 <text x="70" y="48" font-size="20" letter-spacing="-.4">thinkzero</text>
 <text x="36" y="164" font-size="52" font-weight="300" letter-spacing="-2.2">Keep your</text>
 <text x="36" y="220" font-size="52" font-weight="300" letter-spacing="-2.2">agents in sync<tspan class="hot">.</tspan></text>
-<text class="mid" x="38" y="262" font-size="16.5">Connect agents across harnesses through</text>
-<text class="mid" x="38" y="286" font-size="16.5">one shared world they can query.</text>
+<text class="mid" x="38" y="262" font-size="16.5">One shared log they can all search,</text>
+<text class="mid" x="38" y="286" font-size="16.5">from any harness.</text>
 <g opacity="0.3"><path d="M460.0 274.0L644.0 318.0L644.0 325.0L460.0 281.0Z" fill="#ecece7" stroke="#b9b9b2" /><path d="M644.0 318.0L828.0 274.0L828.0 281.0L644.0 325.0Z" fill="#dfdfd9" stroke="#b9b9b2" /><path d="M644.0 230.0L828.0 274.0L644.0 318.0L460.0 274.0Z" fill="#ffffff" stroke="#b9b9b2" /></g>
 <g opacity="0.55"><path d="M460.0 262.0L644.0 306.0L644.0 313.0L460.0 269.0Z" fill="#ecece7" stroke="#b9b9b2" /><path d="M644.0 306.0L828.0 262.0L828.0 269.0L644.0 313.0Z" fill="#dfdfd9" stroke="#b9b9b2" /><path d="M644.0 218.0L828.0 262.0L644.0 306.0L460.0 262.0Z" fill="#ffffff" stroke="#b9b9b2" /></g>
 <g opacity="1"><path d="M460.0 250.0L644.0 294.0L644.0 301.0L460.0 257.0Z" fill="#ecece7" stroke="#b9b9b2" /><path d="M644.0 294.0L828.0 250.0L828.0 257.0L644.0 301.0Z" fill="#dfdfd9" stroke="#b9b9b2" /><path d="M644.0 206.0L828.0 250.0L644.0 294.0L460.0 250.0Z" fill="#ffffff" stroke="#b9b9b2" /></g>
