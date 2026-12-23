@@ -53,7 +53,7 @@ class PassiveHookTest(unittest.TestCase):
         cmd = [sys.executable, "-P", "-m", "tz", "hook", "--fleet", "pas"]
         if later:  # the hook's own clock, some seconds ahead
             cmd = [sys.executable, "-P", "-c", f"import time,sys,runpy\n_t=time.time\ntime.time=lambda: _t()+{later}\nsys.argv=['tz','hook','--fleet','pas']\nrunpy.run_module('tz', run_name='__main__')"]
-        done = subprocess.run(cmd, input=json.dumps(payload), cwd=self.repo, env=self.env(agent, **extra), capture_output=True, text=True, timeout=30)
+        done = subprocess.run(cmd, input=json.dumps(payload), cwd=self.repo, env=self.env(agent, **extra), capture_output=True, encoding="utf-8", timeout=30)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout
 
