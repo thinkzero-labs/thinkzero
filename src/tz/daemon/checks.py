@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import fcntl
 import os
+import shlex
 import shutil
 import sys
 
@@ -200,7 +201,7 @@ def check_log(folder: str) -> str:
             continue
         if not gone and got > best[0]:
             best = (got, os.path.join(bdir, name))
-    fix = f"The best whole backup has {best[0]} records. Copy it over: cp {best[1]} {path}" if best[1] else f"No whole backup is in {bdir}. Repair or remove that line by hand"
+    fix = f"The best whole backup has {best[0]} records. Copy it over: cp {shlex.quote(best[1])} {shlex.quote(path)}" if best[1] else f"No whole backup is in {bdir}. Repair or remove that line by hand"
     raise EnvError(f"{path} is damaged near line {bad or 1}, and {lost} record{'s' if lost != 1 else ''} after it cannot be read. tz will not start on this log, so nothing is written on top. Keep a copy of the file first. {fix}")
 
 

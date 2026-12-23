@@ -907,7 +907,7 @@ def _write_check(fleet_name, home, sock_path, scopes, session_id, seat, agent, t
                 if one and one.get("ok") and isinstance(one.get("holds"), list):
                     got = [h for h in one["holds"] if isinstance(h, dict)]
                     if ex := next((h for h in got if h.get("mode") == "exclusive" and not h.get("apart")), None):  # apart: another machine's
-                        return f"exclusive: {_clean(ex.get('holder'), 40)} holds {scope}. Run tz wait {scope}.", got, one, None
+                        return f"exclusive: {_clean(ex.get('holder'), 40)} holds {scope}. Run tz wait {shlex.quote(scope)}.", got, one, None
                     if len(scopes) == 1:
                         holds, reply = got, one
                     continue
@@ -1051,7 +1051,7 @@ def _strict_gate(fleet, home, socket_path, session, who, scopes, stream, exit_2)
         held = [p for p in decision.get("paths") or [] if isinstance(p, str)] or scopes  # an older daemon sends no paths
         holder = f" held by {decision['holder']}" if isinstance(decision.get("holder"), str) else ""
         return _blocked(f"tz hook --block: {decision.get('reason') or 'exclusive conflict'}{holder}. "
-                        f"Run tz wait --scope {held[0]}, then retry.", stream, exit_2)
+                        f"Run tz wait --scope {shlex.quote(held[0])}, then retry.", stream, exit_2)
     return None
 
 
@@ -1211,7 +1211,7 @@ def _claim_gate(fleet, home, paths, session, who, cwd):
     also = sorted({_clean(h.get("seat"), 40) for h in held[1:]} - {seat})
     note = _clean(first.get("intent"), 120).replace('"', "'") if first.get("intent") != "edit" else ""  # "edit" is the hook's own claim: no news
     print(f"tz: {path} is held by {seat}" + (f" (and {', '.join(also)})" if also else "") + (f', who wrote: "{note}"' if note else "")
-          + f". Nothing was written. Ask them: tz ask {seat} \"may I edit {path}?\" Or wait: tz wait --scope {path}", file=sys.stderr)
+          + f". Nothing was written. Ask them: tz ask {seat} \"may I edit {path}?\" Or wait: tz wait --scope {shlex.quote(path)}", file=sys.stderr)
     return 2
 
 
@@ -3279,7 +3279,7 @@ def run_init(
     if verbose:  # every row init has always printed, then the first steps
         rows = [("dir", abs_dir), ("daemon", daemon_line), ("wrote", wrote + (f" ({git_note}{', but for the tracked ones below' if tracked else ''})" if git_note else "")), ("harnesses", "  ".join(f"{r['name']}:{r['status']}" for r in env_rows))]
         if getattr(out, "isatty", lambda: False)():  # a join code goes to a terminal only, never into a log or a pipe
-            rows.append(("invite", f"captain agent -> {invite['code']}{f' --home {abs_home}' if abs_home else ''}"))
+            rows.append(("invite", f"captain agent -> {invite['code']}{f' --home {shlex.quote(abs_home)}' if abs_home else ''}"))
         rows += check_rows + [r for r in (tracked_row, auth_row, left_row, other_row, cursor_row) if r] + [("undo", "tz init --remove"), ("watch", "tz agents"), ("claim", 'TZ_AGENT=<your name> tz claim <path> "what you will change"')]
         rows += [*first, ("world", "tz world")]
     else:  # what a first-time person must read: that it is on, what it wired and what is left, what to type. A second machine joins with `tz invite`

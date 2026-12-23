@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -88,11 +89,11 @@ class WorktreeWiringTest(unittest.TestCase):
         os.makedirs(os.path.join(top, ".codex"))
         said = row(top, "init")
         self.assertTrue(said.startswith("✗"), said)
-        self.assertIn(f"Codex runs the hooks of the main checkout, and tz is not set up there. fix: cd {self.repo} && tz init", said)
+        self.assertIn(f"Codex runs the hooks of the main checkout, and tz is not set up there. fix: cd {shlex.quote(self.repo)} && tz init", said)
         for cwd in (self.repo, top):  # wired: what is left is the person's trust, asked in the main checkout
             said = row(cwd, "init")
             self.assertTrue(said.startswith("→"), said)
-            self.assertIn(f"cd {self.repo} && codex", said)
+            self.assertIn(f"cd {shlex.quote(self.repo)} && codex", said)
         bare, tree = os.path.join(self.tmp, "b.git"), os.path.join(self.tmp, "w2")
         self.git("clone", "-q", "--bare", self.repo, bare)
         self.git("worktree", "add", "-q", tree, cwd=bare)

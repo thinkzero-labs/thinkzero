@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -131,11 +132,11 @@ class HermesPluginTest(unittest.TestCase):
         self.addCleanup(subprocess.run, ["tz", "stop"], cwd=other, capture_output=True)
         ctx = self.load()
         self.assertIsNone(self.edit(ctx, "one", os.path.join(other, "b.py")))
-        self.assertIn(f"Or wait: cd {other} && tz wait --scope b.py\n", self.edit(ctx, "three", os.path.join(other, "b.py"))["message"])
-        self.assertTrue(self.edit(ctx, "three", os.path.join(other, "b.py"))["message"].endswith(f": cd {other} && tz ...\nYour edit was not made. If it is still not made when you finish, tell your user that, and who holds the file."))
+        self.assertIn(f"Or wait: cd {shlex.quote(other)} && tz wait --scope b.py\n", self.edit(ctx, "three", os.path.join(other, "b.py"))["message"])
+        self.assertTrue(self.edit(ctx, "three", os.path.join(other, "b.py"))["message"].endswith(f": cd {shlex.quote(other)} && tz ...\nYour edit was not made. If it is still not made when you finish, tell your user that, and who holds the file."))
         self.assertIsNone(self.edit(ctx, "one", os.path.join(other, "tz ask log.md")))  # only the two commands get the cd, not a name that reads like one
         said = self.edit(ctx, "three", os.path.join(other, "tz ask log.md"))["message"]
-        self.assertTrue(said.startswith("tz: tz ask log.md is held by ") and f"Or wait: cd {other} && tz wait --scope tz ask log.md\n" in said, said)
+        self.assertTrue(said.startswith("tz: tz ask log.md is held by ") and f"Or wait: cd {shlex.quote(other)} && tz wait --scope 'tz ask log.md'\n" in said, said)
         self.assertIsNone(self.edit(ctx, "one"))
         with mock.patch.dict(os.environ, {"HOME": self.tmp}):
             self.assertEqual(self.edit(ctx, "two", "~/other/b.py")["action"], "block")

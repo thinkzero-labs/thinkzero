@@ -10,8 +10,8 @@ git config --global user.email check@example.invalid && git config --global user
 [ -d .git ] || { git init -q . && git add -A && git commit -qm "exported commit"; }
 echo "== $(uname -sm) $(python -V) git $(git --version | cut -d' ' -f3) node $(command -v node >/dev/null && node --version || echo none)"
 
-PYTHONPATH=src python -W error -m unittest discover -s tests >/tmp/suite.log 2>&1; rc=$?
-grep -E '^Ran |^OK|^FAILED' /tmp/suite.log
+python tools/run_tests.py >/tmp/suite.log 2>&1; rc=$?
+tail -1 /tmp/suite.log
 grep -E '^(ERROR|FAIL):' /tmp/suite.log | head -20
 [ $rc -eq 0 ] || { echo "FAIL: suite"; exit 1; }
 

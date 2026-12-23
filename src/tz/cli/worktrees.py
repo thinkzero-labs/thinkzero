@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import subprocess
 import sys
 from typing import Any, TextIO
@@ -247,7 +248,7 @@ def run_sync(cwd: str, *, every: bool = False, w: TextIO | None = None) -> int:
                 rc, text = git(r["path"], "rebase", ref)
                 if rc:
                     git(r["path"], "rebase", "--abort")
-                    w.write(f"{name}: rebase onto {ref} conflicts. Left as it was. Rebase it by hand: git -C {r['path']} rebase {ref}\n")
+                    w.write(f"{name}: rebase onto {ref} conflicts. Left as it was. Rebase it by hand: git -C {shlex.quote(r['path'])} rebase {shlex.quote(ref)}\n")
                 else:
                     w.write(f"{name}: rebased {r['ahead']} commit{'s' * (r['ahead'] != 1)} onto {ref}\n")
             failed += rc != 0
@@ -287,7 +288,7 @@ def run_retire(cwd: str, paths: list[str], *, merged_only: bool = False, moved: 
                     refused += 1
                 else:
                     state = f"merged into {ref}" if r["merged"] else f"not merged: {r['ahead']} commit{'s' * (r['ahead'] != 1)} only on {r['branch']}"
-                    w.write(f"retired {r['path']} ({r['branch']} at {r['head'][:7]}, {state}). Bring it back: git -C {repo} worktree add {r['path']} {r['branch']}\n")
+                    w.write(f"retired {r['path']} ({r['branch']} at {r['head'][:7]}, {state}). Bring it back: git -C {shlex.quote(repo)} worktree add {shlex.quote(r['path'])} {shlex.quote(r['branch'])}\n")
                     done += 1
             else:
                 w.write(f"tz wt retire: kept {r['path']}: {r['why']}\n")

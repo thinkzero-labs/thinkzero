@@ -644,8 +644,9 @@ def replay_wait(folder: str) -> float:
         return 0.0
 
 
-def ensure_daemon(fleet: str, *, home: str | None = None, timeout: float = 3.0) -> dict[str, Any]:
-    """Return a live stand for `fleet`, respawning when the socket is dead."""
+def ensure_daemon(fleet: str, *, home: str | None = None, timeout: float = 15.0) -> dict[str, Any]:
+    """Return a live stand for `fleet`, respawning when the socket is dead. A start that fails exits and ends the wait at once, so
+    `timeout` only matters on a busy computer, where a healthy start took over 5 s: at 3 s the first command there failed."""
     from .lifecycle import daemon_status
 
     if not valid_name(fleet):
@@ -693,7 +694,7 @@ def ensure_daemon(fleet: str, *, home: str | None = None, timeout: float = 3.0) 
         except OSError:
             log_from = 0
         proc = popen_detached(cmd, log_out, _child_env())
-        deadline = time.monotonic() + max(0.2, float(timeout)) * (10 if "up" in cmd[:5] else 1) + replay_wait(folder)  # a program may import and run START
+        deadline = time.monotonic() + max(0.2, float(timeout)) * (2 if "up" in cmd[:5] else 1) + replay_wait(folder)  # a program may import and run START
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 break
@@ -704,6 +705,7 @@ def ensure_daemon(fleet: str, *, home: str | None = None, timeout: float = 3.0) 
             time.sleep(0.03)
         if proc.poll() is None:
             threading.Thread(target=proc.wait, name=f"tz-reap-{fleet}", daemon=True).start()
+            raise TimeoutError(f"the daemon of fleet {fleet!r} is still starting, because this computer is busy. Run the same command again")
         tail = ""
         try:
             with open(log_out, "rb") as logf:
@@ -974,7 +976,7 @@ def hook_check(fleet: str, paths: list[str], *, home: str | None = None, session
     if held is None:
         return "lease: the lease log is unreadable, overlap unknown"  # never fail open silently
     if ex := next((h for h in held if h["exclusive"]), None):
-        return f"exclusive: {ex['seat']} holds {ex['path']}. Run tz wait {ex['path']}."
+        return f"exclusive: {ex['seat']} holds {ex['path']}. Run tz wait {shlex.quote(ex['path'])}."
     shared = [f"{h['seat']} holds {h['path']}" for h in held]
     return ("lease: " + "; ".join(list(dict.fromkeys(shared))[:3])) if shared else None
 
@@ -1061,7 +1063,7 @@ def hook_touch(
     except (OSError, ValueError):
         return None
     if not res.get("ok"):
-        return f"exclusive: {res['holder']} holds {path}. Run tz wait {path}."
+        return f"exclusive: {res['holder']} holds {path}. Run tz wait {shlex.quote(path)}."
     bits: list[str] = []
     for item in res.get("overlaps") or []:
         if item.get("kind") == "drift":

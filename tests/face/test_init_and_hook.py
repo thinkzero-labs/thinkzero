@@ -210,7 +210,7 @@ class TestInitKeepsUserFiles(InitHookTestBase):
 
         pre = self._read(work, ".claude/settings.local.json")["hooks"]["PreToolUse"]
         self.assertEqual(len(pre), 2)
-        self.assertTrue(pre[0]["hooks"][0]["command"].endswith("hook --fleet keep --home " + os.path.join(self.tmp, "h") + " --claim --block"))
+        self.assertTrue(pre[0]["hooks"][0]["command"].endswith("hook --fleet keep --home " + shlex.quote(os.path.join(self.tmp, "h")) + " --claim --block"))
         self.assertEqual(pre[0]["hooks"][1]["command"], "echo mine")
         self.assertEqual(pre[1]["hooks"][0]["command"], "/opt/bin/lintz hook --fleet ci")  # not tz
 
@@ -296,20 +296,20 @@ class TestTzInit(InitHookTestBase):
             self.assertEqual(pre[0]["hooks"][0]["command"], "echo other")
             self.assertEqual(pre[1]["matcher"], HOOK_MATCHER)
             self.assertEqual(HOOK_MATCHER, "Edit|Write")
-            self.assertTrue(pre[1]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {home} --claim"))
+            self.assertTrue(pre[1]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {shlex.quote(home)} --claim"))
             start = settings["hooks"]["SessionStart"]
             self.assertEqual(start[0]["matcher"], "startup|resume|compact")
-            self.assertTrue(start[0]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {home}"))
+            self.assertTrue(start[0]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {shlex.quote(home)}"))
             stop = settings["hooks"]["Stop"]
             self.assertNotIn("matcher", stop[0])
-            self.assertTrue(stop[0]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {home}"))
+            self.assertTrue(stop[0]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {shlex.quote(home)}"))
             self.assertEqual(len(stop), 2)  # the question check, and the background wait that wakes an idle session on mail
-            self.assertTrue(stop[1]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {home} --wake"))
+            self.assertTrue(stop[1]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {shlex.quote(home)} --wake"))
             self.assertEqual((stop[1]["hooks"][0]["asyncRewake"], stop[1]["hooks"][0]["timeout"]), (True, 12 * 3600))
             end = settings["hooks"]["SessionEnd"]  # the seat leaves when the session ends. No matcher: the hook skips /clear itself
             self.assertEqual(len(end), 1)
             self.assertNotIn("matcher", end[0])
-            self.assertTrue(end[0]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {home}"))
+            self.assertTrue(end[0]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {shlex.quote(home)}"))
 
             # 4. Verify .claude-plugin/plugin.json manifest
             plugin_path = os.path.join(work, ".claude-plugin", "plugin.json")
