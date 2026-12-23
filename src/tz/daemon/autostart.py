@@ -587,7 +587,7 @@ def daemon_command(fleet: str, home: str | None = None, *, check: bool = True) -
     A fleet started from a program file pins options the auto stand does not have, so the auto stand
     would refuse its log. With `check`, that case fails here with the command to run.
     """
-    from .lifecycle import ConfigMismatchError, check_pinned_config, recorded_program, trusted_program
+    from .lifecycle import ConfigMismatchError, came_with, check_pinned_config, program_sha, recorded_program, trusted_program
     from .checks import EnvError
 
     folder = fleet_dir(fleet, home)
@@ -597,9 +597,12 @@ def daemon_command(fleet: str, home: str | None = None, *, check: bool = True) -
     prog = None if linked else recorded_program(folder)
     if prog and os.path.isfile(prog):
         if not trusted_program(folder, fleet, prog):
+            inside = came_with(folder, prog)
+            why = "sits in the same checkout as the fleet's own folder, so a clone can bring both" if inside else (
+                "is not the one it was last started from. A pull or another branch can change it" if program_sha(folder) else "is not one tz has a record of yet")
             raise EnvError(
-                f"fleet {fleet!r} is down and its program file {prog} is not the one it was last started from. A pull or another branch can change it, "
-                f"and it is code, so tz did not run it. Read it, then start it once: tz up {shlex.quote(prog)} --daemon. After that tz starts it again by itself"
+                f"fleet {fleet!r} is down and its program file {prog} {why}. It is code, so tz did not run it. Read it, then start it"
+                f"{'' if inside else ' once'}: tz up {shlex.quote(prog)} --daemon.{'' if inside else ' After that tz starts it again by itself'}".rstrip(".")
             )
         cmd = [sys.executable, "-P", "-m", "tz", "up", prog, "--grace", "120", "--expect", fleet]
     else:

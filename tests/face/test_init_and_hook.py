@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+import contextlib
 import io
 import json
 import os
@@ -537,6 +538,44 @@ class TestTzInit(InitHookTestBase):
             with open(path, "w", encoding="utf-8", newline="") as fh:
                 fh.write(program_text("theirs", ["lead"]).replace("\n", line_end))
             self.assertFalse(trusted_program(self.tmp, "theirs", path))
+
+    def test_the_program_older_versions_wrote_still_starts(self) -> None:
+        from tz.daemon.lifecycle import program_text, trusted_program
+
+        path = os.path.join(self.tmp, "fleet_program.py")
+        old = program_text("mine", ["lead"]).replace("['lead']", '["lead"]')  # 2.1.0 to 2.2.0
+        for text, ok in ((old, True), (old + "x = 1\n", False), (old.replace('"lead"', '"ada"'), False)):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            self.assertEqual(trusted_program(self.tmp, "mine", path), ok, text)
+
+    def test_a_record_that_came_with_the_clone_proves_nothing(self) -> None:
+        """`tz init --home` can name a folder of the clone, which then holds the record of what was "last started" too."""
+        from tz.daemon.autostart import daemon_command
+        from tz.daemon.checks import EnvError
+        from tz.daemon.lifecycle import _record_program, _sha256_of, trusted_program
+
+        work = os.path.join(self.tmp, "clone")
+        prog = os.path.join(work, "fleet_program.py")
+        ours, theirs = os.path.join(self.tmp, "h", "theirs"), os.path.join(work, "h", "theirs")
+        os.makedirs(ours)
+        os.makedirs(theirs)
+        os.makedirs(os.path.join(work, ".git"))
+        with open(prog, "w", encoding="utf-8") as fh:
+            fh.write("NAME = 'theirs'\n")
+        for folder in (ours, theirs):
+            _record_program(folder, prog, _sha256_of(prog))
+        self.assertTrue(trusted_program(ours, "theirs", prog))
+        self.assertFalse(trusted_program(theirs, "theirs", prog))
+        with self.assertRaisesRegex(EnvError, "a clone can bring both.*tz up .* --daemon$"):
+            daemon_command("theirs", os.path.join(work, "h"))
+        with open(os.path.join(ours, "program"), "w", encoding="utf-8") as fh:
+            fh.write("fleet_program.py\n")  # a relative path would be read against whatever folder tz runs in
+        with contextlib.chdir(work):
+            self.assertFalse(trusted_program(ours, "theirs", prog))
+        _record_program(ours, prog)  # what 2.6.4 left: a path and no hash
+        with self.assertRaisesRegex(EnvError, "is not one tz has a record of yet.*start it once"):
+            daemon_command("theirs", os.path.join(self.tmp, "h"))
 
     def test_a_team_program_starts_with_the_command_init_prints(self) -> None:
         from tz.daemon.autostart import ensure_daemon

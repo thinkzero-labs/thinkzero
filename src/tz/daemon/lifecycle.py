@@ -248,7 +248,32 @@ def _init_wrote(path: str, fleet: str) -> bool:
         captains = ast.literal_eval(found[1]) if found else None
     except (OSError, ValueError, SyntaxError, RecursionError, MemoryError):
         return False
-    return isinstance(captains, list) and all(isinstance(c, str) for c in captains) and data == program_text(fleet, captains).encode("utf-8")
+    if not isinstance(captains, list) or not all(isinstance(c, str) for c in captains):
+        return False
+    texts = [program_text(fleet, captains)]
+    if captains == ["lead"]:  # 2.1.0 to 2.2.0 wrote this one line with double quotes
+        texts.append(texts[0].replace("['lead']", '["lead"]'))
+    return data in [text.encode("utf-8") for text in texts]
+
+
+def program_sha(folder: str) -> str:
+    """The hash of the program the fleet in `folder` was last started from, or `""`: tz before 2.6.5 kept none."""
+    try:
+        with open(os.path.join(folder, PROGRAM_SHA), encoding="utf-8") as fh:
+            return fh.read(100).strip()
+    except (OSError, ValueError):
+        return ""
+
+
+def came_with(folder: str, path: str) -> bool:
+    """Is the fleet's folder inside the program's own git checkout? Then a clone can bring both, and the record proves nothing."""
+    from .._home import user_home
+    from .autostart import git_top
+
+    top = git_top(os.path.realpath(path))
+    if not top or os.path.realpath(top) == os.path.realpath(user_home()):  # a home folder kept in git is the person's own
+        return False
+    return os.path.commonpath((os.path.realpath(top), os.path.realpath(folder))) == os.path.realpath(top)
 
 
 def trusted_program(folder: str, fleet: str, path: str) -> bool:
@@ -257,13 +282,9 @@ def trusted_program(folder: str, fleet: str, path: str) -> bool:
     if _init_wrote(path, fleet):
         return True
     ran = recorded_program(folder)
-    if not ran or os.path.realpath(ran) != os.path.realpath(path):
+    if not os.path.isabs(ran) or os.path.realpath(ran) != os.path.realpath(path) or came_with(folder, path):
         return False
-    try:
-        with open(os.path.join(folder, PROGRAM_SHA), encoding="utf-8") as fh:
-            want = fh.read(100).strip()
-    except (OSError, ValueError):
-        return False
+    want = program_sha(folder)
     return bool(want) and want == _sha256_of(path)
 
 
