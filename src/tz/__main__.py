@@ -180,7 +180,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
     except Exception as err:
         print(f"tz init: {err}", file=sys.stderr)
         return 2
-    if not args.no_daemon:
+    if ready["daemon"]["started"]:
         _print_mission(ready["fleet"], args.home, args.show, ready["width"])
     from .daemon.autostart import person_name
     from .hooks.install import codex_step

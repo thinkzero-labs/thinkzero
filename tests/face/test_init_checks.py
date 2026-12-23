@@ -147,7 +147,7 @@ class InitChecks(unittest.TestCase):
         which = lambda n: "/bin/codex" if n == "codex" else None  # noqa: E731
         home, opens = os.path.join(self.tmp, "h"), f"cd {os.path.realpath(self.repo)} && codex"
         text, ready = self._init(which=which)
-        self.assertIn(f"Codex skips them until you trust them once: {opens}, then pick Trust all and continue", text)
+        self.assertIn(f"Codex skips them until you trust them once. Check that every command in .codex/hooks.json runs tz, then: {opens}, and pick Trust all and continue", text)
         self.assertEqual(codex_step(ready, True).splitlines()[1], "    " + opens)
         self.assertIn("codex exec does so without telling you", codex_step(ready, True))
         self.assertTrue(codex_step(ready, False).startswith('tell the person: "One step left for Codex'))

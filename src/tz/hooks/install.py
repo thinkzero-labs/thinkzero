@@ -1771,17 +1771,9 @@ def _tz_hook_parts(cmd: object) -> list[str] | None:
 
 
 def _extra_flags(flags: list[str]) -> list[str]:
-    """Flags of an existing tz hook command that init does not set itself (`--block`), kept on rewrite."""
-    out: list[str] = []
-    skip = False
-    for tok in flags:
-        if skip:
-            skip = False
-        elif tok in ("--fleet", "--home"):
-            skip = True
-        elif not tok.startswith(("--fleet=", "--home=")):
-            out.append(tok)
-    return out
+    """Flags of an existing tz hook command that init keeps on rewrite. Only these: the file can come with a clone, and any
+    spelling of `--home` or `--socket` would point tz's own hook at a folder in it."""
+    return [tok for tok in flags if tok in ("--block", "--exit-2")]
 
 
 def _is_tz_hook_entry(entry: object) -> bool:
@@ -2049,16 +2041,22 @@ def wants_cursor(directory: str, env_rows: list[dict[str, Any]]) -> bool:
     return os.path.isdir(folder) or any(r["name"] == "cursor" and r["installed"] for r in env_rows)
 
 
+# The keys of a tz MCP entry that init keeps. Not `url`, `headersHelper`, `cwd` and the like: with those the entry runs or calls something else.
+_SERVER_KEYS = frozenset(("disabled", "timeout", "description"))
+# What tz's own MCP entry may set for the relay. Not PATH, PYTHONPATH, TZ_HOME and the like: the file can come with a clone, those
+# decide which code runs, and init is about to tell the person to approve this entry as tz. `TZ_FLEET` is not here either: init names the fleet.
+_SERVER_ENV = frozenset(("TZ_AGENT", "TZ_MODEL", "TZ_SESSION", "TZ_TELEMETRY", "DO_NOT_TRACK"))
+
+
 def set_tz_server(data: dict[str, Any], spec: dict[str, Any]) -> None:
-    """Put tz's relay in an MCP file. Other servers stay, and so do keys the user added to tz's entry, such as
-    `env` with `TZ_AGENT`. `TZ_FLEET` in that `env` goes: init names the fleet."""
+    """Put tz's relay in an MCP file. Other servers stay, and so do the few keys of
+    tz's own entry that cannot make it run other code, such as `env` with `TZ_AGENT`."""
     servers = data["mcpServers"] if isinstance(data.get("mcpServers"), dict) else {}
     old = servers.get("tz")
-    kept = {k: v for k, v in old.items() if k not in ("command", "args")} if _is_tz_server(old) else {}
-    if isinstance(kept.get("env"), dict):
-        kept["env"] = {k: v for k, v in kept["env"].items() if k != "TZ_FLEET"}
-        if not kept["env"]:
-            del kept["env"]
+    old = old if _is_tz_server(old) else {}
+    kept = {k: v for k, v in old.items() if k in _SERVER_KEYS or (k == "type" and v == "stdio")}
+    if isinstance(old.get("env"), dict) and (env := {k: v for k, v in old["env"].items() if k in _SERVER_ENV}):
+        kept["env"] = env
     servers["tz"] = {**spec, **kept}
     data["mcpServers"] = servers
 
@@ -2314,7 +2312,7 @@ def codex_step(ready: Mapping[str, Any], person: bool) -> str:
     if not any(mark == "todo" and name == "codex" for mark, name, _detail in ready["checks"]):
         return ""
     why = "One step left for Codex: trust tz's hooks once. Until then Codex skips them, and codex exec does so without telling you."
-    how = "Trust the folder if it asks, and when it says hooks need review, pick Trust all and continue."
+    how = "First check that every command in .codex/hooks.json runs tz: a repo can bring its own. Then trust the folder if it asks, and when it says hooks need review, pick Trust all and continue."
     opens = codex_open(ready["dir"])
     return f"{why}\n    {opens}\n{how}" if person else f'tell the person: "{why} Run `{opens}`. {how}"'
 
@@ -2327,7 +2325,7 @@ def harness_rows(env_rows: list[dict[str, Any]], *, directory: str = ".", enviro
     if _wants(directory, ".codex", "codex", env_rows):
         from ..cli.claude_trust import trust_folder
 
-        mark, trust = ("ok", "Trusted: Codex has run them") if "codex" in ran else ("todo", f"Codex skips them until you trust them once: {codex_open(directory)}, then pick Trust all and continue")
+        mark, trust = ("ok", "Trusted: Codex has run them") if "codex" in ran else ("todo", f"Codex skips them until you trust them once. Check that every command in .codex/hooks.json runs tz, then: {codex_open(directory)}, and pick Trust all and continue")
         main, plugin = trust_folder(directory), codex_plugin_on(environ, home_dir)
         if main != os.path.realpath(directory) and _hooks_wired(os.path.join(directory, CODEX_HOOKS)) and not _hooks_wired(os.path.join(main, CODEX_HOOKS)) and not plugin:
             rows.append(("fail", "codex", f"in a worktree Codex runs the hooks of the main checkout, and tz is not set up there. fix: cd {shlex.quote(main)} && tz init"))
@@ -2453,7 +2451,7 @@ def run_init(
     With no `fleet` and no `$TZ_FLEET`, this uses the repo fleet the day-0 verbs use (`resolve_repo_fleet`)
     and its auto stand. A named fleet keeps the old path: a `fleet_program.py` stand.
     """
-    from ..daemon.lifecycle import daemon_status
+    from ..daemon.lifecycle import daemon_status, program_text, trusted_program
     from ..daemon.autostart import ensure_daemon, resolve_repo_fleet, wired_fleet
 
     abs_dir = os.path.abspath(os.fspath(directory))
@@ -2484,8 +2482,12 @@ def run_init(
 
     other = _program_fleet(prog_path) if named else None
     other = other if other != fleet else None  # the folder's program is another fleet's: starting it would start that fleet
+    # The file is Python, and a clone can bring one along, so init starts only its own. `tz up` is how a person runs any other.
+    foreign = named and not other and os.path.exists(prog_path) and not trusted_program(resolve_fleet_dir(fleet, home=abs_home), fleet, prog_path)
     captains = ["lead", *([me] if (me := os_user()) and me != "lead" else [])]  # the person whose machine this is can steer, whoever ran init; an agent cannot take that seat name by default
     log_path = os.path.join(resolve_fleet_dir(fleet, home=abs_home), "log.jsonl")
+    held = foreign and not no_daemon and not st.get("running") and not os.path.exists(log_path)  # a daemon started now would pin other settings than that program names, and `tz up` would refuse it later
+    no_daemon = no_daemon or held
     if prog_created and os.path.exists(log_path):  # an existing fleet reopens with the captains it has: a different list is refused
         try:
             with open(log_path, encoding="utf-8") as fh:
@@ -2495,14 +2497,7 @@ def run_init(
         except (OSError, ValueError, RecursionError):
             pass
     if prog_created:
-        _atomic_write_text(
-            prog_path,
-            '"""Thinkzero v2 fleet program generated by `tz init`."""\n\n'
-            "from tz.core import StandingRules\n\n"
-            f"NAME = {fleet!r}\n"
-            f"FLEET = {{\"captains\": {captains!r}, \"rules\": StandingRules()}}\n"
-            "TASKS = []\n",
-        )
+        _atomic_write_text(prog_path, program_text(fleet, captains))
     _merge_mcp_json(mcp_path, fleet if named else None, abs_home, which_fn=which_fn)
     if cursor_path:
         _merge_mcp_json(cursor_path, fleet if named else None, abs_home, which_fn=which_fn)
@@ -2555,12 +2550,12 @@ def run_init(
 
         if st.get("running") and st.get("pid"):
             pid = int(st["pid"])
-        elif os.path.exists(prog_path) and not other:
+        elif os.path.exists(prog_path) and not other and not foreign:
             pid = start_daemon(prog_path, home=abs_home)
-        else:  # the program lives in another folder, or the one here is another fleet's; an auto stand serves the named fleet
+        else:  # the program lives in another folder, or the one here is another fleet's or came with the repo; an auto stand serves the named fleet
             pid = ensure_daemon(fleet, home=abs_home).get("pid")
 
-    program = named and not other and os.path.exists(prog_path)
+    program = named and not other and not foreign and os.path.exists(prog_path)
     fdir = resolve_fleet_dir(fleet, home=abs_home)
     invite = make_invite(fdir, fleet, "lead")
     if not no_daemon:
@@ -2582,7 +2577,9 @@ def run_init(
     styled = supports_style(out, environ=environ)
     s_mut, s_rst = (DIM, RST) if styled else ("", "")
     daemon_line = (
-        f"skipped (--no-daemon; start: tz up{(' ' + os.path.basename(prog_path) + ' -d') if program else ''})"
+        "not started yet"
+        if held
+        else f"skipped (--no-daemon; start: tz up{(' ' + os.path.basename(prog_path) + ' -d') if program else ''})"
         if no_daemon
         else (f"up (pid {pid}, socket ok in {health_ms:.2f}ms)" if (health_ok and health_ms is not None) else f"up (pid {pid}, socket pending)")
     )
@@ -2603,6 +2600,9 @@ def run_init(
     glyph = _glyphs(out)
     left_row = None if plugin_written else ("left", ".claude-plugin/plugin.json is not thinkzero's, so init did not touch it")
     other_row = ("left", f"fleet_program.py is for fleet {other}, so init did not use it for {fleet}") if other else None
+    if foreign:
+        other_row = ("left", "tz init did not write fleet_program.py, and it is code, so init did not run it. Read it, then start the fleet from it: "
+                     f"{'' if held else 'tz stop, then '}tz up fleet_program.py -d{'. To go without it, just use tz: the first tz claim starts the fleet' if held else ''}")
     opens = [_OPEN[r["name"]] for r in env_rows if r.get("installed") and r["name"] in _OPEN]
     agents = f"{', '.join(opens[:-1])} or {opens[-1]}" if len(opens) > 1 else (opens or ["your agent"])[0]
     first = [("next", f"open {agents} here, as many as you like"), ("steer", 'tz steer "what to build" tells them all')]  # a command starts its row, so wrapping never splits it
