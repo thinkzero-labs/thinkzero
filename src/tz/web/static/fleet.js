@@ -124,7 +124,8 @@ function timeline(name, needs) {
     needs.map(a => li('need', a.title, 'Needs you · ' + a.sub, () => openRow(a))),
     (s ? s.next : []).map(x => li('next', x.text, ['Next', x.who].filter(Boolean).join(' · '), x.cite ? () => openKey(x.cite) : null)));
 }
-// The coordinator in the middle, one dot per thread. Ember means it needs the person.
+// The coordinator in the middle, one square per thread. Ember means it needs the person.
+const sq = (x, y, r, name) => sv('rect', { x: x - r, y: y - r, width: 2 * r, height: 2 * r, rx: 2, class: name });
 function fleetMap(project) {
   const c = coordinatorOf(project.name), mine = workOf(project.name);
   const tone = t => pressing(q => q.href === '#/t/' + t.id).length ? 'need' : { verified: 'done', replied: 'ok', undelivered: 'off', unmatched: 'off', cancelled: 'off' }[t.state] || 'wait';
@@ -135,16 +136,16 @@ function fleetMap(project) {
     const k = tone(t);
     const say = nameOf(t.seat) + ', ' + t.title + ', ' + (k === 'need' ? 'needs you, ' : '') + STATE[t.state];
     lines.push(sv('line', { x1: cx, y1: cy, x2: x, y2: y, class: 'ln ' + k }));
-    if (k === 'need') lines.push(sv('circle', { cx: x, cy: y, r: 9, class: 'halo' }));
-    nodes.push(sv('a', { href: '#/t/' + t.id, class: 'nd ' + k, 'aria-label': say }, sv('title', { text: say }), sv('circle', { cx: x, cy: y, r: 8, class: 'pt' }),
+    if (k === 'need') lines.push(sq(x, y, 9, 'halo'));
+    nodes.push(sv('a', { href: '#/t/' + t.id, class: 'nd ' + k, 'aria-label': say }, sv('title', { text: say }), sq(x, y, 8, 'pt'),
       sv('text', { x, y: y + 26, 'text-anchor': 'middle', class: 'lb', text: cut(nameOf(t.seat), 16) }),
       n <= 3 ? sv('text', { x, y: y + 41, 'text-anchor': 'middle', class: 'sub', text: cut(t.title, 20) }) : null));
   });
-  const hub = [sv('circle', { cx, cy, r: 17 }), sv('text', { x: cx, y: cy + 4.5, 'text-anchor': 'middle', class: 'in', text: nameOf(c)[0].toUpperCase() }),
+  const hub = [sq(cx, cy, 17), sv('text', { x: cx, y: cy + 4.5, 'text-anchor': 'middle', class: 'in', text: nameOf(c)[0].toUpperCase() }),
     sv('text', { x: cx + 27, y: cy - 1, class: 'lb', text: cut(nameOf(c), 16) }), sv('text', { x: cx + 27, y: cy + 14, class: 'sub', text: 'Coordinator' })];
   return sv('svg', { class: 'map', viewBox: (me ? '0 64 360 ' : '0 0 360 ') + ((n ? 240 : 140) - (me ? 64 : 0)), role: 'group', 'aria-label': project.name + ': ' + (me ? 'you coordinate ' : nameOf(c) + ' coordinates ') + plural(mine.length, 'thread') },
     me ? null : sv('line', { x1: cx, y1: 30, x2: cx, y2: cy, class: 'ln' + (line ? ' ' + tone(line) : '') }), lines,
-    me ? null : sv('a', { href: lineHref(project.name), class: 'me' + (line ? ' ' + tone(line) : ''), 'aria-label': you }, sv('title', { text: you }), sv('circle', { cx, cy: 24, r: 12, class: 'hit' }), sv('circle', { cx, cy: 24, r: 6, class: 'you' }), sv('text', { x: cx + 14, y: 28, class: 'sub', text: 'You' })),
+    me ? null : sv('a', { href: lineHref(project.name), class: 'me' + (line ? ' ' + tone(line) : ''), 'aria-label': you }, sv('title', { text: you }), sq(cx, 24, 12, 'hit'), sq(cx, 24, 6, 'you'), sv('text', { x: cx + 14, y: 28, class: 'sub', text: 'You' })),
     me ? sv('g', { class: 'hub' }, hub) : sv('a', { href: '#/a/' + c, class: 'hub', 'aria-label': nameOf(c) + ', coordinator' }, hub),
     nodes, mine.length > 6 ? sv('text', { x: cx, y: 236, 'text-anchor': 'middle', class: 'sub', text: '+' + (mine.length - 6) + ' more' }) : null);
 }

@@ -6,7 +6,7 @@ const KIND = { answer: 'Asked you', record: 'Asked you', thread: 'Stopped', turn
 const LIFE = { active: 'Active', quiet: 'Quiet · unknown', closed: 'Closed', absent: 'Not here' };
 const RANK = { active: 0, quiet: 1, closed: 2, absent: 3 };
 // Agents have colors by harness, as the design system's agent tokens. Unknown harness: plain ink.
-const tint = a => { const m = /claude|codex|cursor|\bpi\b|shell/i.exec(a.harness || ''); return m ? 'var(--agent-' + m[0].toLowerCase() + ')' : null; };
+const tint = a => { const m = /claude|codex|cursor|grok|\bpi\b|shell/i.exec(a.harness || ''); return m ? 'var(--agent-' + m[0].toLowerCase() + ')' : null; };
 const dur = s => s < 3600 ? Math.round(s / 60) + ' min' : Math.round(s / 360) / 10 + 'h';
 const store = (k, v) => { try { return v === undefined ? localStorage.getItem(k) : localStorage.setItem(k, v); } catch { return null; } };
 let sel = null, held = null, lost = [], drawn = null, flying = [], queue = Promise.resolve(), offer = null, byHand = true, drafts = {}, got = [], undone = new Set(), seen = {}, mayHold = {}, all = store('tz-view-all') === '1', shown = false, back = null;   // shown: a sheet was opened on the chosen line. back: where the page was before it
