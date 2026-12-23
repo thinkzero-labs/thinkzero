@@ -58,7 +58,9 @@ def link_of(folder: str) -> dict[str, Any] | None:
             data = json.loads(fh.read(65_536))
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) and all(isinstance(data.get(k), str) for k in ("host", "sock", "here", "there")) else None
+    if not isinstance(data, dict) or not all(isinstance(data.get(k), str) for k in ("host", "sock", "here", "there")):
+        return None
+    return None if data["host"].startswith("-") else data  # ssh would read such a host as an option, and `-oProxyCommand=` runs a command
 
 
 def _mark_of(common: str) -> str | None:

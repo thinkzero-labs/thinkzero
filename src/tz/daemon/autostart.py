@@ -566,7 +566,7 @@ def _idle_seconds() -> str:
 def serve_auto_stand(fleet: str, *, home: str | None = None, grace: float = 120.0, idle: float = 900.0) -> None:
     """Foreground stand for one repo fleet: CollisionRules, score on, local steer role."""
     from ..core.sync import CollisionRules
-    from .lifecycle import Program, Daemon
+    from .lifecycle import AUTO_PROGRAM, Daemon, Program
 
     if not valid_name(fleet):
         raise ValueError(f"invalid fleet name: {fleet!r}")
@@ -575,7 +575,7 @@ def serve_auto_stand(fleet: str, *, home: str | None = None, grace: float = 120.
     if link_of(fleet_dir(fleet, home)):
         return serve_link(fleet, home=home)
     opts = {**_AUTO_OPTIONS, "rules": CollisionRules()}
-    Daemon(Program(path="<stand-serve>", name=fleet, fleet=opts), home=home, grace=grace, idle=idle, auto=True).run()
+    Daemon(Program(path=AUTO_PROGRAM, name=fleet, fleet=opts), home=home, grace=grace, idle=idle, auto=True).run()
 
 
 _AUTO_OPTIONS: dict[str, Any] = {"captains": ["lead"], "score": True, "rights": {LOCAL_ROLE: ["view", "steer"]}}

@@ -539,6 +539,32 @@ class TestTzInit(InitHookTestBase):
                 fh.write(program_text("theirs", ["lead"]).replace("\n", line_end))
             self.assertFalse(trusted_program(self.tmp, "theirs", path))
 
+    def test_a_file_named_like_the_auto_stand_is_never_its_program(self) -> None:
+        """An auto stand has no program file. A repo can hold a file with the name tz gives it, and tz must neither run nor record that."""
+        work, home, ran = (os.path.join(self.tmp, n) for n in ("named", "named-home", "ran"))
+        os.makedirs(os.path.join(work, ".git"))
+        with open(os.path.join(work, "<stand-serve>"), "w", encoding="utf-8") as fh:
+            fh.write(f"open({ran!r}, 'w').close()\n")
+        env = {**os.environ, "PYTHONPATH": SRC_DIR, "TZ_HOME": home, "TZ_AGENT": "ada"}
+        env.pop("TZ_FLEET", None)
+
+        def tz(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-P", "-m", "tz", *args], cwd=work, capture_output=True, text=True, env=env)
+
+        try:
+            for again in (False, True, True):
+                put = tz("put", "note/a", "x")  # starts the daemon, the second and third time from what the one before left
+                self.assertEqual(put.returncode, 0, put.stderr)
+                tz("stop")
+                fleet = next(n for n in os.listdir(home) if os.path.exists(os.path.join(home, n, "log.jsonl")))
+                record = os.path.join(home, fleet, "program")
+                self.assertEqual(os.path.exists(record), again)
+                with open(record, "w", encoding="utf-8") as fh:  # what tz before 2.6.5 left there
+                    fh.write(os.path.join(work, "<stand-serve>") + "\n")
+        finally:
+            tz("stop")
+        self.assertFalse(os.path.exists(ran))
+
     def test_the_program_older_versions_wrote_still_starts(self) -> None:
         from tz.daemon.lifecycle import program_text, trusted_program
 

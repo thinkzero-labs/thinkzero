@@ -27,6 +27,7 @@ from .auth import sock_path as _face_sock
 
 PID_FILE = "stand.pid"
 CODE_FILE = "stand.code"  # the tz source files this daemon has loaded, each with the mtime it had when first seen
+AUTO_PROGRAM = "<stand-serve>"  # what an auto stand is called in place of a program path. No file: a repo can hold one with this name
 PROGRAM_SHA = "program.sha256"  # of that file's bytes when it was started, and of this folder's inode: a later call starts it again only while they are the same
 PROGRAM_FILE = "program"  # the program file this fleet was last started from, so a later call can start it again
 BACKUPS_DIR = "backups"
@@ -205,9 +206,10 @@ def recorded_program(folder: str) -> str:
     """Path of the program file the fleet in `folder` was last started from, or `""` for an auto stand."""
     try:
         with open(os.path.join(folder, PROGRAM_FILE), encoding="utf-8") as fh:
-            return fh.read(4200).strip()
+            path = fh.read(4200).strip()
     except (OSError, ValueError):
         return ""
+    return "" if os.path.basename(path) == AUTO_PROGRAM else path  # tz before 2.6.5 recorded a repo's file of that name as the auto stand's
 
 
 def _record_program(folder: str, path: str, sha256: str = "") -> None:
@@ -615,7 +617,7 @@ class Daemon:
                 if collecting:
                     gc.enable()
             self._fleet_opened = True
-            if os.path.isfile(self.program.path):
+            if not self.auto and os.path.isfile(self.program.path):  # an auto stand has none
                 _record_program(self.folder, self.program.path, self.program.sha256)
             self.attached_at_start = {**prior_attached, **_fleet_attached(self.fleet)}
 

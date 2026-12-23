@@ -76,6 +76,13 @@ def _git(cwd: str, *args: str) -> None:
 
 
 class TestTarget(unittest.TestCase):
+    def test_a_link_record_can_not_pass_ssh_an_option(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            for host, ok in (("ada@mini", True), ("-oProxyCommand=true", False), ("-Fconf", False)):
+                with open(os.path.join(folder, "link.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"host": host, "path": "p", "sock": "s", "here": "a", "there": "b"}, fh)
+                self.assertEqual(link_of(folder) is not None, ok, host)
+
     def test_a_target_is_told_from_a_code(self) -> None:
         self.assertEqual(parse_target("dana@mac:dev/app"), ("dana@mac", "dev/app"))
         self.assertEqual(parse_target("mac:/dev/my app"), ("mac", "/dev/my app"))
