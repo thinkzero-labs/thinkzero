@@ -117,7 +117,7 @@ TZ_AGENT=bob tz wake-driver -- your-agent --resume "$BOB_SESSION" "New tz mail a
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/layers-light.svg">
-  <img src="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/layers-dark.svg" alt="Four nested layers, outermost first. World: everything that can change the work, which is you, other agents, other software and anything else. Then one agent: its harness is what it can see and do, its session is what it has read and learned so far, and its turn is what the model sees now. On the line between World and Harness, coordination engineering pulls in what is relevant." width="100%">
+  <img src="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/layers-dark.svg" alt="Four nested layers, outermost first, with what each one holds. World: you, other agents, other software, anything else. On the line into the next layer: coordination engineering pulls in what is relevant. Harness: repo files, tools, memory files, and the relevant changes that coordination pulled in. On the next line: the agent reads and runs. Session: your messages, files it read, command output. On the last line: what still fits. Turn: what the model sees now." width="100%">
 </picture>
 
 A harness keeps one agent on track. Coordination keeps the rest from working blind.
