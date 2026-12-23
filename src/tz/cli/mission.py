@@ -57,9 +57,9 @@ def answers(got: dict[str, Any]) -> bool:
 
     if not got:
         return False
-    ask, key = os.urandom(16).hex(), got.get("key")  # a page of an older tz has no key and answers with its id
+    ask, key = os.urandom(16).hex(), got.get("key")  # a page of an older tz has no key and answers with its id, to the bare address only
     try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:{got['port']}/{ADDR}?{ask}", timeout=1.0) as r:
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:{got['port']}/{ADDR}{'?' + ask if key else ''}", timeout=1.0) as r:
             return bool(json.loads(r.read(200)).get("id") == (proof(key, ask) if key else got.get("id")))
     except (OSError, ValueError, AttributeError):
         return False

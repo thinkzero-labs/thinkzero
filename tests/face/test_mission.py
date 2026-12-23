@@ -9,6 +9,7 @@ import contextlib
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -234,6 +235,37 @@ class Mission(unittest.TestCase):
             page.kill()
             page.communicate()
         self.assertEqual((self.tz("fleet")[0], self.addr()["me"]), (0, "dana"))
+
+    def test_a_page_the_last_release_left_running_is_closed(self) -> None:
+        """2.6.6 kept no key, and its page says its id at the bare address only: anything after a `?` was not found."""
+        self.tz("init", "--no-open")
+        old_page = """import http.server, json, os, sys
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        ours = self.path == "/page.addr"
+        self.send_response(200 if ours else 404)
+        self.end_headers()
+        self.wfile.write(json.dumps({"id": "old"}).encode() if ours else b"")
+    def log_message(self, *args): pass
+with http.server.HTTPServer(("127.0.0.1", 0), Page) as s:
+    with open(sys.argv[1], "w") as f:
+        json.dump({"pid": os.getpid(), "port": s.server_port, "id": "old", "version": "2.6.6"}, f)
+    print("up", flush=True)
+    s.serve_forever()
+"""
+        [folder] = [n for n in os.listdir(self.home) if os.path.isdir(os.path.join(self.home, n))]
+        for verb, says in ((("fleet", "--stop"), "closed the page"), (("stop",), ""), (("fleet",), "/#code=")):
+            with self.subTest(verb):
+                self.tz("put", "note/a", "one", tty=False, TZ_AGENT="ann")  # tz stop needs a daemon to stop
+                with subprocess.Popen([sys.executable, "-c", old_page, os.path.join(self.home, folder, "page.addr")], stdout=subprocess.PIPE, text=True) as page:
+                    try:
+                        self.assertEqual(page.stdout.readline() if page.stdout else "", "up\n")
+                        rc, out = self.tz(*verb, tty=False)
+                        self.assertEqual((rc, says in out), (0, True), out)
+                        self.assertEqual(page.wait(10), -signal.SIGTERM)
+                    finally:
+                        page.kill()
+        self.assertTrue(self.addr()["key"])  # the page that took its place is this version's
 
     def test_nobody_else_gets_a_browser(self) -> None:
         for why, tty, env in (("a pipe", False, {}), ("an agent", True, {"CLAUDECODE": "1"}), ("ssh", True, {"SSH_CONNECTION": "a 1 b 2"}), ("ci", True, {"CI": "true"}), ("scratch", True, {"TZ_NO_OPEN": "1"})):
