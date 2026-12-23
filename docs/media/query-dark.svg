@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 426" width="880" height="426" role="img" aria-label="An agent in any harness asks the world log who holds what. The log answers with the two claims out of its eight records of plans, claims, decisions, evidence and handoffs.">
+<style>
+text { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Segoe UI', Arial, sans-serif; fill: #f6f4ef; }
+.mono { font-family: 'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace; }
+.mid { fill: #bfbcb4; } .dim { fill: #a3a098; } .faint { fill: #8d8a82; } .hot { fill: #ff4b1f; } .hot2 { fill: #ff8a63; }
+.page { fill: #1a1917; stroke: #35322e; }
+.surface { fill: #211f1d; stroke: #35322e; }
+.card { fill: #242220; stroke: #35322e; }
+.knob { fill: #4c4943; }
+.dash { fill: none; stroke: #4c4943; stroke-dasharray: 4 4; }
+.line { stroke: #35322e; } .wire { stroke: #6d6a63; stroke-width: 1.4; fill: none; }
+.band { fill: #3a2016; stroke: #ff4b1f; stroke-width: 1.6; }
+.claude { fill: #e8c07d; } .claude-box { fill: #e8c07d; fill-opacity: .14; stroke: #e8c07d; stroke-width: 1.4; } .codex { fill: #6aa6ff; } .codex-box { fill: #6aa6ff; fill-opacity: .14; stroke: #6aa6ff; stroke-width: 1.4; } .cursor { fill: #ab95ff; } .cursor-box { fill: #ab95ff; fill-opacity: .14; stroke: #ab95ff; stroke-width: 1.4; } .pi { fill: #45c9aa; } .pi-box { fill: #45c9aa; fill-opacity: .14; stroke: #45c9aa; stroke-width: 1.4; } .shell { fill: #b5b5ae; } .shell-box { fill: #b5b5ae; fill-opacity: .14; stroke: #b5b5ae; stroke-width: 1.4; }
+</style>
+<rect class="page" x=".5" y=".5" width="879" height="425" rx="12"/>
+<text class="mid" x="32" y="44" font-size="15.5">An agent asks, from any harness</text>
+<text class="mid" x="430" y="44" font-size="15.5">The world log answers with <tspan fill="#f6f4ef">2 of 8 records</tspan></text>
+<path class="wire" d="M397 28V148M397 240V400"/><text class="hot2" transform="translate(402 194) rotate(-90)" font-size="15" text-anchor="middle">The edge</text>
+<rect class="card" x="32" y="62" width="332" height="44" rx="6" style="stroke:#f6f4ef"/><text class="" x="48" y="89" font-size="16">Who holds what?</text>
+<rect class="card" x="32" y="116" width="332" height="44" rx="6"/><text class="dim" x="48" y="143" font-size="16">What changed since I last looked?</text>
+<rect class="card" x="32" y="170" width="332" height="44" rx="6"/><text class="dim" x="48" y="197" font-size="16">What was decided?</text>
+<rect class="surface" x="430" y="62" width="418" height="336" rx="8"/>
+<rect class="shell" x="446" y="78" width="10" height="10" rx="2.5" opacity="0.45"/><text class="dim" x="470" y="88" font-size="15.5">Plan</text><text class="dim" x="558" y="88" font-size="15.5">You set the plan</text>
+<rect class="card" x="430" y="104" width="418" height="42"/>
+<rect class="claude" x="446" y="120" width="10" height="10" rx="2.5" opacity="1"/><text class="" x="470" y="130" font-size="15.5" font-weight="500">Claim</text><text class="" x="558" y="130" font-size="15.5">Claude Code holds a file</text>
+<path class="line" d="M430 146h418"/>
+<rect class="claude" x="446" y="162" width="10" height="10" rx="2.5" opacity="0.45"/><text class="dim" x="470" y="172" font-size="15.5">Decision</text><text class="dim" x="558" y="172" font-size="15.5">Claude Code picks an interface</text>
+<path class="line" d="M430 188h418"/>
+<rect class="codex" x="446" y="204" width="10" height="10" rx="2.5" opacity="0.45"/><text class="dim" x="470" y="214" font-size="15.5">Evidence</text><text class="dim" x="558" y="214" font-size="15.5">Codex runs the tests</text>
+<rect class="card" x="430" y="230" width="418" height="42"/>
+<rect class="pi" x="446" y="246" width="10" height="10" rx="2.5" opacity="1"/><text class="" x="470" y="256" font-size="15.5" font-weight="500">Claim</text><text class="" x="558" y="256" font-size="15.5">Pi holds another file</text>
+<path class="line" d="M430 272h418"/>
+<rect class="shell" x="446" y="288" width="10" height="10" rx="2.5" opacity="0.45"/><text class="dim" x="470" y="298" font-size="15.5">Plan</text><text class="dim" x="558" y="298" font-size="15.5">You change the plan</text>
+<path class="line" d="M430 314h418"/>
+<rect class="codex" x="446" y="330" width="10" height="10" rx="2.5" opacity="0.45"/><text class="dim" x="470" y="340" font-size="15.5">Decision</text><text class="dim" x="558" y="340" font-size="15.5">Codex changes the interface</text>
+<path class="line" d="M430 356h418"/>
+<rect class="pi" x="446" y="372" width="10" height="10" rx="2.5" opacity="0.45"/><text class="dim" x="470" y="382" font-size="15.5">Handoff</text><text class="dim" x="558" y="382" font-size="15.5">Pi says who is next</text>
+</svg>

@@ -337,9 +337,9 @@ def mark_fleet(common: str, name: str, home: str | None = None, *, named_init: b
         owner = os.path.join(fleet_dir(name, home), _FLEET_OWNER)
     except (OSError, ValueError):
         return
-    from .remote import linked_repo
+    from .remote import link_of, linked_repo
 
-    if not named_init and linked_repo(common) != common and marked_fleet(common) != name:
+    if not named_init and (now := marked_fleet(common)) != name and (linked_repo(common) != common or (now and link_of(fleet_dir(now, home)))):
         return  # it joined another machine's fleet: a look at its old one with --fleet must not take it back
     if named_init or name in _repo_names(common):
         _keep(os.path.join(common, _FLEET_MARK), f"{name} {ino}\n")
@@ -487,8 +487,8 @@ def _check_socket_access(path: str, folder: str) -> None:
     except PermissionError as err:
         raise EnvError(
             f"sandbox or permissions blocked access to the live stand socket {path} ({err.strerror}). "
-            f"Reads still work from the log; a write needs the socket. Claude Code: add {path} to sandbox.network.allowUnixSockets. "
-            f"Codex: network_access = true under [sandbox_workspace_write]. tz doctor prints the exact lines. "
+            f"Reads still work from the log; a write needs the socket. In Claude Code and Codex, tz's own tools run outside the sandbox: claim, done, and put (key ask/<seat> asks, reply/<seat> answers). "
+            f"To let the shell through, the person adds {path} to sandbox.network.allowUnixSockets in Claude Code, or sets network_access = true under [sandbox_workspace_write] in Codex. tz doctor prints the exact lines. "
             f"Do not point TZ_HOME elsewhere to dodge this: that opens a separate fleet"
         ) from None
     except OSError:
@@ -834,30 +834,44 @@ def _saved_in_git(root: str, paths: list[str]) -> list[str]:
     return [p for p in paths if p in watched and not any(row.endswith(f"/{p}") for row in changed)]
 
 
+def _committed_since(root: str, since: dict[str, float]) -> list[str]:
+    """Which paths a commit on this branch changed at or after their time. A clean file nobody changed is not among them."""
+    from .process import git_text
+
+    when, out = 0.0, []
+    for row in git_text(root, ["-c", "core.quotePath=false", "log", "-n", "50", "--no-merges", "--relative", "--format=@%ct", "--name-only"]).splitlines():
+        if row[:1] == "@" and row[1:].isdigit():
+            when = float(row[1:])
+        elif row in since and when >= int(since[row]):  # git keeps whole seconds
+            out.append(row)
+    return list(dict.fromkeys(out))
+
+
 def _hook_mark(session: str | None) -> str | None:
     return hashlib.sha256(session.encode("utf-8", "replace")).hexdigest()[:16] if session else None
 
 
-def free_saved_claims(fleet: str, seat: str, session: str | None, home: str | None = None) -> list[str]:
+def free_saved_claims(fleet: str, seat: str, session: str | None, home: str | None = None) -> dict[str, list[str]]:
     """At a turn's end, free the files the edit hook claimed for this session whose work is all committed. The next edit
     claims them again, and until then nobody waits for a seat that sits idle. A claim the agent made itself stays, and
-    so does a file with uncommitted work. Returns the paths freed."""
+    so does a file with uncommitted work. Returns {worktree root: freed paths that were committed since their claim}."""
     from .leases import LeaseStore
 
     mark = _hook_mark(session)
     if not mark or not os.path.isfile(os.path.join(fleet_dir(fleet, home), "log.jsonl")):
-        return []
+        return {}
     store = LeaseStore(fleet, home=home, timeout=0.5)
-    by_root: dict[str, list[str]] = {}
+    by_root: dict[str, dict[str, float]] = {}
     for rec in store.reap()["leases"].values():
         if rec.get("seat") == seat and rec.get("hook") == mark and rec.get("status") == "live" and isinstance(rec.get("root"), str):
-            by_root.setdefault(rec["root"], []).extend(rec["paths"])
-    freed: list[str] = []
-    for root, paths in by_root.items():
-        if saved := _saved_in_git(root, paths):
+            by_root.setdefault(rec["root"], {}).update(dict.fromkeys(rec["paths"], rec.get("since_t", time.time())))
+    done: dict[str, list[str]] = {}
+    for root, since in by_root.items():
+        if saved := _saved_in_git(root, list(since)):
             store.release(seat, saved, root=root)
-            freed += saved
-    return freed
+            if mine := _committed_since(root, {p: since[p] for p in saved}):
+                done[root] = mine
+    return done
 
 
 def _file_sha(cwd: str, rel: str) -> str | None:
@@ -891,7 +905,9 @@ def _paths_hit(left: list[str], right: list[str], *, tails: bool = True) -> list
 def hook_holders(fleet: str, paths: list[str], *, home: str | None = None, session: str | None = None, cwd: str | None = None, agent: str | None = None, ahead: bool = False) -> list[dict[str, Any]] | None:
     """Other seats' live leases on `paths`, read from the lease log: `{seat, path, intent, exclusive}` rows. Takes
     nothing and writes nothing. [] when clear or there is no fleet, None when the log cannot be read. `ahead`: only seats
-    that held a path before this one did. A later shared claim must not stop the first holder, or each waits for the other."""
+    that held a path before this one did. A later shared claim must not stop the first holder, or each waits for the other.
+    `ahead` also leaves out a shared claim on another worktree's copy of a file that is here too, since git merges the two,
+    and an invited machine's claims: across machines a claim is a note, never a stop."""
     from .leases import LeaseStore, _inside, repo_id
     from .remote import link_of, repo_facts
     from .repos import same_clone
@@ -900,7 +916,9 @@ def hook_holders(fleet: str, paths: list[str], *, home: str | None = None, sessi
         return []
     me = (_agent_name(agent) if agent else None) or session_seat(fleet, session, home)
     try:
-        mine = repo_facts(worktree_root(os.path.abspath(cwd or os.getcwd())), link_of(fleet_dir(fleet, home)))
+        top = worktree_root(os.path.abspath(cwd or os.getcwd()))
+        mine = repo_facts(top, link_of(fleet_dir(fleet, home)))
+        here = {p for p in paths if os.path.exists(os.path.join(top, p))} if ahead else set()
     except Exception:
         return []
     try:
@@ -910,7 +928,7 @@ def hook_holders(fleet: str, paths: list[str], *, home: str | None = None, sessi
     own: list[tuple[int, list[str], bool]] = []  # since which log line, what is held, and whether its root is unknown
     theirs: list[tuple[int, list[str], bool, dict[str, Any]]] = []
     for at, rec in enumerate(rows):
-        if rec.get("status") != "live" or not isinstance(rec.get("paths"), list):
+        if rec.get("status") != "live" or not isinstance(rec.get("paths"), list) or (ahead and rec.get("machine")):  # an invited machine's claim is told, never a stop
             continue
         root = rec.get("root") if isinstance(rec.get("root"), str) else None
         if mine and root and not rec.get("any_root") and not same_clone(mine, rec.get("known") or {"names": [rec.get("repo") or repo_id(root)]}):
@@ -924,11 +942,13 @@ def hook_holders(fleet: str, paths: list[str], *, home: str | None = None, sessi
             theirs.append((since, held, tails, rec))
     out: list[dict[str, Any]] = []
     for since, held, tails, rec in theirs:
-        left = [p for p in paths if not any(s < since and _paths_hit([p], [x for x in h if not _inside(x, p)], tails=t) for s, h, t in own)] if ahead else paths
+        apart = here - {p for p in here if _paths_hit([p], [x for x in rec.get("exclusive") or [] if isinstance(x, str)], tails=tails)} if isinstance(rec.get("root"), str) and rec["root"] != top else ()
+        left = [p for p in paths if p not in apart and not any(s < since and _paths_hit([p], [x for x in h if not _inside(x, p)], tails=t) for s, h, t in own)] if ahead else paths
         if not (hit := _paths_hit(left, held, tails=tails)):
             continue
         out.append({"seat": str(rec.get("seat")), "path": hit[0], "intent": str(rec.get("intent") or ""),
-                    "exclusive": bool(rec.get("exclusive") and _paths_hit(left, [p for p in rec["exclusive"] if isinstance(p, str)], tails=tails))})
+                    "exclusive": bool(not rec.get("machine") and rec.get("exclusive") and _paths_hit(left, [p for p in rec["exclusive"] if isinstance(p, str)], tails=tails)),
+                    **({"quota": True} if rec.get("mode") == "quota" else {})})
     return out
 
 
@@ -1044,11 +1064,3 @@ def hook_touch(
 # Old names, kept so code written for 2.0 still imports.
 stand_command = daemon_command
 
-
-def __getattr__(name: str) -> Any:
-    """2.0 kept the lease store in this module. It lives in `leases` now; this keeps `from tz.face.auto import LeaseStore` working."""
-    if name in ("LeaseStore", "LeaseFileError"):
-        from . import leases
-
-        return getattr(leases, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

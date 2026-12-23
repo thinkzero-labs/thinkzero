@@ -4,7 +4,7 @@ from typing import Any, Iterable
 from .values import is_ref
 from .search import SearchIndex
 from .seats import SeatStore
-from .types import CLAIM_KINDS, NOT_YOURS, PRIORITIES, Caller, about_list, head_line, make_address, parse_address, require, scopes_intersect, valid_key
+from .types import CLAIM_KINDS, NOT_YOURS, PRIORITIES, SWITCHES, Caller, about_list, head_line, make_address, parse_address, require, scopes_intersect, valid_key
 
 def clean_board(board: object) -> str | None:
     require(board is None or (isinstance(board, str) and bool(board.strip())), "board must be a non-empty string or None")
@@ -18,21 +18,31 @@ class ClaimStore:
         self.fleet_name, self.seats, self.search = fleet_name, seats, search
         self.claims, self.by_board_key, self.key_last_seq, self.active_contracts = {}, {}, {}, {}
 
+    def switchers(self) -> list[str]:
+        """The seats that a seat with the steer right let set the two switches: the first line of `rule/switches`, as `seats: dana`."""
+        r = self.claims.get(self.by_board_key.get((None, "rule/switches"), ""), {})
+        line = r["body"].partition("\n")[0] if r and r["kind"] == "decision" and isinstance(r["body"], str) else ""
+        return [n.strip() for n in line[6:].split(",") if n.strip()] if line.startswith("seats:") else []
+
     def publish(self, fleet: Any, caller: Caller, claim: dict[str, Any], board: str | None = None, key: str | None = None, about: Iterable[str] = (), if_seq: int | None = None) -> str:
         require(isinstance(claim, dict), "claim must be a dict")
         kind, priority = claim.get("kind"), claim.get("priority", "low")
         require(kind in CLAIM_KINDS and priority in PRIORITIES, f"invalid claim kind={kind!r} or priority={priority!r}")
         bname = clean_board(board if board is not None else claim.get("board"))
         check_board_access(caller, bname, fleet.state._boards)
-        require((kind != "decision" and priority != "standing") or caller.may("steer"), "decision and standing claims require steer right")
+        key_val = key if key is not None else claim.get("key")
+        switch = bname is None and key_val in SWITCHES and caller.agent in self.switchers()
+        require((kind != "decision" and priority != "standing") or caller.may("steer") or switch, "decision and standing claims require steer right")
         body, raw_cites = (claim["body"] if "body" in claim else claim.get("value")), claim.get("cites")
         require(raw_cites is None or (not isinstance(raw_cites, str) and isinstance(raw_cites, (list, tuple))), "cites must be a list of strings")
         cites = list(raw_cites or ())
         require(not (kind == "finding" and body is not None and not cites), "finding claims require non-empty cites")
         for cite in cites:
             require(isinstance(cite, str) and bool(cite) and (not cite.startswith("tz://") or fleet._sees(caller, cite)), NOT_YOURS if isinstance(cite, str) and cite.startswith("tz://") else f"invalid cite {cite!r}")
-        key_val = key if key is not None else claim.get("key")
-        require(valid_key(key_val), "claim key must be a non-empty string up to 256 chars")
+        require(valid_key(key_val), "claim key must be a non-empty string of up to 256 chars with no line break, tab or control character")
+        require(caller.program or not str(key_val).startswith("member/"), "member/ records are written by the hub alone: they mark the seats of invited machines")
+        if (check := getattr(fleet, "member_check", None)) is not None and (why := check(caller.agent, "$record", {"kind": kind, "priority": priority, "board": bname, "key": key_val})):
+            require(False, why)  # a member machine's seat: checked on the key as parsed, wherever it came from
         require(not str(key_val or "").startswith("handoff/") or bname is not None or key_val == f"handoff/{caller.agent}" or caller.may("steer"), f"{key_val} belongs to seat {str(key_val)[8:]}")
         about_l = about_list(about if about else claim.get("about"))
         pins = claim.get("pins", {})
@@ -52,7 +62,7 @@ class ClaimStore:
             require(bool((p := parse_address(self.fleet_name, replaces)) and p[0] == "claim" and p[1] in self.claims and fleet._sees(caller, replaces) and self.claims[p[1]]["board"] == bname), NOT_YOURS)
             old = self.claims[p[1]]  # type: ignore[index]
             asked = body is None and old["kind"] == "question" and str(old["key"] or "").startswith(f"ask/{caller.agent}/")  # the seat an ask names may close it: its reply is the answer
-            require(old["replaced_by"] is None and (caller.may("steer") or (old["priority"] != "standing" and old["kind"] != "decision" and old["agent"] == caller.agent) or asked), f"{replaces} is already replaced" if old["replaced_by"] is not None else "insufficient rights to replace claim")
+            require(old["replaced_by"] is None and (caller.may("steer") or (switch and old["key"] == key_val) or (old["priority"] != "standing" and old["kind"] != "decision" and old["agent"] == caller.agent) or asked), f"{replaces} is already replaced" if old["replaced_by"] is not None else "insufficient rights to replace claim")
         else:
             require(body is not None, "withdrawing a claim requires replaces or an existing key")
         cid = hashlib.sha256(f"{fleet.state.salt}:{fleet.log.seq + 1}:{caller.agent}:{bname}:{key_val}:{kind}".encode()).hexdigest()[:16]
@@ -98,4 +108,4 @@ class ClaimStore:
 
     def read_view(self, cid: str) -> dict[str, Any]:
         c = self.claims[cid]
-        return {"address": c["address"], "kind": c["kind"], "replaced_by": c["replaced_by"], "seq": c["seq"], "stub": True} if c["replaced_by"] else dict(c)
+        return {"address": c["address"], "kind": c["kind"], "replaced_by": c["replaced_by"], "seq": c["seq"], "stub": True, **({"session": c["session"]} if "session" in c else {})} if c["replaced_by"] else dict(c)

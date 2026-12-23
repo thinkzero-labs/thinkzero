@@ -7,6 +7,7 @@ import time
 import unittest
 
 from tz.cli.output import overlap_line
+from tz.cli.wake import _marked
 from tz.core import Caller, Fleet
 from tz.daemon.leases import apply, sweep
 
@@ -48,6 +49,17 @@ class ClaimGC(unittest.TestCase):
             self.assertFalse(agents["alice"]["closed"] or agents["sh1"]["closed"] or agents["sh7"]["closed"])
             back = fl.recv(_caller=Caller("alice"))
             self.assertIn("sh42 is closed", back["body"])
+
+    def test_a_seat_that_waits_for_mail_is_not_idle(self) -> None:
+        """Asleep in `tz wait --mail` it makes no call. Closed, it was woken to read so, once an hour, and `--wake` could not reach it."""
+        with Fleet("gc5", home=self.tmp.name) as fl:
+            for who in ("sh42", "sh43", "alice"):
+                fl.join(who)
+            later = _now() + HOUR_MS + 1_000
+            with _marked("gc5", self.tmp.name, "sh42"):
+                self.assertEqual(sweep(fl, later)["closed"], ["sh43"])
+                self.assertIsNone(fl.recv(_caller=Caller("sh42")))
+            self.assertEqual(sweep(fl, _now() + 2 * HOUR_MS)["closed"], ["sh42"])  # its wait has ended
 
     def test_a_seat_that_acted_this_hour_is_kept(self) -> None:
         with Fleet("gc3", home=self.tmp.name) as fl:
@@ -116,8 +128,6 @@ class ClaimGC(unittest.TestCase):
             self.assertIn("kevin is closed", back["body"])
 
     def test_a_quiet_seat_with_a_mail_waiter_is_kept(self) -> None:
-        from tz.cli.wake import _marked
-
         with Fleet("gc10", home=self.tmp.name) as fl:
             names = os.path.join(self.tmp.name, ".names")
             os.makedirs(names)
@@ -193,6 +203,18 @@ class ClaimGC(unittest.TestCase):
             fl.state.seats.agents["kevin"]["inbox_ahead"][got["address"]] = got["seq"]  # Fleet.recv marks read only for the program caller
             self.assertEqual(sweep(fl, _now() + 15 * 60_000 + 1_000)["closed"], [])
             self.assertFalse(fl.state.seats.agents["kevin"].get("closed"))
+
+    def test_an_ask_answered_without_opening_the_mail_does_not_close_a_quiet_auto_seat(self) -> None:
+        with Fleet("gc22", home=self.tmp.name) as fl:
+            os.makedirs(os.path.join(self.tmp.name, ".names"))
+            open(os.path.join(self.tmp.name, ".names", "kevin"), "w").close()
+            fl.join("ada")
+            fl.join("kevin", harness="codex")
+            fl.send("kevin", "which port?", ask=True, _caller=Caller("ada"))
+            fl.send("ada", "8080", _caller=Caller("kevin"))  # as Codex's put tool sends it: it cannot name the ask
+            self.assertEqual(sweep(fl, _now() + 15 * 60_000 + 1_000)["closed"], [])
+            fl.send("kevin", "which host?", ask=True, _caller=Caller("ada"))
+            self.assertEqual(sweep(fl, _now() + 15 * 60_000 + 1_000)["closed"], ["kevin"])
 
     def test_a_quiet_person_seat_with_an_owed_ask_is_kept(self) -> None:
         with Fleet("gc13", home=self.tmp.name) as fl:

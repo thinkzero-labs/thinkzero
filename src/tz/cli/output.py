@@ -115,6 +115,28 @@ def overlap_line(item: dict[str, Any], now: float | None = None) -> str:
     return f"overlap: {seat} is editing {', '.join(paths)}{where}{intent}, active {age}. Wait: tz wait {shlex.quote(path)}  Ask: tz ask {shlex.quote(seat)} {ask}"
 
 
+def apart_line(items: list[dict[str, Any]]) -> str:
+    """Other seats have the same file in their own copies: other worktrees here, or other machines. Their edits do not reach
+    this copy, so the seat carries on. A seat of an invited machine reads no `tz ask` and cannot close one, so its note says
+    `tz send`, which it does get, and what it said about the claim is left out: those are another person's words. One line for another machine's seat, one for every other copy."""
+    lines = []
+    for item in [i for i in items if i.get("machine")][:3]:
+        seat, what = _clean(item.get("seat"), 40) or "?", ", ".join(_clean(p, 120) for p in ([item["within"]] if item.get("within") else item.get("paths") or [])[:4])
+        what = "the whole repo" if what == "." else what
+        lines.append(f"note: {seat} on machine {_clean(item['machine'], 40)} also has {what}. Across machines a claim never stops you. "
+                     f"Same change as yours? tz send {shlex.quote(seat)} \"...\" (the answer shows in your next tz brief)")
+    if copies := [i for i in items if not i.get("machine")]:
+        who = []
+        for item in copies[:3]:
+            what = ", ".join(_clean(p, 120) for p in ([item["within"]] if item.get("within") else item.get("paths") or [])[:4])
+            intent = f" ({_clean(item.get('intent'))})" if item.get("intent") else ""
+            who.append(f"{_clean(item.get('seat'), 40) or '?'} has {what} in {_clean(os.path.basename(str(item.get('root') or '').rstrip('/')), 60) or 'another folder'}{intent}")
+        more = f" (+{len(copies) - 3} more)" if len(copies) > 3 else ""
+        said = "That is another copy" if len(copies) == 1 else "Those are other copies"
+        lines.append(f"note: {'; '.join(who)}{more}. {said}, so carry on. tz says so when the branches will not merge. Same change as yours? tz ask {shlex.quote(str(_clean(copies[0].get('seat'), 40) or '?'))}")
+    return "\n".join(lines)
+
+
 def drift_line(item: dict[str, Any], git: bool = True) -> str:
     """The warning that a claimed file changed. `git` is False outside a repo, where `git diff` has nothing to say."""
     path = _clean(item.get("path"), 120) or "?"
@@ -123,6 +145,15 @@ def drift_line(item: dict[str, Any], git: bool = True) -> str:
     if item.get("own"):  # the seat's own claim ran out, so the change may be its own edit or someone else's
         return f"drift: {path} changed since you claimed it{intent}, and that claim lapsed.{check}".rstrip()
     return f"drift: {path} changed since {_clean(item.get('seat'), 40) or '?'} claimed it{intent}.{check}".rstrip()
+
+
+def merged_pipe() -> bool:
+    """stderr is the same pipe or file as stdout (`tz find x 2>&1 | jq`), not a terminal: a line on stderr lands in the output."""
+    try:
+        out, err = os.fstat(sys.stdout.fileno()), os.fstat(sys.stderr.fileno())
+        return (out.st_dev, out.st_ino) == (err.st_dev, err.st_ino) and not sys.stdout.isatty()
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 def next_step(command: str) -> None:
@@ -362,7 +393,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
         except (OSError, ValueError):
             return {}
 
-    from ..hooks.install import _is_tz_hook_entry, harness_rows, inspect_environment
+    from ..hooks.install import _is_tz_hook_entry, harness_rows, inspect_environment, wake_missing
 
     for door, rel in (("hook", ".claude/settings.local.json"), ("plugin", ".claude-plugin/plugin.json")):
         entries = (load(rel).get("hooks") or {}).get("PreToolUse") or []
@@ -392,6 +423,8 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
         print(f"{name:<8} {'ok: ' if mark == 'ok' else ''}{detail}", file=w)
     for name, state, detail in guard_rows({h.partition(".")[0] for h in marks} | joined(cli, home), marks, time.time()):
         print(f"{'guard':<8} {name} {state}: {detail}", file=w)
+    for name, rel, fix in wake_missing(root):
+        print(f"{'wake':<8} {name}: mail does not wake an idle session, because the Stop hook with --wake is missing from {rel}. Put it back: {fix}", file=w)
     status = daemon_status(cli, home=home)
     prog = recorded_program(fleet_dir(cli, home))
     try:
@@ -444,12 +477,12 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
 
 
 _GROUPS = (
-    ("Look", ("live", "fleet", "launch", "history", "agents", "world", "find", "read", "doctor")),
+    ("Look", ("live", "fleet", "launch", "history", "agents", "world", "find", "query", "read", "doctor")),
     ("Work", ("brief", "steer", "handoff", "claim", "renew", "put", "get", "ask", "wait", "watch", "done", "sub", "send", "broadcast", "recv", "me", "wt", "leave", "close")),
 )
 _MORE = (  # `tz help --all`
-    ("Setup", ("init", "up", "stop", "join", "invite", "thread", "board", "stats", "narrate", "prompts", "telemetry", "scratch")),
-    ("Tasks", ("offer", "take", "note", "finish", "tasks", "cancel", "publish", "alive")),
+    ("Setup", ("init", "up", "stop", "join", "invite", "thread", "board", "stats", "narrate", "prompts", "telemetry", "scratch", "host")),
+    ("Tasks", ("offer", "take", "note", "finish", "tasks", "cancel", "publish", "alive", "bug", "bugs")),
     ("Plumbing", ("hook", "peek", "head", "verify", "relay", "git-hook", "link", "wake-driver")),
     ("Bench", ("gym", "bench")),
 )
@@ -465,6 +498,7 @@ _LIST_ONLY = {  # the verb list only: these verbs keep their full parser help on
     "close": "Close another seat whose session is over",
     "narrate": "Post a plain summary of what the fleet did (status/digest)",
     "wake-driver": "Run one command per wake batch",
+    "host": "Experimental: agent sessions that wake when mail comes and that you can open. start, run, open, stop",
 }
 _SHORT = {  # the verb list and -h
     "history": "What landed, newest first, a lane per seat. tz history <path>: what happened to it",
@@ -480,6 +514,8 @@ _SHORT = {  # the verb list and -h
     "put": "Store a fact under a key, like contract/api",
     "get": "Read what is stored under a key or about a file",
     "ask": "Ask an agent or a topic a question",
+    "bug": "Report something tz got wrong, as dogfood/<you>-<n>. Whoever fixes it cites it",
+    "bugs": "List open and fixed bugs, newest first",
     "wait": "Block until a key, or any key under a prefix/, changes, or a file is free. --mail: until you get mail, to wake an idle seat",
     "watch": "Get one tz mail when a PR merges, checks finish, a key is written or a time comes. No id: list yours",
     "done": "Release your files and record HEAD",
@@ -494,6 +530,7 @@ _SHORT = {  # the verb list and -h
     "join": "Join a fleet with a one-time code",
     "invite": "Make a one-time join code for an agent",
     "find": "Search the log. Pipe into tz read",
+    "query": "Ask the log anything in SQL, read-only. No SQL shows what is in it",
     "read": "Read whole items by address, or from tz find --jsonl",
     "offer": "Offer a goal as a task: to one seat, or to any seat that takes it",
     "take": "Take the next ready task",
@@ -564,7 +601,7 @@ def polish_help(parser: Any) -> Any:
         hp.set_defaults(fn=show)
     parser.formatter_class = argparse.RawDescriptionHelpFormatter
     parser.usage = "tz [<verb>] [options]   (tz <verb> -h for one verb)"
-    parser.description = "thinkzero: a CLI for agent fleets. Keep your agents in sync."
+    parser.description = "thinkzero: keep your coding agents in sync. One shared world they can query, from any harness."
     parser.epilog = "\n".join(lines) + _EXAMPLES
     put = sub.choices.get("put")
     if put is not None:

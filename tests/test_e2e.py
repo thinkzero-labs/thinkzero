@@ -12,9 +12,12 @@ import time
 import unittest
 
 from tz import CollisionRules, Fleet
-from tz.face import make_invite, read_join_code, run_peek, serve
+from tz.daemon.auth import make_invite, read_join_code
+from tz.daemon.server import serve
+from tz.hooks.urgent import run_peek
 from tz.runner import Runner
-from tz.stand import analyze_log, build_board, render_board_markdown
+from tz.cli.log_report import analyze_log
+from tz.cli.status_table import build_board, render_board_markdown
 
 
 class TestEndToEndStack(unittest.TestCase):

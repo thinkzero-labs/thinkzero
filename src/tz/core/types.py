@@ -8,6 +8,7 @@ ENVELOPE = ("v", "seq", "t", "fleet", "kind", "task", "agent", "trace", "body")
 NAME_RE, ADDR_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}\Z"), re.compile(r"tz://([^/]+)(?:/([a-z]+)/(.+))?\Z")
 OPEN_STATUSES, FINAL_STATUSES = frozenset(("blocked", "ready", "running", "waiting")), frozenset(("completed", "failed", "cancelled"))
 CLAIM_KINDS, PRIORITIES, RIGHTS = ("evidence", "finding", "row", "decision", "question"), ("low", "high", "standing"), ("view", "steer")
+SWITCHES = ("rule/autonomy", "rule/code-freeze")  # the two records that a seat named in `rule/switches` may write too
 WAIT_MODES, SEAT_PHASES = ("all", "any", "first_pass", "top_k"), ("working", "waiting", "idle", "gone")
 HEAD_LEN, PREVIEW_LEN, MAX_DEPTH = 160, 4096, 100
 DEFAULT_LIMITS = {"tasks": 50_000, "children": 500, "depth": 3, "running": None, "messages": 5_000, "wakes": None, "body": 65_536, "news": 50, "brief": 200, "wait": 600, "value": 32_768}
@@ -24,9 +25,12 @@ class Caller:
     agent: str; seat: str | None = None; role: str | None = None; program: bool = False; rights: frozenset[str] = frozenset()
     def may(self, right: str) -> bool: return self.program or right in self.rights
 
+# No newline, tab, escape, text-direction mark or broken character: a key is printed on its own line. A file name may hold an
+# odd space or a joined emoji, and a claim on it has the name in its key.
+UNSAFE_KEY = re.compile("[\x00-\x1f\x7f-\x9f\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]")
 PROGRAM_CALLER = Caller(SYSTEM, program=True, rights=frozenset(RIGHTS))
 def valid_name(x: object) -> bool: return isinstance(x, str) and NAME_RE.fullmatch(x) is not None
-def valid_key(k: object) -> bool: return k is None or (isinstance(k, str) and 0 < len(k.strip()) and len(k) <= 256)
+def valid_key(k: object) -> bool: return k is None or (isinstance(k, str) and 0 < len(k.strip()) and len(k) <= 256 and not UNSAFE_KEY.search(k))
 def about_list(raw: object) -> list[str]:
     require(not isinstance(raw, str) and len(out := [s.strip() if isinstance(s, str) else "" for s in (raw or ())]) <= 64 and all(0 < len(s) <= 512 for s in out), "about must be a list of up to 64 non-empty strings of up to 512 chars")  # type: ignore[union-attr]
     return out

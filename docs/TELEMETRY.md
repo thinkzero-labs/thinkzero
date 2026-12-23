@@ -22,7 +22,7 @@ The Hermes, OpenCode and OpenClaw plugins set `TZ_TELEMETRY=0` for the tz comman
 2. The first command after midnight UTC hands the finished day to a separate process and goes on at once. That process sends one event and exits. It waits at most 5 seconds and prints nothing.
 3. If the send fails, it is not tried again that day, and the next finished day replaces it.
 
-So an install sends at most one event a day. No command waits on the network, prints anything about it, or changes its exit code. CI runs send too, with `ci` set to true.
+No command waits on the network, prints anything about it, or changes its exit code. CI runs send too, with `ci` set to true.
 
 The state folder is `$TZ_HOME/.telemetry` when `TZ_HOME` or `TZ_FLEET_HOME` is set, else `~/.local/state/thinkzero/telemetry`.
 

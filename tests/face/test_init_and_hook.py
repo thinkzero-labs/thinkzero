@@ -19,15 +19,10 @@ import unittest
 from unittest import mock
 
 from tz.core import Fleet
-from tz.face import (
-    inspect_environment,
-    make_invite,
-    normalize_hook_path,
-    run_hook,
-    run_init,
-    run_join_relay,
-    serve,
-)
+from tz.daemon.auth import make_invite
+from tz.daemon.server import serve
+from tz.hooks.install import inspect_environment, normalize_hook_path, run_hook, run_init
+from tz.mcp.stdio import run_join_relay
 from tz.cli.client import call_cli
 from tz.hooks.install import HOOK_MATCHER, _dedupe_path, run_init_remove
 from tz.daemon.auth import read_join_code, valid_code

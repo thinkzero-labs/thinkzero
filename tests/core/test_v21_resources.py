@@ -132,6 +132,30 @@ class TestV21SingleLogResources(unittest.TestCase):
                 w_exp = fl.call(c.token, "wait_resource", {"scope": "file://repo/expiring.py", "timeout": 2.0})["ok"]
                 self.assertTrue(w_exp["free"])
 
+    def test_a_quota_wait_agrees_with_the_claim_that_follows_it(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, Fleet("place", home=tmp, captains=["boss"]) as fl:
+            a, b, c, boss = fl.join("ann"), fl.join("bob"), fl.join("cy"), fl.join("boss")
+            free = lambda scope, **k: c.call("wait_resource", {"scope": scope, "timeout": 0, **k})["ok"]  # noqa: E731
+            a.call("acquire_resource", {"scope": "slot://m"})
+            self.assertFalse(free("slot://m")["free"])
+            b.call("acquire_resource", {"scope": "slot://m", "mode": "quota", "capacity": 3})
+            seen = free("slot://m")
+            self.assertEqual((seen["free"], sorted(g["holder"] for g in seen["holders"])), (True, ["ann", "bob"]))
+            self.assertFalse(free("slot://m", alone=True)["free"])
+            boss.call("resource_policy", {"scope": "slot://m", "mode": "exclusive"})  # set after the quota: a claim is refused now
+            self.assertFalse(free("slot://m")["free"])
+            self.assertEqual(c.call("acquire_resource", {"scope": "slot://m"})["ok"]["status"], "busy")
+            boss.call("resource_policy", {"scope": "gpu", "mode": "quota", "capacity": 2})
+            a.call("acquire_resource", {"scope": "gpu"})
+            self.assertTrue(free("gpu")["free"])
+            b.call("acquire_resource", {"scope": "gpu"})
+            self.assertFalse(free("gpu")["free"])
+            self.assertEqual(c.call("acquire_resource", {"scope": "gpu"})["ok"]["status"], "busy")
+            a.call("acquire_resource", {"scope": "docs/spec.md", "mode": "quota", "capacity": 3})  # a quota on a file inside a folder
+            self.assertTrue(free("docs/spec.md")["free"])
+            self.assertFalse(free("docs")["free"])  # a claim on the folder stays plain and meets it, so the wait goes on
+            self.assertEqual(c.call("acquire_resource", {"scope": "docs"})["ok"]["grant"]["mode"], "advisory")
+
     def test_grant_rules_a_caller_cannot_talk_its_way_round(self) -> None:
         with tempfile.TemporaryDirectory() as tmp, Fleet("rules", home=tmp, boards={"team": ["bob"], "ops": ["dave"]}, captains=["boss"]) as fl:
             a, b, c, d, boss = fl.join("alice"), fl.join("bob"), fl.join("carol"), fl.join("dave"), fl.join("boss")

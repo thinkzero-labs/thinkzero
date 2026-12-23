@@ -39,6 +39,33 @@ class ShellSeatTests(unittest.TestCase):
                 patch("tz.cli.client._load_cli_seat", return_value={"fleet": "demo", "role": "reader"}):
             self.assertEqual(_state_path("demo"), session_seat_path("demo", "default"))
 
+    def test_a_session_that_sometimes_names_its_own_seat_joins_once_for_it(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            env = {**{k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CLAUDE"))}, "PYTHONPATH": SRC, "TMPDIR": tmp, "HOME": tmp,
+                   "TZ_HOME": tmp, "TZ_FLEET": "demo", "TZ_SESSION": "s1", "DO_NOT_TRACK": "1"}
+
+            def tz(*args, **more):
+                return subprocess.run([sys.executable, "-W", "error", "-m", "tz", *args], env={**env, **more}, cwd=tmp, capture_output=True, text=True, timeout=60)
+
+            def joined():
+                with open(Path(tmp, "demo", "log.jsonl"), encoding="utf-8") as fh:
+                    return [e["agent"] for e in map(json.loads, fh) if e["kind"] == "seat.join"]
+
+            try:
+                self.assertEqual(tz("me", "plan=x").returncode, 0)
+                own = joined()[0]
+                self.assertEqual(tz("me", "plan=y", TZ_AGENT=own).returncode, 0)
+                before = joined()
+                for n in range(2):
+                    self.assertEqual(tz("me", f"plan=bare{n}").returncode, 0)
+                    self.assertEqual(tz("me", f"plan=named{n}", TZ_AGENT=own).returncode, 0)
+                self.assertEqual(joined(), before)
+                self.assertEqual(tz("me", "plan=z", TZ_AGENT="zed").returncode, 0)  # a helper is still a seat of its own
+                self.assertEqual(tz("me", "plan=again").returncode, 0)
+                self.assertEqual(joined(), [*before, "zed"])
+            finally:
+                tz("stop")
+
 
 class CommandSeatTests(unittest.TestCase):
     def test_only_a_leading_assignment_on_a_real_tz_call_names_the_seat(self):

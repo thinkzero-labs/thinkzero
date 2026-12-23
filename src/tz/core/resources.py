@@ -30,6 +30,13 @@ def _hits(a: str, b: str, *, tails: bool = True) -> bool:
     return overlap_scope(a, b, tails=tails) or ("." in (_plain(a), _plain(b)) and "://" not in a + b)
 
 
+def _within(inner: str, outer: str) -> bool:
+    """`inner` lies strictly inside `outer`: a file or symbol in that folder, file or tree. Two spellings of one path, and
+    paths that meet only by their tails, are one scope and not inside each other."""
+    i, o = (p[:-2] if p.endswith("/*") else p for p in (_plain(inner), _plain(outer)))
+    return i != o and (o == "." or i.startswith((o + "/", o + "#")))
+
+
 def _seen(rows: Iterable[dict[str, Any]], caller: Caller, boards: dict[str, frozenset[str]] | None = None) -> list[dict[str, Any]]:
     """`meta` is the holder's own machine (paths, pid). Other agents get the grant without it.
     A grant on a board the caller is not on shows who holds the scope and until when, never the board or its note."""
@@ -80,6 +87,34 @@ class ResourceStore:
         out.sort(key=lambda r: r["fence"])
         return out
 
+    def has_place(self, scope: str, agent: str, live: list[dict[str, Any]], board: str | None = None, *, members: dict[str, str]) -> bool:
+        """May this agent join the quota that holds the scope now? The same count `acquire` makes, so a waiter wakes when a claim would pass:
+        a holder on another machine takes no place here. `members` names the machine of each seat that is not on this one."""
+        quota, live = self._in_quota(scope, live), [g for g in live if members.get(g["holder"]) == members.get(agent)]
+        if quota and not live:
+            return True  # every holder is on another machine, and one of them holds a quota
+        pol, modes = self._effective_policy(scope, board), {g["mode"] for g in live}
+        if "exclusive" in (pol["floor"], *modes) or not (pol["floor"] == "quota" or self._in_quota(scope, live)):
+            return False
+        cap, placed = self._places(scope, live, pol)
+        return any(g["holder"] == agent for g in live) or len(placed) < cap
+
+    @staticmethod
+    def _in_quota(scope: str, grants: list[dict[str, Any]]) -> bool:
+        """A quota grant is on this scope or on a folder around it. One on a file inside the scope meets a claim on the scope
+        and leaves it plain: or one quota file would turn a claim on its folder, and then every claim under that, into a quota."""
+        return any(g["mode"] == "quota" and not _within(g["scope"], scope) for g in grants)
+
+    @staticmethod
+    def _places(scope: str, live: list[dict[str, Any]], pol: dict[str, Any], asked: int | None = None) -> tuple[int, set[str]]:
+        """A quota's size and who has a place in it. A policy sets the size. With none it is the smallest that any quota grant
+        meeting the scope carries, also one inside it, so a quota on a folder cannot overfill a quota on a file in it. A place
+        is held by each holder of a quota grant and of any grant on this very scope. A plain claim on a folder around the
+        scope or on a file inside it is told as an overlap and holds no place."""
+        sizes = [g["capacity"] for g in live if g["mode"] == "quota" and g.get("capacity")]
+        cap = pol["capacity"] if pol["mode"] == "quota" else min([*sizes, *([asked] if asked else [])], default=1)
+        return cap, {g["holder"] for g in live if g["mode"] == "quota" or not (_within(g["scope"], scope) or _within(scope, g["scope"]))}
+
     def stale_inputs(self, depends_on: dict[str, str], *, board: str | None = None) -> list[dict[str, Any]]:
         stale = []
         for dep_scope, expected in depends_on.items():
@@ -125,19 +160,20 @@ class ResourceStore:
                 return {"status": "granted", "idempotent": True, "grant": dict(prev), "overlaps": [], "stale_inputs": self.stale_inputs(deps, board=bname)}
         live = self.active(sc, now_ms=t, space=space)  # every board: a file is one file whichever board claims it
         others = [g for g in live if (g["holder"], g.get("sub")) != (caller.agent, sub)]
-        if eff_mode == "advisory" and any(g["mode"] == "quota" for g in others):
-            eff_mode = "quota"  # a plain claim on a quota scope takes a place in it
-        if eff_mode == "exclusive" or any(g["mode"] == "exclusive" for g in others):
-            if others:
-                return self._busy(fleet, caller, sc, bname, "exclusive conflict", others, deps)
+        ms = getattr(fleet.state, "members", {})
+        stops = [g for g in others if ms.get(g["holder"]) == ms.get(caller.agent)]  # across machines a claim warns and never stops, either way
+        if eff_mode == "advisory" and self._in_quota(sc, stops):
+            eff_mode = "quota"  # a plain claim on a quota scope, or under a quota folder, takes a place in it
+        if eff_mode == "exclusive" or any(g["mode"] == "exclusive" for g in stops):
+            if stops:
+                return self._busy(fleet, caller, sc, bname, "exclusive conflict", stops, deps)
         cap = None
         require(capacity is None or (type(capacity) is int and capacity >= 1), "capacity must be an integer >= 1")
         if eff_mode == "quota":  # a quota policy sets the size; with none, the first holder does, and a later caller can only ask for less
-            held = [g["capacity"] for g in live if g["mode"] == "quota" and g.get("capacity")]
-            cap = pol["capacity"] if pol["mode"] == "quota" else min([*held, *([capacity] if capacity else [])], default=1)
-            distinct_holders = {g["holder"] for g in live}
-            if caller.agent not in distinct_holders and len(distinct_holders) >= cap:
-                return self._busy(fleet, caller, sc, bname, f"quota ({cap}) full", others, deps, capacity=cap)
+            here = [g for g in live if ms.get(g["holder"]) == ms.get(caller.agent)]  # a holder on another machine takes no place from this one, and its quota sets no size here
+            cap, placed = self._places(sc, here, pol, capacity)
+            if len(placed) >= cap and not any(g["holder"] == caller.agent for g in here):
+                return self._busy(fleet, caller, sc, bname, f"quota ({cap}) full", [g for g in stops if g["holder"] in placed], deps, capacity=cap)
         gid = hashlib.sha256(f"{fleet.state.salt}:{fleet.log.seq + 1}:{caller.agent}:{bname}:{sc}:{request_id}".encode()).hexdigest()[:16]
         body = {"id": gid, "op": "acquire", "scope": sc, "board": bname, "mode": eff_mode, "capacity": cap, "holder": caller.agent, "seat": caller.seat, "expires_ms": t + eff_ttl, "ttl_ms": eff_ttl, "request_id": request_id, "depends_on": deps, "note": str(note)[:256], "meta": dict(meta or {}), "space": space, **({"sub": sub} if sub else {})}
         ev = fleet._append("resource.tx", body, agent=caller.agent)
@@ -166,14 +202,17 @@ class ResourceStore:
             fleet._append("resource.tx", {"id": grant_id, "op": "expire", "expires_ms": t}, agent=caller.agent)
         return _seen([dict(self.grants[grant_id])], caller, fleet.state._boards)[0]
 
-    def release(self, fleet: Any, caller: Caller, grant_id: str, *, etag: str | None = None, produces: Iterable[str] = (), note: str = "") -> dict[str, Any]:
+    def release(self, fleet: Any, caller: Caller, grant_id: str, *, etag: str | None = None, produces: Iterable[str] = (), note: str = "", finished: bool = False) -> dict[str, Any]:
+        """`finished`: the seat let go of the scope, and no new grant of its own replaces this one. Inputs that others moved under it go in the same log line."""
         g = self.grants.get(grant_id)
         require(g is not None and (caller.may("steer") or g["holder"] == caller.agent), NOT_YOURS)
         prod = [_clean_scope(p) for p in produces]
         require(etag is None or (isinstance(etag, str) and 0 < len(etag) <= 256), "invalid etag")
+        moved: list[dict[str, Any]] = []
         if g["released_seq"] is None:  # type: ignore[index]
-            fleet._append("resource.tx", {"id": grant_id, "op": "release", "etag": etag, "produces": prod, "note": str(note)[:256]}, agent=caller.agent)
-        return _seen([dict(self.grants[grant_id])], caller, fleet.state._boards)[0]
+            moved = [i for i in self.stale_inputs(g["depends_on"], board=g["board"]) if i["by"] != g["holder"]] if finished else []  # type: ignore[index]
+            fleet._append("resource.tx", {"id": grant_id, "op": "release", "etag": etag, "produces": prod, "note": str(note)[:256], **({"stale_inputs": moved} if moved else {})}, agent=caller.agent)
+        return {**_seen([dict(self.grants[grant_id])], caller, fleet.state._boards)[0], **({"stale_inputs": moved} if moved else {})}
 
     def fold(self, ev: dict[str, Any]) -> None:
         kind, body, seq = ev["kind"], ev["body"], ev["seq"]

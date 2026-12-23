@@ -1,6 +1,6 @@
 # `@thinkzero/pi`
 
-Keep Pi sessions in the same repository in sync with [tz](https://github.com/thinkzero-labs/thinkzero), a CLI for agent fleets. A shared file claim warns the agent. An exclusive claim can block a conflicting edit. With input review enabled, Pi also pauses an edit when a file it depends on has changed.
+Keep Pi sessions in the same repository in sync with [tz](https://github.com/thinkzero-labs/thinkzero), a CLI any agent can run. An edit of a file another seat holds is refused, and the agent is told who holds it. With input review enabled, Pi also pauses an edit when a file it depends on has changed.
 
 ## Install and check
 
@@ -18,7 +18,7 @@ For a local installation, use `pi install ./packages/pi-extension` from the [Thi
 
 Start `pi` in your repo and type **`/tz`**. It runs `tz --version` and shows your seat, fleet setting, claims and input review without a model call. If the command is missing, check `pi list` and restart Pi. If the CLI is missing, set `TZ_BIN` to its absolute path before starting Pi. Run `tz doctor` from the same directory to check the fleet.
 
-Open a second Pi in the same checkout. Have the first edit a scratch file. Ask the second to edit that file while the first still holds it. The second tool result names the other seat. Run `tz live` in another terminal to watch. The [two-seat guide](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/pi.md) also walks through a field rename and correction.
+Open a second Pi in the same checkout. Have the first edit a scratch file. Ask the second to edit that file while the first still holds it. The edit is refused and the tool result names the other seat. Run `tz live` in another terminal to watch. The [two-seat guide](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/pi.md) also walks through a field rename and correction.
 
 For a standalone copy, `node bin/install.js --dry-run` previews the destination and `node bin/install.js` writes `extensions/tz.js` in the Pi agent directory. Use `--dir` for a different directory or `--mode exclusive` to request exclusive claims. Choose one install method to avoid duplicate hooks.
 
@@ -40,11 +40,11 @@ For a standalone copy, `node bin/install.js --dry-run` previews the destination 
 
 | Pi event | `tz` call | Result |
 |---|---|---|
-| `before_agent_start` | `tz brief` and `tz peek` | The agent reads what changed since its last look, asks it owes and unread mail. Nothing new means nothing is added. |
+| `before_agent_start` | `tz brief` and `tz peek` | The agent reads what changed since its last look, asks it owes and unread mail. Nothing new means nothing is added. On a machine that joined another person's fleet with an invite it adds one fixed pointer instead, and the agent reads that fleet with `tz brief` itself. |
 | `tool_call` on `read`, first read of a file | `tz claim --mode advisory --ttl 60 read:<path> "pi read: <intent>"` | The read runs at once. If another agent is on the file, the read result says who. See Read interest. |
 | `tool_call` on `edit` or `write` | `tz claim <path> "<intent>"`, then a mark on `read:<path>` | See the three cases above. |
 | `tool_call` on any other tool | `tz renew`, once a claim is half way to lapsing | Nothing is shown. |
-| `tool_result` | none | Adds the conflict text from the claim to the result of that read or edit. |
+| `tool_result` | `tz peek --news` | Adds the conflict text from the claim to the result of that read or edit. Adds, once, a new direction (`tz steer`) or a teammate's finished work that names this seat or a file it holds. The check reads the log and writes nothing. It takes 0.05 to 0.2 seconds, and the result waits 0.3 seconds for it at most. It is skipped while the log has not grown, when tz answered less than a second ago, and for 30 seconds after tz did not answer. |
 | `session_shutdown` | `tz done` | Every file this session claimed or read is free. Files of another session with the same seat name stay held. |
 | `session_shutdown`, reason `quit` | `tz hook` | The seat leaves, as with `tz leave`: asks it owes go back to the asker, and `tz send` to it says it is closed. It stays open while another live session holds a file or waits for mail under the same name. |
 
@@ -132,7 +132,7 @@ The line states facts. It gives no advice. What to do next is the agent's call.
 ## Limits
 
 - Each `tz` call before an edit or a run gets 300 ms. If `tz` is slow or missing, the edit runs unclaimed. The first claim in a repo also starts the daemon and can miss the deadline. `tz done` at exit gets 1 second.
-- A shared claim allows the edit. An exclusive refusal, a full quota or an input review failure can stop it.
+- A held file, a full quota or an input review failure stops the edit. With `TZ_CLAIM_SOLO=0` a held file is shared and the edit runs.
 - Only `edit` and `write` are claimed. A file changed by a `bash` command is not. Only the `read` tool records read interest. A `cat` in `bash` does not.
 - The extension runs one `tz` call at a time. A daemon before 2.1 keeps one connection per seat, and a second call from the same seat cuts the first. When the agent runs `tz` in `bash`, the extension makes no call of its own for that tool call.
 - Several reads sent at once are asked about one after the other. From about the third, the answer misses the 300 ms and rides on the next tool result.

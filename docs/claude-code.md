@@ -18,9 +18,11 @@ It starts the repository's daemon and writes:
 - `.mcp.json`: the `tz relay` MCP server.
 - `.claude/skills/tz/SKILL.md`: the skill, so Claude knows the loop.
 - `.claude-plugin/plugin.json`: the same hooks and relay as a plugin.
+- `.tz/brief.md`: the direction, for a tool that reads files.
 - A Git pre-commit hook that refuses a commit touching a file another seat holds. `git commit --no-verify` skips it once.
+- A Git pre-push hook that records what leaves the machine, and a post-checkout hook that wires new worktrees.
 
-These files hold full paths to your Python, so keep them out of git. Each person runs `tz init`, and `tz init --remove` takes everything out again. Every worktree of the repository shares one fleet, `repo-<sha12>`. A worktree made with `git worktree add` after `tz init` gets these files too.
+These files hold full paths to your Python, so init lists them in `.git/info/exclude` and nobody commits them. If your repository already tracks one, such as `.mcp.json`, init says so: leave tz's lines out of your commits. Each person runs `tz init`, and `tz init --remove` takes everything out again. The full list for every harness is in [Operations](operations.md#connect-two-sessions). Every worktree of the repository shares one fleet, `repo-<sha12>`. A worktree made with `git worktree add` after `tz init` gets these files too.
 
 Claude Code asks once whether you trust the repository. Open `claude` in the main checkout and accept: [its worktrees are covered](https://code.claude.com/docs/en/permissions#project-allow-rules-and-workspace-trust). Until you do, an agent started there waits on that question, so it has no seat and hears no mail, and `claude --bg` from a script exits with `Workspace not trusted`. `tz doctor` reminds you while no Claude Code session has joined the fleet. It goes by the fleet's log: tz never opens Claude Code's own config, which also holds your login, and never answers for you. The Claude desktop app asks for the exact folder a session runs in, so start background agents in the checkout itself, not in a new folder each time.
 
@@ -38,7 +40,7 @@ In a repository where you also ran `tz init`, the plugin's hooks step aside, so 
 | Event | What the hook does |
 |---|---|
 | `SessionStart` (start, resume, compact) | Prints `tz brief` into the session: the direction, what waits on this seat, mail and changes. The direction comes with its age, and says that what you ask the session after it was set comes first |
-| `PreToolUse` on `Edit` and `Write` | Claims the file for this seat. If another seat holds it, the edit is refused and nothing is written. A new `tz steer` direction is said once here, so a session that is already working hears it the next time it uses one of these tools. A session that writes files only through the shell does not hear it until its next brief |
+| `PreToolUse` on `Edit` and `Write` | Claims the file for this seat. If another seat holds it, the edit is refused and nothing is written. A new `tz steer` direction is said once here, so a session that is already working hears it on its next edit. One that makes no edit hears it at its next tz command, or when it stops |
 | `Stop` | Keeps this seat's claims live. While the seat has an unread question, it stops the turn from ending once, because another seat is waiting on the answer |
 | `Stop`, in the background | Waits for mail to this seat. When mail comes, it starts the idle session's next turn (`asyncRewake`). `claude -p` exits after its answer, so there it does not wait |
 | `SessionEnd` | Each seat the session used leaves, the same as `tz leave`. `/clear` is skipped, since the session goes on |
@@ -88,6 +90,6 @@ ok: every door uses repo-4a1debbb2e9c.
 
 ## Next
 
-- Every command: [Commands](operations.md)
+- Commands: [Operations](operations.md)
 - Hand a task to Codex, Cursor or Pi: [Switch tools mid-task](handoff.md)
 - What the hook does step by step: [Hook during an edit](ARCHITECTURE.md#hook-during-an-edit)

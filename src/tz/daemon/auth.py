@@ -19,6 +19,7 @@ from .._home import user_home
 
 KEY_BYTES = 32
 TICKET_VERSION = 2
+MACHINE_TICKET_VERSION = 3  # names a member machine; nothing mints one, and the daemon refuses it
 WIRE = 1  # the socket contract. Add 1 when a daemon built before the change would mishandle a call from this CLI
 DEFAULT_TTL = 30 * 86400
 MAX_CLI_TTL = 365 * 86400
@@ -274,15 +275,20 @@ def _check_ttl(ttl: object, max_ttl: float | None = None) -> float:
 
 
 def issue_ticket(
-    key: bytes, fleet_name: str, agent: str, role: str | None = None, ttl: float = DEFAULT_TTL, *, now: float | None = None
+    key: bytes, fleet_name: str, agent: str, role: str | None = None, ttl: float = DEFAULT_TTL, *, now: float | None = None, machine: str | None = None
 ) -> str:
+    """A seat's ticket. With `machine`, one that names a member machine. The hub mints none: `verify_ticket` reads the shape so the daemon can refuse it."""
     if not isinstance(key, (bytes, bytearray)) or len(key) != KEY_BYTES:
         raise TicketError("key must be 32 bytes")
     if not valid_name(fleet_name) or not valid_name(agent) or (role is not None and not valid_name(role)):
         raise TicketError("invalid fleet, agent, or role name")
     ttl_s = _check_ttl(ttl)
     t_now = time.time() if now is None else float(now)
-    payload = {"v": TICKET_VERSION, "fleet": fleet_name, "agent": agent, "role": role, "exp": int(t_now + ttl_s)}
+    payload: dict = {"v": TICKET_VERSION, "fleet": fleet_name, "agent": agent, "role": role, "exp": int(t_now + ttl_s)}
+    if machine is not None:
+        if not isinstance(machine, str) or not machine or len(machine) > 64:
+            raise TicketError("invalid machine name")
+        payload.update(v=MACHINE_TICKET_VERSION, machine=machine)
     body_b64 = _b64url(json.dumps(payload, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode("utf-8"))
     mac_b64 = _b64url(hmac.new(bytes(key), body_b64.encode("ascii"), hashlib.sha256).digest())
     return f"{body_b64}.{mac_b64}"
@@ -308,9 +314,10 @@ def verify_ticket(key: bytes, ticket: object, fleet_name: str, *, now: float | N
 
     if (
         not isinstance(payload, dict)
-        or set(payload.keys()) != {"v", "fleet", "agent", "role", "exp"}
+        or set(payload.keys()) != ({"v", "fleet", "agent", "role", "exp", "machine"} if payload.get("v") == MACHINE_TICKET_VERSION else {"v", "fleet", "agent", "role", "exp"})
         or type(payload["v"]) is not int
-        or payload["v"] != TICKET_VERSION
+        or payload["v"] not in (TICKET_VERSION, MACHINE_TICKET_VERSION)
+        or (payload["v"] == MACHINE_TICKET_VERSION and not (isinstance(payload["machine"], str) and payload["machine"]))
         or payload["fleet"] != fleet_name
         or not valid_name(payload["agent"])
         or (payload["role"] is not None and not valid_name(payload["role"]))

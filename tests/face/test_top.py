@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import tempfile
 import unittest
 
 from tz.ui.top import build, cut, frame, supports_style
@@ -62,6 +64,21 @@ class BuildTests(unittest.TestCase):
         work = frame(build("f", events, leases, NOW), 100).split("\n\nLOG")[0]
         self.assertNotIn("old.py", work)
         self.assertIn("  bob   kept.py    1h  LAPSED", work)  # its age is since the last renewal too
+
+    def test_another_worktrees_copy_is_no_overlap(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            for tree in ("wt-a", "wt-b"):
+                os.makedirs(os.path.join(tmp, tree))
+                open(os.path.join(tmp, tree, "a.py"), "w").close()
+
+            def met(path: str, two: str, **more: object) -> list[str]:
+                rows = {"a": {**lease("ada", [path], 10), "root": os.path.join(tmp, "wt-a"), **more}, "b": {**lease("bob", [path], 5), "root": os.path.join(tmp, two)}}
+                return build("f", [], rows, NOW).work[0].overlaps
+
+            self.assertEqual(met("a.py", "wt-b"), [])
+            self.assertEqual(met("a.py", "wt-a"), ["ada"])
+            self.assertEqual(met("a.py", "wt-b", exclusive=["a.py"]), ["ada"])  # exclusive holds in every worktree
+            self.assertEqual(met("topic/release", "wt-b"), ["ada"])  # no file, so there is no copy to merge
 
 
 class FrameTests(unittest.TestCase):

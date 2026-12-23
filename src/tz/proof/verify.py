@@ -281,16 +281,16 @@ def _attr(key: str, value: object) -> dict[str, Any]:
 def export_otlp(folder: str, since: int = 0) -> dict[str, Any]:
     """OTLP/JSON traces: one INTERNAL span `execute_tool tz.<kind>` per record, GenAI semconv attributes plus tz.* ones.
 
-    A span's trace is the record's trace if it has one, else its task, else its seat, so one piece of work reads as
-    one trace. Span ids are derived from fleet and seq, so exporting twice gives the same ids."""
+    A span's trace is the record's task, else its seat, so one piece of work reads as one trace. The harness session
+    a record names stays on this machine: it is not in the export. Span ids are derived from fleet and seq, so exporting twice gives the same ids."""
     from .. import __version__
 
     fleet = os.path.basename(os.path.normpath(folder))
     seals = {record_seq(r): r for r in read_jsonl(os.path.join(folder, RECEIPTS)) if isinstance(r.get("chain"), dict) and isinstance(r.get("sig"), dict)}
     spans = []
     for ev, line in log_lines(os.path.join(folder, "log.jsonl"), after=since):
-        seat, trace = ev.get("agent") or SYSTEM, ev.get("trace")
-        trace_id = trace.lower() if isinstance(trace, str) and len(trace) == 32 and set(trace.lower()) <= _HEX64 else hashlib.sha256(f"{fleet}:{ev.get('task') or seat}".encode("utf-8")).hexdigest()[:32]
+        seat = ev.get("agent") or SYSTEM
+        trace_id = hashlib.sha256(f"{fleet}:{ev.get('task') or seat}".encode("utf-8")).hexdigest()[:32]
         attrs = [_attr("gen_ai.operation.name", "execute_tool"), _attr("gen_ai.tool.name", f"tz.{ev['kind']}"), _attr("gen_ai.tool.type", "extension"),
                  _attr("gen_ai.agent.name", seat), _attr("gen_ai.agent.id", seat)]
         if ev.get("task"):

@@ -20,15 +20,15 @@ FIXTURE = os.path.join(HERE, "surface.json")
 
 # The least argv each verb on `tz help --all` accepts. A new verb fails here until it has a line.
 MINIMAL_ARGV = {
-    "live": [], "fleet": [], "launch": [], "history": [], "agents": [], "world": [], "find": ["x"], "read": ["tz://f/msg/m1"],
+    "live": [], "fleet": [], "launch": [], "history": [], "agents": [], "world": [], "find": ["x"], "query": [], "read": ["tz://f/msg/m1"],
     "doctor": [], "brief": [], "steer": ["x"], "handoff": ["next steps"], "claim": ["a.py"], "renew": [],
-    "put": ["k/x", "v"], "get": [], "ask": ["b", "q"], "wait": ["k"], "watch": [], "done": [], "sub": [], "send": ["b", "m"],
+    "put": ["k/x", "v"], "get": [], "ask": ["b", "q"], "bug": ["x"], "bugs": [], "wait": ["k"], "watch": [], "done": [], "sub": [], "send": ["b", "m"],
     "broadcast": ["m"], "recv": [], "me": [], "leave": [], "close": ["b"], "wt": [], "init": [], "up": [], "stop": [],
     "join": ["code"], "invite": ["b"], "scratch": [], "board": [], "stats": [], "optimize": [], "narrate": [], "telemetry": [], "prompts": [],
     "offer": ["goal"], "take": [], "note": ["t"], "finish": ["result"], "tasks": [], "cancel": ["m1"],
     "publish": ["--key", "k/x", "body"], "hook": [], "peek": [], "head": [], "verify": [], "relay": [], "git-hook": [],
     "link": ["--host", "h", "--remote-dir", "/r"], "check-agent": ["--list", "l", "--ticket-file", "t", "--socket", "s", "--repo", "r"],
-    "wake-driver": [], "alive": ["b"], "thread": [], "gym": [], "bench": ["t"], "audit-tasks": ["p"], "status": [], "dogfood": [],
+    "wake-driver": [], "host": [], "alive": ["b"], "thread": [], "gym": [], "bench": ["t"], "audit-tasks": ["p"], "status": [], "dogfood": [],
 }
 
 # Flags something outside tz passes today: the Pi extension, Claude hooks, Codex, harbor, skills and prompts.
@@ -36,8 +36,8 @@ DEPENDED_ON = {
     "claim": ["--ttl", "--mode", "--fleet", "-f", "--home", "--depends-on", "--solo"], "brief": ["--json", "--keep", "-f", "--home"],
     "get": ["--raw", "--full", "--about", "--jsonl"], "wait": ["--mail", "--since", "--timeout", "--scope", "--for"],
     "done": ["--etag", "--produces", "-f", "--home"], "put": ["--about", "--notify", "--file", "--if-seq"], "renew": ["--ttl", "-f", "--home"],
-    "send": ["--re", "--task", "--wake", "--ask"], "recv": ["--all", "--wait", "--jsonl"], "hook": ["--block", "--exit-2", "--repo", "--socket", "--fleet", "--claim", "--git-pre-commit", "--git-post-checkout", "--wake"],
-    "peek": ["--claude-hook", "--home", "--socket", "--agent", "--seat", "--session"], "relay": ["--fleet", "--home", "--profile"],
+    "send": ["--re", "--task", "--wake", "--ask"], "recv": ["--all", "--wait", "--jsonl"], "hook": ["--block", "--exit-2", "--repo", "--socket", "--fleet", "--claim", "--git-pre-commit", "--git-post-checkout", "--git-pre-push", "--wake"],
+    "peek": ["--claude-hook", "--news", "--home", "--socket", "--agent", "--seat", "--session"], "relay": ["--fleet", "--home", "--profile"],
     "find": ["--jsonl"], "read": ["--jsonl"], "steer": ["--accept", "--answer"], "handoff": ["--left", "--ask", "--decider", "--made", "--used"],
     "up": ["--fleet"], "stop": ["--fleet"], "head": ["--at"], "agents": ["--json"], "world": ["--agent"], "board": ["--json"],
 }
@@ -97,9 +97,9 @@ class Surface(unittest.TestCase):
         self.assertEqual(self.now["help"], self.want["help"], "tz help changed: file change/<branch> --notify, then TZ_REGEN_CONTRACT=1")
         self.assertEqual(self.now["help_all"], self.want["help_all"], "tz help --all changed")
 
-    def test_the_first_screen_has_28_verbs_and_help_all_63(self) -> None:
-        self.assertEqual(sum(len(v) for _g, v in self.want["help"]), 28)
-        self.assertEqual(sum(len(v) for _g, v in self.want["help_all"]), 63)
+    def test_the_first_screen_has_29_verbs_and_help_all_67(self) -> None:
+        self.assertEqual(sum(len(v) for _g, v in self.want["help"]), 29)
+        self.assertEqual(sum(len(v) for _g, v in self.want["help_all"]), 67)
 
     def test_every_verbs_flags_and_positionals(self) -> None:
         for verb in sorted(set(self.now["verbs"]) | set(self.want["verbs"])):

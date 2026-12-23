@@ -54,6 +54,7 @@ class DialTest(unittest.TestCase):
         self.assertIsNone(covered(ask(kind=None), "dana", "ann", dial, "dana", NOW))
         self.assertIsNone(covered("Rebuild?\n\nkind: wipe\nrecommend: yes\nundo: no", "dana", "ann", dial, "dana", NOW))  # an unknown kind is no kind
         self.assertIsNone(covered(ask(), "dana", "ann", "level: autopilot\nuntil: 2027-01-15T07:00:00Z", "dana", NOW))
+        self.assertIsNone(covered("why " * 8000 + ask(), "dana", "ann", dial, "dana", NOW))  # too long for the log to keep in the record, so the away list could not show it
 
     def test_only_the_persons_own_seat_answers_for_another_name(self) -> None:
         dial = "level: autopilot\nnames: dana, boss"

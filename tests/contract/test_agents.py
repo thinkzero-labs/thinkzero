@@ -240,7 +240,7 @@ class InitHooks(Seats):
 
 
 EXPECTED_TOOLS = {
-    "brief": {"properties": {"json": {"type": "boolean"}, "keep": {"type": "boolean"}, "recv": {"type": "boolean"}}, "required": []},
+    "brief": {"properties": {"invited": {"type": "boolean"}, "json": {"type": "boolean"}, "keep": {"type": "boolean"}, "recv": {"type": "boolean"}}, "required": []},
     "claim": {"properties": {"depends_on": {"items": {"type": "string"}, "type": "array"}, "intent": {"type": "string"}, "mode": {"enum": ["advisory", "exclusive", "quota"], "type": "string"}, "target": {"type": "string"}, "ttl": {"type": "number"}}, "required": ["target"]},
     "put": {"properties": {"about": {"items": {"type": "string"}, "type": "array"}, "fact": {"type": "string"}, "key": {"type": "string"}, "notify": {"items": {"type": "string"}, "type": "array"}}, "required": ["key", "fact"]},
     "get": {"properties": {"about": {"type": "string"}, "full": {"type": "boolean"}, "target": {"type": "string"}}, "required": []},
@@ -443,18 +443,22 @@ class Init(Scratch):
         wired = {event: [(h.get("matcher"), [c["command"] for c in h["hooks"]]) for h in rows] for event, rows in hooks.items()}
         self.assertEqual(wired, {"SessionStart": [("startup|resume|compact", [f"{tz_cmd} hook --fleet {FLEET}"])],
                                  "PreToolUse": [("Edit|Write", [f"{tz_cmd} hook --fleet {FLEET} --claim"])],
+                                 "UserPromptSubmit": [(None, [f"{tz_cmd} hook --fleet {FLEET}"])],  # tz prompts is on from init
                                  "Stop": [(None, [f"{tz_cmd} hook --fleet {FLEET}"]), (None, [f"{tz_cmd} hook --fleet {FLEET} --wake"])],
                                  "SessionEnd": [(None, [f"{tz_cmd} hook --fleet {FLEET}"])]})  # the seat leaves when the session ends; the hook skips /clear
         wake = hooks["Stop"][1]["hooks"][0]  # waits in the background after the turn; exit 2 with mail starts the next turn
         self.assertEqual((wake.get("asyncRewake"), wake.get("timeout")), (True, 43200))
         with open(os.path.join(work, ".git", "hooks", "pre-commit"), encoding="utf-8") as fh:
             self.assertEqual(fh.read().splitlines()[-1], f"exec {tz_cmd} hook --fleet {FLEET} --git-pre-commit")
+        with open(os.path.join(work, ".git", "hooks", "pre-push"), encoding="utf-8") as fh:  # records a push and never refuses it
+            self.assertEqual(fh.read().splitlines()[-2:], [f'TZ_PUSH_REMOTE="$1" TZ_PUSH_URL="$2" {tz_cmd} hook --fleet {FLEET} --git-pre-push || true', "exit 0"])
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "user", ".codex")))  # never the user's Codex config
         gone = self.tz("ctl", "init", "--dir", work, "--remove")
         self.assertEqual(gone.rc, 0, self.show(gone, "init", "--remove"))
         left = subprocess.run(["git", "status", "--porcelain", "--ignored"], cwd=work, capture_output=True, text=True, check=True).stdout
         self.assertEqual(left, "")
         self.assertFalse(os.path.exists(os.path.join(work, ".git", "hooks", "pre-commit")))
+        self.assertFalse(os.path.exists(os.path.join(work, ".git", "hooks", "pre-push")))
 
     def test_the_pre_commit_check_refuses_a_file_another_seat_holds(self) -> None:
         work = os.path.join(self.tmp, "pc")

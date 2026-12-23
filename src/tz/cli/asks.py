@@ -14,6 +14,8 @@ Everything here is a plain function: the reading and the writing of records is i
 
 from __future__ import annotations
 
+import json
+
 KINDS = ("push", "merge", "local", "deploy", "release", "spend", "choice")
 FIELDS = ("title", "kind", "recommend", "undo", "waits")  # the order they are written and read in
 NEEDED = ("kind", "recommend", "undo")  # what the dial needs before it answers for a person
@@ -22,6 +24,7 @@ TITLE_CAP = 80  # one row of a decision queue
 DIAL = "rule/autonomy"
 # What each level answers. Only kinds that are safe when taken wrongly: nothing here leaves the machine or costs
 # money. `push`, `merge`, `deploy`, `release` and `spend` wait for the person at every level, and no record changes that.
+LONG = 30_000  # bytes of an ask as the log writes it. A longer record is stored beside the log, where no list shows it
 LEVELS: dict[str, tuple[str, ...]] = {"ask": (), "review": ("local",), "autopilot": ("local", "choice")}
 AUTO = "proposal/auto-"
 
@@ -100,21 +103,23 @@ def level(dial: object, now: float) -> str:
     One `level:` line and at most one `until:` line (ISO time, UTC when it names no zone). A level tz does not know,
     a line given twice, a time it cannot read or a time that has passed all mean `ask`.
     """
-    import datetime
-
     found = _dial(dial)
     if found is None or found.get("level") not in LEVELS:
         return "ask"
-    if "until" in found:
-        try:
-            end = datetime.datetime.fromisoformat(found["until"])
-        except ValueError:
-            return "ask"
-        if end.tzinfo is None:
-            end = end.replace(tzinfo=datetime.timezone.utc)
-        if end.timestamp() <= now:
-            return "ask"
+    if "until" in found and not (ends(dial) or 0) > now:
+        return "ask"
     return found["level"]
+
+
+def ends(dial: object) -> float | None:
+    """When the dial runs out, as a timestamp. None when it names no time, or one that tz cannot read."""
+    import datetime
+
+    try:
+        end = datetime.datetime.fromisoformat((_dial(dial) or {})["until"])
+        return (end if end.tzinfo else end.replace(tzinfo=datetime.timezone.utc)).timestamp()
+    except (KeyError, ValueError, OverflowError):
+        return None
 
 
 def names(dial: object) -> tuple[str, ...]:
@@ -129,12 +134,15 @@ def covered(text: object, target: str, asker: str, dial: object, writer: object,
     person's own seat (`person`, the name a bare terminal and the Fleet page write as) wrote it and names the
     asked seat in `names:`. So no agent seat can make tz answer for another seat. The asker is neither of the two.
     The ask states its kind, the option it recommends and how to undo it, and the dial's level covers that kind.
+    An ask too long to be kept whole in the log (LONG) is sent: the away list could not show it.
     """
     mine = writer == target or (bool(person) and writer == person and target in names(dial))
     if not target or not writer or asker in (target, writer) or not mine:
         return None
     got = fields(text)[1]
     if any(name not in got for name in NEEDED):
+        return None
+    if len(json.dumps(text)) > LONG:
         return None
     now_level = level(dial, now)
     return now_level if got["kind"] in LEVELS[now_level] else None

@@ -86,12 +86,15 @@ class Pickup(unittest.TestCase):
     def test_a_task_its_seat_had_taken_goes_the_same_way_and_an_offer_to_a_closed_seat_waits_too(self) -> None:
         self.tz("ann", "offer", "started by bob", "--to", BOB)
         self.assertIn("started by bob", self.tz(BOB, "take").stdout)
+        left = time.monotonic()
         self.assertIn("Back to ready: tz://pick/task/t1", self.tz(BOB, "leave").stdout)
         late = self.tz("ann", "offer", "offered after bob left", "--to", BOB)
         self.assertIn(f"{BOB} is closed (left). It is stored and waits", late.stdout + late.stderr)
-        self.assertIn("nothing to take", self.tz("cal", "take").stdout)
+        got = self.tz("cal", "take").stdout
+        if "nothing to take" not in got:
+            self.assertGreater(time.monotonic() - left, LEFT_S)  # a slow machine: the tasks were due by then
         self.handed(2)
-        got = self.tz("cal", "take").stdout + self.tz("cal", "take").stdout
+        got += self.tz("cal", "take").stdout + self.tz("cal", "take").stdout
         self.assertIn("started by bob", got)
         self.assertIn("offered after bob left", got)
 

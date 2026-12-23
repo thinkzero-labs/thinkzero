@@ -8,11 +8,11 @@ text { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 
 .card { fill: #242220; stroke: #35322e; }
 .knob { fill: #4c4943; }
 .dash { fill: none; stroke: #4c4943; stroke-dasharray: 4 4; }
-.line { stroke: #35322e; } .wire { stroke: #4c4943; stroke-width: 1.4; fill: none; }
+.line { stroke: #35322e; } .wire { stroke: #6d6a63; stroke-width: 1.4; fill: none; }
 .band { fill: #3a2016; stroke: #ff4b1f; stroke-width: 1.6; }
-.claude { fill: #e8c07d; } .claude-box { fill: #e8c07d; fill-opacity: .14; stroke: #e8c07d; stroke-width: 1.4; } .codex { fill: #6aa6ff; } .codex-box { fill: #6aa6ff; fill-opacity: .14; stroke: #6aa6ff; stroke-width: 1.4; } .cursor { fill: #ab95ff; } .cursor-box { fill: #ab95ff; fill-opacity: .14; stroke: #ab95ff; stroke-width: 1.4; } .pi { fill: #45c9aa; } .pi-box { fill: #45c9aa; fill-opacity: .14; stroke: #45c9aa; stroke-width: 1.4; } .shell { fill: #b5b5ae; } .shell-box { fill: #b5b5ae; fill-opacity: .14; stroke: #b5b5ae; stroke-width: 1.4; } 
+.claude { fill: #e8c07d; } .claude-box { fill: #e8c07d; fill-opacity: .14; stroke: #e8c07d; stroke-width: 1.4; } .codex { fill: #6aa6ff; } .codex-box { fill: #6aa6ff; fill-opacity: .14; stroke: #6aa6ff; stroke-width: 1.4; } .cursor { fill: #ab95ff; } .cursor-box { fill: #ab95ff; fill-opacity: .14; stroke: #ab95ff; stroke-width: 1.4; } .pi { fill: #45c9aa; } .pi-box { fill: #45c9aa; fill-opacity: .14; stroke: #45c9aa; stroke-width: 1.4; } .shell { fill: #b5b5ae; } .shell-box { fill: #b5b5ae; fill-opacity: .14; stroke: #b5b5ae; stroke-width: 1.4; }
 </style>
-<rect class="page" x=".5" y=".5" width="879" height="169" rx="20"/>
+<rect class="page" x=".5" y=".5" width="879" height="169" rx="12"/>
 <rect class="claude-box" x="40" y="44" width="240" height="82" rx="12"/><text class="mono claude" x="60" y="76" font-size="12.5" font-weight="500">claude-1 · Claude Code</text><text x="60" y="104" font-size="16">Finds the bug, stops</text>
 <rect class="codex-box" x="600" y="44" width="240" height="82" rx="12"/><text class="mono codex" x="620" y="76" font-size="12.5" font-weight="500">codex-1 · Codex</text><text x="620" y="104" font-size="16">Verifies the fix</text>
 <rect class="band" x="330" y="44" width="220" height="82" rx="12"/><text class="mono hot2" x="350" y="76" font-size="12" font-weight="500" letter-spacing=".9">TZ · SHARED NOTE</text><text x="350" y="104" font-size="16">Goal and next check</text>

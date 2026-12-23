@@ -13,6 +13,7 @@ import subprocess
 import time
 from typing import Any, Callable
 
+from ..daemon.paths import SESSION_VARS
 from .watch import DAY, PR, decide, span, stamp
 
 SEAT = "watch"
@@ -63,6 +64,10 @@ class Store:
         if "refused" in res:
             raise RuntimeError(f"find failed: {str(res['refused'])[:200]}")
         return [r for r in res.get("ok") or [] if isinstance(r, dict) and str(r.get("key", "")).startswith(prefix)]
+
+    def members(self) -> set[str]:
+        """Seats of invited machines, from the hub's own member/<seat> records. What they write fires no watch."""
+        return {str(r["key"])[7:] for r in self.rows("member/") if r.get("agent") == "_tz"}
 
     def read(self, rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         """Whole records by key, for rows whose head may be cut."""
@@ -116,6 +121,7 @@ class Relay:
             return True, f"checks on {when['pr']} are done: {summary}", p.get("html_url", "") + "/checks", ""
         if "key" in when:
             new = [r for r in self.store.rows(when["key"], since=sub["seq"]) if r.get("agent") not in (sub["seat"], self.seat)]
+            new = [r for r in new if r.get("agent") not in self.store.members()] if new else new
             if not new:
                 return False, "", "", ""
             first = new[0]
@@ -233,6 +239,8 @@ def run_relay(fleet: str | None, home: str | None, *, every: float = 60.0, once:
     from .output import fail
 
     os.environ["TZ_AGENT"] = SEAT  # the relay is its own seat: it writes watch-fired/ and sends the mail
+    for var in SESSION_VARS:  # and its records are not the work of the session it was started from
+        os.environ.pop(var, None)
     if not 1 <= every <= DAY:
         return fail("watch", "--poll takes 1 to 86400 seconds", "tz watch --run --poll 60")
     try:
@@ -242,12 +250,21 @@ def run_relay(fleet: str | None, home: str | None, *, every: float = 60.0, once:
     lock = lock_relay(name, home)
     if lock is None:
         return fail("watch", "another relay already runs on this fleet", "tz watch --run --once, or stop the other one")
+    from .outbound import CHECK_S, Check
+
     store = Store(name, home)
     relay, beat = Relay(store, GitHub(gh)), 0.0
+    out, looked = Check(store, relay.gh, relay.log), 0.0
     try:
         while True:
             try:
                 relay.step()
+                if once or time.time() - looked >= CHECK_S:
+                    looked = time.time()
+                    try:
+                        out.run()  # what is on GitHub that no seat sent
+                    except Exception as err:  # the watches above never wait on this
+                        relay.log(out="check", error=str(err)[:200])
                 if once or time.time() - beat >= BEAT_S:
                     store.put("status/watch", f"relay up, last pass {time.strftime('%Y-%m-%dT%H:%M:%S%z')}. Subscribe: tz watch -h")
                     beat = time.time()

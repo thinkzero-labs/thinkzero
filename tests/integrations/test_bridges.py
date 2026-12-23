@@ -13,7 +13,7 @@ from unittest import mock
 
 from tz import CollisionRules, Fleet, TournamentRules
 from tz.core.log import encode_line
-from tz.face import serve
+from tz.daemon.server import serve
 from tz.integrations import (
     DEFAULT_TOOLS,
     TzHarborAgent,

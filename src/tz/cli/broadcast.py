@@ -31,8 +31,18 @@ def key_for(text: str, now: float, seat: str) -> str:
 
 
 def already(events: list[dict], me: str | None, text: str, now: float) -> set[str]:
-    """Seats this sender already told the same words to, inside the window."""
-    return {to for ev in events if isinstance(ev, dict) and ev.get("kind") == "msg" and ev.get("agent") == me and isinstance(b := ev.get("body"), dict) and (to := str(b.get("to"))) and b.get("key") == key_for(text, now, to)}
+    """Seats this sender already told the same words to, inside the window. `key_for` cuts time into fixed slots, so a
+    retry just after a slot ends has a new key: a key from the slot before counts too, while its message is that recent."""
+    from .wake import _when
+
+    told = set()
+    for ev in events:
+        if not (isinstance(ev, dict) and ev.get("kind") == "msg" and ev.get("agent") == me and isinstance(body := ev.get("body"), dict)):
+            continue
+        to, key = str(body.get("to")), body.get("key")
+        if key == key_for(text, now, to) or (key == key_for(text, now - WINDOW_S, to) and now - _when(ev.get("t")) < WINDOW_S):
+            told.add(to)
+    return told
 
 
 def run_broadcast(args: Any, text: str, *, every: bool = False) -> int:

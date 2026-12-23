@@ -56,10 +56,18 @@ def _head(body: object, width: int) -> str:
     return clean_line(body, width, ellipsis="…")
 
 
+def guests(events: list[dict[str, Any]]) -> set[str]:
+    """Seats of invited machines, from the hub's own `member/<seat>` records. What they write is data: the brief shows it
+    in a section of its own, and never as mail, news or a fact."""
+    return {str(body["key"])[7:] for ev in events if ev.get("kind") == "claim" and ev.get("agent") in ("_tz", "coach")
+            and isinstance(body := ev.get("body"), dict) and str(body.get("key")).startswith("member/")}
+
+
 def unread(events: list[dict[str, Any]], agent: str) -> list[dict[str, Any]]:
     """Direct messages to `agent` that no call of that agent was handed in full. Oldest first."""
     told: set[str] = set()
     mail: dict[str, dict[str, Any]] = {}
+    theirs = guests(events)
     for ev in events:
         body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
         kind = ev.get("kind")
@@ -67,7 +75,7 @@ def unread(events: list[dict[str, Any]], agent: str) -> list[dict[str, Any]]:
             told.update(str(row[0]).rsplit("/", 1)[-1] for row in body.get("told_inbox") or [] if isinstance(row, list) and row)
         elif kind == "msg" and ev.get("agent") == agent and isinstance(body.get("re"), str):  # naming it in `re` proves the seat has it
             told.add(body["re"].rsplit("/", 1)[-1])
-        elif kind == "msg" and body.get("target_kind") in ("agent", "name") and body.get("target") == agent and ev.get("agent") != agent and body.get("id"):
+        elif kind == "msg" and body.get("target_kind") in ("agent", "name") and body.get("target") == agent and ev.get("agent") != agent and ev.get("agent") not in theirs and body.get("id"):
             mail[str(body["id"])] = {"id": str(body["id"]), "from": str(ev.get("agent") or "?"), "ask": bool(body.get("ask")), "seq": int(ev.get("seq") or 0), "head": _head(body.get("body"), 90),
                                      **({"quiet": True} if body.get("notice") and not body.get("wake") else {})}  # a notice tz wrote about a record, sent with no wake
         elif kind == "msg.cancel" and body.get("id"):
@@ -91,6 +99,7 @@ def public_facts(events: list[dict[str, Any]], since: int = 0, *, withdrawals: t
     """Newest first. Resolve replacement before filtering by author or interest."""
     keys: set[str] = set()
     replaced: set[str] = set()
+    theirs = guests(events)
     for ev in reversed(events):
         if int(ev.get('seq') or 0) <= since:
             break
@@ -100,7 +109,7 @@ def public_facts(events: list[dict[str, Any]], since: int = 0, *, withdrawals: t
         if isinstance(old := body.get('replaces'), str):
             replaced.add(old.rsplit('/', 1)[-1])
         key = body.get('key')
-        if not isinstance(key, str) or not key or key in keys:
+        if not isinstance(key, str) or not key or key in keys or ev.get('agent') in theirs or key.startswith('member/'):
             continue
         keys.add(key)
         if body.get('id') not in replaced and (body.get('body') is not None or key.startswith(withdrawals)):
@@ -143,18 +152,27 @@ def facts(events: list[dict[str, Any]], agent: str, since: int, skip: tuple[str,
 def finished(events: list[dict[str, Any]], agent: str, since: int) -> list[dict[str, Any]]:
     """What other seats said when they ran `tz done` after `since`, newest first, one row per seat. A seat that joins once
     the work is done finds no claim, plan or mail about it, so this is the only line that tells it."""
-    rows = []
-    for ev in public_facts(events, since):
-        key = ev['body']['key']
-        if not key.startswith('done/') or ev.get('agent') == agent:
-            continue
+    from .concerns import named_for
+
+    def said(ev: dict[str, Any]) -> dict[str, Any]:
         try:
-            said = json.loads(ev['body'].get('body'))
+            got = json.loads(ev['body'].get('body'))
         except (TypeError, ValueError):  # a value kept apart for its size, or one written by hand
-            continue
-        if isinstance(said, dict) and isinstance(why := said.get('summary'), str) and why.strip():
-            rows.append({'key': key, 'agent': str(ev.get('agent') or '?'), 'seq': ev['seq'], 't': ev.get('t'), 'head': _head(why, 90)})
-    return rows
+            return {}
+        return got if isinstance(got, dict) and isinstance(got.get('summary'), str) and got['summary'].strip() else {}
+
+    newest = {ev['body']['key']: ev for ev in public_facts(events, since) if ev['body']['key'].startswith('done/') and ev.get('agent') != agent}
+    named: dict[str, dict[str, Any]] = {}  # the newest that names this seat or a file it holds, also when that seat said something else after it
+    for ev in reversed(events):
+        if int(ev.get('seq') or 0) <= since:
+            break
+        body = ev.get('body')
+        if (ev.get('kind') == 'claim' and isinstance(body, dict) and body.get('board') is None and (key := body.get('key')) in newest and key not in named
+                and ev.get('agent') == newest[key].get('agent') and named_for(said(ev), agent) is not None):
+            named[key] = ev
+    rows = [{'key': key, 'agent': str(ev.get('agent') or '?'), 'seq': ev['seq'], 't': ev.get('t'), 'head': _head(why, 300 if key in named else 90), **({'names_you': True} if key in named else {})}
+            for key, ev in {**newest, **named}.items() if (why := said(ev).get('summary'))]
+    return sorted(rows, key=lambda r: 'names_you' not in r)
 
 
 def captains(events: list[dict[str, Any]]) -> list[str]:

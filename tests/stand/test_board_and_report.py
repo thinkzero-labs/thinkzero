@@ -350,6 +350,27 @@ class TestBoardAndReport(unittest.TestCase):
         self.assertIn("Collisions & Drift:", formatted)
         self.assertIn("Tokens & Context:", formatted)
 
+    def test_each_act_counts_what_its_seat_had_not_been_told(self) -> None:
+        b = _LogBuilder()
+        for name in ("ann", "bob"):
+            b.add("seat.join", {"seat": f"s-{name}", "agent": name}, dt=0.0, agent=name)
+        told = [b.add("claim", {"id": f"c{n}", "key": f"contract/{n}", "priority": "standing", "body": "x"}, dt=1.0 + n, agent="lead") for n in range(3)]
+        b.add("resource.tx", {"id": "g0", "op": "refuse", "scope": "b.py", "holder": "ann"}, dt=9.0, agent="ann")  # it took nothing
+        b.add("resource.tx", {"id": "g1", "op": "acquire", "scope": "a.py", "holder": "ann"}, dt=71.0, agent="ann")
+        b.add("claim", {"id": "k1", "key": "claim/ann/a.py", "body": "x"}, dt=71.1, agent="ann")  # tz's own line beside the claim
+        b.add("call", {"tool": "recv", "told_state": told, "told_inbox": []}, dt=72.0, agent="bob")
+        b.add("claim", {"id": "p1", "key": "note/x", "body": "x"}, dt=80.0, agent="bob")
+        for gid in ("g1", "g2"):  # one done of two files
+            b.add("resource.tx", {"id": gid, "op": "release", "scope": gid}, dt=81.0, agent="ann")
+        rep = analyze_log(b.write(os.path.join(self.tmp.name, "acts.jsonl")))
+        ann, bob = rep["acts"]["ann"], rep["acts"]["bob"]
+        self.assertEqual((ann["acts"], ann["behind"], ann["late"], ann["max_not_told"], ann["last"]["what"], ann["last"]["not_told"], ann["last"]["age_s"]), (2, 2, 2, 3, "done", 3, 80.0))
+        self.assertEqual((bob["acts"], bob["behind"], bob["last"]["what"], bob["last"]["not_told"]), (1, 0, "put", 0))
+        text = format_report(rep)
+        self.assertIn("Acts (claim, put, done): 3  with records not told=2  not told for over 60s=2", text)
+        self.assertIn("late=2/2  most not told=3  at its last act=3 (oldest 80s)", text)
+        self.assertNotIn("ignored", text)
+
     def test_board_duck_typed_fleet_fallback(self) -> None:
         class MemFleet:
             name = "mem"
@@ -481,7 +502,7 @@ class TestBoardAndReport(unittest.TestCase):
         # CLI smoke check for board.main and report.main
         import io
         from contextlib import redirect_stdout
-        from tz.stand import board as board_mod, report as report_mod
+        from tz.cli import log_report as report_mod, status_table as board_mod
 
         buf = io.StringIO()
         with redirect_stdout(buf):
