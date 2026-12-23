@@ -93,7 +93,7 @@ def guard_now(fleet: str, home: str | None, working: Collection[str], now: float
 
 _FIX = {
     "claude": "fix: tz init, then restart that session",
-    "codex": "fix: tz init, then run codex here once and pick Trust all and continue",
+    "codex": "fix: tz init, check that every command in .codex/hooks.json runs tz, then run codex here once and pick Trust all and continue",
     "grok": "fix: tz init, then /hooks-trust in Grok",
     "pi": "fix: tz init, then trust the folder when Pi asks",
 }

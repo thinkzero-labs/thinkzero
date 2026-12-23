@@ -416,7 +416,7 @@ class TestProgramFleetRestart(WorldTest):
         self._track("other", home)
         renamed = self._tz(home, "get", "k/one", *at)
         self.assertNotEqual(renamed.returncode, 0)
-        self.assertIn("now names fleet 'other', not 'pf'", renamed.stderr)
+        self.assertIn("is not the one it was last started from", renamed.stderr)  # refused before it runs, so its name is not read
         self.assertFalse(stand_status("other", home=home)["running"])
         os.rename(prog, prog + ".moved")
         gone = self._tz(home, "get", "k/one", *at)

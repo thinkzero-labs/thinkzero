@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import socket
 import stat
 import sys
@@ -362,8 +363,6 @@ def follow_move(fleet: str, cwd: str | None, home: str | None = None) -> None:
 
 def _named_fleet(parts: object) -> str | None:
     """The value after `--fleet` in a command line or argv list, if it is a valid fleet name."""
-    import shlex
-
     try:
         argv = shlex.split(parts) if isinstance(parts, str) else [str(p) for p in parts] if isinstance(parts, list) else []
     except ValueError:
@@ -567,7 +566,7 @@ def _idle_seconds() -> str:
 def serve_auto_stand(fleet: str, *, home: str | None = None, grace: float = 120.0, idle: float = 900.0) -> None:
     """Foreground stand for one repo fleet: CollisionRules, score on, local steer role."""
     from ..core.sync import CollisionRules
-    from .lifecycle import Program, Daemon
+    from .lifecycle import AUTO_PROGRAM, Daemon, Program
 
     if not valid_name(fleet):
         raise ValueError(f"invalid fleet name: {fleet!r}")
@@ -576,7 +575,7 @@ def serve_auto_stand(fleet: str, *, home: str | None = None, grace: float = 120.
     if link_of(fleet_dir(fleet, home)):
         return serve_link(fleet, home=home)
     opts = {**_AUTO_OPTIONS, "rules": CollisionRules()}
-    Daemon(Program(path="<stand-serve>", name=fleet, fleet=opts), home=home, grace=grace, idle=idle, auto=True).run()
+    Daemon(Program(path=AUTO_PROGRAM, name=fleet, fleet=opts), home=home, grace=grace, idle=idle, auto=True).run()
 
 
 _AUTO_OPTIONS: dict[str, Any] = {"captains": ["lead"], "score": True, "rights": {LOCAL_ROLE: ["view", "steer"]}}
@@ -588,7 +587,7 @@ def daemon_command(fleet: str, home: str | None = None, *, check: bool = True) -
     A fleet started from a program file pins options the auto stand does not have, so the auto stand
     would refuse its log. With `check`, that case fails here with the command to run.
     """
-    from .lifecycle import ConfigMismatchError, check_pinned_config, recorded_program
+    from .lifecycle import ConfigMismatchError, check_pinned_config, program_sha, recorded_program, trusted_program
     from .checks import EnvError
 
     folder = fleet_dir(fleet, home)
@@ -597,6 +596,12 @@ def daemon_command(fleet: str, home: str | None = None, *, check: bool = True) -
     linked = link_of(folder) is not None  # the daemon and its program are on the other machine
     prog = None if linked else recorded_program(folder)
     if prog and os.path.isfile(prog):
+        if not trusted_program(folder, fleet, prog):
+            why = "is not the one it was last started from. A pull or another branch can change it" if program_sha(folder) else "is not one tz has a record of yet"
+            raise EnvError(
+                f"fleet {fleet!r} is down and its program file {prog} {why}. It is code, so tz did not run it. Read it, then start it once: "
+                f"tz up {shlex.quote(prog)} --daemon. After that tz starts it again by itself"
+            )
         cmd = [sys.executable, "-P", "-m", "tz", "up", prog, "--grace", "120", "--expect", fleet]
     else:
         if (check and not linked) or prog:
