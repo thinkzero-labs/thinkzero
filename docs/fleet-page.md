@@ -14,7 +14,7 @@ The page runs on your computer and listens on loopback only. It reads the fleet 
 
 The page has a key, and it shows the fleet and takes a message only from a browser that has it. The link that `tz fleet` opens or prints ends in a code. The first browser to open that link within ten minutes gets the key and keeps it, so a reload and a second tab work. The link then lets nobody else in. For another browser, run `tz fleet` again: it prints a new link each time.
 
-The key ends when the page stops, and the next page has another address. So a bookmark or a tab from before does not come back: run `tz fleet`, which opens the page that runs or starts one. The background page stops after 8 hours with nobody looking, and when tz is upgraded. Your theme and what you sent from the home stay.
+The key ends when the page stops, and the next page has another address. So a bookmark or a tab from before does not come back: run `tz fleet`, which opens the page that runs or starts one. The background page stops after 8 hours with nobody looking, with `tz stop`, and when you run `tz fleet` after an upgrade, which starts a new one. Your theme and what you sent from the home stay.
 
 ## The page
 
@@ -25,7 +25,7 @@ The page opens on **Home**. From top to bottom it has:
 - **The fleet**, one square for each agent, under the number that are working, quiet and idle. Idle is everyone else, such as agents that closed and programs, and folds until you click it. A square in orange waits on you, or has sat [at a prompt](#sessions-that-tz-host-keeps) for two minutes, and shows also when its group is folded. The line under the squares counts the two apart, and an agent that does both counts once, as waiting on you. Point at a square for the name and the plan, click it for the agent's page. Beside them is the number of questions between agents from the last week that have no answer, with the three agents that owe the most of them.
 - **Your conversation with the coordinator**: the last six messages, with a button for earlier ones, and the box. It has what you and the coordinator wrote to each other in the last week, up to 60 messages, what you sent others from here with a tag, and their answers to that. An answer names the message it answers, and a long one folds. Bold, code, headings and lists show as such. A question of the coordinator that is still open has **Answer** under it: the box then answers that question, and Escape brings back your message.
 
-Each message there says how it fared, only as far as the log shows it: **Sent to coordinator**, then **passed on to kai** when the coordinator sent kai a message that answers yours by its address (`--re`). It says the same for a role, a `#board` or a task. Or **seen, not passed on** when it read yours and did neither that nor answer. Then **no answer yet** or **answered**. A coordinator that told an agent in other words shows as not passed on, since the log does not link the two. A message to several agents is one line that says so for each. Which tagged messages you sent from Home is kept in this browser, so in another one they show only on those agents' pages.
+Each message there says how it fared, only as far as the log shows it: **Sent to coordinator**, then **passed on to kai** when the coordinator sent kai a message that answers yours by its address (`--re`). It says the same for a role, a `#board` or a task. Or **seen, not passed on** when it read yours and did neither that nor answer. Then **no answer yet** or **answered**. A coordinator that told an agent in other words shows as not passed on, since the log does not link the two. A message to several agents is one line that says so for each. Which tagged messages you sent from Home is kept on this computer, so they show in any browser you open the page in.
 
 The box writes to the coordinator, and works as on an agent's page. Type `@` and a name to write to an agent instead: with a tag the coordinator does not get it, and the line over the box says so. When no coordinator is running, the box says that and sends only to a tag. Before the first agent joins, Home shows how to open one.
 
@@ -238,7 +238,7 @@ These stay in `page.json` beside the fleet log and never reach the fleet: the ot
 | Flag | What it does |
 |---|---|
 | `--demo` | Open a made-up fleet |
-| `--me NAME` | The seat you send as. Default is your login name. Typed by you in a terminal it is kept for this fleet, so plain `tz fleet` and the background page use it too. An agent's seat, like `lead`, is not kept: it holds for that page only. If agents call you something else, the page asks once and then reads for both names |
+| `--me NAME` | The seat you send as. Default is your login name. Typed by you in a terminal it is kept for this fleet, so plain `tz fleet` and the background page use it too. Pick a name no agent uses, because agents take the kept name for you. `lead`, and a seat whose card names a tool or a model, are not kept: they hold for that page only. If agents call you something else, the page asks once and then reads for both names |
 | `--ask SEAT` | Only these seats can be asked. Repeat for more |
 | `--port N` | Default: a new one at each start, or 8831 with `--demo`. A port you fix yourself is only for a computer that nobody else uses |
 | `--no-open` | Print the link only |
