@@ -604,7 +604,7 @@ def polish_help(parser: Any) -> Any:
         hp.set_defaults(fn=show)
     parser.formatter_class = argparse.RawDescriptionHelpFormatter
     parser.usage = "tz [<verb>] [options]   (tz <verb> -h for one verb)"
-    parser.description = "thinkzero: keep your coding agents in sync. One shared world they can query, from any harness."
+    parser.description = "thinkzero: keep your coding agents in sync. One shared log they can all search, from any harness."
     parser.epilog = "\n".join(lines) + _EXAMPLES
     put = sub.choices.get("put")
     if put is not None:

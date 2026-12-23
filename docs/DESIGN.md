@@ -2,7 +2,7 @@
 
 How tz fits the harness you already use, why it is built this way, what we don't know yet and what comes next.
 
-Coordination engineering is how an agent queries the shared world and leaves a trace in it, from any session or harness. The [essay](https://thinkzero.ai/blog/coordination-engineering/) says why. This page says how tz does it.
+Coordination engineering is pulling what's relevant in the world into what each agent believes, while it still matters. The [essay](https://thinkzero.ai/blog/coordination-engineering/) says why. This page says how tz does it.
 
 [Harnesses](#how-tz-fits-your-harness) · [Design choices](#design-choices) · [Open questions](#open-questions) · [Roadmap](#roadmap) · [Architecture](ARCHITECTURE.md)
 

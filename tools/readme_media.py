@@ -83,8 +83,8 @@ def hero(t: dict[str, str]) -> str:
     out = [mark(t, 30, 24, 1.33), '<text x="70" y="48" font-size="20" letter-spacing="-.4">thinkzero</text>',
            '<text x="36" y="164" font-size="52" font-weight="300" letter-spacing="-2.2">Keep your</text>',
            f'<text x="36" y="220" font-size="52" font-weight="300" letter-spacing="-2.2">agents in sync<tspan class="hot">.</tspan></text>',
-           '<text class="mid" x="38" y="262" font-size="16.5">Connect agents across harnesses through</text>',
-           '<text class="mid" x="38" y="286" font-size="16.5">one shared world they can query.</text>']
+           '<text class="mid" x="38" y="262" font-size="16.5">One shared log they can all search,</text>',
+           '<text class="mid" x="38" y="286" font-size="16.5">from any harness.</text>']
     sides = ("#23211f", "#171615", "#262422", "#6d6a63") if dark else ("#ecece7", "#dfdfd9", "#ffffff", "#b9b9b2")
     for n in (2, 1, 0):  # three stacked plates, the top one a grid where each harness leaves its record
         dy = n * (plate + 5)
@@ -108,7 +108,7 @@ def hero(t: dict[str, str]) -> str:
         out.append(cube(t[agent], x, 74, 10))
         out += [f'<text class="{agent}" x="{x}" y="{y}" font-size="14" text-anchor="middle">{word}</text>' for word, y in ((above, 38), (below, 55)) if word]
     out.append(mark(t, cx - 12 * k, meet - 12 * k, k))
-    label = "thinkzero. Keep your agents in sync. Claude Code, Codex, Pi, Grok Build and any shell connect through tz to one shared world."
+    label = "thinkzero. Keep your agents in sync. Claude Code, Codex, Pi, Grok Build and any shell connect through tz to one shared log."
     return svg(880, 340, label, sheet(t), "\n".join(out))
 
 
@@ -151,28 +151,19 @@ def moments(t: dict[str, str]) -> str:
 
 
 def layers(t: dict[str, str]) -> str:
-    out = []
-    for n, (agent, name) in enumerate((("claude", "Claude Code"), ("codex", "Codex"), ("pi", "Pi"))):
-        x = 28 + n * 192
-        out.append(f'<rect class="{agent}-box" x="{x}" y="28" width="180" height="226" rx="8"/><text class="{agent}" x="{x + 14}" y="54" font-size="16" font-weight="500">{name}</text>')
-        for inset, y in ((12, 66), (24, 104)):
-            out.append(f'<rect x="{x + inset}" y="{y}" width="{180 - 2 * inset}" height="{254 - inset - y}" rx="7" fill="{t["bg"]}" fill-opacity=".7" stroke="{t["edge2"]}"/>')
-        out.append(f'<text class="{agent}" x="{x + 24}" y="90" font-size="14">its own plans</text><rect class="{agent}-box" x="{x + 36}" y="148" width="108" height="70" rx="6"/>'
-                   f'<text class="{agent}" x="{x + 90}" y="188" font-size="15" text-anchor="middle">model</text>')
-        out.append(f'<path d="M{x + 64} 254v24m26-24v24m26-24v24M{x + 64} 312v24m26-24v24m26-24v24" stroke="{t[agent]}" stroke-opacity=".8"/>')
-    out.append('<rect class="band" x="28" y="278" width="564" height="34" rx="8"/><text class="hot2" x="310" y="300" font-size="15.5" text-anchor="middle">query  ·  leave a trace</text>')
-    out.append('<rect class="surface" x="28" y="336" width="564" height="76" rx="8"/>')
-    for n, word in enumerate(("Shared plan", "Claims", "Decisions", "Evidence", "History")):
-        x = 84 + n * 113
-        out.append(f'<rect x="{x - 4}" y="356" width="8" height="8" rx="2" fill="{t["fg"]}"/><text x="{x}" y="392" font-size="15" text-anchor="middle">{word}</text>')
-    notes = ((44, "Harness engineering", ("one agent’s loop, plans,", "tasks and subagents"), 42), (126, "Context engineering", ("what one model sees",), 124),
-             (190, "Prompt engineering", ("what you say to one model",), 188), (272, "Coordination engineering", ("what each agent queries,", "and the trace it leaves"), 294), (362, "The world", ("the state every", "harness shares"), 374))
-    for y, name, lines, wire in notes:
-        start = 582 if y in (126,) else 556 if y == 190 else 594
-        out.append(f'<path class="wire" d="M{start} {wire}H624"/><text class="{"hot2" if name.startswith("Coord") else ""}" x="636" y="{y + 4}" font-size="16.5" font-weight="500">{name}</text>')
-        out += [f'<text class="mid" x="636" y="{y + 25 + i * 20}" font-size="15">{line}</text>' for i, line in enumerate(lines)]
-    label = "Prompt, context and harness engineering each work inside one agent. Coordination engineering works between harnesses: Claude Code, Codex and Pi query one shared world of plans, claims, decisions, evidence and history, and leave a trace in it."
-    return svg(880, 440, label, sheet(t), "\n".join(out))
+    """The essay's first figure: the world around one agent's harness, session and turn."""
+    row = lambda x, y, right, name, what: f'<text x="{x}" y="{y}" font-size="17" font-weight="500">{name}</text><text class="mid" x="{right}" y="{y}" font-size="16" text-anchor="end">{what}</text>'
+    out = ['<rect class="surface" x="28" y="28" width="824" height="358" rx="10"/>', row(48, 60, 832, "World", "everything that can change the work")]
+    for n, name in enumerate(("You", "Other agents", "Other software", "Anything else")):
+        x, last = 48 + n * 198, n == 3
+        out.append(f'<rect class="{"dash" if last else "card"}" x="{x}" y="80" width="190" height="44" rx="7"/><text class="{"mid" if last else ""}" x="{x + 16}" y="108" font-size="16">{name}</text>')
+    out.append(f'<rect x="48" y="164" width="784" height="202" rx="9" fill="{t["bg"]}" stroke="{t["hot"]}" stroke-width="1.6"/><rect x="238" y="152" width="404" height="24" fill="{t["surface"]}"/>'
+               '<text class="hot2" x="440" y="170" font-size="16" text-anchor="middle">↓ coordination engineering pulls in what’s relevant</text>')
+    out.append(row(68, 200, 812, "Harness", "what this agent can see and do"))
+    out.append('<rect class="card" x="68" y="218" width="744" height="130" rx="8"/>' + row(88, 248, 792, "Session", "what it has read and learned so far"))
+    out.append(f'<rect x="88" y="266" width="704" height="64" rx="7" fill="{t["bg"]}" stroke="{t["edge2"]}"/>' + row(108, 304, 772, "Turn", "what the model sees now"))
+    label = "Four nested layers, outermost first. World: everything that can change the work, which is you, other agents, other software and anything else. Then one agent: its harness is what it can see and do, its session is what it has read and learned so far, and its turn is what the model sees now. On the line between World and Harness, coordination engineering pulls in what is relevant."
+    return svg(880, 414, label, sheet(t), "\n".join(out))
 
 
 def query(t: dict[str, str]) -> str:

@@ -1,7 +1,7 @@
 {
   "name": "@thinkzero/pi",
   "version": "2.7.0",
-  "description": "Keep your agents in sync: one shared world for Claude Code, Codex, Cursor, Pi and any agent with a shell.",
+  "description": "Keep your agents in sync: one shared log for Claude Code, Codex, Cursor, Pi and any agent with a shell.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "index.js",

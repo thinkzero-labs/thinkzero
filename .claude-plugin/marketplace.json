@@ -5,7 +5,7 @@
     "url": "https://thinkzero.ai"
   },
   "metadata": {
-    "description": "Keep your coding agents in sync. One shared world they can query, from any harness.",
+    "description": "Keep your coding agents in sync. One shared log they can all search, from any harness.",
     "version": "2.7.0"
   },
   "plugins": [
