@@ -181,7 +181,7 @@ An implementation conforms to revision `0` when a scenario with two seats, ideal
 7. After a handoff or a lapsed worker, the next `take` returns the earlier pins at current revisions.
 8. The owner's report labels each outcome as seen, cited or enforced.
 
-[`examples/pricing-handoff.sh`](https://github.com/thinkzero-labs/thinkzero/blob/main/examples/pricing-handoff.sh) runs criteria 1, 2, 6 and 7, and the missing-pin half of 5, against tz 2.6.1.
+[`examples/pricing-handoff.sh`](https://github.com/thinkzero-labs/thinkzero/blob/main/examples/pricing-handoff.sh) runs criteria 1, 2, 5, 6 and 7 against tz 2.6.6.
 
 ## Relationship to other work
 
@@ -220,8 +220,9 @@ An implementation conforms to revision `0` when a scenario with two seats, ideal
 | `handoff` arguments | Takes `agent` and `if_seq`, not `to` and `if_revision` |
 | `take` with `task` | Also requires `if_seq` |
 | `put` | No `if_revision`. The result text carries the record's address, not its new revision |
+| Revisions in `get` and `brief` | Over MCP the text has the key and the fact, not the revision. `tz get --jsonl` has it, as `seq` |
 | Refusals over MCP | The text is JSON, `{"refused": "input_missing: ..."}`, with no `structuredContent.code`, so the code is not the first token |
-| `attempt_ended` | 2.6.1 answers "you do not hold ...". Fixed in 2.6.2 |
+| `attempt_ended` | Since 2.6.2, when `finish` also names the `task`. Without it, a worker whose task was handed on reads "task handed off ..." |
 | Stored refusals | The log entry has the seat, the tool and the refusal text, which names the expected and current revisions. It has no attempt number. Revision 0 says it MUST |
 | Error codes | An exclusive conflict answers "exclusive conflict: ...", not `lease_conflict`. `revision_conflict` and `scope_missing` are not emitted |
 | Compare-and-set on `put` | CLI only. Over MCP, `put` refuses both `if_revision` and `if_seq` as unexpected arguments |
@@ -230,4 +231,4 @@ An implementation conforms to revision `0` when a scenario with two seats, ideal
 | `server/discover` (2026-07-28) | Not built |
 | Destination check outside the workspace server | Not built |
 | Seen/cited/enforced labels in the owner's report | Partial |
-| Signed log entries | On `main` (`tz verify`), optional |
+| Signed log entries | Since 2.6.0 (`tz verify`), optional |
