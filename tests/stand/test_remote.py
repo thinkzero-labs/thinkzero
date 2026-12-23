@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import shutil
 import signal
 import subprocess
@@ -112,7 +113,7 @@ class TestJoin(unittest.TestCase):
             os.makedirs(os.path.join(home, "t"))
             shim = os.path.join(home, ".local", "bin", "tz")
             with open(shim, "w", encoding="utf-8") as fh:
-                fh.write(f"#!/bin/sh\nPYTHONPATH={SRC} exec {sys.executable} -m tz \"$@\"\n")
+                fh.write(f"#!/bin/sh\nPYTHONPATH={shlex.quote(SRC)} exec {shlex.quote(sys.executable)} -m tz \"$@\"\n")
             os.chmod(shim, 0o755)
         self.ssh = os.path.join(self.tmp, "ssh")
         with open(self.ssh, "w", encoding="utf-8") as fh:

@@ -9,13 +9,13 @@ The daemon (`src/tz/daemon/`) owns the log file and its socket. `src/tz/core/` h
 Run from the repository root. Tests start real daemons, so give them a scratch home. That keeps them off any fleet you run yourself. `tz scratch` makes one in a new folder under `/tmp` (macOS caps a socket path at 104 bytes, and its default temp folder is long enough to fail two tests) and runs the command after `--` with its own `HOME`, `TMPDIR` and `TZ_HOME`.
 
 ```sh
-PYTHONPATH=src python3 -m tz scratch -- python3 -W error -m unittest discover -s tests -t . -q
+PYTHONPATH=src python3 -m tz scratch -- python3 tools/run_tests.py
 PYTHONPATH=src python3 -W error -m tz.gym.replay
 ```
 
-The suite takes about 5 minutes. Some tests also need Node 22. For one module, run `PYTHONPATH=src python3 -W error -m unittest tests.core.test_core -q`.
+The runner uses every CPU, `-j 4` uses four, and the suite takes about 5 minutes. Some tests also need Node 22. Name a folder, file, class or test to run only that: `python3 tools/run_tests.py tests.core.test_core`. A test must pass beside others and on any computer: no fixed port, process name or path, and no guess about the computer's name, temp folder or locale.
 
-Before a release change, also run `uv build --wheel --sdist --out-dir dist .` and `bash tools/gate_smoke.sh`. CI runs all of this on main on Linux and macOS with Python 3.12 to 3.14, plus a C-locale run. A pull request runs only a Linux smoke (Python 3.12) unless it has the `full-ci` label, so run `tools/githooks/pre-push` before you push (see CONTRIBUTING.md).
+Before a release change, also run `uv build --wheel --sdist --out-dir dist .` and `bash tools/gate_smoke.sh`. CI runs all of this on every pull request, on Linux and macOS with Python 3.12 to 3.14, plus an awkward Linux setup (see CONTRIBUTING.md).
 
 ## Rules
 

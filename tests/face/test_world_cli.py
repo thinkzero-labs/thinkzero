@@ -214,7 +214,7 @@ class TestSkillRow(unittest.TestCase):
             with open(copy, "a", encoding="utf-8") as f:
                 f.write("older line\n")
             row = skill_row(root)
-            self.assertTrue(row.startswith("behind") and f"cp {shipped}" in row)
+            self.assertTrue(row.startswith("behind") and f"cp {shlex.quote(shipped)}" in row)
 
 
 class TestAskKey(unittest.TestCase):
@@ -347,9 +347,7 @@ class TestDamagedLog(WorldTest):
     """A damaged line in the middle of the log must not silently hide the records after it."""
 
     def test_damaged_middle_line_is_refused_and_a_backup_restores(self) -> None:
-        import shutil
-
-        home = os.path.join(self.tmp, "h")
+        home = os.path.join(self.tmp, "my state")
         os.makedirs(home)
         self._track("dl", home)
         at = ("-f", "dl", "--home", home)
@@ -376,10 +374,8 @@ class TestDamagedLog(WorldTest):
         doctor = self._tz(home, "doctor", *at).stdout
         self.assertIn("damaged near line 3", doctor)
 
-        backups = os.path.join(home, "dl", "backups")
-        named = [os.path.join(backups, f) for f in os.listdir(backups) if os.path.join(backups, f) in got.stderr]
-        self.assertEqual(len(named), 1, got.stderr)
-        shutil.copyfile(named[0], log)
+        self.assertIn("Copy it over: cp ", got.stderr)
+        subprocess.run(["sh", "-c", got.stderr.rpartition("Copy it over: ")[2].rpartition(").")[0]], check=True)  # as printed, in a folder with a space
         back = self._tz(home, "get", "k/2", *at)
         self.assertEqual((back.returncode, "value2" in back.stdout), (0, True), back.stderr)
 

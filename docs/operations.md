@@ -560,7 +560,7 @@ tz sends anonymous usage counts once a day. What is sent and how to turn it off:
 From the repository root with Python 3.12 or newer, run the suite in a scratch home and replay the scripted scenarios. The tests start real daemons, and the scratch home keeps them off any fleet you run. The suite takes about 5 minutes, and some tests need Node 22.
 
 ```sh
-PYTHONPATH=src python3 -m tz scratch -- python3 -W error -m unittest discover -s tests -t . -q
+PYTHONPATH=src python3 -m tz scratch -- python3 tools/run_tests.py
 PYTHONPATH=src python3 -W error -m tz.gym.replay
 ```
 

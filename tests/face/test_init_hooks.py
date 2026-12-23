@@ -1509,7 +1509,7 @@ class InitHooksTest(unittest.TestCase):
         from tz.hooks import pre_commit
 
         self.assertEqual(self.tz("alice", "claim", "a.py", "mine").returncode, 0)
-        self.assertEqual(pre_commit.install(self.repo, f"{sys.executable} -P -m tz hook --fleet ih --home {self.home}"), "wrote")
+        self.assertEqual(pre_commit.install(self.repo, f"{shlex.quote(sys.executable)} -P -m tz hook --fleet ih --home {shlex.quote(self.home)}"), "wrote")
         hook = pre_commit.hook_path(self.repo)
         self.assertTrue(os.access(hook, os.X_OK))
         with open(os.path.join(self.repo, "a.py"), "a") as f:
@@ -1543,7 +1543,7 @@ class InitHooksTest(unittest.TestCase):
         from tz.cli.outbound import clean_url, push_fields, push_line, pushed
         from tz.hooks import pre_push
 
-        hook_cmd = f"{sys.executable} -P -m tz hook --fleet ih --home {self.home}"
+        hook_cmd = f"{shlex.quote(sys.executable)} -P -m tz hook --fleet ih --home {shlex.quote(self.home)}"
         remote = os.path.join(self.tmp, "remote.git")
         subprocess.check_call(["git", "init", "-q", "--bare", remote])
         git = ["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid"]

@@ -5,6 +5,7 @@ from tz.runner import keep
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.abspath(os.path.join(HERE, "..", "..", "src"))  # these run tz in other folders
+FLEET = f"keep{os.getpid()}"  # its processes are counted by name, and two suites may run at once
 
 
 def alive(pid):
@@ -106,8 +107,8 @@ class RunTest(unittest.TestCase):
         with open(d + "/bin/note", "w") as f:
             f.write(f"#!/bin/sh\necho \"$1\" >> {d}/shown\n")
         os.chmod(d + "/bin/note", 0o755); open(d + "/shown", "w").close()
-        self.env = {**os.environ, "PATH": d + "/bin:" + os.environ["PATH"], "FAKE_CLAUDE": d + "/claude.json", "TZ_HOME": d + "/h", "XDG_STATE_HOME": d + "/s", "TZ_FLEET": "keeptest", "TZ_AGENT": "me", "TZ_TELEMETRY": "0", "TZ_HOST_NOTIFY": d + "/bin/note", "PYTHONPATH": SRC}
-        self.tz("init", "--dir", d + "/repo", "--fleet", "keeptest"); self.addCleanup(self.tz, "stop")
+        self.env = {**os.environ, "PATH": d + "/bin:" + os.environ["PATH"], "FAKE_CLAUDE": d + "/claude.json", "TZ_HOME": d + "/h", "XDG_STATE_HOME": d + "/s", "TZ_FLEET": FLEET, "TZ_AGENT": "me", "TZ_TELEMETRY": "0", "TZ_HOST_NOTIFY": d + "/bin/note", "PYTHONPATH": SRC}
+        self.tz("init", "--dir", d + "/repo", "--fleet", FLEET); self.addCleanup(self.tz, "stop")
 
     def tz(self, *a):
         return subprocess.run([sys.executable, "-m", "tz", *a], env=self.env, cwd=self.d + "/repo", capture_output=True, text=True, encoding="utf-8", timeout=60)
@@ -155,7 +156,7 @@ class RunTest(unittest.TestCase):
 
     def loops(self):
         out = subprocess.run(["ps", "-axo", "pid,command"], capture_output=True, text=True).stdout.splitlines()
-        return [int(line.split()[0]) for line in out if "host loop --fleet keeptest" in line and alive(line.split()[0])]
+        return [int(line.split()[0]) for line in out if f"host loop --fleet {FLEET}" in line and alive(line.split()[0])]
 
     def shown(self):
         with open(self.d + "/shown") as f:
@@ -174,7 +175,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual((p.returncode, self.loops()), (0, [])); self.assertIn("the wakes stopped (killed by signal 9). Starting again in 2 s", out); self.assertIn("woke bob", out)
 
     def seat(self):
-        with open(self.d + "/h/keeptest/host/bob.json") as f:
+        with open(self.d + f"/h/{FLEET}/host/bob.json") as f:
             return f.read()
 
     def test_attach_and_run_bring_a_failing_seat_its_next_try_forward(self):
@@ -184,7 +185,7 @@ class RunTest(unittest.TestCase):
         db["s"][0].update(pid=None, status=None, state="stopped")
         with open(self.d + "/claude.json", "w") as f:
             json.dump(db, f)
-        folder = self.d + "/h/keeptest/host"; rec = {**json.loads(self.seat()), "fails": 9, "after": time.time() + 20000}
+        folder = self.d + f"/h/{FLEET}/host"; rec = {**json.loads(self.seat()), "fails": 9, "after": time.time() + 20000}
         with open(folder + "/bob.json", "w") as f:
             json.dump(rec, f)
         self.host("open", "bob"); self.assertTrue(os.path.exists(folder + "/bob.opened")); os.remove(folder + "/bob.opened")
@@ -193,7 +194,7 @@ class RunTest(unittest.TestCase):
 
     def test_the_verb_starts_lists_opens_and_stops_a_seat(self):
         p = self.host(); self.assertEqual((p.returncode, self.host("--json").stdout), (0, "[]\n")); self.assertIn("no hosted seats", p.stdout)
-        self.assertFalse(os.path.exists(self.d + "/h/keeptest/host"))  # a look makes nothing
+        self.assertFalse(os.path.exists(self.d + f"/h/{FLEET}/host"))  # a look makes nothing
         p = self.host("start", "bob", "Hi.", "--harness", "claude", "--model", "m", "--", "--allowedTools", "Read"); self.assertEqual(p.returncode, 0, p.stderr); self.assertIn("next: tz host run", p.stdout)
         with open(self.d + "/claude.json") as f:
             first = next(c for c in json.load(f)["calls"] if "--bg" in c)
@@ -225,12 +226,12 @@ class RunTest(unittest.TestCase):
             self.assertEqual((p.returncode, self.loops()), (0, []))
 
     def test_a_start_that_cannot_write_reaches_a_person(self):  # as on a full disk
-        folder = self.d + "/h/keeptest/host"; os.makedirs(folder, exist_ok=True); os.chmod(folder, 0o500); self.addCleanup(os.chmod, folder, 0o700)
+        folder = self.d + f"/h/{FLEET}/host"; os.makedirs(folder, exist_ok=True); os.chmod(folder, 0o500); self.addCleanup(os.chmod, folder, 0o700)
         p = self.host("run"); self.assertEqual((p.returncode, "Traceback" in p.stderr), (2, False)); self.assertIn("The wakes did not start", self.shown())
 
     def test_a_folder_it_cannot_write_reaches_a_person_without_tz_mail(self):
         self.assertEqual(self.host("start", "bob", "--harness", "claude", "Hi.").returncode, 0)
-        folder = self.d + "/h/keeptest/host"; self.run_(); until(lambda: os.path.exists(folder + "/run.lock")); time.sleep(1)
+        folder = self.d + f"/h/{FLEET}/host"; self.run_(); until(lambda: os.path.exists(folder + "/run.lock")); time.sleep(1)
         with open(self.d + "/claude.json") as f:
             sid = json.load(f)["s"][0]["id"]
         os.chmod(folder, 0o500); self.addCleanup(os.chmod, folder, 0o700)

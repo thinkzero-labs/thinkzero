@@ -8,6 +8,7 @@ import { join } from "node:path"
 import test from "node:test"
 import plugin from "../index.js"
 
+const quoted = (path) => (path.includes(" ") ? `'${path}'` : path)
 const folder = () => realpathSync(mkdtempSync(join(tmpdir(), "tzc")))
 
 function openclaw(t) {
@@ -56,13 +57,13 @@ test("sessions with workspaces of their own meet in the repo they both edit", as
   assert.equal(await edit("one", { path: file }), undefined)
   const { block, blockReason } = await edit("two", { file_path: file })
   assert.equal(block, true)
-  assert.ok(blockReason.endsWith(`: cd ${repo} && tz ...\nYour edit was not made. If it is still not made when you finish, tell your user that, and who holds the file.`))
-  assert.ok(blockReason.includes(`Ask them: cd ${repo} && tz ask `) && blockReason.includes(`Or wait: cd ${repo} && tz wait --scope a.py\n`))
+  assert.ok(blockReason.endsWith(`: cd ${quoted(repo)} && tz ...\nYour edit was not made. If it is still not made when you finish, tell your user that, and who holds the file.`))
+  assert.ok(blockReason.includes(`Ask them: cd ${quoted(repo)} && tz ask `) && blockReason.includes(`Or wait: cd ${quoted(repo)} && tz wait --scope a.py\n`))
   assert.match(blockReason, new RegExp(`a.py is held by ${seat("openclaw-agent:main:one")}\\. Nothing was written`))
   assert.equal(await hooks.before_tool_call({ toolName: "read", params: { path: file } }, context("two")), undefined)
   assert.equal(await edit("one", { path: join(repo, "tz ask log.md") }), undefined) // only the two commands get the cd, not a name that reads like one
   const named = (await edit("two", { path: join(repo, "tz ask log.md") })).blockReason
-  assert.ok(named.startsWith("tz: tz ask log.md is held by ") && named.includes(`Or wait: cd ${repo} && tz wait --scope tz ask log.md\n`), named)
+  assert.ok(named.startsWith("tz: tz ask log.md is held by ") && named.includes(`Or wait: cd ${quoted(repo)} && tz wait --scope 'tz ask log.md'\n`), named)
   const odd = { path: join(repo, "new\nline", "c.py") }
   assert.equal(await edit("one", odd), undefined)
   assert.equal((await edit("two", odd)).block, true)
@@ -95,8 +96,8 @@ test("mail starts a turn in an idle session, and the next turn has the news", as
   await hooks.agent_end({}, context("one"))
   tz("other", "ask", seat("openclaw-agent:main:one"), "is a.py free?")
   await until(() => sent.length)
-  assert.match(sent[0].text, /^Agent (\S+), .* not your user, .* is a\.py free\?\n.* the exec tool with the command: cd \S+ && tz send \1 "<your answer>"$/)
-  assert.ok(sent[0].text.includes(`command: cd ${repo} && tz`)) // its shell starts in the workspace, which is another fleet
+  assert.match(sent[0].text, /^Agent (\S+), .* not your user, .* is a\.py free\?\n.* the exec tool with the command: cd .+ && tz send \1 "<your answer>"$/)
+  assert.ok(sent[0].text.includes(`command: cd ${quoted(repo)} && tz`)) // its shell starts in the workspace, which is another fleet
   assert.equal(sent[0].sessionKey, "agent:main:one")
   assert.equal(sent[0].expectedTarget, target)
   assert.equal(sent[0].presentation, "internal")
@@ -106,7 +107,7 @@ test("mail starts a turn in an idle session, and the next turn has the news", as
   await hooks.agent_end({}, context("one"))
   const next = await run("r2")
   assert.match(next.prependContext, /b\.py/)
-  assert.ok(next.prependContext.endsWith(`: cd ${repo} && tz ...`))
+  assert.ok(next.prependContext.endsWith(`: cd ${quoted(repo)} && tz ...`))
   assert.deepEqual(await run("r2"), next) // a retry of the run gets the same prompt
   assert.equal(await run("r3"), undefined)
 })

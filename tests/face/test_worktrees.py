@@ -22,7 +22,7 @@ class Worktrees(unittest.TestCase):
         self.git(self.root, "clone", "-q", self.origin, self.other)
         self.commit(self.repo, "a.txt", "a\n")
         self.git(self.repo, "push", "-q", "origin", "main")
-        self.wt = {n: os.path.join(self.root, "wt", n) for n in ("done", "stale", "fresh", "old")}
+        self.wt = {n: os.path.join(self.root, "work trees", n) for n in ("done", "stale", "fresh", "old")}
         for n, path in self.wt.items():
             self.git(self.repo, "worktree", "add", "-q", "-b", n, path, "origin/main")
         self.commit(self.wt["done"], "d.txt", "d\n")
@@ -92,6 +92,9 @@ class Worktrees(unittest.TestCase):
         self.assertIn("conflicts. Left as it was", w.getvalue())
         self.assertIn("pushed: rebase it and push again", w.getvalue())
         self.assertEqual(worktrees.out(self.wt["fresh"], "status", "--porcelain"), "")  # the rebase was stopped cleanly
+        by_hand = next(line for line in w.getvalue().splitlines() if "by hand: " in line).split("by hand: ")[1]
+        ran = subprocess.run(by_hand, shell=True, cwd=self.root, capture_output=True, text=True)
+        self.assertIn("CONFLICT", ran.stdout + ran.stderr)  # the printed command finds the folder, space and all
 
     def test_retire_removes_merged_keeps_branch_and_unregisters_moved(self):
         with open(os.path.join(self.wt["stale"], "wip.txt"), "w") as f:
@@ -105,7 +108,10 @@ class Worktrees(unittest.TestCase):
         self.assertFalse(os.path.exists(self.wt["done"]))
         self.assertTrue(worktrees.out(self.repo, "rev-parse", "--verify", "done"))  # the branch stays
         self.assertTrue(os.path.isfile(os.path.join(self.root, ".trash", "old", "a.txt")))  # its files stay
-        self.assertEqual(set(self.actions()), {"main", "stale"})
+        back = next(line for line in w.getvalue().splitlines() if line.startswith(f"retired {self.wt['done']} ")).split("Bring it back: ")[1]
+        subprocess.run(back, shell=True, cwd=self.root, check=True, capture_output=True)  # the printed command works as printed
+        self.assertTrue(os.path.isfile(os.path.join(self.wt["done"], "d.txt")))
+        self.assertEqual(set(self.actions()), {"main", "stale", "done"})
 
     def test_sync_without_all_touches_only_main_and_this_worktree(self):
         worktrees.run_sync(self.wt["stale"], w=io.StringIO())

@@ -22,7 +22,7 @@ jobs:
           node-version: "22"
       - name: Full verification suite (-W error) & coordination replay
         run: |
-          python -W error -m unittest discover -s tests -t .
+          python tools/run_tests.py
           python -W error -m tz.gym.replay
           bash tools/gate_smoke.sh
         env:

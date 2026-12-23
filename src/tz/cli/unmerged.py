@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import time
 from datetime import datetime
@@ -216,7 +217,7 @@ def hook_uses(work: str, path: str, newest: int, me: set[str], seen: list[str], 
     keep = [*(k for k in seen if k not in old), f"{judged}{newest}{tail}", *(k for k, _ in fresh)]
     if not fresh:
         return None, keep
-    return fresh[0][1] + (f". {len(fresh) - 1} more: tz claim {path}" if len(fresh) > 1 else ""), keep
+    return fresh[0][1] + (f". {len(fresh) - 1} more: tz claim {shlex.quote(path)}" if len(fresh) > 1 else ""), keep
 
 
 def _text(top: str, path: str) -> str:
