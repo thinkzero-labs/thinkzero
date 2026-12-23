@@ -137,6 +137,7 @@ Read the essay: [Coordination Engineering: Beyond the Harness](https://thinkzero
 | [Switch tools mid-task](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/handoff.md) | Hand a task from one agent to another, in any harness |
 | [Fleet page](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/fleet-page.md) | `tz fleet`: what needs you, projects and threads, in your browser |
 | [Architecture](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/ARCHITECTURE.md) | How the log works, the design choices and their costs |
+| [Design](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/DESIGN.md) | What tz does in each harness, the open questions and the roadmap |
 | [Protocol](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/PROTOCOL.md) | The wire format, the Python SDK and the [MCP server](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/PROTOCOL.md#mcp-profiles--integrations) |
 | [Task sets](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/rl-task-set.md) | Mine a task set with many agents, one shard each |
 | [Telemetry](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/TELEMETRY.md) | The anonymous daily counts, and how to turn them off |
