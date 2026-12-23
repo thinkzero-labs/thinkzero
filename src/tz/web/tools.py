@@ -20,6 +20,11 @@ def card(state: Any, seat: str) -> dict[str, str]:
     return cards.parse(c["body"]) if c.get("agent") == seat else {}
 
 
+def harness(state: Any, seat: str, joined: object) -> str:
+    """What the seat says it runs in (`tz me harness=...`), as `tz agents` and `tz live` read it, else what it joined with."""
+    return card(state, seat).get("harness") or (joined if isinstance(joined, str) else "")
+
+
 def tool(harness: object) -> str:
     """`claude` is Claude Code. A tool with no name here keeps the label it joined with."""
     h = harness if isinstance(harness, str) and harness != "unknown" else ""

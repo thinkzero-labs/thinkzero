@@ -3,9 +3,10 @@ import os
 import stat
 import subprocess
 import sys
+import unittest
 
 from tz.daemon.autostart import resolve_repo_fleet
-from tz.daemon.checks import EnvError, check_parent
+from tz.daemon.checks import WALL, EnvError, check_parent, refused
 from tz.ui.top import daemon_up
 
 from . import test_world_cli as base  # a class imported by name would run its tests twice
@@ -21,7 +22,7 @@ class StateParent(base.WorldTest):
         try:
             if os.access(ro, os.W_OK):
                 self.skipTest("running as a user that writes anywhere")
-            with self.assertRaises(EnvError):
+            with self.assertRaisesRegex(EnvError, "Fix its permissions"):
                 check_parent(os.path.join(ro, "home", "repo-x"))
         finally:
             os.chmod(ro, stat.S_IRWXU)
@@ -35,6 +36,32 @@ class StateParent(base.WorldTest):
         for state in (os.path.join(afile, "repo-x"), os.path.join(link, "repo-x"), afile):  # under a file, under a dangling link, the state path itself a file
             with self.assertRaises(EnvError, msg=state):
                 check_parent(state)
+
+
+    def test_a_sandbox_is_not_blamed_on_permissions(self) -> None:
+        # Inside Claude Code's Bash sandbox the folder's own permissions are fine, and "fix its permissions" sent the reader the wrong way.
+        said = str(refused("cannot create the state folder x", self.tmp, "Read-only file system"))
+        self.assertIn(f"{WALL} is in the way", said)
+        self.assertNotIn("Fix its permissions", said)
+
+    @unittest.skipUnless(os.access("/usr/bin/sandbox-exec", os.X_OK), "needs the macOS sandbox")
+    def test_inside_a_sandbox_doctor_and_claim_say_how_to_let_tz_through(self) -> None:
+        repo, home = os.path.join(self.tmp, "app"), os.path.join(self.tmp, "home")
+        os.makedirs(repo), os.makedirs(home)
+        rules = f'(version 1)(allow default)(deny file-write* (subpath {json.dumps(os.path.realpath(home))}))'
+        env = {**self._env(home, "ada"), "TZ_HOME": os.path.join(home, "state"), "PYTHONPATH": SRC}
+
+        def tz(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(["/usr/bin/sandbox-exec", "-p", rules, sys.executable, "-m", "tz", *args], cwd=repo, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+
+        probe = subprocess.run(["/usr/bin/sandbox-exec", "-p", rules, "/usr/bin/true"], capture_output=True, text=True)
+        if probe.returncode:
+            self.skipTest("already inside a sandbox, which cannot start another")
+        doctor, claim = tz("doctor"), tz("claim", "a.py", "rename")
+        self.assertIn(WALL, doctor.stdout)
+        self.assertIn("excludedCommands", doctor.stdout)
+        self.assertIn(WALL, claim.stderr)
+        self.assertNotIn("Fix its permissions", doctor.stdout + claim.stderr)
 
 
 class ViewsOnADaemon(base.WorldTest):

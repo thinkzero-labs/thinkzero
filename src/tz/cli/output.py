@@ -452,19 +452,23 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
     print(f"{'agent':<8} {seat}", file=w)
     if since := open_offer(cli, home, seat):
         print(f"{'wake':<8} an offer to {seat} is open since {since}. If no resume is running for it, offer its mail again: tz wake-driver --release", file=w)
-    from ..daemon.checks import env_report
+    from ..daemon.checks import WALL, env_report
+    from .sandbox import sandbox_rows
+
+    def allow() -> None:  # what a sandboxed shell must allow before tz can write from it
+        for harness, detail in sandbox_rows(cli, home):
+            print(f"{'sandbox':<8} {harness}: {detail}", file=w)
 
     env_rows = env_report(fleet_dir(cli, home))
     for name, good, detail in env_rows:
         print(f"{name:<8} {'ok' if good else 'FAIL'}: {detail}", file=w)
     if bad := [name for name, good, _detail in env_rows if not good]:
+        if any(WALL in detail for _name, good, detail in env_rows if not good):
+            allow()
         return fail("doctor", f"this machine fails {len(bad)} check{'s' if len(bad) != 1 else ''} ({', '.join(bad)}), see the FAIL lines", "fix them, then tz doctor")
     if skill := skill_row(root):
         print(f"{'skill':<8} {skill}", file=w)
-    from .sandbox import sandbox_rows
-
-    for harness, allow in sandbox_rows(cli, home):  # what a sandboxed shell must allow before tz can write from it
-        print(f"{'sandbox':<8} {harness}: {allow}", file=w)
+    allow()
     plan = init_plan(root, fleet, home)
     print(f"{'init':<8} {'; '.join(plan) if plan else 'nothing to change'}", file=w)
     used = {name for _door, name, _how in rows if name}

@@ -522,21 +522,25 @@ def _check_socket_access(path: str, folder: str) -> None:
         return
     if not stat.S_ISSOCK(st.st_mode):
         return
-    probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    probe.settimeout(0.05)
+    probe = None
     try:
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)  # Claude Code's sandbox on Linux refuses this call already
+        probe.settimeout(0.05)
         probe.connect(path)
     except PermissionError as err:
+        from ..cli.sandbox import claude_fix
+
         raise EnvError(
             f"sandbox or permissions blocked access to the live stand socket {path} ({err.strerror}). "
             f"Reads still work from the log; a write needs the socket. In Claude Code and Codex, tz's own tools run outside the sandbox: claim, done, and put (key ask/<seat> asks, reply/<seat> answers). "
-            f"To let the shell through, the person adds {path} to sandbox.network.allowUnixSockets in Claude Code, or sets network_access = true under [sandbox_workspace_write] in Codex. tz doctor prints the exact lines. "
+            f"To let the shell through, the person {claude_fix(path)} in Claude Code, or sets network_access = true under [sandbox_workspace_write] in Codex. tz doctor prints the exact lines. "
             f"Do not point TZ_HOME elsewhere to dodge this: that opens a separate fleet"
         ) from None
     except OSError:
         return
     finally:
-        probe.close()
+        if probe is not None:
+            probe.close()
 
 
 def _socket_alive(path: str, timeout: float = 0.05) -> bool:
@@ -684,14 +688,17 @@ def ensure_daemon(fleet: str, *, home: str | None = None, timeout: float = 15.0)
     if link_of(folder):
         return ensure_link(fleet, home=home)
     sock = _face_sock(folder)
-    from .checks import EnvError, check_state
+    from .checks import check_state, refused
 
     lock_path = os.path.join(folder, "daemon.lock")
     try:
         os.makedirs(folder, mode=0o700, exist_ok=True)
         lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
     except OSError as err:
-        raise EnvError(f"cannot create the state folder {folder} or its lock file ({err.strerror}). Fix its permissions, or set TZ_HOME to another folder") from None
+        at = folder
+        while not os.path.lexists(at) and at != os.path.dirname(at):
+            at = os.path.dirname(at)
+        raise refused(f"cannot create the state folder {folder} or its lock file", at, str(err.strerror)) from None
     try:
         try:
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
