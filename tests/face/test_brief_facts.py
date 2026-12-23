@@ -2,6 +2,7 @@ import json
 import os
 import subprocess
 import sys
+import unittest
 
 from tz.daemon.autostart import resolve_repo_fleet
 
@@ -54,6 +55,7 @@ class BriefShowsTeammatesFacts(base.WorldTest):
         self.assertEqual(len(doc["facts"]), 9)
         self.assertEqual(doc["held"], [{"seat": "ann", "path": "a.txt", "intent": "reprice the night shift"}])
 
+    @unittest.skipIf(sys.getfilesystemencoding() == "ascii", "this locale cannot pass such a name to a program")
     def test_a_claim_on_a_name_with_an_odd_space_or_a_joined_emoji_is_logged(self) -> None:
         # macOS writes a narrow space before AM in a screenshot's name. The claim held, but its record was refused.
         repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")

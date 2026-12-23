@@ -5,6 +5,7 @@ State is one JSON file ($FAKE_CLAUDE). A resume starts a copy when the session r
 `reviving` is set. `agents --json` leaves out pid and status for a session with no process. `ctl` injects faults: the
 listing fails, prints a warning line, leaves out or lags a session, or the CLI words its answer another way."""
 import fcntl, json, os, sys, time
+sys.stdout.reconfigure(encoding="utf-8")  # like the real one, whatever the locale
 path, a = os.environ["FAKE_CLAUDE"], sys.argv[1:]
 lock = open(path + ".lock", "a"); fcntl.flock(lock, fcntl.LOCK_EX)  # two at once would undo each other's changes
 db = json.load(open(path)) if os.path.exists(path) else {"n": 0, "s": [], "calls": []}

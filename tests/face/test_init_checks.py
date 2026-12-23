@@ -151,7 +151,7 @@ class InitChecks(unittest.TestCase):
         text, ready = self._init(which=which)
         self.assertIn("→ codex", text)
         opens = f"cd {main} && codex"
-        self.assertIn(f"Codex skips them until you trust them once. Check that every command in .codex/hooks.json runs tz, then: {opens}, and pick Trust all and continue", text)
+        self.assertIn(f"Codex skips them until you trust them once. Check that every command in .codex/hooks.json runs tz, then: cd {self.repo} && codex, and pick Trust all and continue", text)
         self.assertEqual(codex_step(ready, True).splitlines()[1], f"    cd {self.repo} && codex")
         self.assertIn("codex exec does so without telling you", codex_step(ready, True))
         self.assertTrue(codex_step(ready, False).startswith('tell the person: "One step left for Codex'))

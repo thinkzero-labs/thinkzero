@@ -66,6 +66,9 @@ def ago(seconds: object) -> str:
     return f"{sec}s"
 
 
+SEAT_CAP = 120  # a seat of an invited machine is <name>.<machine>, and a cut name in a command reaches nobody
+
+
 def _clean(value: object, cap: int = 60) -> str:
     """Another seat wrote this, so keep it to one printable line."""
     from ..ui.text import clean_line
@@ -81,7 +84,7 @@ def held_for(item: dict[str, Any], now: float) -> str:
 
 def overlap_line(item: dict[str, Any], now: float | None = None) -> str:
     """One sentence: who, which file, since when, until when, how long ago it acted, and the next command."""
-    seat = _clean(item.get("seat"), 40) or "?"
+    seat = _clean(item.get("seat"), SEAT_CAP) or "?"
     paths = [_clean(p, 120) for p in (item.get("paths") or []) if isinstance(p, str)][:4] or ["?"]
     when = item.get("updated_t")
     t = now or time.time()
@@ -121,7 +124,7 @@ def apart_line(items: list[dict[str, Any]]) -> str:
     `tz send`, which it does get, and what it said about the claim is left out: those are another person's words. One line for another machine's seat, one for every other copy."""
     lines = []
     for item in [i for i in items if i.get("machine")][:3]:
-        seat, what = _clean(item.get("seat"), 40) or "?", ", ".join(_clean(p, 120) for p in ([item["within"]] if item.get("within") else item.get("paths") or [])[:4])
+        seat, what = _clean(item.get("seat"), SEAT_CAP) or "?", ", ".join(_clean(p, 120) for p in ([item["within"]] if item.get("within") else item.get("paths") or [])[:4])
         what = "the whole repo" if what == "." else what
         lines.append(f"note: {seat} on machine {_clean(item['machine'], 40)} also has {what}. Across machines a claim never stops you. "
                      f"Same change as yours? tz send {shlex.quote(seat)} \"...\" (the answer shows in your next tz brief)")
@@ -133,7 +136,7 @@ def apart_line(items: list[dict[str, Any]]) -> str:
             who.append(f"{_clean(item.get('seat'), 40) or '?'} has {what} in {_clean(os.path.basename(str(item.get('root') or '').rstrip('/')), 60) or 'another folder'}{intent}")
         more = f" (+{len(copies) - 3} more)" if len(copies) > 3 else ""
         said = "That is another copy" if len(copies) == 1 else "Those are other copies"
-        lines.append(f"note: {'; '.join(who)}{more}. {said}, so carry on. tz says so when the branches will not merge. Same change as yours? tz ask {shlex.quote(str(_clean(copies[0].get('seat'), 40) or '?'))}")
+        lines.append(f"note: {'; '.join(who)}{more}. {said}, so carry on. tz says so when the branches will not merge. Same change as yours? tz ask {shlex.quote(str(_clean(copies[0].get('seat'), SEAT_CAP) or '?'))}")
     return "\n".join(lines)
 
 

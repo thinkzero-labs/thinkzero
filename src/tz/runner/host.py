@@ -369,7 +369,7 @@ def _tz(words: list[str], env: dict[str, str], cwd: str | None = None) -> None:
     this command was typed in is left out, or it would be tied to that seat."""
     from ..daemon.autostart import _HARNESS_ENV
 
-    p = subprocess.run([*TZ, *words], env={k: v for k, v in os.environ.items() if k not in _HARNESS_ENV} | env, cwd=cwd, capture_output=True, text=True, timeout=60)
+    p = subprocess.run([*TZ, *words], env={k: v for k, v in os.environ.items() if k not in _HARNESS_ENV} | env, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
     if p.returncode:
         raise HostError((p.stderr or p.stdout).strip()[-200:])
 

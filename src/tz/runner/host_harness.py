@@ -48,7 +48,7 @@ class Codex:
         except (OSError, RpcError):
             if not up:
                 raise
-        p = subprocess.run([self.bin, "app-server", "daemon", "start"], env=self._env(), capture_output=True, text=True, timeout=120)
+        p = subprocess.run([self.bin, "app-server", "daemon", "start"], env=self._env(), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
         try:
             return Client(self.sock, 20)
         except OSError as err:
@@ -143,7 +143,7 @@ class Claude:
         return {k: v for k, v in os.environ.items() if not k.startswith(("CLAUDE", "TZ_"))}
 
     def _run(self, args: list[str], cwd: str, timeout: float = 60) -> str:
-        p = subprocess.run([self.bin, *args], cwd=cwd, env=self._env(), capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=timeout)
+        p = subprocess.run([self.bin, *args], cwd=cwd, env=self._env(), capture_output=True, text=True, encoding="utf-8", errors="replace", stdin=subprocess.DEVNULL, timeout=timeout)
         if p.returncode:
             raise HostError((p.stderr or p.stdout).strip()[-300:] or f"claude exited {p.returncode}")
         return p.stdout

@@ -24,7 +24,7 @@ def _line(row: dict[str, Any], body: str, fleet: str) -> str:
     from ..daemon.autostart import os_user
 
     text = clean_line(body).translate(_QUOTES)  # one line, and nothing in it can end the quotes: this is another agent's text
-    sender = clean_line(row["from"], 40)
+    sender = clean_line(row["from"], 120)  # whole: the answer goes to this name
     more = f" Read it whole: tz read tz://{fleet}/msg/{row['id']}" if len(text) > CAP else ""
     reply = f' It is a question. Answer: tz send {sender} "..." --re {row["id"]}' if row["ask"] else ""
     label = "" if row["from"] == os_user() else " (another agent)"  # a terminal and the Fleet page send as the person whose machine this is
