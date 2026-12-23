@@ -801,7 +801,7 @@ function viewAgent() {
   const more = a ? a.row.options.filter(o => !o.write) : [];
   return [
     h('div', { class: 'whois' }, avatar(s.seat, 'lg'), h('div', { class: 'grow' }, h('h1', { text: s.name }),
-      h('p', { class: 'quiet', text: [s.harness || 'Coding tool unknown', s.closed ? 'closed' : a && atWork(a) ? 'working' : 'quiet', s.at || a ? 'last seen ' + since(a?.acted || s.at) : ''].filter(Boolean).join(' · ') })),
+      h('p', { class: 'quiet', text: [s.harness || 'Coding tool unknown', a && atWork(a) ? 'working' : s.closed ? 'closed' : 'quiet', s.at || a ? 'last seen ' + since(a?.acted || s.at) : ''].filter(Boolean).join(' · ') })),
       more.length ? h('div', { class: 'opts' }, more.map(o => h('button', { type: 'button', class: 'opt', 'data-fid': 'more' + o.id, onclick: () => pick(a.row, o), text: o.label }))) : null),
     h('p', { class: 'doing', text: a?.plan || s.report?.title || 'It has not said what it is doing.' }),
     a && driven(a) ? h('p', { class: 'note', text: 'Waiting for you to drive. ' + a.drive }) : null, a ? hostSays(a) : null,

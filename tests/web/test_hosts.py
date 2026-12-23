@@ -58,6 +58,11 @@ class Taking(unittest.TestCase):
         got = self.seen((1000, []), (1015, [row()]), (1030, [row(state="working")]), (1045, [row()]))
         self.assertEqual((got["since"], got["stuck"]), (1045, False))
 
+    def test_cannot_tell_keeps_whether_it_was_open(self):
+        unsure = (1030.0, [row(state="unknown")])
+        got = [self.seen(*before, unsure) for before in ((), [(1015.0, [row(state="idle")])], [(1015.0, [row(state="closed")])])]
+        self.assertEqual([(g["state"], g["open"]) for g in got], [("unknown", False), ("unknown", True), ("unknown", False)])
+
     def test_a_note_is_one_short_line_with_the_page_s_hiding_rule(self):
         got = self.seen((1000, [row(state="unknown", note="wake held:\nsee /Users/ada/secret/x.py " + "y" * 400)]))["note"]
         self.assertNotIn("\n", got)
@@ -111,8 +116,25 @@ class Reading(unittest.TestCase):
         h = Hosts(lambda: [])
         h.busy = True  # the look that is under way does not come back
         for state in hosts.STATES:
-            h.take([row(state=state)], time.time() - OLD - 5)
-            self.assertEqual((h.read()[0]["reed"]["state"], h.read()[0]["reed"]["stuck"]), ("unknown", False))
+            h.take([row(state=state, note="Open it")], time.time() - OLD - 5)
+            was, got = h.seats["reed"]["open"], h.read()[0]["reed"]
+            self.assertEqual((got["state"], got["stuck"], got["note"], got["open"]), ("unknown", False, "", was))
+
+    def test_a_slow_look_is_followed_by_a_rest(self):
+        h = Hosts(lambda: [])
+        h.busy, h.began = True, time.time() - 90
+        h.run()
+        self.assertEqual(h.rest, hosts.MOST)
+        h.read()
+        self.assertFalse(h.busy)
+
+    def test_a_thread_that_cannot_start_is_tried_again(self):
+        h = Hosts(lambda: [row(state="idle")])
+        with mock.patch("tz.web.hosts.Thread.start", side_effect=RuntimeError("can't start new thread")):
+            self.assertEqual(h.read(), ({}, 0))
+        self.assertFalse(h.busy)
+        h.read()
+        self.wait(h, lambda h: h.seats)
 
 
 class Listing(unittest.TestCase):
@@ -169,8 +191,23 @@ class Listing(unittest.TestCase):
         self.assertFalse(self.file.exists())
 
     def test_tz_host_s_word_for_a_prompt_is_not_said_twice(self):
-        self.hosted(cy=dict(pid=3, status="waiting", note=PROMPT))
-        self.assertEqual(self.look(), dict(cy=("prompt", "")))
+        held = "wake held: "
+        self.hosted(bob=dict(pid=2, status="busy", note=held + "mid-turn"), cy=dict(pid=3, status="waiting", note=PROMPT), dee=dict(pid=4, status="waiting", note=held + PROMPT))
+        self.assertEqual(self.look(), dict(bob=("working", ""), cy=("prompt", ""), dee=("prompt", "")))
+
+    def test_a_codex_session_with_no_server_here_is_cannot_tell(self):
+        self.hosted(cody=dict())
+        f = self.folder / "cody.json"
+        f.write_text(f.read_text().replace('"claude"', '"codex"'))
+        self.assertEqual(self.look(), dict(cody=("unknown", "")))
+
+    def test_a_clock_that_is_set_back_does_not_bring_back_an_old_list(self):
+        self.hosted(ada=dict(pid=1, status="busy"))
+        look, now = looker("f", self.home), time.time()
+        self.assertEqual(look()[0]["state"], "working")
+        self.hosted(ada=dict(pid=1, status="waiting"))
+        with mock.patch("time.time", lambda: now - 3600), mock.patch("tz.runner.host_harness.Claude.every", 0.0):
+            self.assertEqual(look()[0]["state"], "prompt")
 
     def test_a_live_page_asks_tz_host_and_a_copy_of_another_computer_s_log_does_not(self):
         self.hosted(nova=dict(pid=3, status="waiting"))
@@ -225,7 +262,7 @@ class Page(unittest.TestCase):
             for state in (None, *hosts.STATES):
                 self.w.hosts.take([row("zed", state)] if state else [], time.time())
                 got[state] = "zed" in self.agents()
-        self.assertEqual(got, {None: False, "idle": True, "working": True, "prompt": True, "closed": False, "unknown": True})
+        self.assertEqual(got, {None: False, "idle": True, "working": True, "prompt": True, "closed": False, "unknown": False})  # can't tell goes by what was known before
 
     def test_size_says_that_a_session_moved(self):
         with make(0, demo=True) as s:

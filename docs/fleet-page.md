@@ -29,7 +29,7 @@ The sidebar has **Home**, **Activity** and **Find an agent** (`/`, except on Hom
 
 The page shows what is new within a second or two. While text on it is selected it waits up to 20 seconds, so you can copy, and a page in a hidden tab catches up when you come back to it.
 
-An agent leaves the page after a quiet day, unless it holds a file or a task, asks you something, waits for you to drive it, or got a message from you here in the last day. One whose session `tz host` keeps stays until that session closes.
+An agent leaves the page after a quiet day, unless it holds a file or a task, asks you something, waits for you to drive it, or got a message from you here in the last day. One whose session `tz host` keeps open stays until that session closes.
 
 An agent's page is a conversation. At the top are its name, its coding tool and what it is doing. Then comes what you and it wrote to each other in the last week and its reports, oldest first, with how each message of yours landed. What waits on you sits at the end. Under it is one box that is always there. It writes to that agent, or answers the question you chose, and it says which. **Details** folds away its last two hours, its files, its seat, its session if `tz host` keeps it, and its threads. The notes tz sends beside a report are left out, since the report itself is there.
 
@@ -46,12 +46,12 @@ The list of what needs you is at `#/needs`, and old links to `#/now` open it. Ol
 For an agent that `tz host` on this computer keeps, the page also shows what its session is doing. An agent that `tz host` does not list shows nothing extra.
 
 - **Waiting at a prompt**: its coding tool asks something in its terminal, and only a person can answer. The agent's row and page say so. It is not in the number of things that need your call, since many prompts clear by themselves. After two minutes its square turns orange. The time shown counts from when the page first saw the prompt. When it was already there at the first look, or after a gap, the square is orange at once and no time is shown.
-- **Working**: the agent counts as working, also when it has written nothing to the log for a while.
+- **Working**: the agent counts as working, also when it has written nothing to the log for a while. For this one and the one above, **Waiting for you to drive** is left out, since that is only a guess from the log.
 - **Needs a look**: a note from `tz host`, such as a wake it holds back, as it wrote it.
 
-The page says nothing more on its face for a session that is idle or closed, or when `tz host` can't tell. **Details** on the agent's page has the state in full, with the command that opens the session and a button to copy it. Can't tell never means closed.
+The page says nothing more on its face for a session that is idle or closed, or when `tz host` can't tell. **Details** on the agent's page has the state in full, with the command that opens the session and a button to copy it. Can't tell never means closed. A Codex session says it when Codex's app-server is not found where this page looks (`CODEX_HOME`), though `tz host` calls it closed: it may run under another home.
 
-The page only looks. It never opens, closes, wakes or types into a session. It asks the coding tools beside its other work, about every 15 seconds and only while the page is open, so a slow answer does not hold the page up. When looking fails, the page is as it is without `tz host`. A page that shows a fleet from another computer leaves all of this out, and `tz host`'s remark that an agent still owes answers shows only in `tz host`.
+The page only looks. It never opens, closes, wakes or types into a session. It asks the coding tools beside its other work, about every 15 seconds and only while the page is open, so a slow answer does not hold the page up. When you come back to a tab after two minutes or more, the states say can't tell until the next look is in, a few seconds as a rule. When looking fails, the page is as it is without `tz host`. A page that shows a fleet from another computer leaves all of this out, and `tz host`'s remark that an agent still owes answers shows only in `tz host`.
 
 ## Needs you
 

@@ -6,6 +6,7 @@ Nothing looks while no page asks.
 
 from __future__ import annotations
 
+import contextlib
 import os
 import time
 from threading import Lock, Thread
@@ -36,9 +37,15 @@ def looker(fleet: str, home: str | None) -> Look:
         from tz.runner.host import PROMPT, Host
         from tz.runner.host_harness import Claude, Codex
 
-        if not kept:  # one for all looks, since it remembers what it saw
-            kept.append(Host(folder, {"codex": Codex(), "claude": Claude()}, lambda seat: [], lambda text: None))
-        return [dict(r, note="" if r["note"] == PROMPT else r["note"]) for r in kept[0].ls()]  # the state says that already
+        if not kept:  # one for all looks, since it remembers what it saw. A clock that is set back would make it reuse an old list
+            kept.append(Host(folder, {"codex": Codex(), "claude": Claude(clock=time.monotonic)}, lambda seat: [], lambda text: None))
+        said, sock, rows = ("wake held: mid-turn", PROMPT, "wake held: " + PROMPT), kept[0].harnesses["codex"].sock, kept[0].ls()
+        for r in rows:
+            if r["note"] in said:  # the state says that already
+                r["note"] = ""
+            if r["harness"] == "codex" and r["state"] == "closed" and not os.path.exists(sock):
+                r["state"] = "unknown"  # tz host takes no server for closed. The session may run under another CODEX_HOME than this page's
+        return rows
     return look
 
 
@@ -49,7 +56,7 @@ class Hosts:
         self.look, self.lock = look, Lock()
         self.seats: dict[str, dict[str, Any]] = {}
         self.rev = 0  # moves when what the page shows would change. The log says nothing of that
-        self.began = self.seen = self.rest = 0.0
+        self.began = self.ended = self.seen = self.rest = 0.0
         self.busy = False
 
     def read(self) -> tuple[dict[str, dict[str, Any]], int]:
@@ -58,11 +65,12 @@ class Hosts:
             return {}, 0
         with self.lock:
             now = time.time()
-            if not self.busy and not 0 <= now - self.began < self.rest:
-                self.busy, self.began = True, now
-                Thread(target=self.run, daemon=True).start()
+            if not self.busy and not 0 <= now - self.ended < self.rest:
+                with contextlib.suppress(RuntimeError):  # no thread to be had now: the next request tries again
+                    Thread(target=self.run, daemon=True).start()
+                    self.busy, self.began = True, now
             fresh = 0 <= now - self.seen <= OLD
-            self.keep({s: dict(r, stuck=self.long(r, now)) if fresh else dict(r, state="unknown", since=0, sure=False, stuck=False) for s, r in self.seats.items()})
+            self.keep({s: dict(r, stuck=self.long(r, now)) if fresh else dict(r, state="unknown", note="", since=0, sure=False, stuck=False) for s, r in self.seats.items()})
             return self.seats, self.rev
 
     def run(self) -> None:
@@ -74,7 +82,7 @@ class Hosts:
             now = time.time()
             self.take(rows or [], now)
             self.seen = now if rows is not None else 0.0  # a look that failed saw nothing begin
-            self.rest = min(MOST, max(EVERY, 10 * (now - self.began)))
+            self.ended, self.rest = now, min(MOST, max(EVERY, 10 * (now - self.began)))
             self.busy = False
 
     def take(self, rows: list[dict[str, Any]], now: float) -> None:
@@ -86,7 +94,8 @@ class Hosts:
             since, sure = 0, False
             if state == "prompt":
                 since, sure = (was["since"], was["sure"]) if watched and was.get("state") == "prompt" else (int(now), watched and was.get("state") != "unknown")
-            new = dict(state=state, note=safe(r["note"], 200), attach=str(r["attach"]), since=since, sure=sure)
+            up = was.get("open", False) if state == "unknown" else state != "closed"  # as last known, so an agent does not come and go with a look that could not tell
+            new = dict(state=state, open=up, note=safe(r["note"], 200), attach=str(r["attach"]), since=since, sure=sure)
             out[r["seat"]] = dict(new, stuck=self.long(new, now))
         self.seen = now
         self.keep(out)

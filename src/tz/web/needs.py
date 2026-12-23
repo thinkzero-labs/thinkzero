@@ -646,7 +646,7 @@ class Fleet:
             heard = self.heard(seat)
             state, task = self.state(seat), bool(self.s.tasks.open_held.get(seat))
             drive, old = self.drive(seat, state), self.now - heard
-            if old > DAY and not (self.grants.get(seat) or task or seat in asked or drive and old <= 7 * DAY or self.hosts.get(seat, {}).get("state", "closed") != "closed"):
+            if old > DAY and not (self.grants.get(seat) or task or seat in asked or drive and old <= 7 * DAY or self.hosts.get(seat, {}).get("open")):
                 continue
             ticks = [dict(at=int(t), mark=k) for t, k in self.p.ticks.get(seat, ()) if self.now - t <= SPAN_S]
             out.append(dict(seat=seat, state=state, acted=int(heard), plan=self.plan_of(seat),

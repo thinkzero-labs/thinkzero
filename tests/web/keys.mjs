@@ -658,6 +658,13 @@ await scene('what tz host says of each session', async p => {
   await page(p, 'reed'); p.run('navigator.clipboard = { writeText: async t => { globalThis.copied = t; } }'); await p.click(p.doc.getElementById('main').querySelectorAll('button').find(b => b.getAttribute('data-fid') === 'attachreed')); out.copy = p.run('copied');
   return out;
 });
+await scene('the page says one thing of an agent whose session works', async p => {   // the log has iris as closed, and kai as waiting for the person to drive it
+  const drive = () => p.run("driven(W.agents.find(a => a.seat === 'kai')) && 'Waiting for you to drive'"), play = [], out = { drive: [] };
+  await change('host 0 iris working'); await p.poll(); out.drive.push(drive()); out.page = await page(p, 'iris'); await p.go('#/'); out.square = square(p, 'iris');
+  for (const s of ['working', 'prompt', 'closed']) { await change('host 0 iris ' + s); await p.poll(); play.push(p.run("inPlay(W.agents.find(a => a.seat === 'iris'))")); }
+  for (const s of ['working', 'prompt']) { await change('host 0 kai ' + s); await p.poll(); out.drive.push(drive()); }
+  return { ...out, play };
+});
 await scene('a note of tz host is shown as text', async p => {
   await change('host 0 kai unknown <img src=x onerror=alert(1)><b>look</b>'); await p.poll(); const [, notes] = await page(p, 'kai'), main = p.doc.getElementById('main');
   return { notes, made: main.querySelectorAll('img').length, bold: main.querySelectorAll('b').filter(e => e.textContent === 'look').length };

@@ -15,7 +15,7 @@ const small = matchMedia('(max-width:1199px)'), phone = matchMedia('(max-width:8
 small.addEventListener('change', () => { if (W && BOARD.includes(route.view)) draw(); });
 
 // The Loom shows who is in play: active, quiet within the window, or holding files. The rest folds behind A.
-const inPlay = a => a.state === 'active' || a.files.length > 0 || (a.state === 'quiet' && W.time - a.acted < W.span_s);
+const inPlay = a => atWork(a) || prompted(a) || a.files.length > 0 || (a.state === 'quiet' && W.time - a.acted < W.span_s);
 const sorted = () => W.agents.map((a, i) => [a, i]).sort((p, q) => (RANK[p[0].state] ?? 9) - (RANK[q[0].state] ?? 9) || p[1] - q[1]).map(x => x[0]);
 const lanes = () => all ? sorted() : sorted().filter(inPlay);
 const atWork = a => a.state === 'active' || a.host?.state === 'working';   // tz host sees a long turn in which the agent writes nothing to the log
@@ -708,7 +708,7 @@ function heldPanel({ state, row, o, note, why }) {
       ['If not running', to.some(m => m.ask) ? 'The question stays open until answered. A configured driver may start a closed seat for it' : 'It reads this on its next tz call'],
       ['Also hears it', 'Nobody else'], ['Cost', 'No wake · $0']]) : null, latest(row))];
 }
-const reads = seat => { const a = W.agents.find(x => x.seat === seat); return !a ? '' : a.drive ? 'It is quiet and may need you to open its window.' : a.state === 'active' ? 'It reads this on its next tz call.' : 'It is quiet, and reads this when it next runs.'; };
+const reads = seat => { const a = W.agents.find(x => x.seat === seat); return !a ? '' : driven(a) ? 'It is quiet and may need you to open its window.' : atWork(a) ? 'It reads this on its next tz call.' : 'It is quiet, and reads this when it next runs.'; };
 const chooseFrom = row => [opts(row, 'p'), h('p', { class: 'note', text: row.options.some(o => o.messages.length) ? 'Pick one to see what tz will send. Nothing goes out before that.' : 'Nothing to send from here. Open it, or set it aside.' }), mute(row) ? null : openBtn(row), details(row, latest(row))];
 function linePanel() {
   if (!sel) return h('p', { class: 'note', text: order().length ? 'Choose a line, or press J.' : 'Nothing to look at. tz handles the rest.' });
@@ -724,11 +724,11 @@ function linePanel() {
   const row = rowOf(sel);
   if (sel.list === 'need') return [headOf(row), chooseFrom(row)];
   const a = W.agents.find(x => x.seat === sel.id), ts = a.ticks.filter(t => t.at >= W.time - W.span_s), checks = ts.filter(t => t.mark === 'check').length;
-  return [label((a.harness ? a.harness + ' · ' : '') + (LIFE[a.state] || a.state)), h('h3', {}, h('a', { href: '#/a/' + a.seat, title: 'Its threads and reports', text: a.seat })), h('p', { class: 'about', text: a.plan || 'No plan said.' }),
+  return [label((a.harness ? a.harness + ' · ' : '') + (atWork(a) ? LIFE.active : LIFE[a.state] || a.state)), h('h3', {}, h('a', { href: '#/a/' + a.seat, title: 'Its threads and reports', text: a.seat })), h('p', { class: 'about', text: a.plan || 'No plan said.' }),
     pairs([['Last acted', since(a.acted)], ['Last ' + dur(W.span_s), ts.length ? plural(ts.length, 'act') + (checks ? ', ' + plural(checks, 'test') + ' passed' : '') : 'No acts'],
       ['Holds', a.files.length ? a.files.join('\n') : 'No files', 'files'], ...(a.after || []).map(([f, s]) => ['Goes after', s + ' on ' + f]), ...(a.before || []).map(([f, s]) => ['Goes first', 'on ' + f + ', then ' + s]), a.apart.length ? ['Also edited by', a.apart.join(', ') + ', in another checkout. It meets at the merge.'] : null].filter(Boolean)),
     driven(a) ? h('p', { class: 'note', text: 'Waiting for you to drive. ' + a.drive }) : null, hostSays(a),
-    h('p', { class: 'note', text: (a.state === 'quiet' ? 'Quiet means unknown: it may sit in tz wait. It keeps its work until it answers or closes. ' : '') + 'The plan is what the agent last said. tz does not check it.' }), chooseFrom(row)];
+    h('p', { class: 'note', text: (a.state === 'quiet' && !atWork(a) ? 'Quiet means unknown: it may sit in tz wait. It keeps its work until it answers or closes. ' : '') + 'The plan is what the agent last said. tz does not check it.' }), chooseFrom(row)];
 }
 function renderPeek(y) {   // y: where the page is. Returns where it belongs, which is not there once a sheet has closed
   const p = $('peek'), on = BOARD.includes(route.view) && !(W.start && !W.needs.length), over = on && sheety() && !!(held?.row || shown && sel);
