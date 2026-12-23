@@ -1506,7 +1506,7 @@ def _auto_answer(fleet: str | None, name: str, home: str | None, target: str, as
 
     Anything that goes wrong here means the ask is sent as usual, so a broken dial never swallows a question.
     """
-    from ..daemon.autostart import os_user
+    from ..daemon.autostart import person_seats
     from . import asks
 
     if any(field not in asks.fields(question)[1] for field in asks.NEEDED):
@@ -1516,7 +1516,7 @@ def _auto_answer(fleet: str | None, name: str, home: str | None, target: str, as
         dial = (_read_bodies(name, home, sorted(rows, key=lambda r: r.get("seq") or 0)[-1:], full=True) or [None])[0]
         if not dial or not isinstance(dial.get("body"), str) or not isinstance(dial.get("address"), str):
             return None
-        now_level = asks.covered(question, target, asker, dial["body"], dial.get("agent"), time.time(), os_user())
+        now_level = asks.covered(question, target, asker, dial["body"], dial.get("agent"), time.time(), person_seats(name, home))
         if not now_level:
             return None
         taken = [str(row.get("key") or "") for row in _find(name, home, {"key": f"{asks.AUTO}{asker}-*", "limit": 100})]

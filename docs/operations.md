@@ -108,7 +108,7 @@ tz wait rep/17/ --for a,b,c --value clean  # a team barrier: until rep/17/a, b a
 - `review` covers `local`. `autopilot` covers `local` and `choice`. `push`, `merge`, `deploy`, `release` and `spend` are sent to the person at every level.
 - When the level covers an ask's kind, `tz ask` does not send the ask. It records the recommended option as `proposal/auto-<asker>-<n>`, citing the dial, mails nobody, prints `ok auto proposal/auto-<asker>-<n> <address>`, then `answered by rule/autonomy (<level>), not sent to <seat>: <recommend>`, and exits `0`. The record's text is `auto: <level> for <seat>`, a blank line, then the ask as typed.
 - An ask is answered only when the seat it is addressed to wrote the dial itself, the asker is another seat, and the ask carries all three of `--kind`, `--recommend` and `--undo`. An ask over about 30,000 characters is always sent.
-- A person is often asked by a short name while their own seat is their login name. The dial can list those names on one line, `names: dana`. It counts only when the login-name seat wrote the dial, so an agent seat cannot answer for another seat.
+- A person is often asked by a short name while their own seat is their login name, or the name they gave `tz fleet --me`. The dial can list those names on one line, `names: dana`. It counts only when one of those two seats wrote the dial, so an agent seat cannot answer for another seat.
 - A program reads a proposal back with `tz.cli.asks.auto_read(text)` and the level in force with `tz.cli.asks.level(text, now)`.
 - The dial is advice to seats, not a lock: tz stops no shell command, so it covers only steps that are safe when taken wrongly.
 

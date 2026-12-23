@@ -12,9 +12,9 @@ import unittest
 from unittest import mock
 
 from tz.cli import said_mail
-from tz.cli.said_mail import _line
 from tz.daemon.autostart import os_user
 from tz.daemon.lifecycle import stand_stop
+from tz.daemon.paths import fleet_log_path
 
 SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 NEWS = "find() now returns a pair"
@@ -130,11 +130,17 @@ class SaidMail(unittest.TestCase):
 
     def test_a_person_s_own_message_is_not_called_another_agent_s(self) -> None:
         def said(sender: str) -> str:
-            return _line({"id": "m1", "from": sender, "ask": False}, "stop and read the readme", "sm")
+            self.tz(sender, "send", "bob", "stop and read the readme")
+            return "\n".join(said_mail.new_mail("sm", self.home, "bob"))
 
         self.assertEqual(said("ann"), 'message from ann (another agent): "stop and read the readme"')
-        if person := os_user():  # the name a bare terminal and the Fleet page send as
+        if person := os_user():  # the name a bare terminal sends as
             self.assertEqual(said(person), f'message from {person}: "stop and read the readme"')
+        self.assertIn("(another agent)", said("dana"))
+        with open(os.path.join(os.path.dirname(fleet_log_path("sm", self.home)), "page.json"), "w") as f:  # what `tz fleet --me dana` keeps
+            json.dump({"me": "dana"}, f)
+        self.assertEqual(said("dana"), 'message from dana: "stop and read the readme"')
+        self.assertIn("(another agent)", said("ann"))
 
     def test_a_first_look_at_a_long_log_reads_only_its_end(self) -> None:
         self.tz("ann", "send", "bob", "the old note")

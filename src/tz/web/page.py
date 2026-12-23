@@ -524,8 +524,8 @@ class World(reader.World):
     """The reader plus threads. `only` narrows who can be asked from the page. An empty set means every open seat."""
 
     def __init__(self, path: str | Path, local: Local, fleet: str = "tz", me: str = "human", names: dict[str, str] | None = None,
-                 only: set[str] | None = None, mode: str = "live", hint: str = "", login: str = "") -> None:
-        self.local, self.mode, self.only, self.hint, self.login = local, mode, set(only or ()), hint, login or me
+                 only: set[str] | None = None, mode: str = "live", hint: str = "", persons: tuple[str, ...] = ()) -> None:
+        self.local, self.mode, self.only, self.hint, self.persons = local, mode, set(only or ()), hint, persons or (me,)
         self.ears: Callable[[], set[str] | None] = lambda: None  # who something on this computer waits for mail as
         self.driven: Callable[[], bool] = lambda: False  # is a driver on this computer running that starts the coordinator when it is asked
         self.drove = False  # what driven() said for the read that is kept
@@ -667,7 +667,7 @@ class World(reader.World):
         crew = any(n not in SYSTEM_NAMES and n != self.me for n in s.seats.agents)
         self.drove = self.driven()
         sessions, self.hosted = self.hosts.read()
-        self.reading = needs.Fleet(s, self.pulse, self.me, now, frozenset(local["aside"]), threads, base["needs"], local["caught"], self.label, self.called, self.ears(), "" if local["also"] else self.hint, self.login, self.drove, self.role, sessions)
+        self.reading = needs.Fleet(s, self.pulse, self.me, now, frozenset(local["aside"]), threads, base["needs"], local["caught"], self.label, self.called, self.ears(), "" if local["also"] else self.hint, self.persons, self.drove, self.role, sessions)
         return dict(self.reading.view(), mode=self.mode, fleet=self.fleet, seq=base["seq"], size=self.used, hosts=self.hosted, time=now, threads=threads, changes=base["changes"],
                     summaries=summaries(s, base["changes"], [p["name"] for p in projects], self.label, owners),
                     decisions=decisions, seats=seats, projects=projects, senders=voices, targets=targets, human=self.me,
@@ -998,10 +998,11 @@ class Server(ThreadingHTTPServer):
 
 def bound(port: int) -> Server:
     """A server on this port, or on one picked at random when it is 0. The system hands out free ports nearly in order, so
-    the next one could be guessed. A picked port is taken without address reuse: with it, macOS lets us bind over another program."""
+    the next one could be guessed. A picked port is taken without address reuse: with it, macOS lets us bind over another
+    program. Linux never does, and without it nothing could use the port for a minute after the page stops."""
     for want in [port] if port else [*(secrets.choice(PORTS) for _ in range(20)), 0]:
         server = Server((HOST, want), Web, bind_and_activate=False)
-        server.allow_reuse_address = bool(port)
+        server.allow_reuse_address = bool(port) or sys.platform == "linux"
         try:
             server.server_bind()
             server.server_activate()
@@ -1120,7 +1121,7 @@ def make(port: int = 0, *, demo: bool = False, fleet: str = "tz", home: str | No
          state: str | Path | None = None) -> Any:
     """A server bound to loopback, not yet serving. Port 0 picks a free one at random."""
     from tz.cli.wake import driven, waiting
-    from tz.daemon.autostart import os_user
+    from tz.daemon.autostart import person_seats
     from tz.daemon.paths import fleet_log_path
     from tz.daemon.remote import link_of
 
@@ -1137,7 +1138,7 @@ def make(port: int = 0, *, demo: bool = False, fleet: str = "tz", home: str | No
     else:
         log = Path(fleet_log_path(fleet, home))
         server.demo = None
-        server.world = World(log, Local(state or log.parent / "page.json"), fleet, me, only=only, hint=first_name(), login=os_user() or "")
+        server.world = World(log, Local(state or log.parent / "page.json"), fleet, me, only=only, hint=first_name(), persons=person_seats(fleet, home))
         if link_of(str(log.parent)) is None:  # a copy of another computer's log: its seats wait over there
             server.world.ears = lambda: waiting(fleet, home)
             server.world.driven = seldom(lambda: driven(fleet, home, needs.COORDINATOR))
@@ -1150,11 +1151,9 @@ def make(port: int = 0, *, demo: bool = False, fleet: str = "tz", home: str | No
 
 def person_of(fleet: str, home: str | None) -> str:
     """The seat the person sends as on this fleet: the name they last gave `tz fleet --me`, else their login name."""
-    from tz.daemon.autostart import os_user
-    from tz.daemon.paths import fleet_log_path
+    from tz.daemon.autostart import person_seats
 
-    kept = Local(Path(fleet_log_path(fleet, home)).parent / "page.json").load()["me"]
-    return kept if named_seat(kept) else os_user() or "human"
+    return next(iter(person_seats(fleet, home)), "human")
 
 
 def be(fleet: str, home: str | None, me: str) -> bool:

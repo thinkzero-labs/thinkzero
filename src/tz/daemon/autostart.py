@@ -126,6 +126,20 @@ def os_user() -> str | None:
     return None if name in SYSTEM_NAMES else name  # `coach` and the program's own name are refused as a seat: fall back to an ordinary one
 
 
+def person_seats(fleet: str, home: str | None = None) -> tuple[str, ...]:
+    """The seats the person at this computer writes as on this fleet, the one the Fleet page uses first: the name they last gave
+    `tz fleet --me` (kept in the page's own file), then the OS user name."""
+    from .paths import fleet_log_path
+
+    try:
+        with open(os.path.join(os.path.dirname(fleet_log_path(fleet, home)), "page.json"), encoding="utf-8") as f:
+            kept = json.load(f)["me"]
+        kept = kept if isinstance(kept, str) and valid_name(kept) and kept.lower() not in {"human", *SYSTEM_NAMES} else None
+    except (OSError, ValueError, KeyError, TypeError):
+        kept = None
+    return tuple(dict.fromkeys(name for name in (kept, os_user()) if name))
+
+
 def person_name() -> str | None:
     """The seat name of the person at a bare terminal: the OS user name. None for anything that is not a person typing.
 

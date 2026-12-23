@@ -113,9 +113,9 @@ class Fleet:
 
     def __init__(self, state: Any, pulse: Pulse, me: str, now: float, aside: frozenset[str] = frozenset(), threads: Iterable[dict[str, Any]] = (),
                  records: Iterable[dict[str, Any]] = (), caught: int = 0, label: Callable[[str], str] = str, called: str = "", ears: Collection[str] | None = None,
-                 hint: str = "", login: str = "", driven: bool = False, role: str = "", hosts: Mapping[str, dict[str, Any]] | None = None) -> None:
+                 hint: str = "", persons: Collection[str] = (), driven: bool = False, role: str = "", hosts: Mapping[str, dict[str, Any]] | None = None) -> None:
         self.s, self.p, self.me, self.now, self.aside, self.called = state, pulse, me, now, aside, called or me.lower()
-        self.login = login or me  # the computer's own user: the one seat whose dial may name others
+        self.persons = persons or (me,)  # the seats the person at this computer writes as: only their dial may name others
         self.mine = {me, self.called, *([hint] if hint else ())}  # `hint` is a name that may be the person's, until they said
         self.ears = ears  # the seats something on this computer waits for mail as. None: nobody looked
         self.hosts = hosts or {}  # what tz host on this computer says of its sessions, by seat
@@ -693,8 +693,8 @@ class Fleet:
     # the dial: what agents may settle without the person, and what they settled
 
     def reach(self, r: dict[str, Any]) -> set[str]:
-        """The names whose questions this dial answers, as asks.covered decides it: its writer's, and the ones it names when the computer's own user wrote it."""
-        return {r["agent"], *(names(r["body"]) if r["agent"] == self.login else ())}
+        """The names whose questions this dial answers, as asks.covered decides it: its writer's, and the ones it names when the person at this computer wrote it."""
+        return {r["agent"], *(names(r["body"]) if r["agent"] in self.persons else ())}
 
     @cached_property
     def dial(self) -> dict[str, Any]:
@@ -707,7 +707,7 @@ class Fleet:
         holds = level(body, self.now) if reach & self.mine else "ask"
         until = (ends(body) or 0) if holds != "ask" else 0
         gap = next((n for n in (self.called, self.me) if n not in reach and n.lower() not in {m.lower() for m in reach}), "") if holds != "ask" else ""
-        fix = self.me == self.login
+        fix = self.me in self.persons
         also = [self.called] if self.called != self.me and fix else []
         # every setting is always there, in one order, so a key on the page never means another one. `same`: it is set to this now, and setting it again would change nothing
         options = [dict(id=i, label=label, messages=[], about=f"{about} {STILL} {RULE}", done=done, same=not (to != holds or gap and fix or to == "autopilot" and bool(hours or until)),

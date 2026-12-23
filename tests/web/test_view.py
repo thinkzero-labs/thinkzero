@@ -22,7 +22,7 @@ from tz.core.log import encode_line
 from tz.daemon.autostart import os_user
 from tz.daemon.paths import fleet_log_path
 from tz.web import needs, tools
-from tz.web.page import Demo, Local, Refused, World, make, wire_say
+from tz.web.page import Demo, Local, Refused, World, be, make, person_of, wire_say
 from tz.web.reader import clean, safe, secret
 
 SRC = str(Path(__file__).resolve().parents[2] / "src")
@@ -1169,7 +1169,7 @@ class View(unittest.TestCase):
 
     def test_only_the_computer_s_own_user_can_name_others(self) -> None:
         self.w.local.apply(dict(op="also", name="boss"), self.w)
-        self.world(login="someone")  # the page runs with --me ada
+        self.world(persons=("someone",))  # the page runs with --me ada
         self.d.note(Demo.ME, "rule/autonomy", "level: autopilot\nnames: boss", 0)
         self.d.settle("nova", "Drop it?", "choice", "drop it", "restore it", to="boss")
         v = self.f().view()
@@ -1391,6 +1391,25 @@ class RealDaemon(unittest.TestCase):
             self.assertTrue(v["away"][0]["undone"])
             needs.act(dict(op="send", id=v["dial"]["row"]["id"], option="ask"), w.fleet_read, say, lambda _: None)
             self.assertNotIn("ok auto", self.tz("bob", "ask", "boss", "Name it sum?", *said).stdout)  # a stop holds from the next ask on
+
+    def test_a_dial_set_under_the_name_the_person_gave_the_page_answers_for_the_name_agents_use(self) -> None:
+        home = os.path.join(self.tmp, "home")
+        said = ("--kind", "choice", "--recommend", "ship it", "--undo", "unship it")
+        self.assertIn("ok put ask/boss", self.tz("bob", "ask", "boss", "Ship the flag?", *said).stdout)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            self.assertTrue(be("vw", home, "kim"))  # what `tz fleet --me kim` does
+            page = make(0, fleet="vw", home=home, me=person_of("vw", home))
+            try:
+                w = page.world
+                w.local.save(w.local.load() | dict(also="boss"))
+                v = w.fleet_read().view()
+                self.assertEqual((w.me, v["dial"]["fix"]), ("kim", True))
+                needs.act(dict(op="send", id=v["dial"]["row"]["id"], option="auto4"), w.fleet_read, page.say, lambda _: None)
+                got = self.tz("bob", "ask", "boss", "Name it total?", *said)
+                self.assertIn("ok auto", got.stdout, got.stderr)
+                self.assertEqual([(a["question"], a["covered"]) for a in w.fleet_read().view()["away"]], [("Name it total?", True)])
+            finally:
+                page.server_close()
 
     def test_the_page_of_a_real_fleet_looks_for_the_coordinators_driver_and_seldom_again_after_a_no(self) -> None:
         import fcntl
