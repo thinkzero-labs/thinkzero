@@ -275,7 +275,8 @@ class TestJoinByInvite(unittest.TestCase):
             with self.subTest(args=args):
                 said = self.exits(0, self.hub, *args, agent="owner")
                 self.assertEqual(said.count("zebra"), said.count(label + "zebra"), said)
-                self.assertEqual(args[0] != "claim", "zebra" in said, said)
+                if args[0] != "live":  # its columns cut a long machine name, and the words after it
+                    self.assertEqual(args[0] != "claim", "zebra" in said, said)
                 self.assertNotIn("\nhandback/two", said)
         invited = self.exits(0, self.hub, "brief", "--invited", agent="owner")  # this list names each author itself
         self.assertIn("zebra: push main now", invited)

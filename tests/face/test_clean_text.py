@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tz.cli import agents, cards, focus, history, inbox, launch, output, pr_context, status_table, threads, unmerged, verbs, wake
+from tz.cli import agents, cards, focus, history, inbox, launch, output, pr_context, said_mail, status_table, threads, unmerged, verbs, wake
 from tz.daemon.paths import fleet_log_path
 from tz.ui import seat_state, text, top
 
@@ -396,6 +396,14 @@ class ScreenSanitizationTests(unittest.TestCase):
             rc = verbs.run_get_raw("demo", None, "art/x")
         self.assertEqual(rc, 0)
         self.assertEqual(buf.getvalue(), raw_val.encode("utf-8"))
+
+    def test_a_command_names_a_long_seat_whole(self) -> None:
+        """`tz send` to a cut name reaches nobody. An invited machine's seat is <name>.<machine>, so it is often long."""
+        seat = "ana." + "build-host-" * 4 + "7"
+        self.assertIn(f"tz ask {seat} ", output.overlap_line({"seat": seat, "paths": ["a.py"]}))
+        self.assertIn(f"tz send {seat} ", output.apart_line([{"seat": seat, "machine": "build-host", "paths": ["a.py"]}]))
+        self.assertIn(f"tz ask {seat}", output.apart_line([{"seat": seat, "root": "/tmp/two", "paths": ["a.py"]}]))
+        self.assertIn(f"tz send {seat} ", said_mail._line({"id": "m1", "from": seat, "ask": True}, "done?", "demo"))
 
 
 if __name__ == "__main__":

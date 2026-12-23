@@ -110,10 +110,10 @@ class RunTest(unittest.TestCase):
         self.tz("init", "--dir", d + "/repo", "--fleet", "keeptest"); self.addCleanup(self.tz, "stop")
 
     def tz(self, *a):
-        return subprocess.run([sys.executable, "-m", "tz", *a], env=self.env, cwd=self.d + "/repo", capture_output=True, text=True, timeout=60)
+        return subprocess.run([sys.executable, "-m", "tz", *a], env=self.env, cwd=self.d + "/repo", capture_output=True, text=True, encoding="utf-8", timeout=60)
 
     def host(self, *a):
-        return subprocess.run([sys.executable, "-m", "tz", "host", *a], env=self.env, cwd=self.d + "/repo", capture_output=True, text=True, timeout=60)
+        return subprocess.run([sys.executable, "-m", "tz", "host", *a], env=self.env, cwd=self.d + "/repo", capture_output=True, text=True, encoding="utf-8", timeout=60)
 
     def run_(self):
         p = subprocess.Popen([sys.executable, "-m", "tz", "host", "run", "--poll", "0.2"], env=self.env, cwd=self.d + "/repo", stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)

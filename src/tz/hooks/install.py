@@ -1207,7 +1207,7 @@ def _claim_gate(fleet, home, paths, session, who, cwd):
         return 0
     first = held[0]
     path = _clean(first.get("path") or paths[0], 200)
-    seat = _clean(first.get("seat"), 40) or "another seat"
+    seat = _clean(first.get("seat"), 120) or "another seat"
     also = sorted({_clean(h.get("seat"), 40) for h in held[1:]} - {seat})
     note = _clean(first.get("intent"), 120).replace('"', "'") if first.get("intent") != "edit" else ""  # "edit" is the hook's own claim: no news
     print(f"tz: {path} is held by {seat}" + (f" (and {', '.join(also)})" if also else "") + (f', who wrote: "{note}"' if note else "")
@@ -1322,7 +1322,7 @@ def _session_event(event, fleet, home, payload, session, who, stream):
         names = ", ".join(dict.fromkeys(_clean(m.get("from"), 40) for m in asks))
         n = len(asks)
         first = asks[0]
-        answer = f'tz send {_clean(first.get("from"), 40)} "<answer>" --re {_clean(first.get("id"), 40)}'
+        answer = f'tz send {_clean(first.get("from"), 120)} "<answer>" --re {_clean(first.get("id"), 40)}'
         reason = (f"tz: seat {me} has {n} unread question{'s' if n != 1 else ''} from {names}, and they are waiting on the answer. "
                   f"Read with tz recv, answer each with {answer}, then stop.")
     if news:

@@ -666,7 +666,7 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
         if told:
             fresh = fresh or [{}]  # exit 0
             lines += [f"typed to {_clean(_short(r['seat']), 40)} {ago(prompts.age(r['t']))}: {_clean(r['text'], 240)}" + (f" ({r['messages']} messages)" if r["messages"] > 1 else "") for r in told]
-            lines.append(f"{prompts.LABEL} All of it: tz prompts show {_clean(_short(told[0]['seat']), 40)}")
+            lines.append(f"{prompts.LABEL} All of it: tz prompts show {_clean(_short(told[0]['seat']), 120)}")
         if short:
             if short_new:
                 fresh = fresh or [{}]  # a new direction or handoff, or a decision still open: exit 0

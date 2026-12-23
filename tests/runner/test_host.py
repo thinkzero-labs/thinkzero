@@ -849,7 +849,7 @@ class JoinTest(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir="/tmp") as d:
             env = {"TZ_HOME": d + "/h", "XDG_STATE_HOME": d + "/s", "TZ_FLEET": "jointest", "TZ_TELEMETRY": "0", "TZ_AGENT": "bob", "PYTHONPATH": SRC}
             def run(*a, seat="bob"):
-                return subprocess.run([sys.executable, "-m", "tz", *a], env={**os.environ, **env, "TZ_AGENT": seat}, cwd=d, capture_output=True, text=True, timeout=60)
+                return subprocess.run([sys.executable, "-m", "tz", *a], env={**os.environ, **env, "TZ_AGENT": seat}, cwd=d, capture_output=True, text=True, encoding="utf-8", timeout=60)
             subprocess.run(["git", "init", "-q", d]); run("init", "--dir", d, "--fleet", "jointest", seat="me")
             try:
                 rec = {"seat": "bob", "harness": "codex", "env": env, "cwd": d}

@@ -244,7 +244,7 @@ def brief_text(ask: Any, me: Guest) -> tuple[dict[str, Any], str]:
             r["text"] = json.loads(str(r.get("text")))["text"]
         out.append(f"The fleet is working on: {_clean(r.get('text'), 600)}")
     for m in mail:
-        out.append(f"mail from {_clean(m.get('from'), 80)}: {_clean(m.get('text'), 2000)}\n  answer: tz send {shlex.quote(_clean(m.get('from'), 80))} \"...\" --re {_clean(m.get('address'), 200)}")
+        out.append(f"mail from {_clean(m.get('from'), 80)}: {_clean(m.get('text'), 2000)}\n  answer: tz send {shlex.quote(_clean(m.get('from'), 120))} \"...\" --re {_clean(m.get('address'), 200)}")
     if rows:
         out += ["Last written there:", *(_record(r, 200) for r in rows)]
     if mail:
