@@ -172,7 +172,7 @@ async function copy(text, button) {
 }
 async function post(path, action, data) {
   try {
-    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fleet-Action': action }, body: JSON.stringify(data), signal: AbortSignal.timeout(20000) });
+    const r = await reach(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fleet-Action': action }, body: JSON.stringify(data), signal: AbortSignal.timeout(20000) });
     const body = await r.json().catch(() => { if (r.ok) throw 0; });   // taken, but by whom and how is not known
     return { ok: r.ok, status: r.status, ...body };
   } catch { return { ok: false, status: 0, error: 'unconfirmed' }; }
@@ -630,6 +630,7 @@ function review() {
   keep(); render();
 }
 const REFUSED = {
+  shut: 'Nothing was sent. ' + SHUT,
   stale: 'This thread changed while you wrote. Nothing was sent. Read the new message, then review again.',
   closed: 'The seat closed. Nothing was sent.',
   limit: 'The fleet’s wake limit is reached for this hour. Nothing was sent. Try later.',
@@ -887,8 +888,9 @@ function conn() {
   $('connText').textContent = stale ? 'Offline' : (W.mode === 'demo' ? 'Demo' : 'Live') + ' · ' + clock(W.time);
   $('connText').title = W ? 'Fleet ' + W.fleet + ', world log #' + W.seq.toLocaleString() : '';
   const n = $('notice');
-  n.hidden = !stale;
-  if (stale) n.textContent = W ? 'Cannot reach the local server. Showing the ' + clock(W.time) + ' snapshot. Sending is off until it is back.' : 'Cannot read the fleet. Check that the local server is running.';
+  if (shutOut && !W) $('main').replaceChildren(h('p', { class: 'quiet', text: SHUT }));
+  n.hidden = !stale || shutOut && !W;
+  if (stale) n.textContent = shutOut ? SHUT + ' Showing the ' + clock(W?.time) + ' snapshot.' : W ? 'Cannot reach the local server. Showing the ' + clock(W.time) + ' snapshot. Sending is off until it is back.' : 'Cannot read the fleet. Check that the local server is running.';
 }
 function offline() { const was = stale; stale = true; conn(); if (!was) render(); }
 function refresh(force) {   // one read at a time. Who asks during one waits for the next
@@ -898,7 +900,8 @@ function refresh(force) {   // one read at a time. Who asks during one waits for
 }
 async function read(force) {
   try {
-    const r = await fetch('/live.json', { cache: 'no-store', signal: AbortSignal.timeout(W ? 10000 : 60000) });   // the first read of a long log is slow
+    const r = await reach('/live.json', { cache: 'no-store', signal: AbortSignal.timeout(W ? 10000 : 60000) });   // the first read of a long log is slow
+    shutOut = r.status === 401;
     if (!r.ok) throw 0;
     const next = await r.json();
     took = Date.now() - lastTry;
@@ -937,7 +940,7 @@ async function tick() {
   asking = true;
   try {
     if (!stale && rest < 60000) {
-      const r = await fetch('/size', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+      const r = await reach('/size', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
       if (r.ok) { const is = await r.json(); if (is.size === W.size && is.hosts === W.hosts) { lastOk = Date.now(); return; } }
     }
     await refresh();   // the log grew, a hosted session moved, or the server did not answer, which refresh() says

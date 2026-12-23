@@ -402,9 +402,9 @@ def _cmd_fleet(args: argparse.Namespace) -> int:
     alone = plain and not tty and os.path.isfile(fleet_log_path(args.fleet, args.home))
     if (up or alone) and (url := mission.start_page(args.fleet, args.home)):
         # one address, not a second page on another port. After an upgrade it starts again on the new tz
-        print(f"tz fleet: {url}  fleet {args.fleet}, {'already up' if up else 'running in the background'}. Stop it: tz fleet --stop", flush=True)
+        print(f"tz fleet: {mission.way_in(args.fleet, args.home) or url}  fleet {args.fleet}, {'already up' if up else 'running in the background'}. Stop it: tz fleet --stop", flush=True)
         if args.show and tty and not os.environ.get("TZ_NO_OPEN", "").strip():
-            mission.show(url)
+            mission.show(args.fleet, args.home)
         return 0
     if alone:
         return fail("fleet", "the page did not start in the background", f"tz fleet --port {PORT}, which serves it until you stop it")

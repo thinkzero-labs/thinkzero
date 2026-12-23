@@ -290,7 +290,7 @@ class Page(unittest.TestCase):
                 def get(path: str) -> Any:
                     c = HTTPConnection("127.0.0.1", s.server_port, timeout=5)
                     try:
-                        c.request("GET", path)
+                        c.request("GET", path, headers={"X-Fleet-Key": s.door.key})
                         return json.loads(c.getresponse().read())
                     finally:
                         c.close()

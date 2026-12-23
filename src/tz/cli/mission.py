@@ -52,12 +52,15 @@ def saved(fleet: str, home: str | None) -> dict[str, Any]:
 
 
 def answers(got: dict[str, Any]) -> bool:
-    """Is it our page on that port? After a reboot the pid and the port can both belong to something else."""
+    """Is it our page on that port? After a reboot the pid and the port can both belong to something else, also to another user."""
+    from ..web.door import proof
+
     if not got:
         return False
+    ask, key = os.urandom(16).hex(), got.get("key")  # a page of an older tz has no key and answers with its id
     try:
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:{got['port']}/{ADDR}", timeout=1.0) as r:
-            return json.loads(r.read(200)).get("id") == got.get("id")
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(f"http://127.0.0.1:{got['port']}/{ADDR}?{ask}", timeout=1.0) as r:
+            return bool(json.loads(r.read(200)).get("id") == (proof(key, ask) if key else got.get("id")))
     except (OSError, ValueError, AttributeError):
         return False
 
@@ -79,7 +82,7 @@ def start_page(fleet: str, home: str | None) -> str | None:
 
     got = saved(fleet, home)
     if answers(got):
-        if got.get("version") == __version__:
+        if got.get("version") == __version__ and got.get("key"):
             return f"http://127.0.0.1:{got['port']}/"
         stop_page(fleet, home)  # an older tz serves it
     root = str(Path(__file__).resolve().parents[2])
@@ -103,21 +106,35 @@ def start_page(fleet: str, home: str | None) -> str | None:
     return None
 
 
-def show(url: str) -> bool:
-    import webbrowser
+def way_in(fleet: str, home: str | None) -> str | None:
+    """A link to the running page with a new code in it. It lets one browser in."""
+    from ..web.door import link
 
+    got = saved(fleet, home)
+    if not answers(got):
+        return None
+    addr = f"127.0.0.1:{got['port']}"
+    ask = urllib.request.Request(f"http://{addr}/code", b"{}", {"Origin": f"http://{addr}", "Content-Type": "application/json", "X-Fleet-Action": "code", "X-Fleet-Key": str(got.get("key"))})
     try:
-        return webbrowser.open(url)
-    except (OSError, webbrowser.Error):
-        return False
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(ask, timeout=5.0) as r:
+            return link(addr, json.loads(r.read(200))["code"])
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def show(fleet: str, home: str | None) -> bool:
+    from ..web import door
+
+    url = way_in(fleet, home)
+    return bool(url) and door.show(addr_path(fleet, home).parent, str(url))
 
 
 def after_setup(fleet: str, home: str | None, *, open_it: bool = True) -> str:
     """The last line of `tz init` and `tz join`: where the person steers from. The first setup of a fleet opens it."""
     if open_it and wants_page() and not addr_path(fleet, home).exists() and (url := start_page(fleet, home)):
-        if show(url):
+        if show(fleet, home):
             return f"mission control is open in your browser: {url}  Back to it any time: tz fleet"
-        return f"mission control: open {url}  Back to it any time: tz fleet"
+        return f"mission control: open {way_in(fleet, home) or url}  Back to it any time: tz fleet"
     return "mission control, the page you steer from: tz fleet"
 
 
@@ -125,20 +142,22 @@ def serve(fleet: str, home: str | None, port: int, idle_s: float = IDLE_S) -> in
     """The background process. It leaves when nobody has asked for the page in `idle_s`, or when another took its place."""
     from .. import __version__
     from ..daemon.autostart import os_user
+    from ..web.door import proof
     from ..web.page import PORT, Web, make
 
     seen, me = [time.monotonic()], os.urandom(8).hex()
 
     class Page(Web):
         def do_GET(self) -> None:
-            if self.path == f"/{ADDR}":  # `answers` asks who this is. It is not a person looking
-                return self.out(200, {"id": me}) if self.headers.get("Host") == self.server.addr else self.send_error(403)
-            seen[0] = time.monotonic()
+            path, _, ask = self.path.partition("?")
+            if path == f"/{ADDR}":  # `answers` asks who this is. It is not a person looking
+                return self.out(200, {"id": proof(self.server.door.key, ask)}) if self.headers.get("Host") == self.server.addr else self.send_error(403)
             super().do_GET()
 
-        def do_POST(self) -> None:
-            seen[0] = time.monotonic()
-            super().do_POST()
+        def keyed(self) -> bool:
+            if ok := super().keyed():
+                seen[0] = time.monotonic()
+            return ok
 
     server = None
     for want in dict.fromkeys((port or PORT, PORT, 0)):  # the address it had before, so an old tab finds it again
@@ -154,7 +173,7 @@ def serve(fleet: str, home: str | None, port: int, idle_s: float = IDLE_S) -> in
         server.world.read()
     except (OSError, ValueError):
         pass  # the page says the fleet cannot be read
-    path, mine = addr_path(fleet, home), {"id": me, "pid": os.getpid(), "port": server.server_port, "version": __version__}
+    path, mine = addr_path(fleet, home), {"id": me, "pid": os.getpid(), "port": server.server_port, "version": __version__, "key": server.door.key}
     tmp = path.with_name(f"{ADDR}.{os.getpid()}")
     with open(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as fh:
         json.dump(mine, fh)

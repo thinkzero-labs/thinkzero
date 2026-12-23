@@ -9,6 +9,14 @@ const RANK = { active: 0, quiet: 1, closed: 2, absent: 3 };
 const tint = a => { const m = /claude|codex|cursor|grok|\bpi\b|shell/i.exec(a.harness || ''); return m ? 'var(--agent-' + m[0].toLowerCase() + ')' : null; };
 const dur = s => s < 3600 ? Math.round(s / 60) + ' min' : Math.round(s / 360) / 10 + 'h';
 const store = (k, v) => { try { return v === undefined ? localStorage.getItem(k) : localStorage.setItem(k, v); } catch { return null; } };
+// The page reads and sends only with its key. The link that tz opens or prints has a code, which gets the key once. Both end with the page.
+const CODE = /^#code=([\w-]+)$/.exec(location.hash)?.[1], SHUT = 'This page needs a new link. Run tz fleet in a terminal to get one.';
+if (CODE) history.replaceState(null, '', location.pathname);
+window.addEventListener('hashchange', () => { if (location.hash.startsWith('#code=')) location.reload(); });
+let ownKey = '', shutOut = false;   // ownKey is for a browser that keeps nothing. The kept one wins, since another tab may have a newer one
+const entering = CODE ? fetch('/key', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fleet-Action': 'key' }, body: JSON.stringify({ code: CODE }) })
+  .then(r => r.ok ? r.json() : null).then(got => { if (got) store('tz.fleet.key', ownKey = got.key); }).catch(() => {}) : null;
+const reach = async (path, o) => { await entering; return fetch(path, { ...o, headers: { ...o.headers, 'X-Fleet-Key': store('tz.fleet.key') || ownKey } }); };
 let sel = null, held = null, lost = [], drawn = null, flying = [], queue = Promise.resolve(), offer = null, byHand = true, drafts = {}, got = [], undone = new Set(), seen = {}, mayHold = {}, all = store('tz-view-all') === '1', shown = false, back = null;   // shown: a sheet was opened on the chosen line. back: where the page was before it
 // Beside the list there is room for the panel. Under this width it is a sheet over the page, and only what the person did opens it.
 const small = matchMedia('(max-width:1199px)'), phone = matchMedia('(max-width:860px)');   // phone: the sidebar is a menu
@@ -138,7 +146,7 @@ const flat = s => s.trim().replace(/\s+/g, ' ');   // it goes out as one line, s
 const typed = row => [...new Set(row.refs.map(r => drafts[r]).filter(Boolean))].join('\n');
 const box = () => $('peek').querySelector('textarea');
 const wait = () => toast('Still sending' + (held.who ? ' to ' + held.who : '') + '. That press did nothing.');
-const ERR = { moved: 'It changed, so look again.', read: 'Already seen. Send a correction instead.', stands: 'An answer can’t be taken back. Send a correction instead.', empty: 'Write an answer first.', long: 'It is over 2,000 characters.', secret: 'It looks like a password or a key.', rights: 'Your seat may not set this on this fleet.', invalid: 'The server refused it.' };
+const ERR = { shut: SHUT, moved: 'It changed, so look again.', read: 'Already seen. Send a correction instead.', stands: 'An answer can’t be taken back. Send a correction instead.', empty: 'Write an answer first.', long: 'It is over 2,000 characters.', secret: 'It looks like a password or a key.', rights: 'Your seat may not set this on this fleet.', invalid: 'The server refused it.' };
 const UNSURE = 'Not confirmed. Check Activity before trying again.';
 const lock = (row, o, note) => ({ state: note ? 'refused' : 'open', row, o, note, why: ' Nobody is waiting for this now.', text: o?.write ? flat(typed(row)) : '', who: o ? o.messages.map(m => m.to.seat).join(' and ') : '' });
 function take(row, o) {

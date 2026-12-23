@@ -348,7 +348,7 @@ The verbs used most. `tz --help` lists the daily ones and `tz help --all` lists 
 ```sh
 tz                        # terminal: banner + fleet screen; piped: <150-token JSON snapshot
 tz live                   # real-time fleet monitor: seat tree, 60m trends, holds, asks, filterable log
-tz fleet                  # the fleet as a browser page on this computer: what needs you, projects, threads, agents. --demo to look around. With no terminal it starts the page in the background, prints the address and returns. --stop: close that page
+tz fleet                  # the fleet as a browser page on this computer: what needs you, projects, threads, agents. --demo to look around. With no terminal it starts the page in the background, prints a link that works once and returns. --stop: close that page
 tz history [path]         # git-log-style lane view of landed work, claims, and commits
 tz agents --tree          # active seats, lag, unread mail, owed asks, and parent/worktree/model cards
 tz alive <seat>           # before a takeover: exit 1 only if it is closed, gone or absent; quiet means ask it first

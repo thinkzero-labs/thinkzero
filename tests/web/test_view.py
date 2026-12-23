@@ -1236,7 +1236,7 @@ class Http(unittest.TestCase):
                 def call(path: str, headers: dict = {}, verb: str = "GET", body: str | None = None) -> tuple[int, bytes]:
                     c = HTTPConnection("127.0.0.1", s.server_port, timeout=5)
                     try:
-                        c.request(verb, path, body=body, headers=headers)
+                        c.request(verb, path, body=body, headers={"X-Fleet-Key": s.door.key} | headers)
                         r = c.getresponse()
                         return r.status, r.read()
                     finally:

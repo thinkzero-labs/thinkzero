@@ -518,7 +518,7 @@ class Http(unittest.TestCase):
                 def call(path, headers={}, verb="GET", body=None):
                     c = HTTPConnection("127.0.0.1", s.server_port, timeout=5)
                     try:
-                        c.request(verb, path, body=body, headers=headers)
+                        c.request(verb, path, body=body, headers={"X-Fleet-Key": s.door.key} | headers)
                         r = c.getresponse()
                         return r.status, r.read(), r.getheader("Content-Security-Policy", "")
                     finally:
@@ -569,6 +569,47 @@ class Http(unittest.TestCase):
                 s.shutdown()
                 t.join()
 
+    def test_nothing_is_read_or_sent_without_the_key(self):
+        with fleet.make(0, demo=True) as s:
+            t = threading.Thread(target=s.serve_forever, daemon=True)
+            t.start()
+            try:
+                def call(path, key=None, action=None, obj=None):
+                    c = HTTPConnection("127.0.0.1", s.server_port, timeout=5)
+                    head = {"Origin": "http://" + s.addr, "Content-Type": "application/json"} | ({} if key is None else {"X-Fleet-Key": key}) | ({"X-Fleet-Action": action} if action else {})
+                    try:
+                        c.request("POST" if action else "GET", path, body=json.dumps(obj) if action else None, headers=head)
+                        r = c.getresponse()
+                        return r.status, r.read()
+                    finally:
+                        c.close()
+                shut, before = (401, b'{"error": "shut"}'), s.demo.path.read_bytes()
+                good = dict(sender="nova", seat="claude", project="Ledger", title="Http", body="Check", rid="d" * 16, thread="d" * 16, after="")
+                for key in (None, "", "x", s.door.key[:-1], s.door.key + "x", "\xe9"):
+                    for path in ("/live.json", "/live.json?x=1", "/size"):
+                        self.assertEqual(call(path, key), shut, (path, key))
+                    for path, action, obj in (("/threads", "send", good), ("/local", "local", {"op": "caught", "seq": 1}), ("/tasks", "task", {"op": "start"}),
+                                              ("/needs", "needs", {"op": "send"}), ("/demo", "demo", {"op": "reset"}), ("/code", "code", {})):
+                        self.assertEqual(call(path, key, action, obj), shut, (path, key))
+                self.assertEqual(s.demo.path.read_bytes(), before)
+                for path in fleet.FILES:  # anyone may read these: they have nothing of the fleet in them
+                    status, body = call(path)
+                    self.assertEqual((status, s.door.key.encode() in body), (200, False), path)
+                code = json.loads(call("/code", s.door.key, "code", {})[1])["code"]
+                for bad in ({"code": "x"}, {"code": None}, {"code": [code]}, {}, [code]):
+                    self.assertEqual(call("/key", None, "key", bad), shut, bad)
+                self.assertEqual(json.loads(call("/key", None, "key", {"code": code})[1]), {"key": s.door.key})
+                self.assertEqual(call("/key", None, "key", {"code": code}), shut)  # a code works once
+                self.assertEqual(call("/live.json", s.door.key)[0], 200)
+                with mock.patch("tz.web.door.CODE_S", -1):
+                    late = s.door.code()
+                self.assertEqual(call("/key", None, "key", {"code": late}), shut)
+                with fleet.make(0, demo=True) as other:
+                    self.assertNotEqual(other.door.key, s.door.key)
+            finally:
+                s.shutdown()
+                t.join()
+
     def test_live_server_has_no_demo_route(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Demo(tmp)
@@ -578,7 +619,7 @@ class Http(unittest.TestCase):
                 t.start()
                 try:
                     c = HTTPConnection("127.0.0.1", s.server_port, timeout=5)
-                    c.request("POST", "/demo", body='{"op":"reset"}', headers={"Origin": "http://" + s.addr, "Content-Type": "application/json", "X-Fleet-Action": "demo"})
+                    c.request("POST", "/demo", body='{"op":"reset"}', headers={"Origin": "http://" + s.addr, "Content-Type": "application/json", "X-Fleet-Action": "demo", "X-Fleet-Key": s.door.key})
                     self.assertEqual(c.getresponse().status, 403)
                     c.close()
                     # A seat that never offered cannot be picked as coordinator.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import threading
@@ -471,7 +472,7 @@ class Keys(unittest.TestCase):
             t = threading.Thread(target=s.serve_forever, daemon=True)
             t.start()
             p = subprocess.Popen([node, str(Path(__file__).with_name("keys.mjs")), "http://" + s.addr, str(self.static), *self.seeds],
-                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+                                 env=os.environ | {"FLEET_KEY": s.door.key}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
             stop = threading.Timer(120 + 40 * len(self.seeds), p.kill)
             stop.start()
             try:

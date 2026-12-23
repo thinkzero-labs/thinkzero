@@ -108,7 +108,7 @@ async function open(small = false, at = '#/needs') {   // small: a window where 
         if (o.method && p.slow) { p.held++; try { await p.slow; } finally { p.held--; } }
         if (url === '/live.json' && p.late) await p.late;
         if (p.cut || data.op && (typeof p.down === 'function' ? p.down(data) : p.down)) throw Error('no answer');
-        const r = await fetch(base + url, { ...o, headers: { ...o.headers, ...(o.method ? { Origin: base } : {}) } }), text = await r.text();   // all of it, so that idle() does not find the page between two steps
+        const r = await fetch(base + url, { ...o, headers: { ...o.headers, 'X-Fleet-Key': process.env.FLEET_KEY, ...(o.method ? { Origin: base } : {}) } }), text = await r.text();   // all of it, so that idle() does not find the page between two steps
         if (data.op === 'send' && r.ok) { p.landed++; p.took.add(data.text); }
         else if (data.op === 'send' && JSON.parse(text).error === 'moved') p.unsent?.();   // refused before anything went, so the page may send it once more
         if (data.text && r.ok) for (const [k, v] of p.typed) if (v.replace(/\s+/g, ' ').trim() === data.text || p.rows.get(data.id).refs.includes(k) && data.text.includes(v.replace(/\s+/g, ' ').trim())) p.typed.delete(k);   // two drafts may go as one
@@ -1003,7 +1003,7 @@ await scene('a message fails while the box of its agent is open on Agents', asyn
 await scene('Undo of the part that went puts that agent back on the line', async p => {
   await p.go('#/a/kai'); await half(p, '@kai @reed go', 'reed'); const was = over(p); await p.poll(); await p.click(p.line(/@kai @reed go/)); await p.key('u'); const toast = p.toast(), now = over(p); await p.key('w'); await p.key('Enter'); await p.key('Enter'); await p.key('Enter'); return { was, toast, now, got: got(p, 'kai', 'reed') };
 });
-const late = async (p, seat, c = p.run(`flying.find(x => x.state === 'failed' && x.to === ${JSON.stringify(seat)})`)) => { const r = await fetch(base + '/needs', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fleet-Action': 'needs', Origin: base }, body: JSON.stringify({ op: 'send', id: c.row.id, option: c.o.id, text: c.text }) }); if (!r.ok) throw Error(await r.text()); await p.poll(); };   // the copy the page called unconfirmed lands after all
+const late = async (p, seat, c = p.run(`flying.find(x => x.state === 'failed' && x.to === ${JSON.stringify(seat)})`)) => { const r = await fetch(base + '/needs', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fleet-Action': 'needs', 'X-Fleet-Key': process.env.FLEET_KEY, Origin: base }, body: JSON.stringify({ op: 'send', id: c.row.id, option: c.o.id, text: c.text }) }); if (!r.ok) throw Error(await r.text()); await p.poll(); };   // the copy the page called unconfirmed lands after all
 await scene('an unconfirmed copy lands late, although another send failed since', async p => {
   await p.go('#/a/kai'); await half(p, '@nova go', 'nova'); await p.go('#/a/claude'); await half(p, 'Hi.', 'claude'); await late(p, 'nova'); const toast = p.toast(); await p.go('#/a/kai'); return { toast, box: p.box().value, sends: p.sends, got: got(p, 'nova', 'claude') };
 });

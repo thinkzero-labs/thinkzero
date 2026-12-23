@@ -27,7 +27,7 @@ from tz.core.log import encode_line, stamp
 from tz.core.types import SYSTEM_NAMES, valid_name
 from tz.ui.top import _ts
 
-from . import hosts, needs, reader
+from . import door, hosts, needs, reader
 from .reader import DAY, clean, safe
 
 HOST, PORT, DEMO_PORT = "127.0.0.1", 8830, 8831
@@ -977,7 +977,7 @@ class Demo:
 
 FILES = {"/": ("fleet.html", "text/html"), "/fleet.js": ("fleet.js", "text/javascript"), "/board.js": ("board.js", "text/javascript"),
          "/fleet.css": ("fleet.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
-ACTIONS = {"/threads": "send", "/local": "local", "/demo": "demo", "/tasks": "task", "/needs": "needs"}
+ACTIONS = {"/threads": "send", "/local": "local", "/demo": "demo", "/tasks": "task", "/needs": "needs", "/key": "key", "/code": "code"}
 CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'"
 
 
@@ -989,8 +989,12 @@ class Server(ThreadingHTTPServer):
 
 
 class Web(BaseHTTPRequestHandler):
-    """Loopback only. A request from another site, or with another Host, is refused before anything is read."""
+    """Loopback only. A request from another site, or with another Host, is refused before anything is read. So is one without
+    the page's key, except for the page's own files and for trading a code for the key."""
     server: Any
+
+    def keyed(self) -> bool:
+        return self.server.door.opens(self.headers.get("X-Fleet-Key"))
 
     def log_message(self, *args: object) -> None:
         pass
@@ -1028,7 +1032,15 @@ class Web(BaseHTTPRequestHandler):
             if not 1 <= size <= 8192:
                 raise Refused("invalid")
             self.connection.settimeout(20)
-            data = json.loads(self.rfile.read(size))
+            body = self.rfile.read(size)  # before any answer: closing on unread words can lose the answer
+            if action != "key" and not self.keyed():
+                return self.out(401, {"error": "shut"})
+            data = json.loads(body)
+            if action == "key":
+                key = srv.door.trade(data.get("code") if isinstance(data, dict) else None)
+                return self.out(200, {"key": key}) if key else self.out(401, {"error": "shut"})
+            if action == "code":  # tz asks for one, to open the page in a browser
+                return self.out(200, {"code": srv.door.code()})
             with srv.lock:
                 try:
                     if action == "send":
@@ -1062,6 +1074,8 @@ class Web(BaseHTTPRequestHandler):
             return self.out(200, (STATIC / name).read_bytes(), mime)
         if path == "/view":  # an old link. The browser carries its #now, #agents or #activity over to the one page
             return self.out(302, b"", "text/html", Location="/")
+        if path in ("/size", "/live.json") and not self.keyed():
+            return self.out(401, {"error": "shut"})
         if path == "/size":  # has the log grown, or a hosted session moved? Asked every second, so it reads nothing. live.json says what it covers
             try:
                 return self.out(200, {"size": self.server.world.path.stat().st_size, "hosts": self.server.world.hosts.read()[1]})
@@ -1088,6 +1102,7 @@ def make(port: int = PORT, *, demo: bool = False, fleet: str = "tz", home: str |
     server: Any = Server((HOST, port), Web)
     server.lock = Lock()
     server.addr = f"{HOST}:{server.server_port}"
+    server.door = door.Door()
     if demo:
         server.demo = Demo(tempfile.mkdtemp(prefix="tz-fleet-demo-"))
         server.world = World(server.demo.path, Local(server.demo.folder / "local.json"), Demo.FLEET, Demo.ME, Demo.NAMES, mode="demo")
@@ -1143,13 +1158,10 @@ def run(fleet: str | None, home: str | None, *, demo: bool = False, port: int | 
         server.world.read()  # the first read of a long log is slow. Do it before the browser is sent here
     except (OSError, ValueError):
         pass  # the page says the fleet cannot be read
-    url = f"http://{server.addr}/"
     what = "a made-up demo fleet. Nothing here reaches a real agent" if demo else f"fleet {name}, as {person}. It sends only on a reviewed click"
-    print(f"tz fleet: {url}  {what}. Ctrl-C stops it.", flush=True)
+    print(f"tz fleet: {door.link(server.addr, server.door.code())}  {what}. Ctrl-C stops it.", flush=True)
     if show and sys.stdout.isatty() and not os.environ.get("TZ_NO_OPEN", "").strip():
-        import webbrowser
-
-        webbrowser.open(url)
+        door.show(server.world.path.parent, door.link(server.addr, server.door.code()))
     try:
         with server:
             server.serve_forever()

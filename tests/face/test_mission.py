@@ -5,8 +5,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -14,12 +16,17 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+from collections.abc import Iterator
 
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "src")
 
 
-def get(url: str) -> bytes:
-    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(url, timeout=10) as r:
+def get(url: str, key: str = "", code: str = "") -> bytes:
+    """With `code` it trades that code for the page's key, as the page does."""
+    ask = urllib.request.Request(url, headers={"X-Fleet-Key": key})
+    if code:
+        ask = urllib.request.Request(url + "key", json.dumps({"code": code}).encode(), {"Origin": url[:-1], "Content-Type": "application/json", "X-Fleet-Action": "key"})
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(ask, timeout=10) as r:
         return bytes(r.read())
 
 
@@ -73,11 +80,51 @@ class Mission(unittest.TestCase):
         return p.returncode, got.decode("utf-8", "replace")
 
     def urls(self) -> list[str]:
+        """The addresses that were opened. The browser is started with a file that only this user can read, so no code is on a command line."""
         try:
             with open(self.opened, encoding="utf-8") as fh:
-                return fh.read().split()
+                files = fh.read().split()
         except OSError:
             return []
+        out = []
+        for path in files:
+            self.assertRegex(path, r"^file:///.+/page\.html$")
+            path = path.removeprefix("file://")
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            with open(path, encoding="utf-8") as fh:
+                url, _, self.code = fh.read().partition("0;url=")[2].partition('"')[0].partition("#code=")  # the file has the latest one
+            out.append(url)
+        return out
+
+    def refused(self, url: str, **how: str) -> None:
+        with self.assertRaises(urllib.error.HTTPError) as no:
+            get(url, **how)
+        no.exception.close()
+        self.assertEqual(no.exception.code, 401)
+
+    @contextlib.contextmanager
+    def squat(self, port: int, says: str) -> Iterator[None]:
+        """Another program on that port, which knows the page's id."""
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class Other(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps({"id": says}).encode())
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        with HTTPServer(("127.0.0.1", port), Other) as s:
+            t = threading.Thread(target=s.serve_forever, daemon=True)
+            t.start()
+            try:
+                yield
+            finally:
+                s.shutdown()
+                t.join()
 
     def addr(self) -> dict[str, object]:
         fleet = next(n for n in os.listdir(self.home) if os.path.isdir(os.path.join(self.home, n)))
@@ -100,7 +147,11 @@ class Mission(unittest.TestCase):
         [url] = self.urls()
         self.assertRegex(out, rf"(?m)^fleet +mission control is open in your browser: {url} ")
         self.assertIn(b"<html", get(url))
-        self.assertIsInstance(json.loads(get(url + "live.json")), dict)
+        self.assertNotIn("#code=", out)  # the browser has it
+        self.refused(url + "live.json")
+        key = json.loads(get(url, code=self.code))["key"]
+        self.assertIsInstance(json.loads(get(url + "live.json", key)), dict)
+        self.refused(url, code=self.code)
         # again: setup is a repair now, so nothing pops up. tz fleet brings back the same address and gives the prompt back
         again = self.tz("init")[1]
         self.assertIn("mission control, the page you steer from: tz fleet", again)
@@ -109,6 +160,8 @@ class Mission(unittest.TestCase):
         rc, out = self.tz("fleet")
         self.assertEqual((rc, url in out), (0, True), out)
         self.assertEqual(self.urls(), [url, url])
+        for code in (self.code, out.partition("#code=")[2].split()[0]):  # one for the browser, and one in the terminal
+            self.assertEqual(json.loads(get(url, code=code))["key"], key)
         # tz was upgraded while the page ran: the old one must not keep serving old code
         old = self.addr()
         [folder] = [n for n in os.listdir(self.home) if os.path.isdir(os.path.join(self.home, n))]
@@ -173,9 +226,15 @@ class Mission(unittest.TestCase):
         fleet = next(n for n in os.listdir(self.home) if os.path.isdir(os.path.join(self.home, n)))
         os.kill(int(str(self.addr()["pid"])), signal.SIGKILL)
         self.gone(url)
+        old = self.addr()
         self.assertFalse(mission.stop_page(fleet, self.home))  # that pid is not ours any more: nothing is signalled
+        with self.squat(int(str(old["port"])), str(old["id"])):
+            self.assertFalse(mission.answers(mission.saved(fleet, self.home)))
+            self.assertIsNone(mission.way_in(fleet, self.home))
         self.assertEqual(mission.start_page(fleet, self.home), url)
         self.assertEqual(mission.start_page(fleet, self.home), url)  # and a second call reuses it
+        self.assertNotEqual(self.addr()["key"], old["key"])
+        self.assertEqual(os.stat(mission.addr_path(fleet, self.home)).st_mode & 0o777, 0o600)
         self.assertTrue(mission.stop_page(fleet, self.home))
 
 
