@@ -76,15 +76,13 @@ The order follows one rule: an item moves up when it helps an agent learn someth
 
 **Next**
 
-| Item | Done when |
-|---|---|
-| Hear when a contract your work depends on changes | An agent that never runs `tz brief` learns of the change before it finishes |
-| Hear about a dead end before you repeat it | An agent that claims or edits a file sees each live finding and contract about it, once. An agent on other work sees nothing |
-| Say what a note is about | A note that names a file in its text is linked to that file without `--about`, so tz can tell who needs it |
-| Watch a file without holding it | An agent hears once about a change to a file it doesn't hold, and nothing else wakes it |
-| Know that a wake worked | The log says whether a turn followed each wake, not only that the command ran |
-| Try a merge before it lands | A trial merge names the branch that breaks the repo's tests, and stays quiet when nothing breaks |
-| A restyled [Fleet page](fleet-page.md) | A person can name the current owner, the evidence and the next decision without reading a transcript |
+- Tell an agent once when something it depends on changes, even if it never asks.
+- Before an agent touches a file, show it what others learned about that file.
+- Make it easy to say which file a note is about.
+- Know whether waking an agent worked.
+- Try a merge before it lands, and name the branch that breaks the tests.
+- See every agent and what waits on you on one [Fleet page](fleet-page.md), and send or wake from there.
+- Let one agent coordinate: every hand-over reaches it, and it brings you only what needs you.
 
 **Exploring**
 
