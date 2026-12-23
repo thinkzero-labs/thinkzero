@@ -74,7 +74,11 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 def _cmd_stop(args: argparse.Namespace) -> int:
     from .daemon.lifecycle import DaemonError, daemon_stop
+    from .daemon.listen import stop as stop_listening
+    from .daemon.paths import fleet_dir
 
+    if args.fleet:
+        stop_listening(fleet_dir(args.fleet, args.home))  # first: a call from another machine would start the daemon again
     try:
         info = daemon_stop(args.fleet, home=args.home, wait=args.wait)
     except (DaemonError, TimeoutError) as err:
@@ -91,9 +95,156 @@ def _cmd_stop(args: argparse.Namespace) -> int:
     return 1
 
 
+def _cmd_invite_machine(args: argparse.Namespace) -> int:
+    """`tz invite --machine [name]`, --list, --revoke, --close: other people's machines, and yours, over the network."""
+    import ipaddress
+    import time
+
+    from .daemon import listen
+    from .daemon import members as mb
+    from .daemon.auth import TicketError, resolve_fleet_dir
+    from .daemon.autostart import ensure_daemon, person_name
+    from .daemon.listener import invite_url
+    from .daemon.netline import may
+
+    folder = resolve_fleet_dir(args.fleet, home=args.home)
+    try:
+        if args.revoke:
+            from .daemon import sessions as ss
+
+            if args.revoke not in mb.members(folder) and any(t.get("id") == args.revoke for t in ss.session_tokens(folder).values()):
+                raise mb.Refused(f"{args.revoke} is a session token, not a machine: tz invite --session --revoke {args.revoke}")
+            mb.revoke_machine(folder, args.revoke)
+            print(f"{args.revoke} is out of the fleet. What it wrote stays")
+            return 0
+        if args.close:
+            print("closed. Machines that joined are cut off until the next tz invite --machine" if listen.close(folder) else "it was not open")
+            return 0
+        if args.list:
+            rows, up, at = mb.members(folder), listen.running(folder) is not None, listen.saved(folder)
+            seats: dict[str, list[str]] = {}
+            if rows and os.path.isfile(os.path.join(folder, "log.jsonl")):
+                from .cli.logview import LogView
+
+                for seat, machine in LogView(args.fleet, folder).state.members.items():
+                    seats.setdefault(machine, []).append(seat)
+            rows = {k: {**r, "seats": seats.get(k, [])} for k, r in rows.items()}
+            if args.jsonl:
+                print(json.dumps({"open": up, "at": f"{at['host']}:{at['port']}" if at else None, "machines": {k: {f: r.get(f) for f in ("label", "rights", "joined", "seats", "revoked")} for k, r in rows.items()}}))
+                return 0
+            print(f"open at {at['host']}:{at['port']}" + (", an address this computer does not have now. It opens when it does" if listen.away(at) else "") if up else "not open to other machines. Open it: tz invite --machine")
+            for name, row in rows.items():
+                when = time.strftime("%d %b", time.localtime(row.get("joined") or 0))
+                print(f"  {name}  " + (f"for {row['label']}  " if row.get("label") else "") + ("out of the fleet" if row.get("revoked") else f"since {when}  may {may(row.get('rights') or {})}") + (f"  seats {', '.join(row['seats'])}" if row.get("seats") else ""))
+            return 0 if rows else 1
+        if person_name() is None and not args.yes:  # it opens a port on this computer to other people
+            print("tz invite: this opens a port on this computer and lets another machine write in the fleet, so a person decides. Ask them, then run it again with --yes", file=sys.stderr)
+            return 2
+        ensure_daemon(args.fleet, home=args.home)
+        door = listen.start(args.fleet, home=args.home, at=args.at)
+        got = mb.make_machine_invite(folder, args.fleet, kind=args.kind, ttl=args.ttl or 7 * 86400, label=args.agent)
+    except (TicketError, RuntimeError, ValueError, OSError) as err:
+        print(f"tz invite: {err}", file=sys.stderr)
+        return 2
+    url = invite_url(door["host"], door["port"], got["code"], door["pin"])
+    if args.jsonl:
+        print(json.dumps({"ok": {"url": url, "until": got["until"], "rights": got["rights"], "at": f"{door['host']}:{door['port']}", "started": door["started"]}}))
+        return 0
+    print(url)
+    try:
+        local = ipaddress.ip_address(door["host"]).is_private
+    except ValueError:  # a name
+        local = False
+    print(f"send that line to {args.agent or 'one person'} in private: whoever uses it first is in. They run tz join in their clone of this repo and paste it. It works once, until {got['until']}\n"
+          f"agents there may {may(got['rights'])}\n"
+          + (f"this computer's address was {door['moved']}. Machines that joined there cannot reach it now: send each a new invite\n" if door["moved"] else "")
+          + (f"{door['host']} is only reached from this network. For anywhere else: tz invite --machine --at <host others reach>\n" if local else "")
+          + (f"this computer now takes calls from machines you invited, on port {door['port']}. Shut it: tz invite --close\n" if door["started"] else "")
+          + "who is in: tz invite --list", file=sys.stderr)
+    return 0
+
+
+def _cmd_invite_session(args: argparse.Namespace) -> int:
+    """`tz invite --session`, --list, --revoke ID, --door URL: tokens for cloud sessions, and the door they reach."""
+    import time
+
+    from .daemon import members as mb
+    from .daemon import sessions as ss
+    from .daemon.auth import resolve_fleet_dir
+    from .daemon.autostart import person_name
+
+    folder = resolve_fleet_dir(args.fleet, home=args.home)
+    try:
+        if args.door:
+            if person_name() is None and not args.yes:  # the daemon calls that address from then on
+                print("tz invite: this fleet will pull records from that address and send it the door's secret, so a person decides. Ask them, then run it again with --yes", file=sys.stderr)
+                return 2
+            got = ss.set_door(folder, args.door, args.door_key)
+            print(f"this hub pulls cloud sessions' traces from {got['url']} every {int(ss.PULL_EVERY)} s while its daemon runs, and at once after this computer wakes")
+            print(("the door's key is pinned" if got["door"] else "it takes the door's key at its first pull and refuses any other after") + "\n"
+                  + ("made a new secret for this door, since it is on another host than the last one" if got.get("new_host")
+                     else "made this hub's secret for the door" if got["made_secret"] else "this hub's secret for the door is kept") + f" in {got['secret_file']}. "
+                  "The door needs it once, as its HUB_SECRET: npx wrangler secret put HUB_SECRET < that file", file=sys.stderr)
+            return 0
+        if args.list:
+            tokens, ms, door = ss.session_tokens(folder), mb.members(folder), ss.door_config(folder)
+            rows = [{"id": t.get("id"), "label": t.get("label"), "made": t.get("made"), "revoked": t.get("revoked") or None,
+                     "sessions": sum(1 for r in ms.values() if r.get("via") == "door" and (r.get("rights") or {}).get("token") == t.get("id"))} for t in tokens.values()]
+            st = ss.door_status(folder) if door else {}
+            if args.jsonl:
+                print(json.dumps({"door": door and door["url"], "door_key": door and door.get("door"), "last_pull": st.get("last_try"),
+                                  "last_ok": st.get("last_ok"), "error": st.get("error"), "tokens": rows}))
+                return 0 if rows or door else 1
+            ago = lambda t: f"{int(time.time() - t)} s ago" if time.time() - t < 120 else time.strftime("%d %b %H:%M", time.localtime(t))  # noqa: E731
+            print((f"door {door['url']}, " + (f"key {door['door'][:16]}…" if door.get("door") else "key not taken yet: the first pull takes it")) if door
+                  else "no door is set: tz invite --session --door <url>")
+            if door:
+                print("  last pull: " + ("none yet. The hub's daemon pulls every 30 s while it runs" if not st.get("last_try")
+                                         else f"ok, {ago(st['last_try'])}" if not st.get("error")
+                                         else f"failing since {ago(st.get('failing_since') or st['last_try'])}: {st['error']}"))
+            for r in rows:
+                when = time.strftime("%d %b", time.localtime(r["made"] or 0))
+                print(f"  {r['id']}  " + (f"for {r['label']}  " if r["label"] else "") + (f"revoked {time.strftime('%d %b', time.localtime(r['revoked']))}" if r["revoked"] else f"since {when}")
+                      + f"  {r['sessions']} sessions")
+            return 0 if rows or door else 1
+        if args.revoke:
+            ss.revoke_session_token(folder, args.revoke)
+            print(f"session token {args.revoke} is revoked: this hub refuses its sessions now, and the door from its next pull. What they wrote stays")
+            return 0
+        if person_name() is None and not args.yes:  # it lets agents elsewhere write in the fleet
+            print("tz invite: a session token lets cloud agent sessions write their traces in this fleet, so a person decides. Ask them, then run it again with --yes", file=sys.stderr)
+            return 2
+        got = ss.make_session_token(folder, label=args.agent)
+    except (ss.Refused, mb.Refused, ValueError, OSError) as err:
+        print(f"tz invite: {err}", file=sys.stderr)
+        return 2
+    print(got["token"])
+    door = ss.door_config(folder)
+    print(f"that is a session token, id {got['id']}. It is shown once: this hub keeps only its hash, and never writes it in the log.\n"
+          "Keep it where only the sandbox's proxy adds it, never in a repo or a prompt. For Claude Code on the web: a network secret on the cloud "
+          "environment for the door's host, adding the header X-Tz-Token.\n"
+          + ("" if door else "no door is set yet: tz invite --session --door <url>\n")
+          + f"the door takes it at the hub's next pull, within {int(ss.PULL_EVERY)} s while the hub's daemon runs. Revoking it takes as long at the door\n"
+          + f"revoke it: tz invite --session --revoke {got['id']}", file=sys.stderr)
+    return 0
+
+
 def _cmd_invite(args: argparse.Namespace) -> int:
     from .daemon.auth import MAX_CLI_TTL, TicketError, make_invite, resolve_fleet_dir
 
+    from .daemon.remote import link_of
+
+    if link := link_of(resolve_fleet_dir(args.fleet, home=args.home)):
+        print(f"tz invite: this fleet lives on {link['there']}, so invites are made there. An agent on this machine needs none: open it in this repo", file=sys.stderr)
+        return 2
+    if args.session or args.door:
+        return _cmd_invite_session(args)
+    if args.machine or args.list or args.revoke or args.close:
+        return _cmd_invite_machine(args)
+    if not args.agent:
+        print("tz invite: name the agent, or invite another machine with: tz invite --machine", file=sys.stderr)
+        return 2
+    args.ttl = args.ttl or 2_592_000
     try:
         fdir = resolve_fleet_dir(args.fleet, home=args.home)
         ttl = MAX_CLI_TTL if args.ttl > MAX_CLI_TTL else args.ttl
@@ -128,6 +279,13 @@ def _cmd_relay(args: argparse.Namespace) -> int:
 
 
 def _cmd_peek(args: argparse.Namespace) -> int:
+    if args.news:  # `_say_direction` prints it after this, from the log alone: nothing is asked of the daemon and nothing is written to the log
+        from .daemon.auth import find_fleet_dir
+
+        log = os.path.join(find_fleet_dir(args.fleet, home=args.home, prefer=("sock", "joins")), "log.jsonl")
+        if os.path.isfile(log):
+            print(f"log {log}")  # a caller that asks often can look at its size first, and ask only when it grew
+        return 0
     from .hooks.urgent import run_peek
 
     return run_peek(
@@ -150,13 +308,17 @@ def _cmd_hook(args: argparse.Namespace) -> int:
         from .hooks.post_checkout import run as run_post_checkout
 
         return run_post_checkout(args.repo)
+    if args.git_pre_push:
+        from .hooks.pre_push import run as run_pre_push
+
+        return run_pre_push(args.fleet, args.home, args.repo, "" if sys.stdin is None or sys.stdin.isatty() else sys.stdin.read())
     from .hooks.install import run_hook
 
     return run_hook(
         args.fleet,
         home=args.home,
         repo=args.repo,
-        socket_path=args.socket, block=args.block, exit_2=args.exit_2, claim=args.claim, wake=args.wake,
+        socket_path=args.socket, block=args.block, exit_2=args.exit_2, claim=args.claim, wake=args.wake, cursor=args.cursor,
     )
 
 
@@ -164,9 +326,21 @@ def _cmd_init(args: argparse.Namespace) -> int:
     from .hooks.install import run_init, run_init_remove
 
     try:
+        if args.share:
+            from .cli.share import run as run_share
+
+            return run_share(args.dir, args.share)
+        from .cli import clones
+
         if args.remove:
+            if there := clones.leave(args.dir, args.home):  # first, so the fleet page of the other clone stays open
+                print(f"left the fleet of {there}: agents here no longer share it")
             run_init_remove(directory=args.dir, fleet=args.fleet, home=args.home)
+            from .cli.share import left
+
+            left(args.dir)
             return 0
+        unshared = None if args.fleet or args.no_daemon else clones.offer(args.dir, args.home)
         ready = run_init(
             directory=args.dir,
             fleet=args.fleet,
@@ -174,13 +348,20 @@ def _cmd_init(args: argparse.Namespace) -> int:
             no_daemon=args.no_daemon,
             verbose=args.verbose,
         )
-        from .cli.prompts import ask_once
+        from .cli.prompts import start
 
-        ask_once(ready["fleet"], ready["home"], ready["dir"])
+        start(ready["fleet"], ready["home"], ready["dir"])
+        from .cli.share import ask
+
+        ask(ready["dir"], ready["fleet"], ready["home"])
+        if unshared:
+            print(clones.hint(unshared))
+    except BrokenPipeError:  # `tz init | head -5`: the files are written, and nobody reads on
+        raise
     except Exception as err:
         print(f"tz init: {err}", file=sys.stderr)
         return 2
-    if not args.no_daemon:
+    if not ready.get("guest") and ready["daemon"]["started"]:  # the page is on the computer the fleet lives on
         _print_mission(ready["fleet"], args.home, args.show, ready["width"])
     from .daemon.autostart import person_name
     from .hooks.install import codex_step
@@ -263,6 +444,18 @@ def _cmd_board(args: argparse.Namespace) -> int:
         update_board_markers(args.update_file, data)
     print(render_board_markdown(data))
     return 0
+
+
+def _cmd_bug(args: argparse.Namespace) -> int:
+    from .cli.bugs import run_bug
+
+    return run_bug(args.fleet, args.home, " ".join(args.text), about=args.about, again=args.again)
+
+
+def _cmd_bugs(args: argparse.Namespace) -> int:
+    from .cli.bugs import run_bugs
+
+    return run_bugs(args.fleet, args.home, show_all=args.all, json_out=args.json)
 
 
 def _cmd_dogfood(args: argparse.Namespace) -> int:
@@ -374,14 +567,17 @@ def _cmd_link_host(args: argparse.Namespace) -> int:
 
 
 def _join_machine(args: argparse.Namespace) -> int:
-    """`tz join you@host:path`: this checkout shares the fleet of the same repo on another machine."""
+    """`tz join you@host:path` or `tz join tzn://…`: this checkout shares a fleet that lives on another machine."""
     import io
 
-    from .daemon.remote import join_machine
     from .hooks.install import run_init
 
     try:
-        got = join_machine(args.code, home=args.home)
+        if args.code.strip().startswith("tzn://"):
+            from .daemon.netline import join_invite as join
+        else:
+            from .daemon.remote import join_machine as join
+        got = join(args.code, home=args.home)
         ready = run_init(directory=got["dir"], home=args.home, stream=io.StringIO())
     except (RuntimeError, OSError, ValueError) as err:
         print(f"tz join: {err}", file=sys.stderr)
@@ -389,18 +585,53 @@ def _join_machine(args: argparse.Namespace) -> int:
     if args.jsonl:
         print(json.dumps({"ok": {k: got[k] for k in ("fleet", "host", "here", "there", "dir", "aside")}}))
         return 0
-    print(f"joined {got['there']}: agents here and there now see each other's claims, mail and facts (fleet {got['fleet']})")
+    if got.get("may"):
+        print(f"joined {got['there']} (fleet {got['fleet']}). Your invite lets agents here {got['may']}")
+    else:
+        print(f"joined {got['there']}: agents here and there now see each other's claims, mail and facts (fleet {got['fleet']})")
     for mark, name, detail in ready["checks"]:
         if mark != "ok":
             print(f"{name}: {detail}")
-    if got["aside"]:
+    if got["aside"] and os.path.isfile(os.path.join(got["aside"], "log.jsonl")):
         old = os.path.basename(got["aside"])
         print(f"this machine's own earlier records for this repo are kept in {got['aside']}. Read them: tz find --fleet {old}")
         print("agents already open here still use those. Restart them")
     if not got["ready"]:
         print(f"agents on {got['there']} are not set up yet. There, run: tz init")
     print("next: open your agent here, or run tz brief. To undo this: tz init --remove")
-    _print_mission(got["fleet"], args.home)
+    if not ready.get("guest"):
+        _print_mission(got["fleet"], args.home)
+    return 0
+
+
+def _join_clone(args: argparse.Namespace) -> int:
+    """`tz join ../app`: this checkout shares the fleet of another clone of the repo on this machine."""
+    import io
+
+    from .cli.clones import join, leave
+    from .hooks.install import run_init
+
+    try:
+        got = join(args.code, home=args.home)
+        try:
+            run_init(directory=got["dir"], home=args.home, stream=io.StringIO())
+        except BaseException:
+            if got["new"]:
+                leave(got["dir"], args.home, undo=True)
+            raise
+    except (RuntimeError, OSError, ValueError) as err:
+        print(f"tz join: {err}", file=sys.stderr)
+        return 2
+    if args.jsonl:
+        print(json.dumps({"ok": {k: got[k] for k in ("fleet", "dir", "there", "aside", "ready")}}))
+        return 0
+    print(f"joined {got['there']}: agents here and there now see each other's claims, mail and facts (fleet {got['fleet']})")
+    if got["aside"]:
+        print(f"this clone's own earlier records are kept in {got['aside']}. Read them: tz find --fleet {os.path.basename(got['aside'])}")
+        print("agents already open here still use those. Restart them")
+    if not got["ready"]:
+        print(f"agents in {got['there']} are not set up yet. There, run: tz init")
+    print("next: open your agent here, or run tz brief. To undo this: tz init --remove")
     return 0
 
 
@@ -449,12 +680,26 @@ def _cli_call_helper(args: argparse.Namespace, calls: list[tuple[str, dict]], *,
         raise SystemExit(fail(args.cmd, err, _way_out(err, "tz doctor", args.fleet, args.home))) from None
 
 
+def _pasted_code() -> str:
+    """The code or invite for `tz join`, typed or piped in. As an argument it would show in `ps` and stay in the shell's history."""
+    if sys.stdin.isatty():
+        print("Paste the invite or code you were sent, then press Enter: ", end="", file=sys.stderr, flush=True)
+    return sys.stdin.readline().strip().removeprefix("tz join ").strip()
+
+
 def _cmd_join(args: argparse.Namespace) -> int:
     from .cli.client import emit_output
     from .daemon.remote import parse_target
 
-    if parse_target(args.code):
+    if args.code in (None, "-"):
+        args.code = _pasted_code()
+        if not args.code:
+            print("tz join: no invite given. Run tz join in a terminal and paste it, or pipe it in: tz join < file", file=sys.stderr)
+            return 2
+    if args.code.strip().startswith("tzn://") or parse_target(args.code):
         return _join_machine(args)
+    if "/" in args.code or args.code in (".", "..") or os.path.isdir(os.path.expanduser(args.code)):  # a code has no slash
+        return _join_clone(args)
 
     ack, replies = _cli_call_helper(args, [("tasks", {}), ("find", {"kind": "claim", "limit": 200})], code=args.code, return_ack=True)
     tasks_res, find_res = replies[0], replies[1]
@@ -496,6 +741,12 @@ def _body_arg(words: list[str] | str | None, path: str | None, verb: str, *, exa
     return text if exact else text.strip()
 
 
+def _cmd_query(args: argparse.Namespace) -> int:
+    from .cli.query import run_query
+
+    return run_query(args)
+
+
 def _cmd_find(args: argparse.Namespace) -> int:
     from .cli.client import emit_output
 
@@ -516,7 +767,23 @@ def _cmd_find(args: argparse.Namespace) -> int:
     rows = res.get("ok", [])
     if recent and isinstance(rows, list):  # newest first, then cut: relevance alone puts week-old rows on top
         rows = sorted(rows, key=lambda r: -int(r.get("seq") or 0) if isinstance(r, dict) else 0)[: args.limit]
+    if args.query and isinstance(rows, list) and not args.since and not any(getattr(args, k, None) for k in ("kind", "key", "about", "agent", "status")) and not (args.socket or getattr(args, "ticket_file", None)):
+        # What the person typed to other sessions, when they said yes to saving it. The file is read here, on this machine:
+        # the daemon also answers seats on other machines, so it never holds these. They have no seq, so --since leaves
+        # them out, and they take only the room the log's rows leave under --limit.
+        from .cli.client import held_ticket, is_joined
+        from .cli.prompts import found
+        from .daemon.autostart import resolve_repo_fleet
+
+        name = resolve_repo_fleet(fleet=args.fleet, root_needed=False)[0]
+        if not is_joined(held_ticket(name)):
+            rows = [*rows, *found(name, args.home, args.query, min(5, args.limit - len(rows)))]
     emit_output(rows, jsonl=args.jsonl)
+    from .cli.output import merged_pipe, next_step
+
+    cut = [r["address"] for r in rows if isinstance(r, dict) and r.get("address") and str(r.get("head") or "").endswith("...")]
+    if cut and not args.jsonl and not merged_pipe():  # agents ran one tz read per address in a shell loop, which a harness may refuse
+        next_step(f"the whole text of {f'the first 8 of the {len(cut)}' if len(cut) > 8 else 'what was'} cut above, in one call: tz read {' '.join(cut[:8])}")
     return 0 if rows else 1
 
 
@@ -558,10 +825,11 @@ def _cmd_read(args: argparse.Namespace) -> int:
             return 1
         print("tz read: provide one or more addresses as args or via stdin pipe", file=sys.stderr)
         return 2
-    calls = [("read", {"address": a, "offset": args.offset, "limit": args.limit}) for a in addrs]
+    calls = [("read", {"address": _msg_address(args.fleet, a), "offset": args.offset, "limit": args.limit}) for a in addrs]
     replies = _cli_call_helper(args, calls)
     from .cli.file_versions import freshness
-    items = [freshness(r.get("ok", r), os.getcwd()) for r in replies]
+    from .mcp.stdio import name_session_file
+    items = [name_session_file(freshness(r.get("ok", r), os.getcwd())) for r in replies]
     emit_output(items if len(items) > 1 or args.jsonl else items[0], jsonl=args.jsonl)
     return 0 if all("refused" not in r for r in replies) else 2
 
@@ -752,6 +1020,25 @@ def _msg_address(fleet: str, ref: str) -> str:
     return ref
 
 
+def _asked_in(args: argparse.Namespace, ref: str) -> str:
+    """The message behind an ask's key (ask/bob/ann-1) or its record, the two names `tz ask` prints. Any other ref as it is."""
+    if ref.startswith("ask/"):
+        rows = _cli_call_helper(args, [("find", {"key": ref, "limit": 20})])[0].get("ok") or []
+        address = next((r["address"] for r in rows if isinstance(r, dict) and r.get("key") == ref), None)
+        if address is None:
+            raise ValueError(f"no open ask is {ref}. It may be answered already")
+    elif "/claim/" in ref:
+        address = ref
+    else:
+        return ref
+    rec = _cli_call_helper(args, [("read", {"address": address})])[0].get("ok")
+    rec = rec if isinstance(rec, dict) else {}
+    cited = next((c for c in rec.get("cites") or [] if isinstance(c, str) and "/msg/" in c), None) if str(rec.get("key") or "").startswith("ask/") else None
+    if cited is None:
+        raise ValueError(f"{ref} has no message to answer. Send yours without --re")
+    return cited
+
+
 def _ok_line(verb: str, res: dict) -> str:
     """One line for a verb that worked: what it acted on and what changed, not the daemon's whole reply. Pure."""
     ok = res.get("ok")
@@ -777,6 +1064,11 @@ def _cmd_send(args: argparse.Namespace) -> int:
         text = _body_arg(args.body, args.file, "send")
     except (OSError, ValueError) as err:
         return fail("send", err, "tz send -h")
+    if args.re:  # once, before any copy goes out: the first reply closes the ask, and its key then names nothing
+        try:
+            args = argparse.Namespace(**{**vars(args), "re": _asked_in(args, _msg_address(args.fleet, args.re))})
+        except ValueError as err:
+            return fail("send", err, f"tz send {args.to} \"...\"")
     if "," in args.to and "/" not in args.to:  # one text for several agents: each gets its own copy, which names the others, so nobody passes it on
         names = list(dict.fromkeys(n.strip() for n in args.to.split(",") if n.strip()))
         if bad := [n for n in names if not valid_name(n.removeprefix("#"))]:  # before any copy goes out, or a retry sends the others a second one
@@ -791,7 +1083,7 @@ def _cmd_send(args: argparse.Namespace) -> int:
         return max(codes, default=2) if names else fail("send", "name at least one agent", "tz agents")
     sargs: dict[str, object] = {"to": args.to, "body": text, "ask": args.ask, "wake": args.wake}
     if args.re:
-        sargs["re"] = _msg_address(args.fleet, args.re)
+        sargs["re"] = args.re
     if args.key:
         sargs["key"] = args.key
     if args.task:
@@ -879,8 +1171,9 @@ def _cmd_recv(args: argparse.Namespace) -> int:
         try:
             from .cli.client import held_ticket
             from .cli.inbox import _wanted, load_seen
+            from .daemon.autostart import seat_in
 
-            me = os.environ.get("TZ_AGENT") or str(held_ticket(args.fleet).get("agent") or "")
+            me = seat_in(args.fleet, os.environ.get("TZ_AGENT") or str(held_ticket(args.fleet).get("agent") or ""), args.home)
             sub = load_seen(args.fleet, args.home, me).get("sub") or {}
             if me and sub:
                 res["news"] = [n for n in res["news"] if not isinstance(n, dict) or not n.get("key") or _wanted(str(n["key"]), [a for a in n.get("about") or [] if isinstance(a, str)], me, sub)]
@@ -913,6 +1206,10 @@ def _cmd_recv(args: argparse.Namespace) -> int:
     if args.wait and "ok" in res and not got:  # a wait that ends empty is a miss, like tz wait
         print(f"no mail in {args.wait:g}s", file=sys.stderr)
         return 1
+    from .cli.output import merged_pipe
+
+    if "ok" in res and not got and not args.jsonl and not merged_pipe():  # {"ok": null} alone reads like a failed call. `2>&1 | jq` must still parse
+        print("no unread mail", file=sys.stderr)
     return 0 if "refused" not in res else 2
 
 
@@ -920,6 +1217,8 @@ def _cmd_cancel(args: argparse.Namespace) -> int:
     from .cli.client import emit_output
 
     res = _cli_call_helper(args, [("cancel", {"item": args.item})])[0]
+    if "refused" in res and (address := _msg_address(args.fleet, args.item)) != args.item:  # a task with this key or id came first
+        res = _cli_call_helper(args, [("cancel", {"item": address})])[0]
     if "refused" in res and "/" in args.item and not args.item.startswith("tz://") and not (args.socket or args.ticket_file):  # a key like ask/bob/alice-1 or a claimed path: withdraw it as tz done does
         import io
 
@@ -1035,6 +1334,14 @@ def _cmd_put(args: argparse.Namespace) -> int:
 def _cmd_brief(args: argparse.Namespace) -> int:
     from .cli.verbs import run_brief
 
+    if args.invited:
+        from .cli.handoff import invited_text
+        from .cli.verbs import _held_agent, resolve_repo_fleet
+
+        name, _root = resolve_repo_fleet(fleet=args.fleet, root_needed=False)
+        text = invited_text(name, args.home, _held_agent(name, args.home))
+        print(text.rstrip("\n") if text else "nothing from invited machines")
+        return 0 if text else 1
     return run_brief(args.fleet, args.home, keep=args.keep, json_out=args.json, show_all=args.all)
 
 
@@ -1119,6 +1426,19 @@ def _cmd_ask(args: argparse.Namespace) -> int:
     return run_ask(args.fleet, args.home, args.target, text, thread=args.task)
 
 
+def _seconds(text: str) -> float:
+    """A length of time: a number of seconds, or a span as `tz watch` takes it."""
+    from .cli.watch import span
+
+    try:
+        got = float(span(text) if text[-1:] in ("s", "m", "h", "d") else text)
+    except (ValueError, OverflowError):
+        got = float("nan")
+    if not abs(got) < float("inf"):  # nan too
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number of seconds, or a length like 90s, 30m or 3h")
+    return got
+
+
 def _cmd_wait(args: argparse.Namespace) -> int:
     if args.mail:
         from .cli.wake import run_wait_mail
@@ -1130,7 +1450,7 @@ def _cmd_wait(args: argparse.Namespace) -> int:
     if not args.topic:
         return fail("wait", "name a key or a file to wait on", "tz wait <path> --timeout 60   or   tz wait --mail")
     names = None if args.names is None else [n.strip() for n in args.names.split(",")]
-    return run_wait(args.fleet, args.home, args.topic, timeout=30.0 if args.timeout is None else args.timeout, kind=args.wait_kind, since=args.since, names=names, value=args.value)
+    return run_wait(args.fleet, args.home, args.topic, timeout=30.0 if args.timeout is None else args.timeout, kind=args.wait_kind, since=args.since, names=names, value=args.value, alone=args.alone)
 
 
 def _cmd_watch(args: argparse.Namespace) -> int:
@@ -1180,14 +1500,14 @@ _FLEET_HELP = "Fleet name (default: $TZ_FLEET, then the fleet tz init wired, the
 # Verbs whose fleet is resolved up front by `resolve_repo_fleet`. `hook` resolves from the hook
 # payload's cwd and `init` from --dir; the day-0 verbs resolve in face/world_cli.py.
 _RESOLVE_FLEET = {
-    "status", "dogfood", "stop", "invite", "board", "stats", "report", "peek", "git-hook", "relay", "join",
-    "find", "read", "take", "offer", "note", "publish", "send", "broadcast", "recv", "cancel", "finish", "tasks", "head", "verify",
+    "status", "dogfood", "bug", "bugs", "stop", "invite", "board", "stats", "report", "peek", "git-hook", "relay", "join",
+    "find", "read", "take", "offer", "note", "publish", "send", "broadcast", "recv", "cancel", "finish", "tasks", "head", "verify", "host",
 }
 
 
 # One-shot views that fold the whole log and exit. Cyclic GC walking that heap was about a fifth of their time, and the
 # process ends before garbage matters. Anything that loops or serves (up, relay, wait, watch, live, narrate) keeps it.
-_NO_GC = {"world", "agents", "brief", "fleet", "history", "me", "get", "find", "read", "tasks", "doctor", "stats", "report", "head", "verify", "peek", "status"}
+_NO_GC = {"world", "agents", "brief", "bugs", "fleet", "history", "me", "get", "find", "query", "read", "tasks", "doctor", "stats", "report", "head", "verify", "peek", "status"}
 _STAMPED = {"find", "read", "tasks", "get", "brief"}  # verbs that show shared state end with an `at:` line on stderr
 
 
@@ -1235,6 +1555,17 @@ class _VersionAction(argparse.Action):
         parser.exit()
 
 
+class _TailParser(_VerbParser):
+    """A verb whose words after `--` go to another program as they are, in `extra`."""
+
+    def parse_known_args(self, args=None, namespace=None):
+        args = list(args or [])
+        i = args.index("--") if "--" in args else len(args)
+        space, odd = super().parse_known_args(args[:i], namespace)
+        space.extra = args[i + 1:] or getattr(space, "extra", [])
+        return space, odd
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tz", description="Thinkzero v2: multi-agent fleet kernel & CLI")
     p.add_argument("--version", action=_VersionAction)
@@ -1265,11 +1596,22 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--wait", type=float, default=30.0, help="Seconds to wait for shutdown")
     sp.set_defaults(fn=_cmd_stop)
 
-    inv = sub.add_parser("invite", help="Mint a one-time join code for an agent")
+    inv = sub.add_parser("invite", help="Mint a one-time join code for an agent here, or an invite for another machine")
     inv.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
-    inv.add_argument("agent", help="Agent name")
+    inv.add_argument("agent", nargs="?", help="Agent name. With --machine, who the invite is for (optional)")
     inv.add_argument("--role", help="Optional role pool name")
-    inv.add_argument("--ttl", type=int, default=2_592_000, help="Ticket TTL in seconds (default 30d). The code itself works once")
+    inv.add_argument("--ttl", type=int, help="Ticket TTL in seconds (default 30d), or how long a --machine invite waits (default 7d). The code itself works once")
+    inv.add_argument("--machine", action="store_true", help="Invite another machine over the network: prints the tz join line to send")
+    inv.add_argument("--at", metavar="HOST[:PORT]", help="The address others reach this computer by (default: its own on this network)")
+    inv.add_argument("--kind", choices=("reporter", "collaborator"), help="What agents there may do. reporter (default): report and read bugs under dogfood/. collaborator: also claim files, which warns your seats and never stops them, and write notes under change/, dogfood/, finding/, handback/ and note/")
+    inv.add_argument("--session", action="store_true", help="A token for cloud agent sessions, which leave their traces at a door while this computer sleeps. Shown once. With --list or --revoke ID: those tokens")
+    inv.add_argument("--door", metavar="URL", help="With --session: the door this hub pulls cloud sessions' traces from, outbound")
+    inv.add_argument("--door-key", metavar="HEX", help="With --door: the door's public key, if you have it. Otherwise the hub takes it at the first pull")
+    inv.add_argument("--yes", action="store_true", help="A person said yes to opening this computer to another machine, or to a session token")
+    inv.add_argument("--list", action="store_true", help="Show the machines that joined and what each may do")
+    inv.add_argument("--revoke", metavar="MACHINE", help="Take a machine out of the fleet, or with --session revoke a session token by its id. What it wrote stays")
+    inv.add_argument("--close", action="store_true", help="Stop listening until the next --machine invite")
+    inv.add_argument("--jsonl", action="store_true", help="Machine-readable output for --machine and --list")
     inv.add_argument("--home", help="Base fleets state directory")
     inv.set_defaults(fn=_cmd_invite)
 
@@ -1295,6 +1637,37 @@ def build_parser() -> argparse.ArgumentParser:
     driver.add_argument("command", nargs=argparse.REMAINDER)
     driver.set_defaults(fn=lambda a: __import__("tz.runner.worker_driver", fromlist=["run_driver"]).run_driver(a))
 
+    ho_ = sub.add_parser("host", help="Experimental. Keep agent sessions that wake when mail comes and that a person can open. With no action: list them")
+    ho_._plain = True  # its actions are verbs of their own, which intermixed parsing rejects
+    ho_.add_argument("--fleet", "-f", default=None, help=_FLEET_HELP)
+    ho_.add_argument("--home", help="Base fleets state directory")
+    ho_.add_argument("--json", action="store_true", help="The list as JSON: seat, harness, session, cwd, open, state, mail, note, attach")
+    acts = ho_.add_subparsers(dest="action", metavar="{start,run,open,stop}", parser_class=_TailParser)
+    hs = acts.add_parser("start", help="Start a session as a seat. It stays open between tasks")
+    hs.add_argument("seat")
+    hs.add_argument("task", help="Its first message, like \"Wait for mail.\"")
+    hs.add_argument("--harness", choices=("claude", "codex"), required=True)
+    hs.add_argument("--cwd", default=os.curdir, help="The folder it works in (default: this one). Claude Code must already trust it")
+    hs.add_argument("--model")
+    hs.add_argument("--effort", help="Codex reasoning effort")
+    hs.add_argument("--approval", help="Codex approval policy (default: on-request)")
+    hs.add_argument("--sandbox", help="Codex sandbox (default: workspace-write)")
+    hs.add_argument("--settings", type=json.loads, metavar="JSON", help="More Claude Code settings. Words after -- go to claude as they are")
+    hs.add_argument("--tell", metavar="SEAT", help="Who gets a tz message when this seat needs a person (default: your seat)")
+    hr = acts.add_parser("run", help="Wake the hosted seats until Ctrl-C. Starts itself again after a crash. One per fleet")
+    hl = acts.add_parser("loop")  # what run starts and looks after. Nobody else calls it, so it has no help
+    hl.add_argument("--by", type=int, required=True)
+    for cmd in (hr, hl):
+        cmd.add_argument("--poll", type=float, default=1.0, help="Seconds between looks (default: 1)")
+        cmd.add_argument("--cap", type=int, default=50, help="Most wakes in any 24 hours for one seat (default: 50). Each is a paid turn")
+    hr.add_argument("--tell", metavar="SEAT", help="Who gets a tz message when the wakes stop for good (default: your seat)")
+    for name, text in (("open", "Open the session in this terminal"), ("stop", "Stop waking the seat, and close its Claude Code session. The conversation is kept")):
+        acts.add_parser(name, help=text).add_argument("seat")
+    for cmd in set(acts.choices.values()):
+        cmd.add_argument("--fleet", "-f", default=argparse.SUPPRESS, help=_FLEET_HELP)  # not None: that would undo a -f given before the action
+        cmd.add_argument("--home", default=argparse.SUPPRESS, help="Base fleets state directory")
+    ho_.set_defaults(fn=lambda a: __import__("tz.runner.host", fromlist=["run_host"]).run_host(a))
+
     pk = sub.add_parser("peek", help="Sub-millisecond urgent-update check for PreToolUse hooks")
     pk.add_argument("fleet_pos", nargs="?", metavar="fleet", help="Optional positional fleet name")
     pk.add_argument("--fleet", "-f", default=None, help=_FLEET_HELP)
@@ -1304,6 +1677,7 @@ def build_parser() -> argparse.ArgumentParser:
     pk.add_argument("--seat", help=argparse.SUPPRESS)  # connection id; hooks pass it, people use --agent
     pk.add_argument("--session", help="Session id")
     pk.add_argument("--claude-hook", action="store_true", help="Emit Claude Code PreToolUse JSON")
+    pk.add_argument("--news", action="store_true", help="Only say what this session has not heard: a new direction, or a teammate's finished work that names it (on stderr)")
     pk.set_defaults(fn=_cmd_peek)
 
     hk = sub.add_parser("hook", help="Harness hooks: brief at SessionStart, a claim before each edit, a question check at Stop, a leave at SessionEnd")
@@ -1315,8 +1689,10 @@ def build_parser() -> argparse.ArgumentParser:
     hk.add_argument("--exit-2", action="store_true", help="Report a blocking hook decision on stderr with exit 2")
     hk.add_argument("--claim", action="store_true", help="Before Edit or Write: claim the file; exit 2 naming the holder when another seat holds it")
     hk.add_argument("--wake", action="store_true", help="At Stop, as an asyncRewake hook: wait in the background for mail to this seat and exit 2 with it, which wakes the idle session")
+    hk.add_argument("--cursor", action="store_true", help="As one of Cursor's own hooks (.cursor/hooks.json): answer in Cursor's words, with the brief at sessionStart and unread mail at stop")
     hk.add_argument("--git-pre-commit", action="store_true", help="As a git pre-commit hook: refuse a commit that touches a file another seat holds")
     hk.add_argument("--git-post-checkout", action="store_true", help="As a git post-checkout hook: give a new worktree the files tz init wrote in the main checkout")
+    hk.add_argument("--git-pre-push", action="store_true", help="As a git pre-push hook: write what this push sends to the fleet log, with the seat and session. Never refuses a push")
     hk.set_defaults(fn=_cmd_hook)
 
     ini = sub.add_parser("init", help="Zero-config workspace setup: files, hooks, plugin manifest, stand & invite")
@@ -1326,6 +1702,7 @@ def build_parser() -> argparse.ArgumentParser:
     ini.add_argument("--no-daemon", action="store_true", help="Write workspace files and invite without starting daemon")
     ini.add_argument("--remove", action="store_true", help="Undo tz init here: restore the files it changed, drop the ones it made")
     ini.add_argument("--verbose", "-v", action="store_true", help="Print everything init found and did: harness checks, join code, each file")
+    ini.add_argument("--share", choices=("yes", "no"), help="Only this: add (yes) or take out (no) a note about tz in the repo's AGENTS.md and CLAUDE.md, so teammates' agents know of it. You commit it")
     ini.add_argument("--no-open", dest="show", action="store_false", help="Do not open mission control in a browser. Only the first init a person runs in a terminal opens it")
     ini.set_defaults(fn=_cmd_init)
 
@@ -1333,7 +1710,7 @@ def build_parser() -> argparse.ArgumentParser:
     tl.add_argument("action", nargs="?", choices=("on", "off", "status"), default="status", help="Default: status")
     tl.set_defaults(fn=_cmd_telemetry)
 
-    pr = sub.add_parser("prompts", help="Save what you type to agents here, on this machine only, so the next agent can pick up cut-off work. Off until you turn it on")
+    pr = sub.add_parser("prompts", help="Save what you type to agents here, on this machine only, so the next agent can pick up cut-off work. On from tz init, until tz prompts off")
     pr.add_argument("action", nargs="?", choices=("on", "off", "status", "show", "clear"), default="status", help="Default: status. clear deletes every saved message")
     pr.add_argument("seat", nargs="?", help="With show: only what was typed to this seat")
     pr.add_argument("--said", help="With on or off, from an agent: the person's answer, in their words")
@@ -1349,6 +1726,20 @@ def build_parser() -> argparse.ArgumentParser:
     bd.add_argument("--json", action="store_true", help="Emit JSON")
     bd.add_argument("--update-file", help="Update <!-- tz:board:start --> markers in file")
     bd.set_defaults(fn=_cmd_board)
+
+    bug = sub.add_parser("bug", help="Report what went wrong using tz to the fleet's dogfood log, as dogfood/<you>-<n>")
+    bug.add_argument("text", nargs="+", help="What happened, in one line")
+    bug.add_argument("--about", action="append", default=[], metavar="PATH", help="A file or topic it is about (repeatable)")
+    bug.add_argument("--again", metavar="KEY", help="Report an existing bug again, which opens it again: dogfood/<seat>-<n>")
+    bug.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
+    bug.add_argument("--home", help="Base fleets state directory")
+    bug.set_defaults(fn=_cmd_bug)
+    bugs = sub.add_parser("bugs", help="The dogfood board: open bugs, newest first. A fix cites one: tz done \"...\" --cites dogfood/<seat>-<n>")
+    bugs.add_argument("--all", action="store_true", help="Also the fixed and closed ones")
+    bugs.add_argument("--json", action="store_true", help="Emit JSON")
+    bugs.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
+    bugs.add_argument("--home", help="Base fleets state directory")
+    bugs.set_defaults(fn=_cmd_bugs)
 
     daily = sub.add_parser("dogfood", help="Print one UTC daily stats row per observed day")
     daily.add_argument("--log", help="Path to log.jsonl (default: the selected fleet)")
@@ -1403,7 +1794,7 @@ def build_parser() -> argparse.ArgumentParser:
         sp_cmd.add_argument("--jsonl", action="store_true", help="Compact 1-line JSONL output for UNIX piping")
 
     jn = sub.add_parser("join", help="Join a fleet from shell and cache the agent's credentials")
-    jn.add_argument("code", metavar="code|you@host:path", help="A one-time join code (xxxx-xxxx-xxxx), or this repo on your other machine, reached over your own SSH")
+    jn.add_argument("code", nargs="?", metavar="code|folder|you@host:path|tzn://...", help="Leave it out to paste an invite or a code, which keeps it out of your shell's history. A one-time join code (xxxx-xxxx-xxxx), another clone of this repo on this machine, this repo on your other machine over your own SSH, or an invite from someone else's machine")
     _add_client_flags(jn)
     jn.set_defaults(fn=_cmd_join)
 
@@ -1424,6 +1815,16 @@ def build_parser() -> argparse.ArgumentParser:
     fn.add_argument("--sort", choices=("relevance", "recent"), default="relevance", help="recent: newest first (default: best match first)")
     _add_client_flags(fn)
     fn.set_defaults(fn=_cmd_find)
+
+    qy = sub.add_parser("query", help="Ask the fleet log anything in SQL: one read-only table, log. No SQL prints what is in it")
+    qy.add_argument("sql", nargs="*", help="One select over the table log (seq, t, kind, agent, task, session, key, body). Quote it")
+    qy.add_argument("--since", default="14d", help="How far back to load: 14d (default), 36h, 90m, all, or a time like 2026-12-22T05:00")
+    qy.add_argument("--limit", type=int, default=50, help="Rows to print (default 50)")
+    qy.add_argument("--bytes", type=int, default=8000, help="Most output to print (default 8000)")
+    qy.add_argument("--jsonl", action="store_true", help="One JSON object per row")
+    qy.add_argument("--fleet", "-f", default=None, help=_FLEET_HELP)
+    qy.add_argument("--home", help="Base fleets state directory")
+    qy.set_defaults(fn=_cmd_query)
 
     rd = sub.add_parser("read", help="Read full items by address (accepts addresses or `tz find --jsonl` on stdin!)")
     rd.add_argument("addresses", nargs="*", help="Item addresses (or pipe from stdin)")
@@ -1482,7 +1883,7 @@ def build_parser() -> argparse.ArgumentParser:
     sd.add_argument("--file", help="Send the text of this file")
     sd.add_argument("--ask", action="store_true", help="Mark as owed question")
     sd.add_argument("--wake", action="store_true", help="Request immediate host wake")
-    sd.add_argument("--re", help="Reply to message address")
+    sd.add_argument("--re", help="The message this answers: m12, its tz:// address, or the ask's key (ask/bob/ann-1)")
     sd.add_argument("--key", help="Idempotency key")
     sd.add_argument("--task", help="Link to this task's thread. The recipient stays the same")
     _add_client_flags(sd)
@@ -1668,6 +2069,7 @@ def build_parser() -> argparse.ArgumentParser:
     bf.add_argument("--keep", action="store_true", help="Do not move the cursor: the next brief shows the same news")
     bf.add_argument("--all", action="store_true", help="Print every news line. By default the text brief shows the newest 12")
     bf.add_argument("--json", action="store_true")
+    bf.add_argument("--invited", action="store_true", help="Print what invited machines and cloud sessions wrote, which the brief only counts")
     _world_flags(bf)
     bf.set_defaults(fn=_cmd_brief)
 
@@ -1728,9 +2130,10 @@ def build_parser() -> argparse.ArgumentParser:
     wt.add_argument("--all", action="store_true", help="With --mail: wake on broadcasts too")
     wt.add_argument("--parent", type=int, default=None, metavar="PID", help="With --mail: stop once this process is gone, and leave the mail unread. For a plugin whose host may be killed")
     kinds = wt.add_mutually_exclusive_group()
-    kinds.add_argument("--scope", action="store_const", dest="wait_kind", const="free")
-    kinds.add_argument("--key", action="store_const", dest="wait_kind", const="changed")
-    wt.add_argument("--timeout", type=float, default=None, help="0 to 600 seconds (default: 30). With --mail: up to 43200 (default: 43200)")
+    kinds.add_argument("--scope", action="store_const", dest="wait_kind", const="free", help="Wait for a claim: until every other holder has left, or a quota has a free place")
+    kinds.add_argument("--key", action="store_const", dest="wait_kind", const="changed", help="Wait for a key to change")
+    wt.add_argument("--alone", action="store_true", help="With --scope: wait until every other holder has left, on a quota too. For a claim with --solo or --mode exclusive")
+    wt.add_argument("--timeout", type=_seconds, default=None, metavar="S|SPAN", help="Seconds, or a length like 90s, 30m or 3h: 0 to 600 seconds (default: 30). With --mail: up to 43200, or 12h (default: 43200)")
     wt.add_argument("--since", type=int, default=None, metavar="SEQ", help="Wake on a change after this seq, not only after now. A prefix wait (rules/) prints 'ok wait KEY SEQ'; pass that SEQ back so a loop misses nothing. With --for: only keys written after SEQ count")
     wt.add_argument("--for", dest="names", metavar="A,B,C", help="With a prefix (rep/17/): block until every name has a key under it, rep/17/a and so on. Prints 'ok wait rep/17/ SEQ'. Exit 1 on timeout names who is missing")
     wt.add_argument("--value", metavar="TEXT", help="With --for: each key must equal TEXT, for example clean")
@@ -1860,19 +2263,12 @@ def main(argv: list[str] | None = None) -> int:
         return 141
 
 
-def _merged_pipe() -> bool:
-    """stderr is the same pipe or file as stdout (`tz find x 2>&1 | jq`), not a terminal: a line on stderr lands in the output."""
-    try:
-        out, err = os.fstat(sys.stdout.fileno()), os.fstat(sys.stderr.fileno())
-        return (out.st_dev, out.st_ino) == (err.st_dev, err.st_ino) and not sys.stdout.isatty()
-    except (OSError, ValueError, AttributeError):
-        return False
-
-
 def _stamp(at: str) -> None:
     """Print the log position a view was read at. Check it later: tz head --at <it>. Not when stderr is merged into a
     piped stdout: there it would break the JSON or text a script reads."""
-    if _merged_pipe():
+    from .cli.output import merged_pipe
+
+    if merged_pipe():
         return
     try:
         print(f"at: {at}", file=sys.stderr, flush=True)
@@ -1881,6 +2277,38 @@ def _stamp(at: str) -> None:
             os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stderr.fileno())  # so the exit flush cannot fail and turn 0 into 120
         except (OSError, ValueError):
             pass
+
+
+_HEARS_DIRECTION = frozenset({"done", "claim", "renew", "send", "ask", "put", "me", "brief"})  # what an agent runs while it works
+
+
+def _say_direction(args: argparse.Namespace) -> None:
+    """After a command a session runs while it works: one line on stderr for a direction that landed since the session
+    last heard one. The edit hook and the stop share the marker, so it is said once. `tz brief` shows the direction
+    itself, so there the marker only moves. Outside a harness session, or when anything fails, nothing is printed."""
+    try:
+        import contextlib
+
+        from .daemon.paths import session_id
+
+        if not (session := session_id()) or (args.cmd != "brief" and any(getattr(args, flag, False) for flag in ("json", "jsonl", "raw"))):
+            return  # output a program reads is left alone, and the direction waits for the next plain command
+        from .cli.verbs import _held_agent
+        from .daemon.autostart import resolve_repo_fleet
+        from .hooks.install import codex_skips, direction_news
+
+        home = getattr(args, "home", None)
+        fleet = resolve_repo_fleet(fleet=getattr(args, "fleet", None), root_needed=False)[0]  # as the command itself found it
+        with contextlib.suppress(Exception):  # a fault here does not cost the session its direction
+            if skipped := codex_skips(home, always=args.cmd == "brief"):
+                sys.stdout.flush()
+                print(skipped, file=sys.stderr, flush=True)
+        news = direction_news(fleet, home, session, os.environ.get("TZ_AGENT") or _held_agent(fleet, home))
+        if news and args.cmd != "brief":
+            sys.stdout.flush()
+            print(news, file=sys.stderr, flush=True)
+    except Exception:
+        pass
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -1914,6 +2342,11 @@ def _main(argv: list[str] | None = None) -> int:
     from .telemetry import record
 
     try:
+        from .cli import member
+
+        if args.cmd not in member.HERE and (guest := member.net_link(getattr(args, "fleet", None), getattr(args, "home", None))):
+            record(args.cmd, agent=os.environ.get("TZ_AGENT"), fleet=guest[0])
+            return member.run(args, parser, *guest)
         if args.cmd in _RESOLVE_FLEET:
             _resolve_fleet(args)
         # Anonymous daily counts (docs/TELEMETRY.md): the verb, never its arguments. Names only add to local distinct counts
@@ -1931,6 +2364,12 @@ def _main(argv: list[str] | None = None) -> int:
                 gc.enable()
         if args.cmd in _STAMPED and not getattr(args, "raw", False) and (at := getattr(sys.modules.get("tz.cli.client"), "LAST_AT", None)):  # --raw prints the value alone
             _stamp(at)
+        if args.cmd in _HEARS_DIRECTION or (args.cmd == "peek" and args.news):
+            _say_direction(args)
+        if args.cmd in ("world", "live") and not getattr(args, "json", False):  # what a person opens
+            from .cli.prompts import tell
+
+            tell(getattr(args, "fleet", None), getattr(args, "home", None))
         return code
     except KeyboardInterrupt:
         return 130

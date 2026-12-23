@@ -17,7 +17,7 @@ from tz.cli.optimize import analyze_optimization, run_optimize
 from tz.daemon.autostart import resolve_repo_fleet, wired_fleet
 from tz.daemon.leases import LeaseStore
 from tz.daemon.lifecycle import stand_stop
-from tz.face import serve
+from tz.daemon.server import serve
 from tz.hooks.install import CURSOR_RULE, SKILL_REL, run_hook, run_init, run_init_remove, shipped_skill_path
 from tz.mcp.stdio import day0_call, run_join_relay
 

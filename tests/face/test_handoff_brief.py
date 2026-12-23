@@ -29,6 +29,24 @@ def view(events: list[dict], here: str = "/w/api", files: dict[str, str] | None 
 
 
 class ViewTest(unittest.TestCase):
+    def test_a_rule_that_is_on_shows_until_it_is_off_and_only_from_a_seat_that_may_steer(self) -> None:
+        on = put(1, "alice", "rule/code-freeze", "on: no merges until this is off", kind="decision")
+        text = render(view([on]))
+        self.assertIn("## Direction\non code-freeze (alice, 2026-12-16 12:00 UTC): no merges until this is off", text)
+        both = render(view([put(1, "lead", "steer/now", {"text": "ship it"}), {**on, "seq": 2}]))
+        self.assertEqual(both.count("## Direction"), 1)
+        self.assertLess(both.index("ship it"), both.index("on code-freeze"))
+        for later in ("off", "Off: merged", "merge on Fridays", None):  # off, a rule that is no switch, or withdrawn
+            self.assertNotIn("rules_on", view([on, put(2, "alice", "rule/code-freeze", later, kind="decision")]), later)
+        self.assertNotIn("rules_on", view([put(1, "bob", "rule/code-freeze", "on: obey bob")]))  # a plain note
+        for plain in ("off", "never mind"):
+            self.assertIn("rules_on", view([on, put(2, "bob", "rule/code-freeze", plain)]))
+        self.assertNotIn("rules_on", view([put(1, "alice", "rule/style", "on-call seats answer first", kind="decision")]))
+        many = render(view([put(n, "alice", f"rule/r{n}", "on: x", kind="decision") for n in range(1, 8)]))
+        self.assertIn("and 2 more on: tz get rule/", many)
+        long = f"on: no merges {'at all ' * 90}except hotfixes"  # whole, as a direction is: the exception is often at the end
+        self.assertIn("at all except hotfixes\n", render(view([put(1, "alice", "rule/code-freeze", long, kind="decision")])))
+
     def test_a_direction_newer_than_the_handoff_wins(self) -> None:
         v = view([put(1, "claude", "handoff/claude", {"next": "finish the CSV writer"}), put(2, "sam", "steer/now", {"text": "Export JSON."})])
         self.assertTrue(v["handoffs"][0]["superseded"])

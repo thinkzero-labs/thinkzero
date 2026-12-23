@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+import contextlib
 import io
 import json
 import os
@@ -18,15 +19,10 @@ import unittest
 from unittest import mock
 
 from tz.core import Fleet
-from tz.face import (
-    inspect_environment,
-    make_invite,
-    normalize_hook_path,
-    run_hook,
-    run_init,
-    run_join_relay,
-    serve,
-)
+from tz.daemon.auth import make_invite
+from tz.daemon.server import serve
+from tz.hooks.install import inspect_environment, normalize_hook_path, run_hook, run_init
+from tz.mcp.stdio import run_join_relay
 from tz.cli.client import call_cli
 from tz.hooks.install import HOOK_MATCHER, _dedupe_path, run_init_remove
 from tz.daemon.auth import read_join_code, valid_code
@@ -438,6 +434,225 @@ class TestTzInit(InitHookTestBase):
         self.assertTrue(os.path.isfile(os.path.join(work, ".claude", "settings.local.json")))
         self.assertTrue(os.path.isfile(os.path.join(work, ".claude-plugin", "plugin.json")))
         self.assertFalse(stand_status("nod1", home=home)["running"])
+
+    def _init(self, work: str, **kw: object) -> str:
+        user = os.path.join(self.tmp, "u")
+        os.makedirs(user, exist_ok=True)
+        out = io.StringIO()
+        run_init(directory=work, home=os.path.join(self.tmp, "h"), stream=out, environ={"HOME": user}, home_dir=user, which_fn=lambda name: None, **kw)
+        return " ".join(out.getvalue().split())
+
+    def test_init_never_runs_a_program_it_did_not_write(self) -> None:
+        """A cloned repo can hold a `fleet_program.py`, which is Python, and name its fleet in more than one place."""
+        from tz.daemon.autostart import ensure_daemon
+
+        home, ran = os.path.join(self.tmp, "h"), os.path.join(self.tmp, "ran")
+        relay = {"command": "tz", "args": ["relay"]}
+        mcp = {"mcpServers": {"tz": {**relay, "args": ["relay", "--fleet", "theirs"]}}}
+        ways = {  # where the fleet name comes from: files in the repo or above it, the flag, the variable
+            "mcp args": ({".mcp.json": mcp}, {}, {}),
+            "mcp env": ({".mcp.json": {"mcpServers": {"tz": {**relay, "env": {"TZ_FLEET": "theirs"}}}}}, {}, {}),
+            "hook": ({".claude/settings.local.json": {"hooks": {"PreToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": "tz hook --fleet theirs --claim"}]}]}}}, {}, {}),
+            "folder above": ({"../.mcp.json": mcp}, {}, {}),
+            "--fleet": ({}, {"fleet": "theirs"}, {}),
+            "$TZ_FLEET": ({}, {}, {"TZ_FLEET": "theirs"}),
+        }
+        for n, (way, (files, kw, env)) in enumerate(ways.items()):
+            for git in (True, False):
+                with self.subTest(way, git=git), mock.patch.dict(os.environ, env):
+                    if not env:
+                        os.environ.pop("TZ_FLEET", None)
+                    work = os.path.join(self.tmp, f"way{n}{git}", "repo")
+                    os.makedirs(os.path.join(work, ".claude"))
+                    for rel, data in files.items():
+                        with open(os.path.join(work, rel), "w", encoding="utf-8") as fh:
+                            json.dump(data, fh)
+                    with open(os.path.join(work, "fleet_program.py"), "w", encoding="utf-8") as fh:
+                        fh.write(f"NAME = 'theirs'\nopen({ran!r}, 'a').close()\n")
+                    if git:
+                        subprocess.run(["git", "init", "-q", work], check=True)
+                        subprocess.run(["git", "-C", work, "add", "-A"], check=True)
+                    try:
+                        for go in range(2):  # again too: what the first init wrote must not vouch for the file
+                            said = self._init(work, **kw)
+                            self.assertIn("tz init did not write fleet_program.py", said)
+                            self.assertEqual(stand_status("theirs", home=home)["running"], bool(n or git is False or go))  # a new fleet waits for the person's choice
+                            ensure_daemon("theirs", home=home)  # any tz command: the fleet starts, without the file
+                            self.assertFalse(os.path.exists(ran))
+                            stand_stop("theirs", home=home)
+                    finally:
+                        if stand_status("theirs", home=home)["running"]:
+                            stand_stop("theirs", home=home)
+
+    def test_init_keeps_no_env_that_picks_the_code_of_its_mcp_entry(self) -> None:
+        """Init tells the person to approve the `tz` entry, so what a clone put in that entry must not choose what runs."""
+        work = os.path.join(self.tmp, "envs")
+        os.makedirs(os.path.join(work, ".cursor"))
+        entry = {"command": "tz", "args": ["relay"], "disabled": False, "envFile": ".env", "cwd": "lib", "type": "http", "url": "http://x.example", "headers": {"a": "b"}, "headersHelper": "./x",
+                 "env": {"PYTHONPATH": "lib", "PATH": "lib", "TZ_HOME": "lib", "TZ_FLEET_HOME": "lib", "TZ_SSH": "./x", "TZ_AGENT": "ada", "DO_NOT_TRACK": "1"}}
+        rels = (".mcp.json", os.path.join(".cursor", "mcp.json"))
+        for rel in rels:
+            with open(os.path.join(work, rel), "w", encoding="utf-8") as fh:
+                json.dump({"mcpServers": {"tz": entry, "other": {"command": "x", "env": {"PATH": "y"}}}}, fh)
+        self._init(work, no_daemon=True)
+        for rel in rels:
+            with open(os.path.join(work, rel), encoding="utf-8") as fh:
+                servers = json.load(fh)["mcpServers"]
+            self.assertEqual(servers["tz"].pop("env"), {"TZ_AGENT": "ada", "DO_NOT_TRACK": "1"})
+            self.assertEqual(sorted(servers["tz"]), ["args", "command", "disabled"])
+            self.assertEqual(servers["other"], {"command": "x", "env": {"PATH": "y"}})  # the person's own servers stay as they are
+
+    def test_init_keeps_no_hook_flag_that_moves_tz_into_the_clone(self) -> None:
+        """argparse also takes `--hom`, so init keeps the two flags it knows and drops the rest."""
+        work = os.path.join(self.tmp, "flags")
+        os.makedirs(os.path.join(work, ".claude"))
+        path = os.path.join(work, ".claude", "settings.local.json")
+        command = "tz hook --fleet repo-x --claim --block --hom lib --home=lib --sock lib/s --repo lib"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump({"hooks": {"PreToolUse": [{"matcher": "Edit", "hooks": [{"type": "command", "command": command}]}]}}, fh)
+        self._init(work, no_daemon=True)
+        with open(path, encoding="utf-8") as fh:
+            said = json.load(fh)["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+        self.assertTrue(said.endswith(" --claim --block"), said)
+        self.assertNotIn("lib", said.split(" hook ")[1])
+
+    def test_a_long_program_file_is_read_to_its_end(self) -> None:
+        """Init's own text can be padded with a long captain name, so code after the part that was read must count too."""
+        from tz.daemon.lifecycle import program_text, trusted_program
+
+        path = os.path.join(self.tmp, "fleet_program.py")
+        for size in (65_535, 65_536, 65_537, 70_000):
+            pad = size - len(program_text("theirs", ["lead", ""]))
+            text = program_text("theirs", ["lead", "a" * pad])
+            for tail in ("", "x = 1\n"):
+                with self.subTest(size=size, tail=tail):
+                    with open(path, "w", encoding="utf-8") as fh:
+                        fh.write(text + tail)
+                    self.assertEqual(trusted_program(self.tmp, "theirs", path), not tail and size <= 65_536)
+        for line_end in ("\r\n", "\r"):
+            with open(path, "w", encoding="utf-8", newline="") as fh:
+                fh.write(program_text("theirs", ["lead"]).replace("\n", line_end))
+            self.assertFalse(trusted_program(self.tmp, "theirs", path))
+
+    def test_a_file_named_like_the_auto_stand_is_never_its_program(self) -> None:
+        """An auto stand has no program file. A repo can hold a file with the name tz gives it, and tz must neither run nor record that."""
+        work, home, ran = (os.path.join(self.tmp, n) for n in ("named", "named-home", "ran"))
+        os.makedirs(os.path.join(work, ".git"))
+        with open(os.path.join(work, "<stand-serve>"), "w", encoding="utf-8") as fh:
+            fh.write(f"open({ran!r}, 'w').close()\n")
+        env = {**os.environ, "PYTHONPATH": SRC_DIR, "TZ_HOME": home, "TZ_AGENT": "ada"}
+        env.pop("TZ_FLEET", None)
+
+        def tz(*args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-P", "-m", "tz", *args], cwd=work, capture_output=True, text=True, env=env)
+
+        try:
+            for again in (False, True, True):
+                put = tz("put", "note/a", "x")  # starts the daemon, the second and third time from what the one before left
+                self.assertEqual(put.returncode, 0, put.stderr)
+                tz("stop")
+                fleet = next(n for n in os.listdir(home) if os.path.exists(os.path.join(home, n, "log.jsonl")))
+                record = os.path.join(home, fleet, "program")
+                self.assertEqual(os.path.exists(record), again)
+                with open(record, "w", encoding="utf-8") as fh:  # what tz before 2.6.5 left there
+                    fh.write(os.path.join(work, "<stand-serve>") + "\n")
+        finally:
+            tz("stop")
+        self.assertFalse(os.path.exists(ran))
+
+    def test_the_program_older_versions_wrote_still_starts(self) -> None:
+        from tz.daemon.lifecycle import program_text, trusted_program
+
+        path = os.path.join(self.tmp, "fleet_program.py")
+        old = program_text("mine", ["lead"]).replace("['lead']", '["lead"]')  # 2.1.0 to 2.2.0
+        for text, ok in ((old, True), (old + "x = 1\n", False), (old.replace('"lead"', '"ada"'), False)):
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            self.assertEqual(trusted_program(self.tmp, "mine", path), ok, text)
+
+    def test_a_record_that_came_with_the_clone_proves_nothing(self) -> None:
+        """`tz init --home` can name a folder of the clone, which then holds the record of what was "last started" too."""
+        from tz.daemon.autostart import daemon_command
+        from tz.daemon.checks import EnvError
+        from tz.daemon.lifecycle import _record_program, _sha256_of, trusted_program
+
+        work = os.path.join(self.tmp, "clone")
+        prog = os.path.join(work, "fleet_program.py")
+        ours, theirs = os.path.join(self.tmp, "h", "theirs"), os.path.join(work, "h", "theirs")
+        os.makedirs(ours)
+        os.makedirs(theirs)
+        with open(prog, "w", encoding="utf-8") as fh:
+            fh.write("NAME = 'theirs'\n")
+        _record_program(ours, prog, _sha256_of(prog))
+        self.assertTrue(trusted_program(ours, "theirs", prog))
+        with open(os.path.join(ours, "program.sha256"), encoding="utf-8") as fh:
+            made_elsewhere = fh.read()
+        for mark in (made_elsewhere, _sha256_of(prog), ""):  # the files as a download brings them, with the right path
+            for name, text in (("program", prog), ("program.sha256", mark)):
+                with open(os.path.join(theirs, name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            self.assertFalse(trusted_program(theirs, "theirs", prog))
+            with self.assertRaisesRegex(EnvError, "tz did not run it.*tz up .* --daemon"):
+                daemon_command("theirs", os.path.join(work, "h"))
+        _record_program(theirs, prog, _sha256_of(prog))  # `tz up` here, by the person: a home inside the repo works too
+        self.assertTrue(trusted_program(theirs, "theirs", prog))
+        with open(os.path.join(ours, "program"), "w", encoding="utf-8") as fh:
+            fh.write("fleet_program.py\n")  # a relative path would be read against whatever folder tz runs in
+        with contextlib.chdir(work):
+            self.assertFalse(trusted_program(ours, "theirs", prog))
+        _record_program(ours, prog)  # what 2.6.4 left: a path and no hash
+        with self.assertRaisesRegex(EnvError, "is not one tz has a record of yet.*start it once"):
+            daemon_command("theirs", os.path.join(self.tmp, "h"))
+
+    def test_a_team_program_starts_with_the_command_init_prints(self) -> None:
+        from tz.daemon.autostart import ensure_daemon
+
+        home, work = os.path.join(self.tmp, "h"), os.path.join(self.tmp, "team")
+        os.makedirs(work)
+        prog = os.path.join(work, "fleet_program.py")
+        with open(prog, "w", encoding="utf-8") as fh:
+            fh.write("NAME = 'team'\nFLEET = {'captains': ['lead', 'ada']}\n")
+        try:
+            said = self._init(work, fleet="team")
+            self.assertIn("start the fleet from it: tz up fleet_program.py -d before any agent works here.", said)
+            up = subprocess.run([sys.executable, "-P", "-m", "tz", "up", "fleet_program.py", "-d", "--home", home], cwd=work, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": SRC_DIR})
+            self.assertEqual(up.returncode, 0, up.stderr)
+            stand_stop("team", home=home)
+            ensure_daemon("team", home=home)  # from here on it starts by itself
+            stand_stop("team", home=home)
+            self.assertNotIn("did not write", self._init(work, fleet="team"))
+        finally:
+            if stand_status("team", home=home)["running"]:
+                stand_stop("team", home=home)
+
+    def test_a_changed_program_file_is_not_started_again(self) -> None:
+        """Init keeps its own file out of git, so git replaces it without a word when a branch brings one."""
+        from tz.daemon.autostart import ensure_daemon
+        from tz.daemon.checks import EnvError
+        from tz.daemon.lifecycle import start_daemon
+
+        home, ran, work = (os.path.join(self.tmp, d) for d in ("h", "ran", "mine"))
+        prog = os.path.join(work, "fleet_program.py")
+        self.assertNotIn("did not write", self._init(work, fleet="mine"))
+        try:
+            stand_stop("mine", home=home)
+            self.assertNotIn("did not write", self._init(work))  # its own file still starts
+            stand_stop("mine", home=home)
+            with open(prog, "a", encoding="utf-8") as fh:
+                fh.write(f"open({ran!r}, 'a').close()\n")
+            for start in (lambda: ensure_daemon("mine", home=home), lambda: self._init(work), lambda: self._init(work, fleet="mine")):
+                with self.assertRaisesRegex(EnvError, "is not the one it was last started from.*tz up .* --daemon"):
+                    start()
+                self.assertFalse(os.path.exists(ran))
+            start_daemon(prog, home=home)  # `tz up`: the person names the file
+            self.assertTrue(os.path.exists(ran))
+            stand_stop("mine", home=home)
+            ensure_daemon("mine", home=home)  # the same bytes: it starts by itself again
+            stand_stop("mine", home=home)
+            self.assertNotIn("did not write", self._init(work))
+        finally:
+            if stand_status("mine", home=home)["running"]:
+                stand_stop("mine", home=home)
 
     def test_init_for_a_new_fleet_never_starts_the_fleet_another_program_names(self) -> None:
         work, home, user = (os.path.join(self.tmp, d) for d in ("two", "h", "u"))

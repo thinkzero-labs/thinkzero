@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 from typing import Any
 
 from ..core.fleet import Fleet, State
@@ -72,6 +73,32 @@ def serve(fleet: str, home: str | None, calls: list[tuple[str, dict[str, Any]]],
         except Exception as err:  # a refusal or a bad argument, worded as the daemon words it
             out.append({"refused": str(err) or type(err).__name__})
     return out
+
+
+def wait_free(fleet: str, home: str | None, scope: str, agent: str, timeout: float, *, poll: float = 1.0) -> dict[str, Any] | None:
+    """`tz wait <file>` with no daemon to ask: read the log until no other seat holds `scope`, or `timeout`. The answer has
+    the shape of the daemon's. None on a joined machine, whose copy of the log hears nothing while the hub is away."""
+    from ..daemon.autostart import _paths_hit
+    from ..daemon.leases import LeaseStore
+    from ..daemon.paths import fleet_log_path
+    from ..daemon.remote import link_of
+
+    path = fleet_log_path(fleet, home)
+    if link_of(os.path.dirname(path)) or not os.path.isfile(path):
+        return None
+    print(f"tz: the sandbox blocks the daemon socket, so this wait reads {path}", file=sys.stderr)
+    store, end, size, rows, took = LeaseStore(fleet, home=home), time.monotonic() + timeout, -1, [], 0.0
+    while True:
+        if (now := os.path.getsize(path)) != size:  # a big log is parsed again only when it grew
+            began = time.monotonic()
+            size, events = now, read_log(path)[0]
+            rows = [r for r in store.reap(events)["leases"].values() if r["seat"] != agent and _paths_hit([scope], r["paths"])]
+            took = time.monotonic() - began
+        if not any(r["status"] == "live" and r["updated_t"] + r["ttl"] > time.time() for r in rows):
+            return {"status": "ready", "reason": "free"}
+        if (left := end - time.monotonic()) <= 0:
+            return {"status": "timeout"}
+        time.sleep(min(max(poll, 10 * took), left))  # a big log on a busy fleet takes a while to read: spend a tenth of the time on it at most
 
 
 def can_serve(calls: list[tuple[str, dict[str, Any]]]) -> bool:

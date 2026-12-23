@@ -36,6 +36,7 @@ class Work:
     ts: float
     live: bool
     overlaps: list[str] = field(default_factory=list)
+    copy: str = ""  # the checkout this claim's file is in. Empty when it meets in every checkout: exclusive, or no such file there
 
 
 @dataclass
@@ -223,6 +224,7 @@ def build(fleet: str, events: list[dict], leases: dict[str, dict], now: float, *
             snap.log.append((words, when))
     # leases say which claims are live and when the seat last renewed them
     renewed: dict[tuple[str, str], float] = {}
+    copies: dict[tuple[str, str], str] = {}
     touched: dict[tuple[str, str], float] = {}  # the last renewal of each claim, live or not
     for rec in leases.values():
         if not isinstance(rec, dict):
@@ -238,6 +240,9 @@ def build(fleet: str, events: list[dict], leases: dict[str, dict], now: float, *
                 disp = path
             touched[(seat, disp)] = max(touched.get((seat, disp), 0.0), updated)
             if live:
+                root = rec.get("root")
+                own = isinstance(root, str) and path not in (rec.get("exclusive") or ()) and os.path.exists(os.path.join(root, path))
+                copies[(seat, disp)] = str(root) if own and copies.get((seat, disp), root) == root else ""
                 renewed[(seat, disp)] = max(renewed.get((seat, disp), 0.0), updated)
                 seen[seat] = max(seen.get(seat, 0.0), updated)
             claims.setdefault((seat, disp), (head_line(rec.get("intent") or "", 120), updated))
@@ -246,9 +251,10 @@ def build(fleet: str, events: list[dict], leases: dict[str, dict], now: float, *
         last = renewed[(seat, target)] if live else max(ts, touched.get((seat, target), 0.0))
         if not live and now - last > SETTLED_S:
             continue  # its seat left it days ago: listing it as LAPSED forever only buries the live rows
-        snap.work.append(Work(short(seat), target, intent, last, live))
+        snap.work.append(Work(short(seat), target, intent, last, live, copy=copies.get((seat, target), "")))
     for row in snap.work:
-        row.overlaps = sorted({o.seat for o in snap.work if o.live and row.live and o.seat != row.seat and overlap_scope(o.target, row.target)})
+        row.overlaps = sorted({o.seat for o in snap.work if o.live and row.live and o.seat != row.seat and overlap_scope(o.target, row.target)
+                               and not (o.copy and row.copy and o.copy != row.copy)})  # another worktree's copy is no overlap: git merges the two
     snap.work.sort(key=lambda w: (not w.live, -w.ts))
     snap.asks = sorted(asks.values(), key=lambda a: -a[3])
     snap.done = sorted(snap.done, key=lambda d: -d[2])[:keep]

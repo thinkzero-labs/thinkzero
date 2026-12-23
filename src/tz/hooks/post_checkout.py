@@ -54,16 +54,20 @@ def linked(directory: str) -> bool:
     return os.path.realpath(own) != os.path.realpath(shared)
 
 
-def wired_worktrees(directory: str) -> list[str]:
-    """Every checkout of this repo that has tz's Claude Code hooks, the main one first."""
-    from .install import _hooks_wired
-
+def checkouts(directory: str) -> list[str]:
+    """Every checkout of this repo, the main one first."""
     try:
         out = _git(directory, "worktree", "list", "--porcelain")
     except (OSError, subprocess.SubprocessError):
         return []
-    tops = [line[len("worktree "):] for line in out.splitlines() if line.startswith("worktree ")]
-    return [t for t in tops if _hooks_wired(os.path.join(t, SETTINGS))]
+    return [line[len("worktree "):] for line in out.splitlines() if line.startswith("worktree ")]
+
+
+def wired_worktrees(directory: str) -> list[str]:
+    """Those that have tz's Claude Code hooks."""
+    from .install import _hooks_wired
+
+    return [t for t in checkouts(directory) if _hooks_wired(os.path.join(t, SETTINGS))]
 
 
 def copy_wiring(src: str, dst: str) -> list[str]:
@@ -95,6 +99,12 @@ def copy_wiring(src: str, dst: str) -> list[str]:
                               for e in entries if i._is_tz_hook_entry(e)])}
         if new(rel) and ours:
             put(rel, json.dumps({"hooks": ours}, indent=2, ensure_ascii=False) + "\n")
+    try:
+        cursor = {event: ours for event in (*i.CURSOR_EVENTS, i.CURSOR_PROMPT) if (ours := i._cursor_tz_entries(os.path.join(src, i.CURSOR_HOOKS), event)[0])}
+    except ValueError:
+        cursor = {}
+    if new(i.CURSOR_HOOKS) and cursor:  # or Cursor gets its brief and mail, and saves what the person types, in the first folder only
+        put(i.CURSOR_HOOKS, json.dumps({"version": 1, "hooks": cursor}, indent=2, ensure_ascii=False) + "\n")
     for rel, mark in ((i.CODEX_CONFIG, i.CODEX_MARK), (i.PI_EXTENSION, i.PI_MARK)):
         path = os.path.join(src, rel)
         if new(rel) and os.path.isfile(path) and i._ours(path, mark):

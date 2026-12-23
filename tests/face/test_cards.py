@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 from tz.cli.agents import render_tree, tree
-from tz.cli.cards import PLAN_WINDOW_S, cards_from, detect, dump, parent_of, parse, plans
+from tz.cli.cards import PLAN_WINDOW_S, _stored, cards_from, detect, dump, parent_of, parse, plans
+from tz.core.log import encode_line
 from tz.daemon.autostart import _five, assigned_name
 
 
@@ -44,6 +47,22 @@ class CardText(unittest.TestCase):
         self.assertEqual(squatted, {"kavo"})
         cards_from(events + [_card("kavo", "seat/kavo", "model: m-1")], squatted)
         self.assertEqual(squatted, set())
+
+    def test_the_stored_card_is_read_without_parsing_the_whole_log(self) -> None:
+        """A claim waits for this read, and a harness gives a claim a few hundred ms."""
+        note = [{"kind": "msg", "agent": "bob", "body": {"key": None, "body": 'about "key":"seat/kavo"'}}] * 200
+        rows = [_card("kavo", "seat/kavo", "model: m-0"), *note, _card("kavo", "seat/kavo", "model: m-1"), _card("bob", "seat/bob", "plan: é"), _card("kav", "seat/kav", "plan: y"), *note, _card("bob", "seat/kavo", "model: no")]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "log")
+            with open(path, "wb") as f:
+                f.write(b"".join(map(encode_line, rows)) + b'{"kind":"claim","agent":"kavo","body":{"key":"seat/kavo","bo')  # the last line is half written
+            with mock.patch("tz.daemon.paths.fleet_log_path", return_value=path), mock.patch("tz.cli.cards.json.loads", side_effect=json.loads) as parsed:
+                self.assertEqual(_stored("f", None, "kavo"), ({"model": "m-1"}, True))
+                self.assertLess(parsed.call_count, 6)
+                self.assertEqual(_stored("f", None, "bob"), ({"plan": "é"}, False))
+                self.assertEqual(_stored("f", None, "new"), ({}, False))
+            with mock.patch("tz.daemon.paths.fleet_log_path", return_value=path + ".none"):
+                self.assertEqual(_stored("f", None, "kavo"), ({}, False))
 
     def test_detect_splits_what_tz_sees_from_what_only_fills_a_gap(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

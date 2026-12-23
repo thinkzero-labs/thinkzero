@@ -22,6 +22,7 @@ from pathlib import Path
 from threading import Lock
 from typing import Any, Callable
 
+from tz.cli.asks import AUTO, DIAL, auto_body, with_fields
 from tz.core.log import encode_line, stamp
 from tz.core.types import SYSTEM_NAMES, valid_name
 from tz.ui.top import _ts
@@ -517,9 +518,12 @@ class World(reader.World):
     """The reader plus threads. `only` narrows who can be asked from the page. An empty set means every open seat."""
 
     def __init__(self, path: str | Path, local: Local, fleet: str = "tz", me: str = "human", names: dict[str, str] | None = None,
-                 only: set[str] | None = None, mode: str = "live", hint: str = "") -> None:
-        self.local, self.mode, self.only, self.hint = local, mode, set(only or ()), hint
+                 only: set[str] | None = None, mode: str = "live", hint: str = "", login: str = "") -> None:
+        self.local, self.mode, self.only, self.hint, self.login = local, mode, set(only or ()), hint, login or me
         self.ears: Callable[[], set[str] | None] = lambda: None  # who something on this computer waits for mail as
+        self.driven: Callable[[], bool] = lambda: False  # is a driver on this computer running that starts the coordinator when it is asked
+        self.drove = False  # what driven() said for the read that is kept
+        self.role = "local"  # what the page's seat joins as with its first write. Not known for a fleet on another computer
         super().__init__(path, fleet, me, names, local.load()["also"])
 
     def reset(self) -> None:
@@ -612,6 +616,11 @@ class World(reader.World):
                 t["line"] = t["seat"] == who[t["project"]]
         return threads
 
+    def snapshot(self) -> dict[str, Any]:
+        if self.cached and self.driven() != self.drove:  # a driver that started or died is not in the log, so the kept read would not show it
+            self.cached = None
+        return super().snapshot()
+
     def view(self, now: float | None = None) -> dict[str, Any]:
         local = self.local.load()
         if (local["also"] or self.me.lower()) != self.called:
@@ -649,13 +658,28 @@ class World(reader.World):
         owners = {p["name"]: p["coordinator"] or first for p in projects}
         owners[""] = next((p["coordinator"] for p in projects if p["threads"]), first)
         crew = any(n not in SYSTEM_NAMES and n != self.me for n in s.seats.agents)
-        self.reading = needs.Fleet(s, self.pulse, self.me, now, frozenset(local["aside"]), threads, base["needs"], local["caught"], self.label, self.called, self.ears())
+        self.drove = self.driven()
+        self.reading = needs.Fleet(s, self.pulse, self.me, now, frozenset(local["aside"]), threads, base["needs"], local["caught"], self.label, self.called, self.ears(), "" if local["also"] else self.hint, self.login, self.drove, self.role)
         return dict(self.reading.view(), mode=self.mode, fleet=self.fleet, seq=base["seq"], size=self.used, time=now, threads=threads, changes=base["changes"],
                     summaries=summaries(s, base["changes"], [p["name"] for p in projects], self.label, owners),
                     decisions=decisions, seats=seats, projects=projects, senders=voices, targets=targets, human=self.me,
                     requests=requests(s, self.me, self.label, self.task_log, local["reviewed"], now),
                     start=None if crew else start(self.path.parent), local=dict(caught=local["caught"], caught_at=local["caught_at"], also=local["also"], hint=self.hint if self.hint != self.me else ""),
                     suffix=suffix("{sender}").strip(), stale_after=STALE)
+
+
+def seldom(look: Callable[[], bool], every: float = 10.0) -> Callable[[], bool]:
+    """`look`, asked again at once while it says yes, and at most once in `every` seconds after a no. A look at a driver's lock takes
+    the lock for an instant, and a driver that starts in that instant would see it taken."""
+    last = [-every]
+
+    def ask() -> bool:
+        if time.monotonic() - last[0] < every:
+            return False
+        yes = look()
+        last[0] = -every if yes else time.monotonic()
+        return yes
+    return ask
 
 
 def start(fleet_folder: Path) -> dict[str, Any]:
@@ -709,6 +733,12 @@ class Demo:
         old, self.notes[key] = self.notes.get(key), f"tz://{self.FLEET}/claim/{self.n + 1}"
         return self.ev("claim", dict(kind="question", id=str(self.n + 1), priority="low", body=body, key=key, **({"replaces": old} if old else {})), agent, ago)
 
+    def settle(self, agent: str, question: str, kind: str, recommend: str, undo: str, ago: float = 0, to: str = ME, cites: str = "") -> int:
+        """An agent takes the option it recommends under the dial, and files it as tz ask does."""
+        self.auto += 1
+        text = with_fields(question, kind, recommend, undo)
+        return self.ev("claim", dict(kind="evidence", id=str(self.n + 1), priority="low", key=f"{AUTO}{agent}-{self.auto}", body=auto_body(text, "autopilot", to), cites=[cites or self.notes[DIAL]]), agent, ago)
+
     def ask(self, sender: str, to: str, project: str, tid: str, title: str, body: str, ago: float, rid: str | None = None) -> str:
         return self.msg(sender, to, f"[Fleet/{project}/{title}] " + body + suffix(sender), key=f"brief:{project}:{tid}:{rid or tid}", ago=ago)
 
@@ -728,8 +758,8 @@ class Demo:
         self.sent: dict[str, int] = {}
         self.notes: dict[str, str] = {}  # record key -> its newest record
         self.tid = 0
-        self.fail = ""
-        self.ev("fleet.open", {"salt": "demo"}, None, 30000)
+        self.fail, self.auto = "", 0
+        self.ev("fleet.open", {"salt": "demo", "captains": [self.ME]}, None, 30000)  # the person may steer, so the demo can show a switch being set
         for agent, harness in [("nova", "codex"), ("claude", "claude"), ("iris", "unknown"), ("reed", "claude")]:
             self.join(agent, harness)
         A, C, Q, H = "nova", "claude", "iris", 3600
@@ -767,6 +797,10 @@ class Demo:
                   dict(text="Ledger Stage 1 graded 12 of 12", cite="run/demo-ledger-stage1"),
                   dict(text="PR 7 merged", cite="handback/demo-docs-merge")],
             next=[dict(text="Merge PR 50", who="ada", cite="status/claude")])), .7 * H)
+        self.notes[DIAL] = f"tz://{self.FLEET}/claim/{self.n + 1}"  # autopilot was on for a while this morning, and ran out
+        self.ev("claim", dict(kind="decision", id=str(self.n + 1), priority="standing", key=DIAL, body=f"level: autopilot\nuntil: {stamp(time.time() - 2 * H)}"), self.ME, 6 * H)
+        self.settle(C, "Keep the old export route for one release, or drop it now?", "choice", "keep it for one release", "delete the route in src/ledger/export.py", 5 * H)
+        self.settle("reed", "Rebuild the demo index?", "local", "rebuild it", "restore data/index.bak", 3 * H)
         self.requests(H)
         self.crew(H)
 
@@ -829,8 +863,9 @@ class Demo:
                 out.append(dict(ok=dict(key=key, message=addr, claim=self.asks[key])))
             elif op == "publish":
                 cid = str(self.n + 1)
-                self.ev("claim", dict(id=cid, priority="low", key=p["key"], **p["claim"]), self.ME)
-                out.append(dict(ok=f"tz://{self.FLEET}/claim/{cid}"))
+                old, self.notes[p["key"]] = self.notes.get(p["key"]), f"tz://{self.FLEET}/claim/{cid}"
+                self.ev("claim", dict(id=cid, key=p["key"], **({"replaces": old} if old else {}), **dict({"priority": "low"}, **p["claim"])), self.ME)
+                out.append(dict(ok=self.notes[p["key"]]))
             else:
                 re_id = p["re"].rsplit("/", 1)[-1] if p.get("re") else None
                 mid = self.keys.get(p["key"]) or self.msg(self.ME, p["to"], p["body"], re=re_id, key=p["key"], plain=True, notice=bool(p.get("notice")))
@@ -1005,22 +1040,22 @@ class Web(BaseHTTPRequestHandler):
         self.out(200, result)
 
     def do_GET(self) -> None:
-        h, addr = self.headers, self.server.addr
+        h, addr, path = self.headers, self.server.addr, self.path.partition("?")[0]  # a link may carry a query, and the page ignores it
         if h.get("Host") != addr or h.get("Origin", "http://" + addr) != "http://" + addr or (
                 h.get("Sec-Fetch-Site", "none") not in ("none", "same-origin")
-                and not (self.path in ("/", "/view") and h.get("Sec-Fetch-Mode") == "navigate")):
+                and not (path in ("/", "/view") and h.get("Sec-Fetch-Mode") == "navigate")):
             return self.send_error(403)
-        if self.path in FILES:
-            name, mime = FILES[self.path]
+        if path in FILES:
+            name, mime = FILES[path]
             return self.out(200, (STATIC / name).read_bytes(), mime)
-        if self.path == "/view":  # an old link. The browser carries its #now, #agents or #activity over to the one page
+        if path == "/view":  # an old link. The browser carries its #now, #agents or #activity over to the one page
             return self.out(302, b"", "text/html", Location="/")
-        if self.path == "/size":  # has the log grown? Asked every second, so it reads nothing. live.json says the size it covers
+        if path == "/size":  # has the log grown? Asked every second, so it reads nothing. live.json says the size it covers
             try:
                 return self.out(200, {"size": self.server.world.path.stat().st_size})
             except OSError:
                 return self.out(503, {"error": "Fleet unavailable"})
-        if self.path != "/live.json":
+        if path != "/live.json":
             return self.send_error(404)
         try:
             with self.server.lock:
@@ -1033,7 +1068,8 @@ class Web(BaseHTTPRequestHandler):
 def make(port: int = PORT, *, demo: bool = False, fleet: str = "tz", home: str | None = None, me: str = "human", only: set[str] | None = None,
          state: str | Path | None = None) -> Any:
     """A server bound to loopback, not yet serving. Port 0 picks a free one."""
-    from tz.cli.wake import waiting
+    from tz.cli.wake import driven, waiting
+    from tz.daemon.autostart import os_user
     from tz.daemon.paths import fleet_log_path
     from tz.daemon.remote import link_of
 
@@ -1048,9 +1084,12 @@ def make(port: int = PORT, *, demo: bool = False, fleet: str = "tz", home: str |
     else:
         log = Path(fleet_log_path(fleet, home))
         server.demo = None
-        server.world = World(log, Local(state or log.parent / "page.json"), fleet, me, only=only, hint=first_name())
+        server.world = World(log, Local(state or log.parent / "page.json"), fleet, me, only=only, hint=first_name(), login=os_user() or "")
         if link_of(str(log.parent)) is None:  # a copy of another computer's log: its seats wait over there
             server.world.ears = lambda: waiting(fleet, home)
+            server.world.driven = seldom(lambda: driven(fleet, home, needs.COORDINATOR))
+        else:
+            server.world.role = ""
         server.send, server.run, server.say = wire(fleet, home), wire_tasks(fleet, home, me), wire_say(fleet, home, me)
     return server
 

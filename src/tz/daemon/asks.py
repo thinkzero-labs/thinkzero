@@ -87,19 +87,24 @@ def _may_quiet_close(fl: Any, name: str, given: set[str]) -> bool:
     return is_auto_name(name, given) or _self_marked_agent(fl, name)
 
 
-def _mail_waiter_alive(fl: Any, seat: str) -> bool:
-    """True when a wake hook or `tz wait --mail` on this machine is waiting for the seat."""
+def listening(fl: Any) -> set[str]:
+    """The seats that a wake hook or `tz wait --mail` on this machine is waiting for."""
     from ..cli.wake import waiting
 
     try:
-        return seat in waiting(fl.name, os.path.dirname(fl.folder))
+        return waiting(fl.name, os.path.dirname(fl.folder))
     except OSError:
-        return False
+        return set()
+
+
+def _mail_waiter_alive(fl: Any, seat: str) -> bool:
+    return seat in listening(fl)
 
 
 def _unread_ask_old(msg: dict[str, Any], now_ms: int) -> bool:
-    """True when this unread ask was sent to the seat by name and is itself at least 15 minutes old."""
-    if not msg.get("ask") or msg.get("target_kind") not in ("agent", "name"):
+    """True when this unread ask was sent to the seat by name and is itself at least 15 minutes old. One the seat answered
+    without opening its mail, as from the text of a wake, does not count."""
+    if not msg.get("ask") or msg.get("answered_by") or msg.get("target_kind") not in ("agent", "name"):
         return False
     try:
         return now_ms - _iso_to_ms(str(msg.get("t") or "")) >= QUIET_ASK_MS

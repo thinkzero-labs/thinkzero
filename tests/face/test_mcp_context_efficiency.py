@@ -12,7 +12,7 @@ from unittest import mock
 
 from tz import Fleet
 from tz.cli import client
-from tz.face import serve
+from tz.daemon.server import serve
 from tz.mcp.session import mcp_tool_reply
 from tz.mcp.stdio import DAY0_NAMES, LOCAL_NAMES, PRE_JOIN_TOOLS, day0_call, run_join_relay
 

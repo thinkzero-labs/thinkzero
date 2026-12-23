@@ -54,6 +54,18 @@ class BriefShowsTeammatesFacts(base.WorldTest):
         self.assertEqual(len(doc["facts"]), 9)
         self.assertEqual(doc["held"], [{"seat": "ann", "path": "a.txt", "intent": "reprice the night shift"}])
 
+    def test_a_claim_on_a_name_with_an_odd_space_or_a_joined_emoji_is_logged(self) -> None:
+        # macOS writes a narrow space before AM in a screenshot's name. The claim held, but its record was refused.
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+        for name in ("shot 9.41\u202fAM.png", "\U0001f469\u200d\U0001f4bb.md"):
+            got = self._tz(repo, home, "ann", "claim", name, "crop it")
+            self._track(resolve_repo_fleet(repo)[0], home)
+            self.assertEqual((got.returncode, "not logged" in got.stdout + got.stderr), (0, False), got.stdout + got.stderr)
+            self.assertEqual(self._tz(repo, home, "bob", "get", f"claim/ann/{name}").returncode, 0)
+            self.assertEqual(self._tz(repo, home, "ann", "done", name).returncode, 0)
+
     def test_a_fresh_seat_sees_what_another_seat_finished(self) -> None:
         repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
         base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]

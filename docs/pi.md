@@ -83,7 +83,7 @@ It runs the same scripted edit through Pi 1.9.0 twice, once with review off and 
 
 ## When two seats edit the same file
 
-By default a shared claim warns the agent **after** the edit runs. Start one session with `TZ_CLAIM_MODE=exclusive pi` to request exclusive claims. Other sessions that receive the refusal stop before writing. A slow or unavailable CLI can leave an edit unclaimed. Each claim attempt gets 300 ms by default. Idle claims normally lapse after 120 seconds.
+By default an edit of a file another seat holds is refused before it writes, and the tool result names the holder. `TZ_CLAIM_SOLO=0` shares the file instead: the edit runs and the agent is told who else holds it. `TZ_CLAIM_MODE=exclusive pi` makes this session's own claims block others. A slow or unavailable CLI can leave an edit unclaimed. Each claim attempt gets 300 ms by default. Idle claims normally lapse after 120 seconds.
 
 Read interest, claims and input review are separate. The first Pi read reports other readers or editors when known. Claims share the first line of your prompt, up to 80 characters. Set `TZ_CLAIM_INTENT` to fixed text to keep prompt text out of the fleet. A normal shutdown releases the session's claims.
 

@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterator
 
 from .. import __version__
+from ..core.fleet import writing
 from ..core.types import head_line, overlap_scope
 from ..mcp.detect_harness import clean_harness
 from ..mcp.session import McpSession, encode_message, jsonrpc_error
@@ -38,6 +39,9 @@ from .auth import (
     write_all_fsync,
 )
 
+from .paths import clean_trace
+
+MEMBER_DOOR = "an invited machine reaches the hub only through the member protocol"
 HELLO_TIMEOUT = 5.0
 MAX_HELLO_BYTES = 65_536
 MAX_LINE_BYTES = 4 * 1024 * 1024
@@ -156,6 +160,15 @@ class Server:
         self.fleet_dir = resolve_fleet_dir(fleet, home)
         self.face_dir = ensure_face_dir(self.fleet_dir)
         self.key = ensure_key(self.fleet_dir)
+        from .members import Guard
+
+        self.guard = Guard(self.fleet_dir, fleet)  # a member machine's seats: the same rules on every call, whatever socket it came in on
+        if hasattr(fleet, "member_check"):
+            fleet.member_check = self.guard
+        from .member_ops import Budget
+
+        self._member_tokens: dict[str, str] = {}  # an invited machine's seat -> its connection's token, held here only
+        self._member_budget = Budget()
         self.seats_path = os.path.join(self.face_dir, "seats.json")
         self.socket_path = os.path.abspath(os.fspath(path)) if path is not None else sock_path(self.fleet_dir)
         if len(self.socket_path.encode("utf-8")) >= MAX_SUN_PATH:
@@ -249,6 +262,10 @@ class Server:
         self._listen_sock = lsock
         self._accept_thread = threading.Thread(target=self._accept_loop, name="tz-face-accept", daemon=True)
         self._accept_thread.start()
+        from .sessions import Puller
+
+        # Cloud sessions' traces wait at a door while this computer sleeps; this pulls them in, outbound, once a door is set.
+        self._door_puller = Puller(self.fleet, self.fleet_dir, self._member_tokens, self._member_budget).start()
 
     def _remove_stale_socket(self) -> None:
         if not os.path.lexists(self.socket_path):
@@ -274,6 +291,8 @@ class Server:
             live_conns = [s.conn for s in self._live.values()] + list(self._side)
         if self._worker_world is not None:
             self._worker_world.close()
+        if getattr(self, "_door_puller", None) is not None:
+            self._door_puller.stopped.set()
         _quiet(os.write, self._wake_w, b"x")
         if self._accept_thread is not None:
             self._accept_thread.join(timeout=5.0)
@@ -390,7 +409,7 @@ class Server:
             from .leases import apply
 
             try:
-                reply = {"ok": True, "lease": True, "result": apply(self.fleet, hello["lease"], key=self.key)}
+                reply = {"ok": True, "lease": True, "result": apply(self.fleet, hello["lease"], key=self.key, far=self._member_lease(hello["lease"]))}
             except Exception as err:  # a refused lease is an answer, not a daemon fault
                 reply = {"ok": False, "lease": True, "error": str(err) or type(err).__name__}
             self._reply_and_close(conn, reply)
@@ -403,6 +422,9 @@ class Server:
             with self._lock:
                 self._threads.add(t)
             t.start()
+            return
+        if isinstance(hello.get("member"), dict):
+            self._handle_member(conn, hello["member"])
             return
         if hello.get("peek") is True:
             self._handle_peek(conn, hello)
@@ -431,10 +453,56 @@ class Server:
         finally:
             self._close_conn(conn)
 
+    def _is_member(self, agent: object) -> bool:
+        """A seat of an invited machine: marked so in the log, or listed in members.json."""
+        return isinstance(agent, str) and (agent in getattr(self.fleet.state, "members", {}) or self.guard.owner(agent) is not None)
+
+    def _member_lease(self, lease: dict) -> bool:
+        """The hub runs file claims for its own seats only. An invited machine claims through the member protocol."""
+        if lease.get("op") in ("leases", "drop"):
+            return False
+        if lease.get("ticket") is not None and (why := self._member_refusal(verify_ticket(self.key, lease["ticket"], self.fleet.name, check_exp=True))):
+            raise ValueError(why)
+        if self._is_member(lease.get("seat")):
+            raise ValueError(f"seat {lease.get('seat')} is an invited machine's: {MEMBER_DOOR}")
+        return False
+
+    def _member_refusal(self, payload: dict) -> str | None:
+        """Why a verified ticket may not act here, else None. A ticket minted for a member machine (v3), or any ticket for an
+        invited machine's seat, never acts on the hub's own doors: those machines have the member protocol."""
+        if payload.get("machine") is not None or self._is_member(payload.get("agent")):
+            return MEMBER_DOOR
+        return None
+
+    def _handle_member(self, conn: socket.socket, req: dict) -> None:
+        """One member protocol operation, sent by the listener for a machine it verified. The reply is one line."""
+        from . import member_ops
+        from ..core.types import Refused as CoreRefused
+        from .members import Refused as MemberRefused, strict_members
+
+        rid = req.get("op", {}).get("id") if isinstance(req.get("op"), dict) else None
+        try:
+            machine = req.get("machine")
+            ms = strict_members(self.fleet_dir)
+            if not isinstance(machine, str) or machine not in ms:
+                raise member_ops.Refused("no such machine in this fleet")
+            rec = ms[machine]
+            kind = (rec.get("rights") or {}).get("kind", member_ops.DEFAULT_KIND) if isinstance(rec.get("rights"), dict) else None
+            parsed = member_ops.parse(kind if isinstance(kind, str) else "", req.get("op"))
+            rid = parsed["id"]
+            reply = {"ok": True, "id": rid, "result": member_ops.run(self.fleet, machine, rec, parsed, self._member_tokens, self._member_budget)}
+        except (member_ops.Refused, MemberRefused, CoreRefused) as err:
+            reply = {"ok": False, "refused": True, "id": rid, "error": str(err)}
+        except Exception as err:  # a fault is still one answer, and says nothing of the hub's insides
+            reply = {"ok": False, "id": rid, "error": f"the hub could not run that: {type(err).__name__}"}
+        self._reply_and_close(conn, reply)
+
     def _worker_call(self, conn, hello):
         parked = False
         try:
-            verify_ticket(self.key, hello.get("ticket"), self.fleet.name)
+            payload = verify_ticket(self.key, hello.get("ticket"), self.fleet.name)
+            if why := self._member_refusal(payload):
+                raise ValueError(f"refused: {why}")
             with self._lock:
                 if self._closed:
                     return
@@ -500,10 +568,14 @@ class Server:
     def _named_ticket_agent(self, conn: socket.socket, hello: dict, agent: str | None) -> str | None:
         """Peek and radar name a seat only with a live ticket for its agent. Replies and returns None on refusal."""
         try:
-            ticket_agent = verify_ticket(self.key, hello.get("ticket"), self.fleet.name, check_exp=True)["agent"]
+            payload = verify_ticket(self.key, hello.get("ticket"), self.fleet.name, check_exp=True)
         except TicketError as err:
             self._reply_and_close(conn, {"ok": False, "error": f"ticket required: {err}" if hello.get("ticket") is None else str(err)})
             return None
+        if why := self._member_refusal(payload):
+            self._reply_and_close(conn, {"ok": False, "error": why})
+            return None
+        ticket_agent = payload["agent"]
         if agent is not None and agent != ticket_agent:
             self._reply_and_close(conn, {"ok": False, "error": "agent mismatch"})
             return None
@@ -555,6 +627,8 @@ class Server:
         writers: list[dict] = []
         claims: list[dict] = []
         branches: list[dict] = []  # a write: other seats' branch/ records about this file, for the hook's unmerged line
+        defs_after = hello["defs_after"] if type(hello.get("defs_after")) is int else None
+        defs_seq, defs = 0, []  # the newest record of a branch that changed a definition, and when asked, each one after a seq: for the uses: line
         updated_writes = False
         peek_info: dict | None = None
         holds: list[dict] | None = []  # None in an isolated fleet: no key, so a hook reads the lease log itself
@@ -640,7 +714,9 @@ class Server:
             if resources_store is not None and not isolated:
                 names = {x for x in (found_agent, hello.get("self_agent")) if isinstance(x, str) and x}
                 if rel_path and is_write:  # a write learns who holds this file, so a passive hook can warn or deny without taking a lease
-                    holds = [{"holder": str(g.get("holder") or ""), "scope": str(g.get("scope") or ""), "mode": g.get("mode"), "note": str(g.get("note") or "")}
+                    ms = getattr(state, "members", {})  # across machines a claim is a note, never a stop: an exclusive one too
+                    holds = [{"holder": str(g.get("holder") or ""), "scope": str(g.get("scope") or ""), "mode": g.get("mode"), "note": str(g.get("note") or ""),
+                              **({"apart": True} if ms.get(g.get("holder")) != ms.get(found_agent) else {})}
                              for g in resources_store.active(rel_path, space=space)
                              if g.get("holder") and g["holder"] not in names and not str(g.get("scope") or "").startswith("read:")][:5]
             if resources_store is not None and found_agent:  # the seat's own count, so an isolated fleet renews its claims too
@@ -662,10 +738,15 @@ class Server:
                         continue
                     if key_name.startswith("branch/"):
                         if (is_write and c.get("agent") not in (found_agent, hello.get("self_agent")) and c.get("board") is None
-                                and (caller is None or not hasattr(self.fleet, "_sees") or self.fleet._sees(caller, c["address"]))
-                                and any(overlap_scope(rel_path, a) for a in c["about"])):
-                            branches.append({"seq": int(c["seq"]), "key": key_name, "agent": c.get("agent") or "", "t": c.get("t"),
-                                             "body": c.get("body") if isinstance(c.get("body"), str) and len(c["body"]) <= 16_384 else None})
+                                and (caller is None or not hasattr(self.fleet, "_sees") or self.fleet._sees(caller, c["address"]))):
+                            row = {"seq": int(c["seq"]), "key": key_name, "agent": c.get("agent") or "", "t": c.get("t"),
+                                   "body": c.get("body") if isinstance(c.get("body"), str) and len(c["body"]) <= 16_384 else None}
+                            if any(overlap_scope(rel_path, a) for a in c["about"]):
+                                branches.append(row)
+                            if row["body"] and '"defs":' in row["body"]:
+                                defs_seq = max(defs_seq, row["seq"])
+                                if defs_after is not None and row["seq"] > defs_after:
+                                    defs.append(row)
                         continue
                     prio, kind = c.get("priority"), c.get("kind")
                     if not is_fresh_sync and prio not in ("standing", "high") and kind not in ("decision", "question"):
@@ -721,6 +802,8 @@ class Server:
                 "writers": writers,
                 "claims": claims,
                 **({"branches": sorted(branches, key=lambda b: b["seq"])[-5:]} if branches else {}),
+                **({"defs_seq": defs_seq} if defs_seq else {}),
+                **({"defs": sorted(defs, key=lambda b: b["seq"])[-40:]} if defs else {}),
                 "peek": peek_info,
                 **({"holds": holds} if holds is not None else {}),
                 "holding": holding,
@@ -733,10 +816,14 @@ class Server:
             self._reply_and_close(conn, {"ok": False, "error": "missing connection or spent payload"})
             return
         try:
-            agent = verify_ticket(self.key, hello.get("ticket"), self.fleet.name, check_exp=False)["agent"]
+            payload = verify_ticket(self.key, hello.get("ticket"), self.fleet.name, check_exp=False)
         except TicketError as err:
             self._reply_and_close(conn, {"ok": False, "error": str(err)})
             return
+        if why := self._member_refusal(payload):
+            self._reply_and_close(conn, {"ok": False, "error": why})
+            return
+        agent = payload["agent"]
         if self._lookup_seat_token(seat_id=seat_id, required_agent=agent) is None:
             self._reply_and_close(conn, {"ok": False, "error": "connection not active"})
             return
@@ -765,6 +852,8 @@ class Server:
             _save_seats_atomic(self.seats_path, self._kept)
 
     def _run_mcp_connection(self, conn: socket.socket, hello: dict, rest: bytes) -> None:
+        # What this connection writes names the harness session that opened it. It is not `session`, which picks the seat
+        trace = clean_trace(hello.get("trace"))
         seat_id: str | None = None
         agent, kept = "", False
         try:
@@ -778,7 +867,7 @@ class Server:
                 conn.sendall(encode_message(reply))
             except OSError:
                 return
-            self._serve_mcp_loop(conn, seat_id, agent, token, saved_cursor, kept, rest)
+            self._serve_mcp_loop(conn, seat_id, agent, token, saved_cursor, kept, rest, trace)
         finally:
             self._mark_seen(agent)
             if seat_id is not None:
@@ -803,6 +892,7 @@ class Server:
         transcript = hello.get("transcript") if isinstance(hello.get("transcript"), str) and hello.get("transcript") else None
         code = hello.get("code") if isinstance(hello.get("code"), str) and hello.get("code") else None
         harness = clean_harness(hello.get("harness")) if hello.get("harness") is not None else None
+        trace = clean_trace(hello.get("trace"))
 
         if isinstance(req_seat, str) and req_seat:
             return self._attach_reconnect(conn, ticket, req_seat, session, transcript)
@@ -811,19 +901,26 @@ class Server:
         except TicketError as err:
             self._reply_and_close(conn, {"ok": False, "error": str(err)})
             return None
+        if why := self._member_refusal(payload):
+            self._reply_and_close(conn, {"ok": False, "error": why})
+            return None
         agent, role = payload["agent"], payload["role"]
         if hello.get("keep"):
-            return self._attach_keep(conn, agent, role, session, transcript, code=code, ticket=ticket, harness=harness)
-        return self._attach_ticket(conn, agent, role, session, harness=harness)
+            return self._attach_keep(conn, agent, role, session, transcript, code=code, ticket=ticket, harness=harness, trace=trace)
+        return self._attach_ticket(conn, agent, role, session, harness=harness, trace=trace)
 
     def _attach_reconnect(
         self, conn: socket.socket, ticket: object, req_seat: str, session: str | None, transcript: str | None
     ) -> tuple[str, str, str | None, str, dict | None, bool, bool] | None:
         try:
-            agent = verify_ticket(self.key, ticket, self.fleet.name, check_exp=True)["agent"]
+            payload = verify_ticket(self.key, ticket, self.fleet.name, check_exp=True)
         except TicketError as err:
             self._reply_and_close(conn, {"ok": False, "end": "denied", "error": str(err)})
             return None
+        if why := self._member_refusal(payload):
+            self._reply_and_close(conn, {"ok": False, "end": "denied", "error": why})
+            return None
+        agent = payload["agent"]
         with self._lock:
             state_seats = getattr(getattr(self.fleet, "state", None), "seats", None)
             if _reaped(state_seats, req_seat):
@@ -864,6 +961,7 @@ class Server:
         code: str | None = None,
         ticket: object = None,
         harness: str | None = None,
+        trace: str | None = None,
     ) -> tuple[str, str, str | None, str, dict | None, bool, bool] | None:
         replaced: list[tuple[str, str, socket.socket | None]] = []
         with self._lock:
@@ -881,7 +979,8 @@ class Server:
                         self._reattached.add(ex_sid)
                         return ex_sid, agent, role, tok, cur, True, True
             try:
-                token, seat_id = _join_fleet(self.fleet, agent, role, harness)
+                with writing(agent, trace):
+                    token, seat_id = _join_fleet(self.fleet, agent, role, harness)
             except Exception as err:
                 self._reply_and_close(conn, {"ok": False, "error": str(err)})
                 return None
@@ -912,10 +1011,11 @@ class Server:
         return seat_id, agent, role, token, None, True, False
 
     def _attach_ticket(
-        self, conn: socket.socket, agent: str, role: str | None, session: str | None, *, harness: str | None = None
+        self, conn: socket.socket, agent: str, role: str | None, session: str | None, *, harness: str | None = None, trace: str | None = None
     ) -> tuple[str, str, str | None, str, dict | None, bool, bool] | None:
         try:
-            token, seat_id = _join_fleet(self.fleet, agent, role, harness)
+            with writing(agent, trace):
+                token, seat_id = _join_fleet(self.fleet, agent, role, harness)
         except Exception as err:
             self._reply_and_close(conn, {"ok": False, "error": str(err)})
             return None
@@ -926,7 +1026,7 @@ class Server:
         return seat_id, agent, role, token, None, False, False
 
     def _serve_mcp_loop(
-        self, conn: socket.socket, seat_id: str, agent: str, token: str, saved_cursor: dict | None, kept: bool, rest: bytes
+        self, conn: socket.socket, seat_id: str, agent: str, token: str, saved_cursor: dict | None, kept: bool, rest: bytes, trace: str | None = None
     ) -> None:
         write_lock = threading.Lock()
         dead = threading.Event()
@@ -947,7 +1047,8 @@ class Server:
         def worker() -> None:
             while (item := tool_q.get()) is not None:
                 try:
-                    session.execute_tool_call(item, write_reply)
+                    with writing(agent, trace):
+                        session.execute_tool_call(item, write_reply)
                 except OSError:
                     dead.set()
                     return

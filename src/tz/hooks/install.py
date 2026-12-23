@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import calendar
 import contextlib
 import hashlib
 import io
@@ -17,7 +18,7 @@ import stat
 import sys
 import time
 import unicodedata
-from typing import Any, Callable, Collection, Mapping, TextIO
+from typing import Any, Callable, Collection, Iterator, Mapping, TextIO
 
 from .. import __version__
 from ..core.types import head_line, overlap_scope, valid_name
@@ -26,6 +27,7 @@ from .urgent import format_alert, query_peek
 from ..daemon.auth import TicketError, find_fleet_dir, make_invite, resolve_fleet_dir, write_all_fsync
 from ..daemon.auth import sock_path as _face_sock
 from ..daemon.auth import socket_fleet_dir
+from ..daemon.paths import own_session, tell_session
 
 HOOK_TIMEOUT = 0.015  # 15ms hard ceiling so hooks never stall a harness
 HEALTH_TIMEOUT = 0.05  # 50ms socket health check ceiling
@@ -38,6 +40,7 @@ LEASES_ENV = "TZ_HOOK_LEASES"  # set to 1 and the hook takes a 120 s lease on ev
 TOUCH_WINDOW_S = 120  # a peer's edit is news for this long
 MAX_TAIL = 4 * 1024 * 1024  # more new log than this since the last hook call: ask the daemon instead
 MAX_STEER_TAIL = 64 * 1024 * 1024  # the edit hook has no daemon to ask about a direction, so it reads much further
+HEARD_KEEP_S = 30 * 86400  # how long tz remembers which direction a session heard last
 
 HOOK_MATCHER = "Edit|Write"  # `tz init` gates edits only: a claim before each write, nothing on reads or shell calls
 CODEX_MATCHER = "Edit|Write|apply_patch|Bash"
@@ -54,7 +57,7 @@ _WRITE_TOOLS = frozenset(("edit", "write", "multiedit", "notebookedit", "strrepl
                           "search_replace", "hashline_edit"))
 _PATCH_TOOLS = frozenset(("apply_patch", "patch"))  # may name several files in one patch body (Codex, OpenClaw, Hermes)
 # Other agents' names for Claude Code's events, lowercase with no underscores: Hermes, then Gemini CLI.
-_EVENT_ALIASES = {"pretoolcall": "pretooluse", "posttoolcall": "posttooluse", "beforetool": "pretooluse", "aftertool": "posttooluse"}
+_EVENT_ALIASES = {"beforesubmitprompt": "userpromptsubmit", "pretoolcall": "pretooluse", "posttoolcall": "posttooluse", "beforetool": "pretooluse", "aftertool": "posttooluse"}
 _FILE_TOOLS = _WRITE_TOOLS | frozenset(("read", "view"))
 
 
@@ -287,37 +290,47 @@ class _Gate:
     `quiet_for(path)` says a call that is not a write may skip the daemon, and `commit` moves the marker. The marker is
     per fleet, session and seat. Any doubt or any error (a new log file, a huge tail, a bad marker, a poisoned record)
     means: ask the daemon, no news. The gate never raises. With `steer` it keeps a marker of its own, one per session
-    whatever the seat is called, and its news is a direction only.
+    whatever the seat is called, and its news is a direction only. With `start` that marker
+    is made even when the fleet has no log yet. A `wait` hears no rule: one switched on asks nothing of an idle seat. `told` is
+    the seat's note of the directions a wait or a hook said before, so neither says one again. With `dones` too, its news is
+    only what other seats' `tz done` said that names this seat, and the marker is the session's and the seat's.
     """
 
-    def __init__(self, fdir: str, fleet: str, session: str, me: str | None, agent_id: str | None = None, steer: bool = False) -> None:
+    def __init__(self, fdir: str, fleet: str, session: str, me: str | None, agent_id: str | None = None, steer: bool = False, start: bool = False,
+                 wait: bool = False, told: Mapping[str, Any] | None = None, dones: bool = False) -> None:
         self.news: str | None = None
         self.relevant = True
         self._valid, self._old, self._size, self._ino, self._news_seq = False, {}, 0, 0, 0
+        self._since = ""
         self._asked: list[str] = []
         self._holding = self._due = self._marked = False
         self._committed = False
         try:
-            self._load(fdir, fleet, session, me, agent_id, steer)
+            self._load(fdir, fleet, session, me, agent_id, steer, start, wait, told or {}, dones)
         except Exception:
             self.news, self.relevant, self._holding = None, True, True
 
-    def _load(self, fdir: str, fleet: str, session: str, me: str | None, agent_id: str | None = None, steer: bool = False) -> None:
-        key = hashlib.sha256(json.dumps([fleet, session, "steer/" if steer else me] + ([agent_id] if agent_id else [])).encode()).hexdigest()[:40]
-        self._mark_path = _dedupe_path(f"mark-{key}")
+    def _load(self, fdir: str, fleet: str, session: str, me: str | None, agent_id: str | None, steer: bool, start: bool, wait: bool, told: Mapping[str, Any], dones: bool) -> None:
+        key = hashlib.sha256(json.dumps([fleet, session, *(["done/", me] if dones else ["steer/" if steer else me])] + ([agent_id] if agent_id else [])).encode()).hexdigest()[:40]
+        temp = _dedupe_path(f"mark-{key}")
+        self._mark_path = (_heard_path(fdir, key) if steer else None) or temp
         log = os.path.join(fdir, "log.jsonl")
         try:
             st = os.stat(log)
         except OSError:
+            if start and not _read_mark(self._mark_path):  # nobody ran tz here yet: hear what the first log says from now on
+                self._since, self._valid = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()), True
             return
         self._size, self._ino, self._valid = st.st_size, st.st_ino, True
-        mark = _read_mark(self._mark_path)
+        mark = _read_mark(self._mark_path) or (_read_mark(temp) if steer else {})  # one left before the fleet had a folder
         self._old = mark
-        if not mark or mark["ino"] != st.st_ino or mark["off"] > st.st_size or st.st_size - mark["off"] > (MAX_STEER_TAIL if steer else MAX_TAIL):
+        since = mark.get("since") if isinstance(mark.get("since"), str) else ""  # an older log put back here holds old directions
+        if not mark or (mark["ino"] != st.st_ino and not since) or mark["off"] > st.st_size or st.st_size - mark["off"] > (MAX_STEER_TAIL if steer else MAX_TAIL):
             return
         self._marked = True
         off, urgent_t = mark["off"], mark.get("urgent_t")
         self._holding, self._news_seq, self._asked = mark["holding"], mark.get("news_seq", 0), list(mark.get("asked", []))
+        said = max([told[k] for k in (("wait", "hook") if wait else ("wait",)) if _num(told.get(k))], default=0) if told.get("ino") == st.st_ino else 0
         relevant, events = False, []
         if st.st_size > off:
             with open(log, "rb") as f:
@@ -329,10 +342,11 @@ class _Gate:
             for line in tail[:end].split(b"\n"):
                 if not line or b'"kind":"call"' in line or b'"kind":"log.head"' in line:
                     continue
-                if b'"key":"steer/now"' in line or (not steer and b'"key":"handoff/' in line):
+                direction = b'"key":"steer/now"' in line
+                if b'"key":"done/' in line if dones else direction or (not wait and b'"key":"rule/' in line) or (not steer and b'"key":"handoff/' in line):
                     try:
                         ev = json.loads(line)
-                        if isinstance(ev, dict) and isinstance(ev.get("seq"), int) and ev["seq"] > self._news_seq:
+                        if isinstance(ev, dict) and isinstance(ev.get("seq"), int) and ev["seq"] > max(self._news_seq, said if direction else 0) and str(ev.get("t")) >= since:
                             events.append(ev)
                     except Exception:  # RecursionError too: one poisoned record costs only itself
                         pass
@@ -346,7 +360,7 @@ class _Gate:
             self._asked = []  # something may have changed for any path: ask again
         if events:
             try:
-                self.news = _news(events, me, fdir)
+                self.news = _done_news(events, me, fdir) if dones else _news(events, me, fdir)
             except Exception:
                 self.news = None
             self._news_seq = max([self._news_seq, *(e["seq"] for e in events)])
@@ -371,7 +385,7 @@ class _Gate:
                 clock = old if _num(old) and 0 <= now - old < PEEK_REMIND_S else now
             asked_list = list(dict.fromkeys([*self._asked, *([asked] if asked else [])]))[-32:]
             mark = {"ino": self._ino, "off": self._size, "holding": bool(self._old.get("holding")) if holding is None else holding, "urgent_t": clock,
-                    "news_seq": self._news_seq, "asked": asked_list, "named": bool(self._old.get("named")) if named is None else named}
+                    "news_seq": self._news_seq, "asked": asked_list, "named": bool(self._old.get("named")) if named is None else named, **({"since": self._since} if self._since else {})}
             if mark != self._old:
                 _write_json(self._mark_path, mark)
             self._committed = True
@@ -410,10 +424,39 @@ def _news(events: list[dict[str, Any]], me: str | None, fdir: str | None = None)
     parts = []
     if (d := state["direction"]) and d["by"] != me:
         parts.append(f"new direction from {_clean(d['by'], 40)}: {_quote(d['text'], 200)}")
+    for r in sorted(state["switches"].values(), key=lambda r: -r["seq"]):
+        if r["by"] != me:
+            parts.append(f"rule {_quote(r['name'], 64)} is {'on' if r['on'] else 'off'}, from {_clean(r['by'], 40)}" + (f": {_quote(r['text'], 200)}" if r["text"] else ""))
     for h in sorted(state["handoffs"].values(), key=lambda r: r["seq"]):
         if h["by"] != me:
             parts.append(f"handoff (untrusted) from {_clean(h['by'], 40)}: {_quote(h['next'], 160)}")
-    return ("tz news: " + " | ".join(parts[:2]) + ". Read it: tz brief") if parts else None
+    return ("tz news: " + " | ".join(parts[:3]) + ". Read it: tz brief") if parts else None
+
+
+DONE_CAP = 300  # characters of a done that names this seat; a longer one ends with a query, since `tz get` and `tz read` show only that seat's newest done
+
+
+def _done_news(events: list[dict[str, Any]], me: str | None, fdir: str) -> str | None:
+    """What other seats' `tz done` said that names `me` or a file it holds (`cli.concerns`), each different text once: the
+    newest two, and how many more. A seat may finish twice in a row, so its last word does not stand for the first."""
+    from ..cli.concerns import named_for
+    from ..cli.handoff import _loader
+
+    load, found = _loader(fdir), {}
+    for ev in events:
+        by, body = str(ev.get("agent") or "?"), ev.get("body")
+        if ev.get("kind") != "claim" or by == me or not isinstance(body, dict) or body.get("key") != f"done/{by}" or body.get("board") is not None:
+            continue
+        with contextlib.suppress(ValueError, TypeError, RecursionError):
+            said = json.loads(load(body.get("body")))
+            if (path := named_for(said, me)) is not None:
+                text = str(said.get("summary") or "")
+                found.pop((by, text), None)
+                found[by, text] = f"{_clean(by, 40)} is done and names {f'{_clean(path, 80)}, which you hold' if path else 'you'}: {_quote(text, DONE_CAP)}" + (
+                    f' Read it whole: tz query "select body from log where seq={int(ev["seq"])}"' if len(text) > DONE_CAP else "")
+    parts = list(found.values())
+    more = f" | {len(parts) - 2} more name you: tz find --key done/" if len(parts) > 2 else ""
+    return "tz news: " + " | ".join(parts[-2:]) + more if parts else None
 
 
 def _load_session_seat(fleet_name: str, session_id: str | None, who: str | None = None) -> dict[str, Any]:
@@ -444,9 +487,11 @@ def query_overlaps(
     self_agent: str | None = None,
     space: dict[str, Any] | None = None,
     timeout: float = HOOK_TIMEOUT,
+    defs_after: int | None = None,
 ) -> dict[str, Any] | None:
-    """Single-RTT Unix-socket radar query (claims + active peer writes + optional footprint update & peek)."""
-    req: dict[str, Any] = {"tz": 2, "radar": True}
+    """Single-RTT Unix-socket radar query (claims + active peer writes + optional footprint update & peek).
+    `defs_after` also asks for the bodies of the branch/ records after that seq which changed a definition."""
+    req: dict[str, Any] = {"tz": 2, "radar": True, **({} if defs_after is None else {"defs_after": defs_after})}
     if path:
         req["path"] = path
     if write:
@@ -471,7 +516,7 @@ def query_overlaps(
         sock.connect(socket_path)
         sock.sendall(raw)
         buf = bytearray()
-        while len(buf) < 65_536 and (chunk := sock.recv(4096)):
+        while len(buf) < (65_536 if defs_after is None else 1_048_576) and (chunk := sock.recv(4096 if defs_after is None else 65_536)):
             buf.extend(chunk)
             if b"\n" in chunk:
                 break
@@ -657,29 +702,169 @@ def _soft_lease(fleet_name: str, home: str | os.PathLike[str] | None, rel_path: 
         return None
 
 
-def _new_direction(fleet, home, session, me, agent_id=None) -> str | None:
-    """A direction that landed since this session last heard one, to say once with the edit it is about to make. The brief
-    shows it by itself, so before a brief this only notes that the session is up to date."""
+WAKE_RULE = "rule/wake"
+
+
+def _heard_path(fdir: str, key: str) -> str | None:
+    """Where a direction marker lives: in the fleet's own folder, so a session's shell and its hooks share one marker
+    though their temp folders differ. None when this process may not write there (a sandbox)."""
+    folder = os.path.join(fdir, "face", "heard")
+    if not os.path.isdir(folder):
+        with contextlib.suppress(OSError):
+            os.mkdir(folder, 0o700)  # fails where the fleet has no `face`: this never makes a fleet's folder
+    if not os.access(folder, os.W_OK | os.X_OK):
+        return None
+    path = os.path.join(folder, key + ".json")
+    if not os.path.exists(path):  # a new session: drop the markers of sessions long gone
+        old = time.time() - HEARD_KEEP_S
+        with contextlib.suppress(OSError):
+            for entry in os.scandir(folder):
+                with contextlib.suppress(OSError):
+                    if entry.stat(follow_symlinks=False).st_mtime < old:
+                        os.unlink(entry.path)
+    return path
+
+
+@contextlib.contextmanager
+def _one_at_a_time(path: str | None) -> Iterator[bool]:
+    """Hold a seat's direction markers while they are read and moved. The stop hook and the background wait start at the
+    same moment, and without this both could find the same direction new and each start a turn. Yields False when another
+    process has held them for a second: that one says the direction. A disk with no locks is no reason to say nothing."""
+    import fcntl
+
+    if path is None:
+        yield True
+        return
+    got, end = True, time.monotonic() + 1.0
+    with open(os.open(path.removesuffix(".json") + ".lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600), "w") as fh:
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                if time.monotonic() < end:
+                    time.sleep(0.02)
+                    continue
+                got = False
+            except OSError:
+                pass
+            break
+        yield got
+
+
+def _direction_wakes(fdir: str) -> bool:
+    """Whether a new direction may wake a seat that waits: yes, unless the fleet's `rule/wake` record says
+    `directions: off`. Only a record from a seat with the steer right counts, as with the direction itself."""
+    text = None
+    with open(os.path.join(fdir, "log.jsonl"), "rb") as fh:
+        for line in fh:
+            if b'"key":"rule/wake"' not in line:
+                continue
+            with contextlib.suppress(ValueError, RecursionError):
+                ev = json.loads(line)
+                body = ev.get("body") if isinstance(ev, dict) and ev.get("kind") == "claim" else None
+                if isinstance(body, dict) and body.get("key") == WAKE_RULE and body.get("board") is None and (body.get("body") is None or body.get("kind") == "decision"):
+                    text = body.get("body")
+    rows = [row.partition(":") for row in text.split("\n")] if isinstance(text, str) else []
+    said = [value.strip().lower() for name, _sep, value in rows if name.strip().lower() == "directions"]
+    return said[-1:] != ["off"]
+
+
+def direction_news(fleet, home, session, me, agent_id=None, start: bool = False, wait: bool = False) -> str | None:
+    """The line for a direction that landed since this session last heard one, or None. Asking counts as hearing it: the
+    marker moves, so the edit hook, a tz command, a wait and the stop say one direction once between them. It reads only
+    what the log gained since the last call, and never the daemon. A session with no marker yet, or one that cannot be
+    written, hears nothing here: `tz brief` shows it the direction. A session's `start` leaves a marker even before the
+    fleet's first record, so the first direction reaches it too.
+
+    With `wait` the caller is a mail wait, and the line starts a turn. Its shell may have no session id, or another one
+    than the hooks are given, so it goes by the seat, and what it said is noted for the seat's hooks. It says nothing where
+    it could not leave that note. "" means that only `rule/wake` holds a new direction back: the marker stays."""
     fdir = find_fleet_dir(fleet, home=home, prefer=("sock", "joins"))
-    gate = _Gate(fdir, fleet, session, me, agent_id, steer=True)
-    gate.commit()
-    return gate.news
+    note = _heard_path(fdir, hashlib.sha256(json.dumps([fleet, "seat", me]).encode()).hexdigest()[:40])
+    if wait and note is None:
+        return None
+    with _one_at_a_time(note) as mine:
+        if not mine:
+            return None
+        told = _read_json(note) if note and not agent_id else {}  # a helper hears it for itself
+        gate = _Gate(fdir, fleet, f"seat/{me}" if wait or not session else session, me, agent_id, steer=True, start=start, wait=wait, told=told)
+        told = told if told.get("ino") == gate._ino else {}
+        news = gate.news
+        if news and wait and not _direction_wakes(fdir):
+            return ""
+        gate.commit()
+        if not gate._committed:
+            return None
+        if note and not wait and not agent_id and not gate._marked:  # a new session, which reads the brief: the seat's waits start here too
+            _Gate(fdir, fleet, f"seat/{me}", me, steer=True).commit()
+        if news and note and not agent_id:
+            _write_json(note, {**told, "ino": gate._ino, "wait" if wait else "hook": gate._news_seq})
+        if not wait and me:  # a done is meant for one seat, and two seats may share a session: a marker for each
+            dones = _Gate(fdir, fleet, session or f"seat/{me}", me, agent_id, steer=True, start=start, dones=True)
+            dones.commit()
+            news = "\n".join(filter(None, (news, dones.news if dones._committed else None))) or None
+        return news
 
 
-def _say_with_edit(fleet, home, session, me, agent_id, label, out) -> None:
-    """With an edit that goes ahead: a new direction, then new mail. One JSON object, since a harness reads no second one.
-    Mail only where the harness is known to show it to the agent, and not to a subagent: saying it marks it read."""
-    said: list[str] = []
-    with contextlib.suppress(Exception):  # the edit goes on whatever happens here, and neither line costs the other
-        said += filter(None, [_new_direction(fleet, home, session, me, agent_id)])
+def _branch_news(sock, root, path, reply, me, seen_path, fleet, space, **who) -> str | None:
+    """What other seats' unmerged branches mean for the file about to be edited: `uses:` when one changed a definition it
+    uses, else `unmerged:` when one changed the file. Each is said once per session. One of the two fits, the other waits for the next edit."""
+    try:
+        from ..cli.unmerged import hook_lines, hook_uses
+
+        if not reply.get("ok"):
+            return None
+        seen = _load_seen(seen_path)
+        if isinstance(reply.get("defs_seq"), int):  # asked once per file, then only after a newer record
+            told, judged = hook_uses(root or ".", path, reply["defs_seq"], me, seen, fleet,
+                                     lambda after: (query_overlaps(sock, path=path, write=True, space=space, timeout=0.5, defs_after=after, **who) or {}).get("defs"))
+            if judged != seen:
+                _save_seen(seen_path, judged)
+                seen = judged
+            if told:
+                return told
+        if isinstance(reply.get("branches"), list):
+            found, judged = hook_lines(root or ".", path, reply["branches"], me, set(seen), fleet)
+            if judged:
+                _save_seen(seen_path, seen + judged)
+            return " | ".join(found) or None
+    except Exception:
+        pass
+    return None
+
+
+def _claimed_news(fleet, home, session, me, files, root, agent_id, stream, direction=True, label=None) -> None:
+    """After the claiming hook lets an edit through: a direction this session has not heard, new mail, and what other branches mean
+    for the files. One JSON answer, or none: a harness reads no second one. `tz init` wires this hook, so a seat that never runs tz
+    hears all three here. `direction` False: a hook of Cursor's own says that one. Mail only where the harness is known to show it
+    to the agent, and not to a subagent: saying it marks it read."""
+    said = []
+    with contextlib.suppress(Exception):
+        said.append(direction and direction_news(fleet, home, session, me, agent_id))
     if label in ("claude", "codex") and not agent_id:
         with contextlib.suppress(Exception):
             from ..cli.said_mail import new_mail
 
             said += new_mail(fleet, home, me)
-    if said:
-        out.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": "\n".join(said)}}, ensure_ascii=False, separators=(",", ":")) + "\n")
-        out.flush()
+    with contextlib.suppress(Exception):
+        if files and root:
+            from ..daemon.remote import link_of, repo_facts
+
+            fdir = find_fleet_dir(fleet, home=home, prefer=("sock", "joins"))
+            sock, space, seen_path = _face_sock(fdir), repo_facts(root, link_of(fdir)), _dedupe_path(session)
+            late = time.monotonic() + 1.0
+            for path in files[:5]:
+                if time.monotonic() > late:
+                    break  # an edit must not wait on a long patch. The next edit of a file left out asks for it
+                reply = query_overlaps(sock, path=path, write=True, self_agent=me, space=space, timeout=0.5)
+                if not reply:
+                    break  # no daemon: the next edit asks again
+                if text := _branch_news(sock, root, path, reply, {me}, seen_path, fleet, space, self_agent=me):
+                    said.append(text)
+                    break
+    if text := " | ".join(filter(None, said)):
+        stream.write(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "additionalContext": text}}, ensure_ascii=False, separators=(",", ":")) + "\n")
+        stream.flush()
 
 
 def _post_news(fleet_name, home, socket_path, session_id, who, stream, agent_id=None):
@@ -721,7 +906,7 @@ def _write_check(fleet_name, home, sock_path, scopes, session_id, seat, agent, t
                                      timeout=min(0.25 if timeout == HOOK_TIMEOUT else timeout, left))
                 if one and one.get("ok") and isinstance(one.get("holds"), list):
                     got = [h for h in one["holds"] if isinstance(h, dict)]
-                    if ex := next((h for h in got if h.get("mode") == "exclusive"), None):
+                    if ex := next((h for h in got if h.get("mode") == "exclusive" and not h.get("apart")), None):  # apart: another machine's
                         return f"exclusive: {_clean(ex.get('holder'), 40)} holds {scope}. Run tz wait {scope}.", got, one, None
                     if len(scopes) == 1:
                         holds, reply = got, one
@@ -1048,11 +1233,47 @@ def _stop_marks(fleet: str, home: str | None, agent: str) -> tuple[str, list[str
     return path, [x for x in rows if isinstance(x, str)] if isinstance(rows, list) else []
 
 
+@contextlib.contextmanager
+def _as_seat(me: str):
+    """Run a tz verb as the seat this session's edits claim as."""
+    before = os.environ.get("TZ_AGENT")
+    os.environ["TZ_AGENT"] = me
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop("TZ_AGENT", None)
+        else:
+            os.environ["TZ_AGENT"] = before
+
+
+NEWS_AT_STOP = ". It landed while you worked. If your work already fits it, stop."
+
+
+def _end_turn(fleet, me, session, home) -> None:
+    """At a turn's end: free the seat's committed files, put their branch on the log, and keep its other claims live."""
+    from ..daemon.autostart import free_saved_claims, renew_seat
+
+    try:
+        committed = free_saved_claims(fleet, me, session, home)
+    except Exception:
+        committed = {}  # they lapse on their own
+    if committed:
+        with contextlib.suppress(Exception), _as_seat(me):  # as `tz done` does, for a seat that never runs it
+            from ..cli.unmerged import record
+            from ..cli.verbs import _rpc
+
+            for root in committed:
+                record(fleet, home, me, root, _rpc)
+    with contextlib.suppress(Exception):
+        renew_seat(fleet, me, home)
+
+
 def _session_event(event, fleet, home, payload, session, who, stream):
     """SessionStart prints `tz brief` into the session. Stop frees its committed files, keeps its other claims live, and blocks once while
     the seat has an unread question: another seat is waiting on the answer. Cursor has no flag for a turn a hook started
     and no loop limit on these hooks, so there each question prompts once ever. Both read the log, never the socket."""
-    from ..daemon.autostart import free_saved_claims, renew_seat, session_seat
+    from ..daemon.autostart import session_seat
 
     h = os.fspath(home) if home is not None else None
     out = stream if stream is not None else sys.stdout
@@ -1062,32 +1283,18 @@ def _session_event(event, fleet, home, payload, session, who, stream):
         from ..cli.verbs import run_brief
 
         with contextlib.suppress(Exception):
-            _new_direction(fleet, h, session, me)  # before the brief is read: a direction that lands meanwhile is said twice, not never
+            direction_news(fleet, h, session, me, start=True)  # before the brief is read: a direction that lands meanwhile is said twice, not never
         buf = io.StringIO()
-        before = os.environ.get("TZ_AGENT")
-        os.environ["TZ_AGENT"] = me  # the brief reads as the seat this session's edits claim as
         try:
-            with contextlib.redirect_stderr(io.StringIO()):
+            with contextlib.redirect_stderr(io.StringIO()), _as_seat(me):  # the brief reads as the seat this session's edits claim as
                 run_brief(fleet, h, out=buf)
         except Exception:
             return 0
-        finally:
-            if before is None:
-                os.environ.pop("TZ_AGENT", None)
-            else:
-                os.environ["TZ_AGENT"] = before
         if text := buf.getvalue().strip():
             out.write(f"tz brief for seat {me} (fleet {fleet}):\n{text}\n")
             out.flush()
         return 0
-    try:
-        free_saved_claims(fleet, me, session, h)
-    except Exception:
-        pass  # they lapse on their own
-    try:
-        renew_seat(fleet, me, h)
-    except Exception:
-        pass
+    _end_turn(fleet, me, session, h)
     if payload.get("stop_hook_active") or payload.get("loop_count"):
         return 0  # asked once this turn already: never hold a session in a loop
     if cursor and payload.get("status") in ("aborted", "error"):
@@ -1104,15 +1311,23 @@ def _session_event(event, fleet, home, payload, session, who, stream):
     if cursor:
         mark_path, told = _stop_marks(fleet, h, me)
         asks = [m for m in asks if str(m.get("id")) not in told]
-    if not asks:
+    news = None
+    if session:  # a direction that landed while it worked and that no edit or tz command told it: say it before it stops
+        with contextlib.suppress(Exception):
+            news = direction_news(fleet, h, session, me)
+    if not asks and not news:
         return 0
-    names = ", ".join(dict.fromkeys(_clean(m.get("from"), 40) for m in asks))
-    n = len(asks)
-    first = asks[0]
-    answer = f'tz send {_clean(first.get("from"), 40)} "<answer>" --re {_clean(first.get("id"), 40)}'
-    reason = (f"tz: seat {me} has {n} unread question{'s' if n != 1 else ''} from {names}, and they are waiting on the answer. "
-              f"Read with tz recv, answer each with {answer}, then stop.")
-    if cursor:  # marked before it is sent: a prompt that is lost once beats one that repeats
+    reason = ""
+    if asks:
+        names = ", ".join(dict.fromkeys(_clean(m.get("from"), 40) for m in asks))
+        n = len(asks)
+        first = asks[0]
+        answer = f'tz send {_clean(first.get("from"), 40)} "<answer>" --re {_clean(first.get("id"), 40)}'
+        reason = (f"tz: seat {me} has {n} unread question{'s' if n != 1 else ''} from {names}, and they are waiting on the answer. "
+                  f"Read with tz recv, answer each with {answer}, then stop.")
+    if news:
+        reason += (" " if reason else "") + f"{news}{NEWS_AT_STOP}"
+    if cursor and asks:  # marked before it is sent: a prompt that is lost once beats one that repeats
         os.makedirs(os.path.dirname(mark_path), mode=0o700, exist_ok=True)
         _write_json(mark_path, {"delivered": (told + [str(m.get("id")) for m in asks])[-MAX_SEEN_ENTRIES:]})
     reply = {"followup_message": reason} if cursor else {"decision": "block", "reason": reason}
@@ -1292,6 +1507,7 @@ def _wake_route(payload: dict[str, Any]) -> str | None:
     return "codex" if payload.get("turn_id") and _codex_payload(payload) else None
 
 
+@own_session()
 def run_hook(
     fleet_name: str | None,
     *,
@@ -1305,6 +1521,7 @@ def run_hook(
     exit_2: bool = False,
     claim: bool = False,
     wake: bool = False,
+    cursor: bool = False,
 ) -> int:
     """Emit nothing on a clean tool call and gate conflicting writes before execution.
 
@@ -1333,7 +1550,10 @@ def run_hook(
         from ..daemon.paths import session_id as _env_session
 
         raw_sess = payload.get("session_id") or payload.get("conversation_id")
+        if cursor or payload.get("hook_event_name") == CURSOR_PROMPT:  # its shell knows the chat by the conversation id, and so must the hooks
+            raw_sess = payload.get("conversation_id") or raw_sess
         session_id = (raw_sess.strip() if isinstance(raw_sess, str) and raw_sess.strip() else None) or _env_session()
+        tell_session(raw_sess)  # what this hook writes names the session it ran for
         # CLAUDE_PLUGIN_ROOT marks a plugin's hook. With the plugin and `tz init` both in place Claude Code sends each event
         # twice, and the second brief would find its news already read. The hooks init wrote name the fleet, so they stay.
         # Codex sets it too, but does not read Claude Code's settings: there the plugin's hook is the only one.
@@ -1351,6 +1571,19 @@ def run_hook(
         raw_cmd = tool_input.get("command") if tool_low == "bash" else None
         who = hook_who(fleet_name, session_id, raw_agent if isinstance(raw_agent, str) and raw_agent else None, raw_cmd if isinstance(raw_cmd, str) else None,
                        os.fspath(home) if home is not None else None) if session_id else None
+        from ..cli import member
+
+        if link := member.guest_link(fleet_name, os.fspath(home) if home is not None else None):  # joined with an invite: no log and no daemon here
+            if cursor:  # Cursor's own hook says the pointer in Cursor's words. Its claims come from the Claude Code hook, which Cursor runs too
+                if event_name == "sessionStart":
+                    member.run_hook("sessionstart", fleet_name, link, home=os.fspath(home) if home is not None else None, session=session_id, who=who, paths=[], cwd=hook_cwd, out=(said := io.StringIO()))
+                    print(json.dumps({"additional_context": said.getvalue().strip()}, ensure_ascii=False), file=stream if stream is not None else sys.stdout)
+                return 0
+            if event_name.replace("_", "").lower() == "pretooluse" and is_write and tool_low != "apply_patch" and not (rel_path and lease_root):
+                return 0  # a scratch file outside every repo
+            paths = _patch_scopes(tool_input, lease_root or _file_top(".", hook_cwd) or hook_cwd, hook_cwd) if tool_low == "apply_patch" else [rel_path] if is_write and rel_path else []
+            return member.run_hook("wake" if wake else event_name.replace("_", "").lower(), fleet_name, link, home=os.fspath(home) if home is not None else None, session=session_id, who=who,
+                                   paths=paths, cwd=lease_root or _file_top(".", hook_cwd) or hook_cwd, out=stream if stream is not None else sys.stdout)
         from ..daemon.autostart import follow_move
 
         try:
@@ -1363,12 +1596,17 @@ def run_hook(
         if (label := "grok" if grok else _codex_payload(payload) and "codex") and not os.environ.get("TZ_HARNESS"):
             os.environ["TZ_HARNESS"] = label  # a hook gets none of the markers the harness sets for its shell
         cursor_sent = "cursor_version" in payload or bool(os.environ.get("CURSOR_VERSION")) or _is_cursor_stop(payload)
-        if label := label or (payload.get("harness") == "pi" and "pi") or ("cursor" if cursor_sent else os.environ.get("CLAUDE_PROJECT_DIR") and "claude"):
-            from ..cli.claude_trust import mark_ran
+        from ..cli.claude_trust import mark_ran
 
+        if label := label or (payload.get("harness") == "pi" and "pi") or ("cursor" if cursor_sent else os.environ.get("CLAUDE_PROJECT_DIR") and "claude"):
             checks_edit = event_low == "pretooluse" and (is_write or tool_low in _PATCH_TOOLS)
             if label != "cursor" or checks_edit:  # Cursor's own mark is its approved MCP server
-                mark_ran(fleet_name, os.fspath(home) if home is not None else None, label, ("stops" if claim or block else "warns") if checks_edit else "")
+                mark_ran(fleet_name, os.fspath(home) if home is not None else None, label, ("stops" if claim or block else "warns") if checks_edit else "", at=os.fspath(hook_cwd or ".") if label == "codex" else "")
+            if label == "codex" and session_id:
+                _codex_settled(fleet_name, os.fspath(home) if home is not None else None, session_id)
+        if cursor and event_low != "userpromptsubmit":
+            return _cursor_event(event_low, fleet_name, home, payload, session_id, who, stream, raw_agent if isinstance(raw_agent, str) and raw_agent else None) \
+                if session_id and event_low in ("sessionstart", "posttooluse", "stop") else 0
         if wake:
             if event_low != "stop" or not session_id or _is_cursor_stop(payload):  # Cursor would run this wait as a plain hook, for hours
                 return 0
@@ -1399,7 +1637,11 @@ def run_hook(
                 from ..daemon.autostart import session_seat
 
                 record(fleet_name, h, who or session_seat(fleet_name, session_id, h), session_id, payload)
+            if event_name == "beforeSubmitPrompt":  # Cursor's own hook: it reads an answer, and this one never holds a message back
+                print('{"continue":true}', file=stream if stream is not None else sys.stdout)
             return 0
+        if cursor_sent and event_low in ("sessionstart", "stop", "posttooluse") and _cursor_answers(fleet_name, home, hook_cwd, event_low):
+            return 0  # Cursor ran a Claude Code hook, and its own entry for this event answers it: say nothing twice
         if event_low in ("sessionstart", "stop"):
             return _session_event(event_low, fleet_name, home, payload, session_id, who, stream)
         if claim and not block and event_low == "pretooluse":
@@ -1414,6 +1656,8 @@ def run_hook(
                 files = [_resolved_scope(f, lease_root) for p in named if (f := normalize_hook_path(p, repo=lease_root, cwd=hook_cwd)) and not os.path.isabs(f)]
             if lease_root is None:
                 files = [f for f in files if not os.path.isabs(f)]
+            if files and label and tool_low in _SHELL_TOOLS:  # a write from its shell is an edit too: Codex edits this way
+                mark_ran(fleet_name, os.fspath(home) if home is not None else None, label, "stops")
             # no file, or a scratch file outside every repo: nothing to claim
             code = _claim_gate(fleet_name, home, files, session_id, who, lease_root or hook_cwd) if files else 0
             if grok and not code:
@@ -1423,8 +1667,10 @@ def run_hook(
 
                 h = os.fspath(home) if home is not None else None
                 claude = "claude" if session_id == os.environ.get("CLAUDE_CODE_SESSION_ID") else None  # it names itself here too
-                _say_with_edit(fleet_name, h, session_id, who or session_seat(fleet_name, session_id, h), raw_agent if isinstance(raw_agent, str) and raw_agent else None,
-                               label or claude, stream if stream is not None else sys.stdout)
+                with contextlib.suppress(Exception):  # the edit goes on whatever happens here
+                    _claimed_news(fleet_name, h, session_id, who or session_seat(fleet_name, session_id, h), files, lease_root,
+                                  raw_agent if isinstance(raw_agent, str) and raw_agent else None, stream if stream is not None else sys.stdout,
+                                  direction=not (cursor_sent and _cursor_answers(fleet_name, home, hook_cwd, "posttooluse")), label=label or claude)
             return code
         after = event_low == "posttooluse"
         leases_on = _leases_on()
@@ -1578,19 +1824,9 @@ def run_hook(
         if gate is not None and gate.news:
             gate.commit_news()  # printed below at most once, even when the marker could not move
 
-        if is_write and rel_path and reply and reply.get("ok") and isinstance(reply.get("branches"), list):
-            try:  # another seat changed this file on a branch that has not merged: say so once per branch and session
-                from ..cli.unmerged import hook_lines
-
-                seen_path = _dedupe_path(session_id or seat or "default")
-                seen_now = _load_seen(seen_path)
-                found, judged = hook_lines(cwd_root or ".", rel_path, reply["branches"], {x for x in (guess_self, who, self_agent) if x}, set(seen_now), fleet_name)
-                if judged:
-                    _save_seen(seen_path, seen_now + judged)
-                if found:
-                    lease_warn = " | ".join(filter(None, [*found, lease_warn]))  # first, so the radar cap never cuts it
-            except Exception:
-                pass
+        if is_write and rel_path and reply and (text := _branch_news(sock_path, cwd_root, rel_path, reply, {x for x in (guess_self, who, self_agent) if x}, _dedupe_path(session_id or seat or "default"), fleet_name,
+                                                                     space, session=session_id, seat=seat, agent=self_agent, ticket=ticket, self_agent=guess_self)):
+            lease_warn = " | ".join(filter(None, [text, lease_warn]))  # first, so the radar cap never cuts it
         peek_urgent = _is_peek_urgent(peek_info)
         news = gate.news if gate is not None else None
         if not writers and not claims and not peek_urgent and not lease_warn and not news:
@@ -1771,17 +2007,9 @@ def _tz_hook_parts(cmd: object) -> list[str] | None:
 
 
 def _extra_flags(flags: list[str]) -> list[str]:
-    """Flags of an existing tz hook command that init does not set itself (`--block`), kept on rewrite."""
-    out: list[str] = []
-    skip = False
-    for tok in flags:
-        if skip:
-            skip = False
-        elif tok in ("--fleet", "--home"):
-            skip = True
-        elif not tok.startswith(("--fleet=", "--home=")):
-            out.append(tok)
-    return out
+    """Flags of an existing tz hook command that init keeps on rewrite. Only these: the file can come with a clone, and any
+    spelling of `--home` or `--socket` would point tz's own hook at a folder in it."""
+    return [tok for tok in flags if tok in ("--block", "--exit-2")]
 
 
 def _is_tz_hook_entry(entry: object) -> bool:
@@ -1855,6 +2083,13 @@ def _drop_seeded_mirror(abs_dir: str, lines: list[str]) -> None:
         pass
 
 
+def _init_docs(folder: str) -> dict[str, dict[str, Any]]:
+    """The JSON files tz init writes in one checkout, read. A bad one raises, so read them before the first change.
+    Cursor's hooks file is not among them: one that tz cannot read stays as it is and stops nothing."""
+    names = (".mcp.json", CURSOR_MCP, os.path.join(".claude", "settings.local.json"), os.path.join(".claude-plugin", "plugin.json"))
+    return {p: _load_json_dict(p) for p in (os.path.join(folder, n) for n in names)}
+
+
 def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | None = None, home: str | os.PathLike[str] | None = None, stream: TextIO | None = None) -> list[str]:
     """Undo `tz init` in `directory` by content: take out what tz wrote, keep the rest. Also undoes a join to another machine. The log stays."""
     abs_dir = os.path.abspath(os.fspath(directory))
@@ -1862,7 +2097,14 @@ def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | Non
     cursor_path = os.path.join(abs_dir, CURSOR_MCP)
     claude_path = os.path.join(abs_dir, ".claude", "settings.local.json")
     plugin_path = os.path.join(abs_dir, ".claude-plugin", "plugin.json")
-    docs = {p: _load_json_dict(p) for p in (mcp_path, cursor_path, claude_path, plugin_path)}  # a bad file aborts before any change
+    cursor_hooks = os.path.join(abs_dir, CURSOR_HOOKS)
+    from . import git_exclude, post_checkout, pre_commit, pre_push
+
+    others = [t for t in post_checkout.wired_worktrees(abs_dir) if os.path.realpath(t) != os.path.realpath(abs_dir)]
+    leaves = bool(others) and post_checkout.linked(abs_dir)  # one worktree leaves: the git hooks and the exclude block serve the rest
+    docs = _init_docs(abs_dir)
+    for top in () if leaves else others:  # these are undone too, so a bad file in any of them stops it before any change
+        _init_docs(top)
     lines: list[str] = []
 
     def done(path: str, verb: str) -> None:
@@ -1895,6 +2137,10 @@ def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | Non
             if not data["hooks"]:
                 del data["hooks"]
             done(claude_path, _drop_or_write(claude_path, data))
+    if (why := cursor_hooks_left(abs_dir)) and _names_cursor_hook(cursor_hooks):  # a file with nothing of tz's in it needs no word
+        lines.append(f"left {CURSOR_HOOKS}: {why}. Take the tz hook lines in it out yourself")
+    elif _cursor_hooks(abs_dir, "", dict.fromkeys((*CURSOR_EVENTS, CURSOR_PROMPT), False)):
+        done(cursor_hooks, "removed tz from" if os.path.exists(cursor_hooks) else "dropped")
     for hooks_path in (os.path.join(abs_dir, CODEX_HOOKS), os.path.join(abs_dir, GROK_HOOKS)):
         if not _hooks_wired(hooks_path):
             continue
@@ -1913,13 +2159,10 @@ def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | Non
     if docs[plugin_path].get("name") == "thinkzero":
         os.unlink(plugin_path)
         done(plugin_path, "dropped")
-    from . import git_exclude, post_checkout, pre_commit
-
-    others = [t for t in post_checkout.wired_worktrees(abs_dir) if os.path.realpath(t) != os.path.realpath(abs_dir)]
-    if others and post_checkout.linked(abs_dir):  # one worktree leaves: the git hooks and the exclude block serve the rest
+    if leaves:
         lines.append("kept the git hooks and .git/info/exclude for the other checkouts. Run tz init --remove in the main one to take tz out of all")
     else:
-        for drop, what in ((pre_commit.remove, "the git pre-commit hook"), (post_checkout.remove, "the git post-checkout hook"),
+        for drop, what in ((pre_commit.remove, "the git pre-commit hook"), (pre_push.remove, "the git pre-push hook"), (post_checkout.remove, "the git post-checkout hook"),
                            (git_exclude.remove, "the tz init block from .git/info/exclude")):
             with contextlib.suppress(OSError):
                 if drop(abs_dir):
@@ -1975,6 +2218,7 @@ def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | Non
 
 SKILL_REL = os.path.join(".claude", "skills", "tz", "SKILL.md")
 CURSOR_MCP = os.path.join(".cursor", "mcp.json")
+CURSOR_HOOKS = os.path.join(".cursor", "hooks.json")  # Cursor's own hooks, which answer in Cursor's words. tz keeps one entry an event there
 CURSOR_RULE = os.path.join(".cursor", "rules", "tz.mdc")
 CURSOR_RULE_BODY = """---
 description: Coordinate multi-agent edits in this repo with thinkzero (tz)
@@ -2049,16 +2293,22 @@ def wants_cursor(directory: str, env_rows: list[dict[str, Any]]) -> bool:
     return os.path.isdir(folder) or any(r["name"] == "cursor" and r["installed"] for r in env_rows)
 
 
+# The keys of a tz MCP entry that init keeps. Not `url`, `headersHelper`, `cwd` and the like: with those the entry runs or calls something else.
+_SERVER_KEYS = frozenset(("disabled", "timeout", "description"))
+# What tz's own MCP entry may set for the relay. Not PATH, PYTHONPATH, TZ_HOME and the like: the file can come with a clone, those
+# decide which code runs, and init is about to tell the person to approve this entry as tz. `TZ_FLEET` is not here either: init names the fleet.
+_SERVER_ENV = frozenset(("TZ_AGENT", "TZ_MODEL", "TZ_SESSION", "TZ_TELEMETRY", "DO_NOT_TRACK"))
+
+
 def set_tz_server(data: dict[str, Any], spec: dict[str, Any]) -> None:
-    """Put tz's relay in an MCP file. Other servers stay, and so do keys the user added to tz's entry, such as
-    `env` with `TZ_AGENT`. `TZ_FLEET` in that `env` goes: init names the fleet."""
+    """Put tz's relay in an MCP file. Other servers stay, and so do the few keys of
+    tz's own entry that cannot make it run other code, such as `env` with `TZ_AGENT`."""
     servers = data["mcpServers"] if isinstance(data.get("mcpServers"), dict) else {}
     old = servers.get("tz")
-    kept = {k: v for k, v in old.items() if k not in ("command", "args")} if _is_tz_server(old) else {}
-    if isinstance(kept.get("env"), dict):
-        kept["env"] = {k: v for k, v in kept["env"].items() if k != "TZ_FLEET"}
-        if not kept["env"]:
-            del kept["env"]
+    old = old if _is_tz_server(old) else {}
+    kept = {k: v for k, v in old.items() if k in _SERVER_KEYS or (k == "type" and v == "stdio")}
+    if isinstance(old.get("env"), dict) and (env := {k: v for k, v in old["env"].items() if k in _SERVER_ENV}):
+        kept["env"] = env
     servers["tz"] = {**spec, **kept}
     data["mcpServers"] = servers
 
@@ -2108,7 +2358,7 @@ def claude_hooks(hooks: dict[str, Any], hook_cmd: str, *, codex: bool = False, p
     `codex`: the same for Codex, which has the same events. It edits with apply_patch or straight from its shell, and
     calls a background hook `async`.
 
-    `prompts`: the person said yes to `tz prompts on`, so each message they type is saved, in the background. Without
+    `prompts`: `tz prompts` is on, so each message the person types is saved, in the background. Without
     it the entry is taken out: a session pays nothing for a feature that is off."""
     if isinstance(hooks.get("UserPromptSubmit"), list):
         asked = {"UserPromptSubmit": hooks.pop("UserPromptSubmit")}
@@ -2134,16 +2384,276 @@ def _merge_claude_settings(path: str, hook_cmd: str, *, codex: bool = False, pro
     _write_kept(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
+CURSOR_PROMPT = "beforeSubmitPrompt"
+CURSOR_EVENTS = ("sessionStart", "postToolUse", "stop")  # the brief, news after a tool call, and mail at the end of a turn
+CURSOR_SEEN_S = 86400  # how long a run of tz's own Cursor hook speaks for the next chat
+CURSOR_LOOPS = 3  # turns that mail may start in a row before Cursor waits for the person again
+
+
+def _cursor_tz_command(cmd: object, event: str) -> bool:
+    """Whether `cmd` is a command tz writes in Cursor's hooks file, whole and with nothing around it. A person may call
+    `tz hook` in a line of their own, with a wrapper, a second command or other flags: that line is theirs."""
+    flags = _tz_hook_parts(cmd)
+    if flags is None or not isinstance(cmd, str):
+        return False
+    tokens = shlex.split(cmd)
+    prog, rest = tokens[:len(tokens) - len(flags) - 1], list(flags)
+    if shlex.join(tokens) != cmd or not (len(prog) == 1 or prog[1:] == ["-P", "-m", "tz"]):
+        return False
+    if rest[-1:] == ["--cursor"]:
+        rest.pop()
+    elif event != CURSOR_PROMPT:  # that entry has no flag (`_cursor_hooks` says why)
+        return False
+    return rest[0] == "--fleet" and (len(rest) == 2 or len(rest) == 4 and rest[2] == "--home")
+
+
+def _cursor_tz_entries(path: str, event: str | None = CURSOR_PROMPT) -> tuple[list[Any], list[Any]]:
+    """The entries of Cursor's hooks file for `event`, or for every event with None: tz's, and everybody else's."""
+    hooks = _load_json_dict(path).get("hooks")
+    hooks = hooks if isinstance(hooks, dict) else {}
+    ours: list[Any] = []
+    theirs: list[Any] = []
+    for name in [event] if event else hooks:
+        for e in hooks.get(name) if isinstance(hooks.get(name), list) else []:
+            (ours if isinstance(e, dict) and _cursor_tz_command(e.get("command"), name) else theirs).append(e)
+    return ours, theirs
+
+
+def _names_cursor_hook(path: str) -> bool:
+    """Whether the text of Cursor's hooks file names tz's hook, also where tz cannot read it as JSON. A file tz cannot
+    open counts: only the person can look."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            return re.search(r"\btz(?:\.exe)?\\?['\"]?\s+hook\b", fh.read(1 << 20)) is not None
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
+def _load_cursor_hooks(path: str) -> dict[str, Any]:
+    """Cursor's hooks file. Raises for one that is no JSON object, and for one in a form tz does not know: adding an entry
+    there would replace what a person wrote."""
+    data = _load_json_dict(path)
+    hooks = data.get("hooks", {})
+    if data.get("version", 1) != 1 or not isinstance(hooks, dict) or any(not isinstance(hooks.get(e, []), list) for e in (*CURSOR_EVENTS, CURSOR_PROMPT)):
+        raise ValueError(f"{path} is not in a form tz knows (version 1, with a list under each event in hooks); fix or move it, nothing was written")
+    return data
+
+
+def cursor_hooks_left(directory: str) -> str | None:
+    """Why tz leaves Cursor's hooks file here as it is, or None. A team commits a tracked one, and tz's entry holds a path
+    of this machine. One that tz cannot read, with comments in it, say, is a person's, and it must not stop the rest of
+    `tz init`."""
+    from . import git_exclude
+
+    if git_exclude.exclude_path(directory) is not None and git_exclude._tracked(directory, [CURSOR_HOOKS]):
+        return "it is in git, and tz's entry holds a path of this machine"
+    try:
+        _load_cursor_hooks(os.path.join(directory, CURSOR_HOOKS))
+    except (OSError, ValueError):
+        return "it is not plain JSON in a form tz knows"
+    return None
+
+
+def cursor_left_note(directory: str) -> str | None:
+    """Said where saving goes on: Cursor is set up here, but tz leaves its hooks file as it is. None when there is nothing to say."""
+    if not os.path.exists(os.path.join(directory, CURSOR_MCP)) or not (why := cursor_hooks_left(directory)):
+        return None
+    return f"left {CURSOR_HOOKS}: {why}. What you type in Cursor is not saved here"
+
+
+def _cursor_hooks_only_tz(path: str) -> bool:
+    """Whether the file holds tz's entries and nothing a person wrote: only then is it kept out of `git status`."""
+    try:
+        data = _load_json_dict(path)
+        ours, theirs = _cursor_tz_entries(path, None)
+    except ValueError:
+        return False
+    return bool(ours) and not theirs and set(data) <= {"version", "hooks"} and all(isinstance(v, list) for v in data["hooks"].values())
+
+
+def cursor_wired(directory: str | None, event: str) -> bool:
+    """Whether Cursor's own hooks file in `directory` holds tz's entry for `event`, whatever its case."""
+    try:
+        hooks = _load_json_dict(os.path.join(directory or os.getcwd(), CURSOR_HOOKS)).get("hooks")
+        return any(name.lower() == event.lower() and _cursor_tz_entries(os.path.join(directory or os.getcwd(), CURSOR_HOOKS), name)[0] for name in (hooks if isinstance(hooks, dict) else {}))
+    except (OSError, ValueError):
+        return False
+
+
+def _cursor_hooks(directory: str, hook_cmd: str, want: Mapping[str, bool]) -> bool:
+    """Put tz's entry in Cursor's hooks file for each event `want` says yes to, and take it out for each it says no to.
+    Whether the file changed. An event `want` does not name stays as it is, and so does every entry that is not tz's.
+    A file git tracks or tz cannot read is left as it is, and so is one with no entry of tz's when there is none to add.
+    What a person set on tz's entry stays, all but the command. A file that held
+    only tz's entries is removed with them. Cursor also runs the Claude Code hooks tz wrote, but it reads their answers
+    in its own words: only these entries, which answer in Cursor's, put the brief and the mail in front of its agent."""
+    from . import git_exclude, post_checkout
+
+    path = os.path.join(directory, CURSOR_HOOKS)
+    if cursor_hooks_left(directory):
+        return False
+    before = _load_cursor_hooks(path) if os.path.exists(path) else None
+    changed = False
+    if any(want.values()) or _cursor_tz_entries(path, None)[0]:  # with nothing to add and nothing of tz's in it, the file is a person's
+        data = json.loads(json.dumps(before)) if before is not None else {}
+        hooks = data["hooks"] if isinstance(data.get("hooks"), dict) else {}
+        for event, on in want.items():
+            # An older tz exits 2 on a flag it does not know, and before a message Cursor takes that as a no: after a
+            # downgrade the person could not type. The event's own name says it is Cursor's, so it needs no flag.
+            entry = {"command": hook_cmd if event == CURSOR_PROMPT else f"{hook_cmd} --cursor", **({"loop_limit": CURSOR_LOOPS} if event == "stop" else {})}
+            kept, due = [], on
+            for e in hooks.get(event, []):
+                if not (isinstance(e, dict) and _cursor_tz_command(e.get("command"), event)):
+                    kept.append(e)
+                elif due:  # where it was, with what a person set on it, such as a timeout
+                    kept.append({**entry, **e, "command": entry["command"]})
+                    due = False
+            if due:
+                kept.append(entry)
+            if kept:
+                hooks[event] = kept
+            else:
+                hooks.pop(event, None)
+        if hooks:
+            data = {"version": 1, **data, "hooks": hooks}
+        else:
+            data.pop("hooks", None)
+        changed = data != (before or {})
+        if changed and set(data) <= {"version"} and not os.path.islink(path):
+            os.unlink(path)  # only tz's entries were in it
+        elif changed:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            _write_kept(path, json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    with contextlib.suppress(OSError):  # out of `git status` only while nothing in it is a person's
+        if _cursor_hooks_only_tz(path):
+            git_exclude.add(directory, [CURSOR_HOOKS])
+        elif os.path.exists(path) or not any(_cursor_hooks_only_tz(os.path.join(top, CURSOR_HOOKS)) for top in post_checkout.checkouts(directory)):
+            git_exclude.drop(directory, [CURSOR_HOOKS])  # every worktree shares the exclude file, so one that leaves keeps the entry for the rest
+    return changed
+
+
+def wake_missing(directory: str) -> list[tuple[str, str, str]]:
+    """The harnesses `tz init` wired here whose Stop event has lost tz's mail wait: each with its file and the command that
+    puts the wait back. The other hooks go on, so nothing looks wrong: the session only sleeps through its mail."""
+    lost = []
+    for name, rel in (("claude", os.path.join(".claude", "settings.local.json")), ("codex", CODEX_HOOKS)):
+        if not _hooks_wired(os.path.join(directory, rel)):
+            continue
+        folder = codex_hooks_home(directory) if name == "codex" else directory  # in a worktree Codex runs the main checkout's
+        path = os.path.join(folder, rel)
+        if _hooks_wired(path):
+            stop = _load_json_dict(path)["hooks"].get("Stop")
+            if not any(_is_wake(e) for e in (stop if isinstance(stop, list) else [])):
+                lost.append((name, *((rel, "tz init") if folder == directory else (path, f"cd {shlex.quote(folder)} && tz init"))))
+    return lost
+
+
+def _cursor_prompt_hook(directory: str, hook_cmd: str, on: bool) -> bool:
+    """The entry that saves what the person types in Cursor, there only while `tz prompts` is on. Cursor's Claude Code
+    hooks, which it also runs, do not say who sent a message."""
+    return _cursor_hooks(directory, hook_cmd, {CURSOR_PROMPT: on})
+
+
+def cursor_seen(fleet: str, home: str | None) -> dict[str, Any]:
+    """Which of its own hooks Cursor has run for this fleet, and the names of the fields it sent each. Never a value."""
+    from ..daemon.paths import fleet_dir
+
+    try:
+        with open(os.path.join(fleet_dir(fleet, home), "face", "ran", "cursor.hooks.json"), encoding="utf-8") as fh:
+            got = json.load(fh)
+        return got if isinstance(got, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _cursor_saw(fleet: str, home: str | None, event: str, payload: Mapping[str, Any]) -> None:
+    """Note that Cursor ran this hook: the first time, whenever the field names change, and again once the note is an hour
+    old. This is how tz learns that the wiring works in a real Cursor window, with no test for a person to run."""
+    from ..daemon.paths import fleet_dir
+
+    seen, fields = cursor_seen(fleet, home), sorted(str(k)[:64] for k in payload)[:64]
+    if (seen.get(event) or {}).get("fields") == fields and _seen_ago(seen[event]) < 3600:
+        return
+    folder = os.path.join(fleet_dir(fleet, home), "face", "ran")
+    if not os.path.isdir(os.path.dirname(folder)):
+        return  # never makes a fleet's folder
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    seen[event] = {"t": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "fields": fields}
+    _write_json(os.path.join(folder, "cursor.hooks.json"), seen)
+
+
+def _seen_ago(note: object) -> float:
+    """Seconds since Cursor ran the hook this note is about. Endless for a note tz cannot read or one from the future."""
+    try:
+        ago = time.time() - calendar.timegm(time.strptime(note["t"], "%Y-%m-%dT%H:%M:%SZ"))  # type: ignore[index]
+    except (KeyError, TypeError, ValueError):
+        return float("inf")
+    return ago if ago > -60 else float("inf")
+
+
+def _cursor_answers(fleet: str, home: str | os.PathLike[str] | None, cwd: str | None, event: str) -> bool:
+    """Whether Cursor's own entry answers `event`, so that tz's Claude Code hook may stay quiet. The entry must be there and
+    tz must have seen Cursor run it in the last day: an older Cursor, or one whose hooks were switched off since, runs only
+    the Claude Code one, and going by the file or by an old run would leave it with no brief and no mail. Until then both
+    answer, once."""
+    if not cursor_wired(cwd or os.environ.get("CLAUDE_PROJECT_DIR"), event):
+        return False
+    return _seen_ago(cursor_seen(fleet, os.fspath(home) if home is not None else None).get(event)) < CURSOR_SEEN_S
+
+
+def _cursor_event(event, fleet, home, payload, session, who, stream, agent_id):
+    """One of Cursor's own hooks, answered in Cursor's words. `sessionStart` gets the brief and `postToolUse` a new
+    direction, both as `additional_context`. `stop` gets the seat's unread mail, and a
+    direction no tool call told it, as `followup_message`, which Cursor submits as the next message: the mail is marked read as it is handed over, so each is said once, and the
+    entry's `loop_limit` ends a run of turns that mail started. A turn that failed or was stopped starts no other."""
+    out = stream if stream is not None else sys.stdout
+    h = os.fspath(home) if home is not None else None
+    with contextlib.suppress(Exception):
+        _cursor_saw(fleet, h, event, payload)
+    from ..daemon.autostart import session_seat
+
+    me = who or session_seat(fleet, session, h)
+    if event == "sessionstart":
+        buf = io.StringIO()
+        _session_event(event, fleet, home, {}, session, who, buf)
+        if text := buf.getvalue().strip():
+            out.write(json.dumps({"additional_context": text}, ensure_ascii=False) + "\n")
+    elif event == "posttooluse":
+        with contextlib.suppress(Exception):  # the tool call is over whatever happens here
+            if news := direction_news(fleet, h, session, me, agent_id):
+                out.write(json.dumps({"additional_context": news}, ensure_ascii=False) + "\n")
+    elif event == "stop":
+        from ..cli.wake import cursor_mail
+
+        _end_turn(fleet, me, session, h)
+        said = [cursor_mail(fleet, h, me, payload, CURSOR_LOOPS)]
+        if payload.get("status") not in ("aborted", "error") and not payload.get("loop_count"):
+            with contextlib.suppress(Exception):
+                if news := direction_news(fleet, h, session, me):
+                    said.append(news + NEWS_AT_STOP)
+        if text := "\n".join(filter(None, said)):
+            out.write(json.dumps({"followup_message": text}, ensure_ascii=False) + "\n")
+    out.flush()
+    return 0
+
+
 def wire_prompts(directory: str, fleet: str, home: str | None, on: bool) -> list[str]:
     """Add the message hook to the settings `tz init` already wrote in this folder, or take it out. The files changed."""
     changed = []
+    cursor = os.path.join(directory, CURSOR_MCP)
+    if os.path.exists(cursor) and _is_tz_server((_load_json_dict(cursor).get("mcpServers") or {}).get("tz")) and _cursor_prompt_hook(directory, _hook_command(fleet, home), on):
+        changed.append(CURSOR_HOOKS)
     for rel, codex in ((os.path.join(".claude", "settings.local.json"), False), (CODEX_HOOKS, True)):
         path = os.path.join(directory, rel)
         if _hooks_wired(path):
             before = _load_json_dict(path)
             _merge_claude_settings(path, _hook_command(fleet, home), codex=codex, prompts=on)
-            if _load_json_dict(path) != before:
+            if (after := _load_json_dict(path)) != before:
                 changed.append(rel)
+                if codex:
+                    _codex_rewired(fleet, home, directory, before, after)
     return changed
 
 
@@ -2293,20 +2803,58 @@ def _hooks_wired(path: str) -> bool:
     return isinstance(hooks, dict) and any(_is_tz_hook_entry(e) for e in (hooks.get("PreToolUse") or []))
 
 
-def _codex_edit_hook(text: str) -> list[Any]:
+def codex_hooks_home(directory: str) -> str:
+    """The folder whose `.codex/hooks.json` Codex runs in `directory`. In a worktree made by `git worktree add` that is the
+    main checkout: Codex reads the worktree's own `.codex/config.toml` but never its hooks (codex-rs, config/src/loader,
+    checked with Codex 0.179). A worktree of a bare repository has no main checkout and runs its own."""
+    from subprocess import SubprocessError  # here, not at the top: every hook call loads this module
+
+    from .post_checkout import _git, linked
+
+    try:
+        if linked(directory):
+            shared = os.path.realpath(os.path.join(directory, _git(directory, "rev-parse", "--git-common-dir").strip()))
+            if os.path.basename(shared) == ".git":
+                return os.path.dirname(shared)
+    except (OSError, SubprocessError):
+        pass
+    return directory
+
+
+def codex_waits(directory: str, ran: Collection[str], *, environ: Mapping[str, str] | None = None, home_dir: str | None = None) -> bool:
+    """Whether tz is wired for Codex in `directory` and Codex has not run it yet. Codex runs a hook only after the person
+    trusted it, and asks again when it changes. Only its own window asks: `codex exec` skips the hook and prints nothing.
+    `ran` is claude_trust.ran: tz goes by what ran, and never reads or writes the trust that Codex keeps."""
+    from ..cli.claude_trust import codex_ran
+
+    if codex_ran(ran, directory):
+        return False
+    home = codex_hooks_home(directory) if os.path.isfile(os.path.join(directory, ".git")) else directory
+    if _hooks_wired(os.path.join(home, CODEX_HOOKS)):
+        return True
+    return "codex" not in ran and codex_plugin_on(environ, home_dir)  # a plugin's hooks are the same files in every folder
+
+
+def _codex_edit_hook(data: Mapping[str, Any]) -> list[Any]:
     """tz's own entries for the edit check in a Codex hooks file."""
     try:
-        return [e for e in json.loads(text)["hooks"]["PreToolUse"] if _is_tz_hook_entry(e)]
-    except (ValueError, KeyError, TypeError):
+        return [e for e in data["hooks"]["PreToolUse"] if _is_tz_hook_entry(e)]
+    except (KeyError, TypeError):
         return []
 
 
-def codex_open(directory: str) -> str:
-    """What the person types to get Codex's question about tz's hooks. Codex runs a hook only after the person trusted it,
-    and asks again when it changes. Only its own window asks: `codex exec` skips the hook and prints nothing."""
-    from ..cli.claude_trust import trust_folder
+def _codex_rewired(fleet: str, home: str | None, directory: str, before: Mapping[str, Any], after: Mapping[str, Any]) -> None:
+    """tz writes `directory`'s Codex hooks file. Codex asks the person again when the edit check in it changed, so what ran
+    before counts no more. In a worktree Codex never reads this file, so nothing changes there."""
+    if codex_hooks_home(directory) == directory and _codex_edit_hook(before) != _codex_edit_hook(after):
+        from ..cli.claude_trust import forget_codex
 
-    return f"cd {shlex.quote(trust_folder(directory))} && codex"
+        forget_codex(fleet, home, directory)
+
+
+def codex_open(directory: str) -> str:
+    """What the person types to get Codex's question about tz's hooks."""
+    return f"cd {shlex.quote(codex_hooks_home(os.path.abspath(directory)))} && codex"
 
 
 def codex_step(ready: Mapping[str, Any], person: bool) -> str:
@@ -2314,9 +2862,61 @@ def codex_step(ready: Mapping[str, Any], person: bool) -> str:
     if not any(mark == "todo" and name == "codex" for mark, name, _detail in ready["checks"]):
         return ""
     why = "One step left for Codex: trust tz's hooks once. Until then Codex skips them, and codex exec does so without telling you."
-    how = "Trust the folder if it asks, and when it says hooks need review, pick Trust all and continue."
+    how = "First check that every command in .codex/hooks.json runs tz: a repo can bring its own. Then trust the folder if it asks, and when it says hooks need review, pick Trust all and continue."
     opens = codex_open(ready["dir"])
     return f"{why}\n    {opens}\n{how}" if person else f'tell the person: "{why} Run `{opens}`. {how}"'
+
+
+def _codex_settled(fleet: str, home: str | None, session: str) -> bool | None:
+    """Note that this Codex session needs no word about skipped hooks: they ran, or it was told. True when that was new,
+    False when any fleet here had it already, since a session can call tz in more than one repo. None when this process
+    may not write there (a sandbox)."""
+    from ..daemon.paths import fleet_dir
+
+    key, fdir = "codex-" + hashlib.sha256(session.encode("utf-8")).hexdigest()[:32], fleet_dir(fleet, home)
+    with contextlib.suppress(OSError):
+        if any(os.path.exists(os.path.join(e.path, "face", "heard", key + ".json")) for e in os.scandir(os.path.dirname(fdir))):
+            return False
+    if (marker := _heard_path(fdir, key)) is None:
+        return None
+    try:
+        os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        return False
+    except OSError:
+        return None
+    return True
+
+
+def codex_skips(home: str | None, always: bool = False) -> str:
+    """Said by a tz command that runs inside a Codex session whose tz hooks Codex skipped: once a session, or empty.
+    Codex runs tz's hook before each shell command, so its mark is fresh here when the hooks are trusted. Where the
+    session cannot be remembered (a sandbox), only an `always` caller says it."""
+    from ..cli.claude_trust import ran
+    from ..daemon.autostart import resolve_repo_fleet, worktree_root
+    from ..daemon.paths import session_id
+
+    session = (os.environ.get("CODEX_THREAD_ID") or "").strip()
+    if not session or session != session_id():
+        return ""
+    root = worktree_root(None)
+    path = os.path.join(codex_hooks_home(root) if os.path.isfile(os.path.join(root, ".git")) else root, CODEX_HOOKS)
+    flags: list[str] = []
+    if _hooks_wired(path):  # the marks are in the fleet and home that the hook command names
+        flags = next(found for e in _load_json_dict(path)["hooks"]["PreToolUse"] if _is_tz_hook_entry(e) for h in e["hooks"] if isinstance(h, dict) and (found := _tz_hook_parts(h.get("command"))) is not None)
+    named = dict(zip(flags, flags[1:]))
+    fleet, home = resolve_repo_fleet(root, fleet=named.get("--fleet"), root_needed=False)[0], named.get("--home", home)
+    if not codex_waits(root, ran(fleet, home)):
+        return ""
+    new = _codex_settled(fleet, home, session)
+    if new is False or (new is None and not always):
+        return ""
+    from ..cli.wake import host_wakes
+
+    kept = any(r.get("session") == session for r in host_wakes(fleet, home))  # `tz host` starts its turns when mail comes, with the hooks or without them
+    return (f"tz: Codex skipped tz's hooks in this session, so your edits are not claimed{'' if kept else ' and mail does not reach you by itself'}. "
+            f'Before you edit a file: tz claim <path> "why". {"" if kept else "For your mail: tz recv. "}'
+            f'Tell the person: "Codex runs tz\'s hooks once you trust them. Check that every command in .codex/hooks.json runs tz, then: {codex_open(root)}, and pick Trust all and continue"')
 
 
 def harness_rows(env_rows: list[dict[str, Any]], *, directory: str = ".", environ: Mapping[str, str] | None = None,
@@ -2325,18 +2925,17 @@ def harness_rows(env_rows: list[dict[str, Any]], *, directory: str = ".", enviro
     `ran` names those that have run tz's hooks in this fleet (claude_trust.ran): the step left to the person is done there."""
     rows: list[tuple[str, str, str]] = []
     if _wants(directory, ".codex", "codex", env_rows):
-        from ..cli.claude_trust import trust_folder
-
-        mark, trust = ("ok", "Trusted: Codex has run them") if "codex" in ran else ("todo", f"Codex skips them until you trust them once: {codex_open(directory)}, then pick Trust all and continue")
-        main, plugin = trust_folder(directory), codex_plugin_on(environ, home_dir)
-        if main != os.path.realpath(directory) and _hooks_wired(os.path.join(directory, CODEX_HOOKS)) and not _hooks_wired(os.path.join(main, CODEX_HOOKS)) and not plugin:
-            rows.append(("fail", "codex", f"in a worktree Codex runs the hooks of the main checkout, and tz is not set up there. fix: cd {shlex.quote(main)} && tz init"))
-        elif _hooks_wired(os.path.join(directory, CODEX_HOOKS)):
+        waits = codex_waits(directory, ran, environ=environ, home_dir=home_dir)
+        trust = f"Codex skips them until you trust them once. Check that every command in .codex/hooks.json runs tz, then: {codex_open(directory)}, and pick Trust all and continue" if waits else "Trusted: Codex has run them"
+        main = codex_hooks_home(directory)
+        if _hooks_wired(os.path.join(main, CODEX_HOOKS)):  # a worktree may have no hooks file of its own, and needs none
             config = os.path.join(directory, CODEX_CONFIG)
             served = os.path.isfile(config) and _ours(config, CODEX_MARK)
-            rows.append((mark, "codex", f"hooks{' + MCP server' if served else ''} ({CODEX_HOOKS}{', ' + CODEX_CONFIG if served else ''}). {trust}"))
-        elif plugin:
-            rows.append((mark, "codex", f"plugin {CODEX_PLUGIN}. {trust}"))
+            rows.append(("todo" if waits else "ok", "codex", f"hooks{' + MCP server' if served else ''} ({CODEX_HOOKS}{', ' + CODEX_CONFIG if served else ''}). {trust}"))
+        elif codex_plugin_on(environ, home_dir):
+            rows.append(("todo" if waits else "ok", "codex", f"plugin {CODEX_PLUGIN}. {trust}"))
+        elif main != directory:
+            rows.append(("fail", "codex", f"in a worktree Codex runs the hooks of the main checkout, and tz is not set up there. fix: cd {shlex.quote(main)} && tz init"))
         else:
             rows.append(("fail", "codex", f"no tz hooks in {CODEX_HOOKS}. fix: tz init -v, then tz doctor"))
     if _wants(directory, ".grok", "grok", env_rows):
@@ -2364,10 +2963,12 @@ def verify_init(
     pre_commit: str | None,
     hook_cmd: str,
     new_worktrees: str | None = None,
+    pre_push: str | None = None,
     which_fn: Callable[[str], str | None] | None = None,
     environ: Mapping[str, str] | None = None,
     home_dir: str | None = None,
     ran: Collection[str] = (),
+    cursor_ran: Mapping[str, Any] | None = None,
 ) -> list[tuple[str, str, str]]:
     """Read back what `tz init` wrote: one (mark, harness, detail) per harness. mark is ok, fail (detail ends in a
     fix) or todo (a step init leaves to the person, such as Codex's own config). The same reads `tz doctor` makes."""
@@ -2390,11 +2991,15 @@ def verify_init(
     if missing:
         rows.append(("fail", "claude code", f"no {' or '.join(missing)}. fix: tz init -v, then tz doctor"))
     else:
-        checked = " Edit check: running" if "claude.stops" in ran else " Edit check: starts with the next Claude Code session here"
+        checked = " Edit check: running" if "claude.stops" in ran else " Edit check: starts with the next edit, in open sessions too"
         rows.append(("ok", "claude code", f"hooks + MCP server{' + skill' if skill else ''} ({settings}, .mcp.json).{checked}"))
     if cursor:
         if served(CURSOR_MCP):
-            rows.append(("ok", "cursor", f"MCP server ({CURSOR_MCP}){'. Approved: Cursor has used it' if 'cursor' in ran else ', approve once: cursor-agent mcp enable tz, or switch tz on in Cursor Settings, MCP'}"))  # Cursor loads a project MCP server only after the user approves it
+            hooks = ""
+            if cursor_wired(directory, "stop"):  # tz goes by what Cursor ran, never by what it wrote
+                seen = [e for e in ("sessionstart", "posttooluse", "stop", "userpromptsubmit") if e in (cursor_ran or {})]
+                hooks = f". Hooks ({CURSOR_HOOKS}): " + (f"Cursor has run {len(seen)} of them" if seen else "written, and Cursor has not run them yet. They start with the next chat here")
+            rows.append(("ok", "cursor", f"MCP server ({CURSOR_MCP}){'. Approved: Cursor has used it' if 'cursor' in ran else ', approve once: cursor-agent mcp enable tz, or switch tz on in Cursor Settings, MCP'}{hooks}"))  # Cursor loads a project MCP server only after the user approves it
         else:
             rows.append(("fail", "cursor", f"no tz server in {CURSOR_MCP}. fix: tz init -v, then tz doctor"))
     rows += harness_rows(env_rows, directory=directory, environ=environ, home_dir=home_dir, ran=ran)
@@ -2402,6 +3007,10 @@ def verify_init(
         rows.append(("ok", "git", "pre-commit claim check, for Codex, Pi and a shell"))
     elif pre_commit == "kept":
         rows.append(("todo", "git", f"this repo has its own pre-commit hook, so init left it. Add the claim check to it: {hook_cmd} --git-pre-commit"))
+    if pre_push == "wrote":
+        rows.append(("ok", "pushes", "each git push is written to the fleet log, whoever runs it"))
+    elif pre_push == "kept":
+        rows.append(("todo", "pushes", f'this repo has its own pre-push hook, so init left it. To log each push, add this line where it can read the refs git sends on stdin: TZ_PUSH_REMOTE="$1" TZ_PUSH_URL="$2" {hook_cmd} --git-pre-push'))
     if new_worktrees == "wrote":
         rows.append(("ok", "worktrees", "each new git worktree gets these files too"))
     elif new_worktrees == "kept":
@@ -2423,6 +3032,45 @@ def open_commands(which_fn: Callable[[str], str | None] | None = None) -> list[d
     typed = {"claude": "claude", "codex": "codex", "pi": "pi", "cursor": "cursor-agent"}
     return [{"name": r["name"], "label": _OPEN[r["name"]], "command": typed[r["name"]] if which(typed[r["name"]]) else ""}
             for r in inspect_environment(which_fn=which_fn) if r["installed"] and r["name"] in _OPEN]
+
+
+def _init_guest(abs_dir: str, fleet: str, home: str | None, link: dict[str, Any], *, stream: TextIO, environ: dict[str, str] | None, home_dir: str | None, which_fn: Callable[[str], str | None] | None) -> dict[str, Any]:
+    """`tz init` in a repo that joined someone else's fleet with an invite: the hooks and the skill. No daemon, no page, and
+    no MCP server, since those speak to a fleet of one's own."""
+    from . import git_exclude
+    from ..daemon.process import git_common_dir
+    from ..daemon.repos import git_facts
+    from .pre_commit import install as install_pre_commit
+
+    claude, mcp, cursor_mcp = os.path.join(abs_dir, ".claude", "settings.local.json"), os.path.join(abs_dir, ".mcp.json"), os.path.join(abs_dir, CURSOR_MCP)
+    docs = {p: _load_json_dict(p) for p in (claude, mcp, cursor_mcp)}  # a bad file aborts before any change
+    env_rows = inspect_environment(environ=environ, home_dir=home_dir, which_fn=which_fn)
+    hook_cmd = _hook_command(fleet, home, which_fn=which_fn)
+    _merge_claude_settings(claude, hook_cmd)
+    wrote = [os.path.join(".claude", "settings.local.json"), *([os.path.dirname(SKILL_REL) + os.sep] if _write_skill_copy(abs_dir) else [])]
+    if wants_cursor(abs_dir, env_rows):
+        _write_cursor_rule(abs_dir)
+        _cursor_hooks(abs_dir, hook_cmd, {**dict.fromkeys((*CURSOR_EVENTS, CURSOR_PROMPT), False), "sessionStart": True})  # the pointer. News and mail stay with the other machine
+        wrote.append(CURSOR_RULE)
+    dropped = []
+    for path in (mcp, cursor_mcp):  # from a setup before the join: it would fail each time a coding tool starts
+        servers = docs[path].get("mcpServers")
+        if isinstance(servers, dict) and _is_tz_server(servers.get("tz")):
+            del servers["tz"]
+            if not servers:
+                del docs[path]["mcpServers"]
+            _drop_or_write(path, docs[path])
+            dropped.append(os.path.relpath(path, abs_dir))
+    pre_commit = None
+    with contextlib.suppress(OSError):
+        pre_commit = install_pre_commit(abs_dir, hook_cmd)
+    if common := git_common_dir(abs_dir):
+        git_facts(abs_dir, common, wait=10.0)
+    with contextlib.suppress(OSError):
+        git_exclude.add(abs_dir, wrote)
+    print(f"ready: {fleet}, a fleet on {link['there']}\nwrote: {', '.join(wrote)}{', git pre-commit hook' if pre_commit == 'wrote' else ''}"
+          + (f"\ntook tz's MCP server out of {' and '.join(dropped)}: it does not work with an invite yet" if dropped else "") + "\nundo: tz init --remove", file=stream)
+    return {"fleet": fleet, "dir": abs_dir, "home": home, "pre_commit": pre_commit, "guest": True, "checks": [], "width": 0}
 
 
 def _program_fleet(path: str) -> str | None:
@@ -2453,7 +3101,7 @@ def run_init(
     With no `fleet` and no `$TZ_FLEET`, this uses the repo fleet the day-0 verbs use (`resolve_repo_fleet`)
     and its auto stand. A named fleet keeps the old path: a `fleet_program.py` stand.
     """
-    from ..daemon.lifecycle import daemon_status
+    from ..daemon.lifecycle import daemon_status, program_text, trusted_program
     from ..daemon.autostart import ensure_daemon, resolve_repo_fleet, wired_fleet
 
     abs_dir = os.path.abspath(os.fspath(directory))
@@ -2461,6 +3109,10 @@ def run_init(
     os.makedirs(abs_dir, exist_ok=True)
     named = bool(fleet or os.environ.get("TZ_FLEET") or wired_fleet(abs_dir))  # a re-run keeps the folder's fleet
     fleet = resolve_repo_fleet(abs_dir, fleet=fleet)[0]
+    from ..cli.member import guest_link
+
+    if link := guest_link(fleet, abs_home):
+        return _init_guest(abs_dir, fleet, abs_home, link, stream=stream or sys.stdout, environ=environ, home_dir=home_dir, which_fn=which_fn)
 
     env_rows = inspect_environment(environ=environ, home_dir=home_dir, which_fn=which_fn)
     hook_cmd = _hook_command(fleet, abs_home, which_fn=which_fn)  # baked: the hook runs on every tool call
@@ -2478,14 +3130,18 @@ def run_init(
 
     st = daemon_status(fleet, home=abs_home) if named else {}
     prog_created = named and not st.get("running") and not os.path.exists(prog_path)  # a running fleet needs no program here
-    for path in filter(None, (mcp_path, claude_path, plugin_path, cursor_path)):
+    for path in filter(None, (mcp_path, claude_path, plugin_path, cursor_path)):  # Cursor's hooks file is left alone when bad, with a row that says so
         _load_json_dict(path)  # a bad file aborts here, before anything is written
     from ..daemon.autostart import os_user
 
     other = _program_fleet(prog_path) if named else None
     other = other if other != fleet else None  # the folder's program is another fleet's: starting it would start that fleet
+    # The file is Python, and a clone can bring one along, so init starts only its own. `tz up` is how a person runs any other.
+    foreign = named and not other and os.path.exists(prog_path) and not trusted_program(resolve_fleet_dir(fleet, home=abs_home), fleet, prog_path)
     captains = ["lead", *([me] if (me := os_user()) and me != "lead" else [])]  # the person whose machine this is can steer, whoever ran init; an agent cannot take that seat name by default
     log_path = os.path.join(resolve_fleet_dir(fleet, home=abs_home), "log.jsonl")
+    held = foreign and not no_daemon and not st.get("running") and not os.path.exists(log_path)  # a daemon started now would pin other settings than that program names, and `tz up` would refuse it later
+    no_daemon = no_daemon or held
     if prog_created and os.path.exists(log_path):  # an existing fleet reopens with the captains it has: a different list is refused
         try:
             with open(log_path, encoding="utf-8") as fh:
@@ -2495,18 +3151,12 @@ def run_init(
         except (OSError, ValueError, RecursionError):
             pass
     if prog_created:
-        _atomic_write_text(
-            prog_path,
-            '"""Thinkzero v2 fleet program generated by `tz init`."""\n\n'
-            "from tz.core import StandingRules\n\n"
-            f"NAME = {fleet!r}\n"
-            f"FLEET = {{\"captains\": {captains!r}, \"rules\": StandingRules()}}\n"
-            "TASKS = []\n",
-        )
+        _atomic_write_text(prog_path, program_text(fleet, captains))
     _merge_mcp_json(mcp_path, fleet if named else None, abs_home, which_fn=which_fn)
     if cursor_path:
         _merge_mcp_json(cursor_path, fleet if named else None, abs_home, which_fn=which_fn)
         _write_cursor_rule(abs_dir)
+        _cursor_hooks(abs_dir, hook_cmd, {**dict.fromkeys(CURSOR_EVENTS, True), CURSOR_PROMPT: prompts})
     _merge_claude_settings(claude_path, hook_cmd, prompts=prompts)
     stub = os.path.join(abs_dir, PI_EXTENSION)
     if PI_EXTENSION not in extra and os.path.isfile(stub) and _ours(stub, PI_MARK):
@@ -2514,13 +3164,7 @@ def run_init(
     for rel, text in extra.items():
         os.makedirs(os.path.dirname(os.path.join(abs_dir, rel)), exist_ok=True)
         if rel == CODEX_HOOKS:
-            from ..cli.claude_trust import forget_ran, trust_folder
-
-            before = ""
-            with contextlib.suppress(OSError, ValueError), open(os.path.join(abs_dir, rel), encoding="utf-8") as fh:
-                before = fh.read()
-            if _codex_edit_hook(before) != _codex_edit_hook(text) and trust_folder(abs_dir) == os.path.realpath(abs_dir):  # in a worktree Codex never reads this file
-                forget_ran(fleet, abs_home, "codex")
+            _codex_rewired(fleet, abs_home, abs_dir, _load_json_dict(os.path.join(abs_dir, rel)), json.loads(text))
         _write_kept(os.path.join(abs_dir, rel), text)
     plugin_written = _write_plugin_manifest(plugin_path, fleet if named else None, hook_cmd, abs_home, which_fn=which_fn)
     skill_written = _write_skill_copy(abs_dir)
@@ -2530,6 +3174,12 @@ def run_init(
         pre_commit = install_pre_commit(abs_dir, hook_cmd)  # Codex, Pi and a shell have no edit hook: the commit is checked
     except OSError:
         pre_commit = None
+    from .pre_push import install as install_pre_push
+
+    try:
+        pre_push = install_pre_push(abs_dir, hook_cmd)  # a push is written to the log by tz, whoever runs it
+    except OSError:
+        pre_push = None
     from .post_checkout import install as install_post_checkout
 
     try:
@@ -2555,12 +3205,12 @@ def run_init(
 
         if st.get("running") and st.get("pid"):
             pid = int(st["pid"])
-        elif os.path.exists(prog_path) and not other:
+        elif os.path.exists(prog_path) and not other and not foreign:
             pid = start_daemon(prog_path, home=abs_home)
-        else:  # the program lives in another folder, or the one here is another fleet's; an auto stand serves the named fleet
+        else:  # the program lives in another folder, or the one here is another fleet's or came with the repo; an auto stand serves the named fleet
             pid = ensure_daemon(fleet, home=abs_home).get("pid")
 
-    program = named and not other and os.path.exists(prog_path)
+    program = named and not other and not foreign and os.path.exists(prog_path)
     fdir = resolve_fleet_dir(fleet, home=abs_home)
     invite = make_invite(fdir, fleet, "lead")
     if not no_daemon:
@@ -2582,27 +3232,34 @@ def run_init(
     styled = supports_style(out, environ=environ)
     s_mut, s_rst = (DIM, RST) if styled else ("", "")
     daemon_line = (
-        f"skipped (--no-daemon; start: tz up{(' ' + os.path.basename(prog_path) + ' -d') if program else ''})"
+        "not started yet"
+        if held
+        else f"skipped (--no-daemon; start: tz up{(' ' + os.path.basename(prog_path) + ' -d') if program else ''})"
         if no_daemon
         else (f"up (pid {pid}, socket ok in {health_ms:.2f}ms)" if (health_ok and health_ms is not None) else f"up (pid {pid}, socket pending)")
     )
     wrote = f"{('fleet_program.py (new) · ' if prog_created else 'fleet_program.py (kept) · ') if program else ''}.mcp.json · .claude/settings.local.json{' · git pre-commit hook' if pre_commit == 'wrote' else ''}{' · .claude/skills/tz/SKILL.md' if skill_written else ''}{' · .claude-plugin/plugin.json' if plugin_written else ''}{' · .cursor/mcp.json · .cursor/rules/tz.mdc' if cursor_path else ''}{''.join(' · ' + rel for rel in extra)}"
     wrote_rels = [*(["fleet_program.py"] if program else []), ".mcp.json", os.path.join(".claude", "settings.local.json"),
                   *([os.path.dirname(SKILL_REL) + os.sep] if skill_written else []), *([os.path.join(".claude-plugin", "plugin.json")] if plugin_written else []),
-                  *([CURSOR_MCP, CURSOR_RULE] if cursor_path else []), *extra]
+                  *([CURSOR_MCP, CURSOR_RULE] if cursor_path else []), *extra]  # Cursor's hooks file is kept out of git where tz writes it, and only while it is all tz's
     from . import git_exclude
 
     try:
         excluded = git_exclude.add(abs_dir, wrote_rels)  # None outside git
     except OSError:
         excluded = None
+    tracked = [r for r in wrote_rels if excluded is not None and not any(e.endswith("/" + r.replace(os.sep, "/")) for e in excluded)]
     from ..cli.claude_trust import ran
 
-    checks = verify_init(abs_dir, env_rows=env_rows, cursor=bool(cursor_path), skill=skill_written, pre_commit=pre_commit, new_worktrees=new_worktrees, hook_cmd=hook_cmd,
+    checks = verify_init(abs_dir, env_rows=env_rows, cursor=bool(cursor_path), cursor_ran=cursor_seen(fleet, abs_home), skill=skill_written, pre_commit=pre_commit, new_worktrees=new_worktrees, pre_push=pre_push, hook_cmd=hook_cmd,
                          which_fn=which_fn, environ=environ, home_dir=home_dir, ran=ran(fleet, abs_home))
     glyph = _glyphs(out)
     left_row = None if plugin_written else ("left", ".claude-plugin/plugin.json is not thinkzero's, so init did not touch it")
     other_row = ("left", f"fleet_program.py is for fleet {other}, so init did not use it for {fleet}") if other else None
+    cursor_row = ("left", f"{CURSOR_HOOKS}: {why}. Cursor gets its mail only when its agent runs tz recv, and what you type there is not saved") if cursor_path and (why := cursor_hooks_left(abs_dir)) else None
+    if foreign:
+        other_row = ("left", "tz init did not write fleet_program.py, and it is code, so init did not run it. Read it, then start the fleet from it: "
+                     f"{'' if held else 'tz stop, then '}tz up fleet_program.py -d{' before any agent works here. The first tz claim starts this fleet without that file, and the fleet can not use it later' if held else ''}")
     opens = [_OPEN[r["name"]] for r in env_rows if r.get("installed") and r["name"] in _OPEN]
     agents = f"{', '.join(opens[:-1])} or {opens[-1]}" if len(opens) > 1 else (opens or ["your agent"])[0]
     first = [("next", f"open {agents} here, as many as you like"), ("steer", 'tz steer "what to build" tells them all')]  # a command starts its row, so wrapping never splits it
@@ -2610,19 +3267,22 @@ def run_init(
     if not any(r["status"] == "ready" for r in env_rows) and (need := next((r for r in env_rows if r["status"] == "auth_needed"), None)):
         auth_row = ("auth", f"{need['name']}: {need['hint']}")
     check_rows = [(f"{glyph[mark]} {name}", detail) for mark, name, detail in checks]
+    them, they = ("them", "They") if len(tracked) > 1 else ("it", "It")
+    tracked_row = ("tracked", f"init also wrote {', '.join(tracked)}. This repo's git tracks {them}, so init cannot keep {them} out. {they} can hold paths on this computer: leave tz's lines out of your commits") if tracked else None
     git_note = "kept out of git via .git/info/exclude" if excluded else ""
     if verbose:  # every row init has always printed, then the first steps
-        rows = [("dir", abs_dir), ("daemon", daemon_line), ("wrote", wrote + (f" ({git_note})" if git_note else "")), ("harnesses", "  ".join(f"{r['name']}:{r['status']}" for r in env_rows))]
+        rows = [("dir", abs_dir), ("daemon", daemon_line), ("wrote", wrote + (f" ({git_note}{', but for the tracked ones below' if tracked else ''})" if git_note else "")), ("harnesses", "  ".join(f"{r['name']}:{r['status']}" for r in env_rows))]
         if getattr(out, "isatty", lambda: False)():  # a join code goes to a terminal only, never into a log or a pipe
             rows.append(("invite", f"captain agent -> {invite['code']}{f' --home {abs_home}' if abs_home else ''}"))
-        rows += check_rows + [r for r in (auth_row, left_row, other_row) if r] + [("undo", "tz init --remove"), ("watch", "tz agents"), ("claim", 'TZ_AGENT=<your name> tz claim <path> "what you will change"')]
+        rows += check_rows + [r for r in (tracked_row, auth_row, left_row, other_row, cursor_row) if r] + [("undo", "tz init --remove"), ("watch", "tz agents"), ("claim", 'TZ_AGENT=<your name> tz claim <path> "what you will change"')]
         rows += [*first, ("world", "tz world")]
     else:  # what a first-time person must read: that it is on, what it wired and what is left, what to type. A second machine joins with `tz invite`
         kept = ["fleet_program.py"] if program else []
-        names = ", ".join([*kept, ".mcp.json", ".claude/", *(["git pre-commit hook"] if pre_commit == "wrote" else []), *([".claude-plugin/"] if plugin_written else []), *([".cursor/"] if cursor_path else []), *dict.fromkeys(rel.split(os.sep)[0] + "/" for rel in extra)])
+        names = [*kept, ".mcp.json", ".claude/", *(["git pre-commit hook"] if pre_commit == "wrote" else []), *([".claude-plugin/"] if plugin_written else []), *([".cursor/"] if cursor_path else []), *(rel.split(os.sep)[0] + "/" for rel in extra)]
+        names = [n for n in dict.fromkeys(names) if not (own := {r for r in wrote_rels if r.startswith(n)}) or own - set(tracked)]  # one that git tracks has a row of its own
         up = daemon_line if no_daemon else "daemon up" if health_ok else f"daemon starting (pid {pid}, socket pending)"
-        rows = [("ready", f"{fleet}, {up}" if named else f"{os.path.basename(abs_dir) or abs_dir}, {up} (fleet {fleet})"), *check_rows, ("wrote", (f"{git_note}: " if git_note else "") + names), ("undo", "tz init --remove")]
-        rows += [r for r in (auth_row, left_row, other_row) if r] + first
+        rows = [("ready", f"{fleet}, {up}" if named else f"{os.path.basename(abs_dir) or abs_dir}, {up} (fleet {fleet})"), *check_rows, *([("wrote", (f"{git_note}: " if git_note else "") + ", ".join(names))] if names else []), *([tracked_row] if tracked_row else []), ("undo", "tz init --remove")]
+        rows += [r for r in (auth_row, left_row, other_row, cursor_row) if r] + first
     cols = shutil.get_terminal_size((100, 30)).columns - 1
     width = max(10, *(len(label) + 2 for label, _ in rows))
     whole = {label for label, _ in check_rows}  # a cut command cannot be pasted
@@ -2643,6 +3303,7 @@ def run_init(
         "dir": abs_dir,
         "home": abs_home,
         "pre_commit": pre_commit,
+        "pre_push": pre_push,
         "files": {"program": prog_path if program else None, "mcp": mcp_path, "claude_settings": claude_path, "skill": os.path.join(abs_dir, SKILL_REL) if skill_written else None, "plugin": plugin_path if plugin_written else None, "cursor": cursor_path},
         "program_created": prog_created,
         "daemon": {"started": not no_daemon, "pid": pid},

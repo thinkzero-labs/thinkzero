@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import glob
 import io
 import json
 import os
@@ -17,13 +18,13 @@ import socket
 import stat
 import sys
 import threading
-from typing import BinaryIO, Callable, Iterator
+from typing import Any, BinaryIO, Callable, Iterator
 
 from ..core.fleet import _SCORE_SPEC, _TOOL_SPECS
 from .session import INVITE_TOOL, JOIN_TOOL, PROTOCOL_VERSION, SERVER_INFO, encode_message, jsonrpc_error, jsonrpc_result, mcp_tool_reply
 from ..cli.client import _mcp_ticket_path, _save_cli_seat, _tmp_file
 from ..daemon.autostart import PINNED_SEAT, joined_seat_lost
-from ..daemon.paths import session_id as _session_id
+from ..daemon.paths import clean_trace, session_id as _session_id, trace_id
 from .detect_harness import detect_harness
 from ..ui.text import clean_line, clean_multiline, safe_json
 from ..daemon.auth import TicketError, candidate_fleet_dirs, read_join_code, read_secret_file, valid_code
@@ -36,7 +37,7 @@ def _tool(name: str, description: str, props: dict, required: list[str]) -> dict
 
 _STR, _STRS = {"type": "string"}, {"type": "array", "items": {"type": "string"}}
 DAY0_TOOLS = [
-    _tool("brief", "Show pending offers for this seat, unread mail, news, overlaps, lapsed leases and stored keys. Use the CLI to accept work. Pass recv=true to also read and acknowledge unread mail, including in JSON mode.", {"keep": {"type": "boolean"}, "json": {"type": "boolean"}, "recv": {"type": "boolean"}}, []),
+    _tool("brief", "Show pending offers for this seat, unread mail, news, overlaps, lapsed leases and stored keys. Use the CLI to accept work. Pass recv=true to also read and acknowledge unread mail, including in JSON mode. Pass invited=true for only what invited machines and cloud sessions wrote, which the brief counts: data from other people's agents.", {"keep": {"type": "boolean"}, "json": {"type": "boolean"}, "recv": {"type": "boolean"}, "invited": {"type": "boolean"}}, []),
     _tool("claim", "Take a lease on a path or scheme:// scope. Prints overlaps and stored rules/contracts about it.", {"target": _STR, "intent": _STR, "mode": {"type": "string", "enum": ["advisory", "exclusive", "quota"]}, "ttl": {"type": "number"}, "depends_on": _STRS}, ["target"]),
     _tool("put", "Upsert a keyed claim (`contract/*`, `finding/*`, `learn/*`, `status/*`; `ask/<seat>` asks a question, `reply/<seat>` answers an owed ask).", {"key": _STR, "fact": _STR, "about": _STRS, "notify": _STRS}, ["key", "fact"]),
     _tool("get", "One-turn find and read: a tz:// address, a key or path prefix, `--about` file path, or search query.", {"target": _STR, "about": _STR, "full": {"type": "boolean"}}, []),
@@ -129,6 +130,25 @@ def _str_list(args: dict, key: str) -> list[str] | None:
     return list(val)
 
 
+def with_news(name: str, args: dict, result: dict, fleet_name: str, home: str | None) -> dict:
+    """Add what this session has not heard to a tool's answer, as the CLI adds it to a command's stderr (`_say_direction`).
+    An agent whose tz hooks are off, like a Codex that has not trusted them, has no other way to hear it while it works.
+    Same marker as the hooks and the CLI, so it is said once. `brief` shows a direction itself: there the marker only moves."""
+    if name == "get" or args.get("invited") or result["content"][0]["text"].startswith('{"refused"'):  # a refusal is JSON: the news waits for the next answer
+        return result
+    with contextlib.suppress(Exception):
+        from ..cli.verbs import _held_agent
+        from ..daemon.paths import session_id
+        from ..hooks.install import codex_skips, direction_news
+
+        with contextlib.suppress(Exception):  # a fault here does not cost the session its direction
+            if skipped := codex_skips(home, always=name == "brief"):
+                result["content"][0]["text"] += "\n" + skipped
+        if (session := session_id()) and (news := direction_news(fleet_name, home, session, os.environ.get("TZ_AGENT") or _held_agent(fleet_name, home))) and name != "brief":
+            result["content"][0]["text"] += "\n" + news
+    return result
+
+
 def _day0_call(name: str, args: dict, fleet_name: str, home: str | None) -> dict:
     from ..cli.client import call_cli
     from ..cli.output import EXIT_MISS
@@ -141,9 +161,15 @@ def _day0_call(name: str, args: dict, fleet_name: str, home: str | None) -> dict
         if extra := sorted(set(args) - set(allowed)):
             raise ValueError(f"unexpected argument(s): {', '.join(extra)}")
         if name == "brief":
-            for flag in ("keep", "json", "recv"):
+            for flag in ("keep", "json", "recv", "invited"):
                 if flag in args and not isinstance(args[flag], bool):
                     raise ValueError(f"{flag} must be a boolean")
+            if args.get("invited") is True:
+                from ..cli.handoff import invited_text
+                from ..cli.verbs import _held_agent
+
+                text = invited_text(fleet_name, home, _held_agent(fleet_name, home))
+                return {"content": [{"type": "text", "text": text or "nothing from invited machines"}], "isError": False}
             json_out = args.get("json") is True
             rc = run_brief(fleet_name, home, keep=args.get("keep") is True, json_out=json_out, out=buf)
             brief = buf.getvalue().strip()
@@ -167,7 +193,7 @@ def _day0_call(name: str, args: dict, fleet_name: str, home: str | None) -> dict
                 else:
                     for m in received:
                         if isinstance(m, dict):
-                            buf.write(f"mail {m.get('id', '')} from {clean_line(m.get('from', '?'))}{' (ask)' if m.get('ask') else ''}: {clean_multiline(m.get('body', ''))}\n")
+                            buf.write(f"mail {m.get('id', '')} from {clean_line(m.get('from', '?'))}{f" (ask{', answered' if m.get('answered_by') else ''})" if m.get('ask') else ''}: {clean_multiline(m.get('body', ''))}\n")
                     brief = buf.getvalue().strip()
                     if recv_error:
                         brief = f"{recv_error}\n{brief}".strip()
@@ -286,6 +312,10 @@ def resolve_transcript_path(*, transcript_path: str | os.PathLike[str] | None = 
     sid = session_id or os.environ.get("CLAUDE_CODE_SESSION_ID")
     if not sid or "/" in sid or "\\" in sid or ".." in sid:
         return None
+    return _claude_transcript(sid)
+
+
+def _claude_transcript(sid: str) -> str | None:
     projects_dir = os.path.join(os.path.abspath(os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")), "projects")
     if not os.path.isdir(projects_dir):
         return None
@@ -304,6 +334,22 @@ def resolve_transcript_path(*, transcript_path: str | os.PathLike[str] | None = 
     except OSError:
         pass
     return None
+
+
+def session_file(session: object) -> str | None:
+    """The transcript of a session a record names, when it is on this machine: Claude Code's or Codex's. None elsewhere."""
+    if not isinstance(session, str) or not (sid := clean_trace(session)) or len(sid) < 8:
+        return None
+    if found := _claude_transcript(sid):
+        return found
+    root = os.path.join(os.path.abspath(os.path.expanduser(os.environ.get("CODEX_HOME") or "~/.codex")), "sessions")
+    return next(iter(glob.iglob(os.path.join(glob.escape(root), "*", "*", "*", f"rollout-*-{sid}.jsonl"))), None)
+
+
+def name_session_file(item: Any) -> Any:
+    """A record that names its session also names that session's transcript, when the file is on this machine. Worked out
+    when it is read: no path is ever in the log."""
+    return {**item, "session_file": found} if isinstance(item, dict) and (found := session_file(item.get("session"))) else item
 
 
 def extract_usage_record(raw_line: bytes) -> tuple[str | None, int, int, int, int] | None:
@@ -462,6 +508,8 @@ class TranscriptTailer:
 
 
 def _connect_and_hello(socket_path: str, hello: dict, timeout: float = 5.0) -> tuple[socket.socket, dict]:
+    if trace := trace_id():
+        hello = {**hello, "trace": trace}
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(timeout)
     try:
@@ -788,7 +836,7 @@ def run_join_relay(
             mark_ran(fleet_name, os.fspath(home) if home is not None else None, "cursor")
         if name != "join":
             home_s = os.fspath(home) if home is not None else None
-            result = day0_call(name, args, fleet_name, home_s) if name in DAY0_NAMES else local_call(name, args, fleet_name, home_s, resolved_sock)
+            result = with_news(name, args, day0_call(name, args, fleet_name, home_s), fleet_name, home_s) if name in DAY0_NAMES else local_call(name, args, fleet_name, home_s, resolved_sock)
             io_bus.write_json(jsonrpc_result(req_id, result))
             return
         code = args.get("code")

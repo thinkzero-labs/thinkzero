@@ -10,27 +10,47 @@ whose row changed since is refused, never redirected.
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import json
 import re
+from functools import cached_property
 from itertools import combinations
 from typing import Any, Callable, Collection, Iterable, Sequence
 
 from tz.cli import cards
-from tz.cli.asks import fields
+from tz.cli.asks import AUTO, DIAL, LEVELS, auto_read, ends, fields, level, names
+from tz.cli.handoff import _SWITCH
 from tz.cli.wake import seat_state
 from tz.core.types import SYSTEM_NAMES
 from tz.ui.top import _ts
 
-from .reader import DAY, KEY, clean, safe, secret
+from . import plain
+from .reader import DAY, KEY, KINDS as REPORTS, clean, safe, secret
 
 QUIET_S = 15 * 60  # a seat's state is wake.seat_state's. This only says when a quiet seat holding work becomes a row for the person
 SPAN_S = 2 * 3600  # how far back the agent timeline goes
 COORDINATOR = "coordinator"  # the fixed seat that takes work a quiet seat may have dropped
 PREFIX = "fleet:"
-KINDS = ("clash", "answer", "record", "thread", "turn", "handoff", "sync", "mention", "reply")  # what the list shows first
+KINDS = ("answer", "record", "thread", "turn", "yours", "handoff", "sync", "mention", "reply")  # what the list shows first
 ADDRESSED = re.compile(r"(?:ask|needs|request|task|handoff)/")
+NOTE = re.compile(rf"(?!finding/(?:drift|stuck)-)(?:{'|'.join(REPORTS)})/\S+ from \S+: ")  # how tz tells a seat of a new record. The page shows no drift or stuck finding as a report, so those notes stay messages
+TALK = 60  # messages kept per agent
 SKIP = dict(id="skip", label="Set aside", messages=[])  # sends nothing: the row goes aside on this machine
+AWAY = 7  # days that an answer the dial gave stays on the page
+FREEZE = "rule/code-freeze"  # the one switch the page sets, as tz reads it: "on: <the rule>" or "off" (docs/operations.md)
+FROZEN = "Push, merge, release and deploy nothing until this rule is off."
+STILL = "Push, merge, deploy, release, spending, keys, accounts, public posts, emptying .trash and this setting always wait for you."
+RULE = "This is a rule that agents follow, not a lock. Each coding tool still asks for its own permissions."
+CHOICES = "An agent takes the option it recommends when it can undo it: steps on this computer, and choices between options. Each one is listed here, and you can undo it."
+SET = (  # what the person can set the dial to: id, button, level, hours, what it means, what the page says once it is set
+    ("ask", "Ask me", "ask", 0, "Every question comes to you.", "Autopilot is off. Every question comes to you."),
+    ("review", "Review", "review", 0, "An agent takes the option it recommends for a step on this computer that it can undo. Choices between options still come to you.", "Set to Review."),
+    ("auto4", "Autopilot for 4 hours", "autopilot", 4, CHOICES + " After 4 hours every question comes to you again.", "Autopilot is on for 4 hours."),
+    ("auto12", "Autopilot for 12 hours", "autopilot", 12, CHOICES + " After 12 hours every question comes to you again.", "Autopilot is on for 12 hours."),
+    ("auto", "Autopilot, no end", "autopilot", 0, CHOICES + " It stays on until you turn it off.", "Autopilot is on until you turn it off."))
+UNDO = re.compile(rf"\bUndo {AUTO}[\w.-]*\w \(number (\d+) in the log\)\. ")  # how an undo names the answer it takes back. A key can be used again, a log number cannot
+ON = re.compile(r"(?:.* closed, so this comes to you\. )?On (\S+/\S+(?: and \S+/\S+)*): ")  # how back() opens an answer to a handback
 SENT = "sent:"  # this machine's note of which message each sealed row sent: sent:<row id>:<message id>
 
 
@@ -74,9 +94,10 @@ def same_question(a: str, b: str) -> bool:
 def seal(row: dict[str, Any], extra: str = "") -> dict[str, Any]:
     """Give a row its one shape, and the id that names exactly what its buttons send: each recipient, text and reply address.
     `refs` are the records it rests on, `href` where it opens on the page, `record` what the evidence drawer shows,
-    `was` the id an older page set it aside under."""
-    row = dict(at=0, project="", href="", record=None, refs=[], files=[], was="") | row
-    what = [[o["id"], [[m["to"]["seat"], m.get("text", ""), m.get("re") or "", bool(m.get("ask"))] for m in o["messages"]], *([o["record"]] if o.get("record") else [])] for o in row["options"]]
+    `was` the id an older page set it aside under. For what an agent wrote: `what` it asks of the person, how long it takes, what `waits` on it,
+    and `unclear`, why the page could not say it plainly. An unclear row is not counted as needing the person."""
+    row = dict(at=0, project="", href="", record=None, refs=[], files=[], was="", what="", mins="", waits="", unclear="", suggest={}, also=[]) | row
+    what = [[o["id"], [[m["to"]["seat"], m.get("text", ""), m.get("re") or "", bool(m.get("ask"))] for m in o["messages"]], *(o[k] for k in ("record", "rule", "set") if o.get(k))] for o in row["options"]]
     row["id"] = hid(row["kind"] + ":" + extra + ":" + json.dumps(what, sort_keys=True))
     return row
 
@@ -91,15 +112,22 @@ class Fleet:
     naming them, `caught` the seq they caught up to. Build it, then call view() or find()."""
 
     def __init__(self, state: Any, pulse: Pulse, me: str, now: float, aside: frozenset[str] = frozenset(), threads: Iterable[dict[str, Any]] = (),
-                 records: Iterable[dict[str, Any]] = (), caught: int = 0, label: Callable[[str], str] = str, called: str = "", ears: Collection[str] | None = None) -> None:
+                 records: Iterable[dict[str, Any]] = (), caught: int = 0, label: Callable[[str], str] = str, called: str = "", ears: Collection[str] | None = None,
+                 hint: str = "", login: str = "", driven: bool = False, role: str = "") -> None:
         self.s, self.p, self.me, self.now, self.aside, self.called = state, pulse, me, now, aside, called or me.lower()
+        self.login = login or me  # the computer's own user: the one seat whose dial may name others
+        self.mine = {me, self.called, *([hint] if hint else ())}  # `hint` is a name that may be the person's, until they said
         self.ears = ears  # the seats something on this computer waits for mail as. None: nobody looked
+        self.driven = driven  # a driver on this computer is running that starts the coordinator when a question waits for it
         self.threads, self.records, self.caught, self.label = list(threads), list(records), caught, label
-        self.owed = re.compile(rf"\b{re.escape(me)}(?:'s|’s)?\b|\bwaits? (?:for|on)\b|\byour (?:go|word|call|approval|merge)\b", re.I)
+        self.owed = re.compile(rf"\b(?:{re.escape(me)}|{re.escape(self.called)})(?:'s|’s)?\b|\bwaits? (?:for|on)\b|\byour (?:go|word|call|approval|merge)\b", re.I)
         self.agents = state.seats.agents
+        self.may = me in state.claims.switchers() or "steer" in state.rights(me, None if me in self.agents else role or None)  # may the page's seat write the two switches? One that has not joined yet joins as `role`
         self.status: dict[str, str] = {}
         self.notes: list[dict[str, Any]] = []
         self.done: list[dict[str, Any]] = []
+        self.dials: dict[str, dict[str, Any]] = {}  # every dial that was ever set, by address
+        self.autos: list[tuple[dict[str, Any], dict[str, str]]] = []  # what the dial answered for the person, with what each record says
         for r in state.claims.claims.values():  # one pass: the claim table is the biggest thing in State
             key = r["key"]
             if r["board"] is not None or not isinstance(key, str) or not isinstance(r["body"], str):
@@ -107,6 +135,10 @@ class Fleet:
             recent = now - _ts(r["t"], 0) <= DAY
             if key.startswith("handled/") and recent:
                 self.done.append(r)
+            if key == DIAL:
+                self.dials[r["address"]] = r
+            if key.startswith(AUTO) and now - _ts(r["t"], 0) <= AWAY * DAY and (said := auto_read(r["body"])):
+                self.autos.append((r, said))  # one that its agent withdrew or wrote over stays: the step was taken all the same
             if not r["active"]:
                 continue
             if key.startswith("status/"):
@@ -119,8 +151,12 @@ class Fleet:
             if g.get("board") is None and isinstance(g.get("holder"), str):
                 self.grants.setdefault(g["holder"], []).append(g["scope"])
                 meta = g.get("meta") if isinstance(g.get("meta"), dict) else {}
-                if g.get("mode") != "quota":  # several may hold a place in a quota: that is no clash
+                if g.get("mode") != "quota":  # several may hold a place in a quota, and nobody goes first
                     self.held.setdefault(g["scope"], {}).setdefault(g["holder"], set()).add((str(meta.get("root") or ""), str(g.get("space") or "")))
+
+    def next(self, r: dict[str, Any]) -> dict[str, Any]:
+        """The record that replaced this one. Its body is None when this one was withdrawn."""
+        return self.s.claims.claims.get(str(r["replaced_by"]).rsplit("/", 1)[-1]) or dict(seq=float("inf"), body="")
 
     # who is who
 
@@ -194,7 +230,7 @@ class Fleet:
         """Every open row, most pressing kind first. A later row about a record an earlier row already has only fills in
         where that one opens. So an ask with a message, a record and a thread shows once, as the row that can answer it."""
         out: list[dict[str, Any]] = []
-        for r in sorted([*self.clashes(), *self.asks(), *self.told(), *self.handoffs(), *self.syncs()], key=lambda r: KINDS.index(r["kind"])):
+        for r in sorted([*self.asks(), *self.told(), *self.yours(), *self.handoffs(), *self.syncs()], key=lambda r: KINDS.index(r["kind"])):
             twin = next((o for o in out if set(o["refs"]) & set(r["refs"])), None)
             if twin is None:
                 out.append(r)
@@ -206,7 +242,7 @@ class Fleet:
 
     def needs(self) -> list[dict[str, Any]]:
         """Rows not set aside and not dealt with. A choice is dealt with once every agent it goes to has its message. While only
-        part of it went, the row stays with that choice alone: the other one would tell the same agents the opposite."""
+        part of it went, the row stays with that choice alone: another one could tell the same agents something else."""
         sent, out = self.sent(), []
         for r in self.rows():
             went = [(m["target"], m["body"]) for m in sent.get(r["id"], ())]
@@ -219,12 +255,12 @@ class Fleet:
 
     def hidden(self, r: dict[str, Any]) -> list[str]:
         """The set-aside ids that hide this row, so Restore can take back each one."""
-        return [k for k in (PREFIX + r["id"], r["was"]) if k in self.aside]
+        return [k for k in (PREFIX + r["id"], *r["was"].split()) if k in self.aside]
 
     def told(self) -> list[dict[str, Any]]:
         """Threads that stopped or got a reply, and records addressed to the person or naming them. A record that asks takes an
         answer. For the rest there is nothing to send from here: each opens where it can be dealt with, or goes aside."""
-        rows = []
+        rows: list[dict[str, Any]] = []
         forked = {t["source"] for t in self.threads}
         for t in self.threads:
             who, q, st, wake = self.label(t["seat"]), f"“{t['title']}”", t["state"], t["wake"]
@@ -256,22 +292,100 @@ class Fleet:
             r = self.s.claims.claims.get(self.s.claims.by_board_key.get((None, key)) or "") or {}
             # The record tz ask wrote beside its message is that ask. Any other record that cites an ask is its own thing.
             asks = [a for a in r.get("cites") or () if key.startswith("ask/") and (m := self.s.messages.messages.get(a.rsplit("/", 1)[-1])) and m["ask"] and m["from"] == r["agent"] and m["target"] in (self.me, "human")]
-            answer = self.back(it, r["address"]) if (turn or asked) and it["seat"] != self.me and r.get("address") else None
-            told = (f"Asked by {it['name']}" if asked else f"Read from {key}, not a sent ask") + (f". {it['seat']} has closed, so your answer goes to {COORDINATOR}" if answer and self.closed(it["seat"]) else "")
+            there = bool(r.get("address")) and it["seat"] != self.me
+            answers = self.back([(it, r["address"])]) if (turn or asked) and there else []
+            told = (f"Asked by {it['name']}" if asked else f"From {it['name']}’s report") + (f". {it['seat']} has closed, so your answer goes to {COORDINATOR}" if answers and self.closed(it["seat"]) else "")
+            says = self.reads(r.get("body") or it["body"], turn or "", bool(turn or asked))
+            if answers and (yes := says.pop("recommend")):
+                answers.insert(0, answers[0] | dict(id="yes", label="Yes", key="y", write=False, messages=[m | dict(text=f"{m['text']}Yes: {yes}") for m in answers[0]["messages"]], record=answers[0]["record"] | dict(text=f"{answers[0]['record']['text']}Yes: {yes}")))
+            if turn or not asked:
+                says |= dict(unclear=says["unclear"] or ("" if turn else "It only names you."))
+                if says["unclear"] and there:
+                    answers.append(self.unclear(it))
             said = turn or asked or next((p for p in re.split(r"(?<=[.!?])\s+", it["body"]) if self.owed.search(p)), "")
-            rows.append(seal(dict(kind="turn" if turn else "record" if asked else "mention", title=it["title"] if asked or not said else safe(said, 119), at=it["at"], seats=[it["seat"]], project=it["channel"],
-                                  sub=told if turn or asked else f"{it['name']} names you. That is a guess from its words", record=it,
-                                  href="#/r/" + key[5:] if key.startswith("task/") else "", refs=[r.get("address") or key, key, *asks], was=f"n:{it['seq']}", options=[answer, SKIP] if answer else [SKIP]), f"{key}:{it['seq']}"))
-        return sorted(rows, key=lambda r: -r["at"])
+            rows.append(seal(dict(kind="turn" if turn else "record" if asked else "mention", title=(says.pop("title") if turn or asked else "") or (it["title"] if asked or not said else safe(said, 119)), at=it["at"], seats=[it["seat"]], project=it["channel"],
+                                  sub=told if turn or asked else f"{it['name']} names you. That is a guess from its words", record=it, **{k: v for k, v in says.items() if k not in ("title", "recommend")},
+                                  href="#/r/" + key[5:] if key.startswith("task/") else "", refs=[r.get("address") or key, key, *asks], was=f"n:{it['seq']}", options=[*answers, SKIP]), f"{key}:{it['seq']}"))
+        return self.one_go(sorted(rows, key=lambda r: -r["at"]))
 
-    def back(self, it: dict[str, Any], address: str) -> dict[str, Any]:
-        """Answer a record that asks the person or says they act next. The words go to the seat that wrote it, or as a question to the coordinator
-        when that seat has closed. The same words are filed as the person's decision, citing the record, which ends the row for everyone."""
-        seat, on = it["seat"], f"On {it['key']}: "
-        topic = re.sub(r"[^\w.-]", "-", it["key"].split("/", 1)[-1])[:60]
-        gone = self.closed(seat)
-        msg = dict(to=self.target(COORDINATOR), ask=True, text=on if seat == COORDINATOR else f"{seat} has closed, so this comes to you. {on}") if gone else dict(to=self.target(seat), text=on)
-        return dict(id="answer", write=True, label="Answer", messages=[msg], record=dict(key=f"proposal/{self.called}-{topic}-{it['seq']}", cites=address, text=on))
+    @cached_property
+    def seat_names(self) -> re.Pattern[str] | None:
+        return plain.names([s for s in self.agents if s not in (self.me, self.called, COORDINATOR) and s not in SYSTEM_NAMES and KEY.fullmatch(s) and self.now - self.heard(s) <= 2 * DAY])
+
+    def reads(self, body: str, turn: str, mine: bool) -> dict[str, Any]:
+        """What an agent wrote for the person, as a row: its title, what it asks, the minutes and what waits. The agent's own `title:` and `waits:`
+        come first. Without them the title is its next step for the person, or the one question it asks. With neither, `unclear` says why."""
+        text, said = fields(body)
+        said = {k: safe(v, 240) for k, v in said.items()}
+        about = turn or text
+        title = said.get("title") or (plain.step(turn, {self.me, self.called}, self.seat_names) if turn else plain.question(text, self.seat_names) if mine else "")
+        several = not said.get("title") and plain.many(about)
+        why = "" if title and not several else "It holds several questions." if several else "It does not say plainly what it needs."
+        return dict(title="" if several else safe(title, 119), what=plain.kind(title, said.get("kind", "")) if title and not several else "", mins=plain.minutes(about) if turn or plain.kind(title) == "Read" else "", waits=said.get("waits", ""), recommend=said.get("recommend", ""), suggest={k: said[k] for k in ("kind", "recommend", "undo") if k in said}, unclear=why if turn else "")
+
+    def back(self, on: list[tuple[dict[str, Any], str]]) -> list[dict[str, Any]]:
+        """Answer records that ask the person or say they act next: one record, or several that wait on the same go. The words go to each seat that wrote
+        one, or as a question to the coordinator for the ones that have closed. The same words are filed as the person's decision, citing each record,
+        which ends the row for everyone."""
+        listed = lambda its: "On " + " and ".join(it["key"] for it in its) + ": "
+        to: dict[str, list[dict[str, Any]]] = {}
+        gone = [it for it, _ in on if self.closed(it["seat"])]
+        for it, _ in on:
+            if it not in gone:
+                to.setdefault(it["seat"], []).append(it)
+        msgs = [dict(to=self.target(seat), text=listed(its)) for seat, its in to.items()]
+        if gone:
+            shut = list(dict.fromkeys(it["seat"] for it in gone if it["seat"] != COORDINATOR))
+            msgs.append(dict(to=self.target(COORDINATOR), ask=True, text=(f"{' and '.join(shut)} {'have' if len(shut) > 1 else 'has'} closed, so this comes to you. " if shut else "") + listed(gone)))
+        first, text = on[0][0], listed([it for it, _ in on])
+        topic = re.sub(r"[^\w.-]", "-", first["key"].split("/", 1)[-1])[:60]
+        record = dict(key=f"proposal/{self.called}-{topic}-{first['seq']}", cites=[a for _, a in on], text=text)
+        return [dict(id="answer", write=True, label="Answer", messages=msgs, record=record)]
+
+    def unclear(self, it: dict[str, Any]) -> dict[str, Any]:
+        """Send it back: the seat that wrote it, or the coordinator when that one has closed, puts it plainly or takes the person's name off it."""
+        words = (f"{it['key']} names me, but I can't tell what you need from me. If something still waits on me, ask me one question at a time, in words that someone outside the work understands: "
+                 f"tz ask {self.called} \"...\" --title \"...\" --waits \"...\". If nothing does, file it again without my name.")
+        gone = self.closed(it["seat"]) and it["seat"] != COORDINATOR
+        return dict(id="plain", label="Ask for a plain question", messages=[dict(to=self.target(COORDINATOR), ask=True, text=f"{it['seat']} has closed, so this comes to you. {words}") if gone else dict(to=self.target(it["seat"]), text=words)])
+
+    def one_go(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Reports that wait on the same freeze or hold are one row with a count. They join only when the whole step says so in the same words, with
+        nothing left out of the title no suggestion of its own and no sentence after it, which could be a limit: "Lift the site freeze" and "Lift the freeze" are two decisions, and so are two that only say "Say go"."""
+        sent, by = self.sent(), {}
+        for r in rows:
+            if r["kind"] == "turn" and not r["unclear"] and not r["suggest"] and not r["record"]["more"] and "(" not in r["record"]["turn"] and plain.HOLD.match(r["title"]) and not self.hidden(r):
+                by.setdefault(" ".join(re.findall(r"\w+", f"{r['title']} {r['record']['turn']}".lower())), []).append(r)
+        for same in by.values():
+            if len(same) > 1 and (both := self.joined(same))["id"] in sent:  # part of this one went out, so it stays as it was
+                rows = [both if r is same[0] else r for r in rows if r is same[0] or r not in same]
+                continue
+            left = [r for r in same if not self.answered(r)]
+            if len(left) > 1:
+                both = self.joined(left)
+                rows = [both if r is left[0] else r for r in rows if r is left[0] or r not in left]
+        return [r for r in rows if r["kind"] != "turn" or r["id"] in sent or not self.answered(r)]
+
+    @cached_property
+    def replied(self) -> list[tuple[int, list[str], bool]]:
+        """The records that the person's messages of the last day answer, by the message's number in the log. Only what back() sent counts, which its key
+        says, or a recorded question to the coordinator, which has no key. That one says that the writer has closed, or its writer is the coordinator, and the
+        last value is True. "On handback/x: ..." typed to an agent answers nothing."""
+        back = lambda m: m["ask"] and m["target"] == COORDINATOR if not m["key"] else m["key"].startswith(PREFIX) and m["key"].split(":")[2:3] in (["answer"], ["yes"]) and not m["re"]
+        ms = (m for m in self.s.messages.messages.values() if m["from"] == self.me and not m["cancelled"] and isinstance(m["body"], str) and back(m) and self.now - _ts(m["t"], 0) <= DAY)
+        return [(m["seq"], on[1].split(" and "), not m["key"] and m["body"].startswith("On ")) for m in ms if (on := ON.match(m["body"]))]
+
+    def answered(self, r: dict[str, Any]) -> bool:
+        """Did an answer to this handback go out in the last day, alone or with others? One that went out and could not be filed is not asked again."""
+        return any(seq > it["seq"] and it["key"] in keys and (it["seat"] == COORDINATOR or not own) for it in [r["record"], *r["also"]] for seq, keys, own in self.replied)
+
+    def joined(self, same: list[dict[str, Any]]) -> dict[str, Any]:
+        first = same[0]
+        on = [(r["record"], r["refs"][0]) for r in same]
+        waits = [r["waits"] for r in same if r["waits"]]
+        return seal(dict(kind="turn", title=first["title"], at=first["at"], seats=list(dict.fromkeys(s for r in same for s in r["seats"])), project=first["project"], sub=f"{len(same)} reports wait on it", what=first["what"],
+                           mins=first["mins"], waits=" ".join(w.rstrip(".") + "." for w in waits), record=first["record"], also=[r["record"] for r in same[1:]], refs=[x for r in same for x in r["refs"]], was=" ".join(r["was"] for r in same),
+                           options=[*self.back(on), SKIP]), " ".join(f"{r['record']['key']}:{r['record']['seq']}" for r in same))
 
     def meets(self, scope: str, a: str, b: str) -> str:
         """How two holders of one path meet: `same` checkout, `apart` in two checkouts of one repo, or not at all.
@@ -289,27 +403,41 @@ class Fleet:
                     out.setdefault(b, set()).add(a)
         return out
 
-    def clashes(self) -> list[dict[str, Any]]:
-        rows = []
+    def order(self) -> dict[str, dict[str, list[tuple[str, str]]]]:
+        return self._order  # worked out once for a read: the rows and every agent's line ask for it
+
+    @cached_property
+    def _order(self) -> dict[str, dict[str, list[tuple[str, str]]]]:
+        """Who goes before whom on a file that several hold in one checkout, by seat. tz settles it: whoever held the file first goes first, and
+        the later seat is told so when it claims or edits. So this is shown on the agents and is never a question to the person.
+        The place in line is the daemon's own, read as it reads it: a folder that a seat claimed before it claimed the file counts from the folder, and only
+        claims in the same repository count. A file that only one seat names is not here, also when another seat holds its folder. So the page never names another seat than tz told."""
+        from tz.daemon.leases import _since  # here, so that reading the page's rows does not load the daemon
+
+        found: dict[tuple[str, str, str], tuple[int, int]] = {}  # (file, first, later) -> the log lines their holds began on
+        now = int(self.now * 1000)
         for sc, seats in sorted(self.held.items()):
-            pair = next((p for p in combinations(sorted(seats), 2) if self.meets(sc, *p) == "same"), None)
-            if not pair:
-                continue
-            a, b = pair  # by name, so the row keeps its id when one of them acts
-            options = []
-            for first, then in ((a, b), (b, a)):
-                tf, tt = self.target(first), self.target(then)
-                options.append(dict(id=first, label=f"{first} first", messages=[
-                    dict(to=tt, text=f"Pause on {sc}. {first} goes first. Run tz wait {sc}, then carry on."),
-                    dict(to=tf, text=f"You go first on {sc}. {then} waits for you. Run tz done {sc} when you finish.")]))
-            texts = {m["text"] for o in options for m in o["messages"]}  # when they meet again a day later, that is a new choice
-            went: dict[str, list[dict[str, Any]]] = {}
-            for m in self.s.messages.messages.values():
-                if m["from"] == self.me and m["body"] in texts and not m["cancelled"]:
-                    went.setdefault(m["key"].split(":")[1] if (m["key"] or "").startswith(PREFIX) else m["id"], []).append(m)
-            before = max((m["seq"] for ms in went.values() if not self.fresh(ms) for m in ms), default="")
-            rows.append(seal(dict(kind="clash", title=f"{a} and {b} edit {sc}", files=[sc], seats=[a, b],
-                                  sub="Both hold it now. Pick who goes first.", options=options), str(before)))
+            for space in sorted({sp for places in seats.values() for _, sp in places}) if len(seats) > 1 else ():
+                held = self.s.resources.active(sc, now_ms=now, space=space or None)
+                line = sorted(((at, x) for x in seats if (at := _since(held, x, sc)) is not None))
+                for (at, a), (bt, b) in combinations(line, 2):  # a held it before b
+                    if at < bt and any((sa or sb) == space and (not sa or not sb or sa == sb) and (not ra or not rb or ra == rb) for ra, sa in seats[a] for rb, sb in seats[b]):
+                        found.setdefault((sc, a, b), (at, bt))
+        out: dict[str, dict[str, list[tuple[str, str]]]] = {}
+        for (sc, a, b), (at, bt) in sorted(found.items(), key=lambda kv: (kv[0][0], kv[1])):  # each agent's list in the order of the line
+            out.setdefault(b, {}).setdefault("after", []).append((sc, a))
+            out.setdefault(a, {}).setdefault("before", []).append((sc, b))
+        return out
+
+    def yours(self) -> list[dict[str, Any]]:
+        """An agent that goes after the person on a file: the person holds it and only they can let go of it. Nothing to send, so it opens the agent."""
+        rows = []
+        for seat, by in sorted(self.order().items()):
+            files = [sc for sc, first in by.get("after", ()) if first in self.mine]
+            if files and seat not in self.mine:
+                more = f" and {len(files) - 1} more" if len(files) > 1 else ""
+                rows.append(seal(dict(kind="yours", title=f"{seat} waits for a file you hold", sub=f"You hold {files[0]}{more}. {seat} goes on when you run tz done.", seats=[seat], files=files[:6],
+                                      href=f"#/a/{seat}", options=[SKIP]), f"{seat}:{' '.join(files)}"))
         return rows
 
     def handoffs(self) -> list[dict[str, Any]]:
@@ -366,9 +494,10 @@ class Fleet:
             said = {k: safe(v, 240) for k, v in said.items()}
             to = [dict(to=self.target(m["from"]), re=m["address"]) for m in g]
             yes = [dict(id="yes", key="y", label="Yes to both" if both else "Yes", messages=[t | dict(text=f"Yes: {said['recommend']}") for t in to])] if "recommend" in said else []
+            asked = f"{' and '.join(who)} ask the same thing" if both else f"{who[0]} asks you"
+            says = self.reads(g[0]["body"], "", True)
             rows.append(seal(dict(kind="answer", seats=who, at=int(_ts(g[-1]["t"], 0)), href=f"#/r/{task}" if task else "", refs=[m["address"] for m in g],
-                                  title=f"{' and '.join(who)} ask the same thing" if both else f"{who[0]} asks you",
-                                  sub=safe(text, 220), asks=dict(text=clean(text, 2000)) | said,
+                                  title=says["title"] or asked, sub=asked if says["title"] else safe(text, 220), what=says["what"], mins=says["mins"], waits=says["waits"], asks=dict(text=clean(text, 2000)) | said,
                                   options=[*yes, dict(id="answer", write=True, label="Answer both" if both else "Answer", messages=[t | dict(text="") for t in to]), SKIP])))
         return rows
 
@@ -415,12 +544,76 @@ class Fleet:
         """How one sent message landed, from the log alone: seen (the recipient read it), replied (a message from the
         recipient that answers it), acted (a later record by the recipient that cites it). Other work is not progress."""
         to = m["target"]
-        replied = m["answered_by"] is not None or any(x["from"] == to and x["re"] == m["address"] and not x["cancelled"]
-                                                       for x in self.s.messages.messages.values() if x["seq"] > m["seq"])
-        acted = any(r["agent"] == to and r["seq"] > m["seq"] and m["address"] in (r.get("cites") or ())
-                    for r in self.s.claims.claims.values())
+        replied = m["answered_by"] is not None or (to, m["address"]) in self.replies
+        acted = (to, m["address"]) in self.cited
         return dict(seat=to, mid=m["id"], seq=m["seq"], body=m["body"], sent=True, seen=self.read(to, m) or replied, replied=replied, acted=acted,
-                    ask=bool(m["ask"]), queued=bool(m["ask"]) and not replied, answer=m["re"] is not None)
+                    ask=bool(m["ask"]), queued=bool(m["ask"]) and not replied, answer=m["re"] is not None,
+                    back=(to, m["address"]) in self.backs or self.to_me(m["answered_by"]), passed=self.passes.get((to, m["address"]), []))
+
+    def to_me(self, address: str | None) -> bool:
+        """Did this message go to the person? An ask also counts as answered by a message that passes it on, and that is no answer to them."""
+        m = self.s.messages.messages.get(str(address or "").rsplit("/", 1)[-1])
+        return bool(m) and m["target"] in (self.me, "human")
+
+    @cached_property
+    def backs(self) -> set[tuple[str, str]]:
+        """The answers that came to the person: who wrote one, and to which message."""
+        return {(m["from"], m["re"]) for m in self.s.messages.messages.values() if m["re"] and not m["cancelled"] and m["target"] in (self.me, "human")}
+
+    @cached_property
+    def passes(self) -> dict[tuple[str, str], list[str]]:
+        """Who a recipient passed a message on to: the agents, a role or a #board it wrote to in a message that names the first as what it answers.
+        Only the log says so. A recipient that told someone in other words passed nothing on, as far as the page knows."""
+        out: dict[tuple[str, str], list[str]] = {}
+        for m in sorted(self.s.messages.messages.values(), key=lambda m: m["seq"]):
+            if m["re"] and not m["cancelled"] and m["target"] and m["target"] not in (self.me, "human", m["from"]):
+                seats, to = out.setdefault((m["from"], m["re"]), []), {"board": "#", "task": "task "}.get(m["target_kind"], "") + str(m["target"])
+                if to not in seats:
+                    seats.append(to)
+        return out
+
+    def owes(self) -> dict[str, Any]:
+        """The questions one agent asked another in the last week that have no answer, and the three agents that owe the most of them."""
+        n: dict[str, int] = {}
+        for m in self.s.messages.messages.values():
+            if m["ask"] and not m["cancelled"] and m["answered_by"] is None and m["target_kind"] in ("agent", "name") and m["target"] in self.agents \
+                    and not {m["from"], m["target"]} & {self.me, "human"} and m["from"] != m["target"] and self.now - _ts(m["t"], 0) <= 7 * DAY:
+                n[m["target"]] = n.get(m["target"], 0) + 1
+        return dict(total=sum(n.values()), top=[[seat, c] for seat, c in sorted(n.items(), key=lambda x: (-x[1], x[0]))[:3]])
+
+    @cached_property
+    def freeze(self) -> dict[str, Any]:
+        """The code freeze as tz reads it: the record `rule/code-freeze`, on while it says `on`. `may`: this page's seat may write it, so `row` offers
+        the other state. A rule tells agents, it locks nothing. A note under the key that is no decision is not the switch, as in tz's own reading."""
+        r = self.s.claims.claims.get(self.s.claims.by_board_key.get((None, FREEZE)) or "") or {}
+        said = _SWITCH.fullmatch(r["body"].strip()) if r.get("active") and r.get("kind") == "decision" and isinstance(r.get("body"), str) else None
+        on, may = bool(said) and said[1].lower() == "on", self.may
+        options = [dict(id="off" if on else "on", label="Turn it off" if on else "Turn it on", messages=[], about="Agents read this at their next tz call and in every brief. It is a rule they are told, not a lock.",
+                        done=f"Code freeze is {'off' if on else 'on'}. Agents read it at their next tz call.", set=dict(key=FREEZE, text="off" if on else f"on: {FROZEN}"))] if may else []
+        row = seal(dict(kind="switch", title="Code freeze", sub=clean(said[2] or "", 300) if on else "Nothing is frozen by rule.", seats=[COORDINATOR], refs=[FREEZE], options=options), r.get("address") or "")
+        return dict(on=on, text=clean(said[2] or "", 300) if on else "", by=r["agent"] if said else "", at=int(_ts(r["t"], 0)) if said else 0, may=may, row=row)
+
+    @cached_property
+    def replies(self) -> set[tuple[str, str]]:
+        return {(m["from"], m["re"]) for m in self.s.messages.messages.values() if m["re"] and not m["cancelled"]}
+
+    @cached_property
+    def cited(self) -> set[tuple[str, str]]:
+        return {(r["agent"], c) for r in self.s.claims.claims.values() for c in r.get("cites") or () if isinstance(c, str)}
+
+    def talk(self) -> dict[str, list[dict[str, Any]]]:
+        """What the person and each agent wrote to each other in the last week, oldest first, and how the person's own landed. The note tz sends
+        beside a report is left out, since the page shows the report itself."""
+        out: dict[str, list[dict[str, Any]]] = {}
+        for m in self.s.messages.messages.values():
+            mine = m["from"] == self.me
+            seat = m["target"] if mine else m["from"]
+            if m["cancelled"] or m["target_kind"] not in ("agent", "name") or not mine and m["target"] not in (self.me, "human") or seat not in self.agents or seat == self.me \
+                    or not isinstance(m["body"], str) or self.now - _ts(m["t"], 0) > 7 * DAY or not mine and NOTE.match(m["body"]):
+                continue
+            land = self.progress(m) if mine else {}
+            out.setdefault(seat, []).append(land | dict(mid=m["id"], seq=m["seq"], at=int(_ts(m["t"], 0)), mine=mine, body=clean(m["body"], 2000), ask=bool(m["ask"]), re=bool(m["re"]), of=str(m["re"] or "").rsplit("/", 1)[-1]))
+        return {seat: sorted(ms, key=lambda x: x["seq"])[-TALK:] for seat, ms in out.items()}
 
     def filed(self, sent: str) -> bool:
         """Is this message on record as the person's decision? The ask record that a question writes beside itself is not one."""
@@ -440,7 +633,7 @@ class Fleet:
     def seats(self, rows: Sequence[dict[str, Any]] = ()) -> list[dict[str, Any]]:
         """Agents that acted within a day, that hold something, that `rows` asks the person about, or that they wrote to from here. One that waits for the person to drive it stays a week."""
         out, asked = [], {s for r in rows for s in r["seats"]} | {m["target"] for ms in self.sent().values() for m in ms}
-        clash, apart = {s for r in self.clashes() for s in r["seats"]}, self.apart()
+        order, apart = self.order(), self.apart()
         went: dict[str, int] = {}
         for m in self.s.messages.messages.values():
             if m["from"] == self.me:
@@ -455,7 +648,7 @@ class Fleet:
                 continue
             ticks = [dict(at=int(t), mark=k) for t, k in self.p.ticks.get(seat, ()) if self.now - t <= SPAN_S]
             out.append(dict(seat=seat, state=state, acted=int(heard), plan=self.plan_of(seat),
-                            files=self.grants.get(seat, [])[:8], clash=seat in clash, apart=sorted(apart.get(seat, ())), harness=self.s.seats.seats.get(info.get("seat") or "", {}).get("harness") or "", ticks=ticks, drive=drive, task=task,
+                            files=self.grants.get(seat, [])[:8], after=order.get(seat, {}).get("after", [])[:8], before=order.get(seat, {}).get("before", [])[:8], apart=sorted(apart.get(seat, ())), harness=self.s.seats.seats.get(info.get("seat") or "", {}).get("harness") or "", ticks=ticks, drive=drive, task=task,
                             row=self.agent_row(seat, state, went.get(seat, 0))))
         out.sort(key=lambda a: (a["state"] != "active", a["state"] == "closed", -a["acted"]))
         return out
@@ -473,7 +666,7 @@ class Fleet:
             return ""
         harness = self.s.seats.seats.get(self.agents[seat].get("seat") or "", {}).get("harness") or ""
         asks = f"{len(old)} ask{'s' * (len(old) > 1)} unread, {'the oldest ' * (len(old) > 1)}for {ago(self.now - min(old))}. "
-        return asks + ("Its session is not listening. Resume it, or hand its work on." if re.search("claude|codex", harness, re.I) else
+        return asks + ("Nothing here is waiting for its mail. It may be in one long turn. If it has stopped, resume it or hand its work on." if re.search("claude|codex", harness, re.I) else
                        "Nothing on this computer can wake it. Open its window and send it any message, or hand its work on.")
 
     def agent_row(self, seat: str, state: str, went: int) -> dict[str, Any]:
@@ -488,17 +681,111 @@ class Fleet:
             options += [o for o in self.resume(seat, self.plan_of(seat) or "its open work", held) if o["id"] == "handoff"]
         return seal(dict(kind="agent", title=seat, sub=self.plan_of(seat), seats=[seat], files=[], refs=[f"seat/{seat}"], options=options), f"{seat}:{went}")
 
+    # the dial: what agents may settle without the person, and what they settled
+
+    def reach(self, r: dict[str, Any]) -> set[str]:
+        """The names whose questions this dial answers, as asks.covered decides it: its writer's, and the ones it names when the computer's own user wrote it."""
+        return {r["agent"], *(names(r["body"]) if r["agent"] == self.login else ())}
+
+    @cached_property
+    def dial(self) -> dict[str, Any]:
+        """The one record that says how much agents settle alone, as a row whose choices set it. `level` is what holds now for questions to any of the
+        person's names: a dial that ran out says ask, and so does one that answers for none of them, with who wrote it in `by`. `gap` is a name of theirs
+        that it leaves out, and `fix` says that setting it from this page would take that name in. `on` is the name it answers for when the person has
+        not said yet that the name is theirs."""
+        r = next((r for r in self.dials.values() if r["active"]), None)
+        body, reach = (r["body"], self.reach(r)) if r else ("", set())
+        holds = level(body, self.now) if reach & self.mine else "ask"
+        until = (ends(body) or 0) if holds != "ask" else 0
+        gap = next((n for n in (self.called, self.me) if n not in reach and n.lower() not in {m.lower() for m in reach}), "") if holds != "ask" else ""
+        fix = self.me == self.login
+        also = [self.called] if self.called != self.me and fix else []
+        # every setting is always there, in one order, so a key on the page never means another one. `same`: it is set to this now, and setting it again would change nothing
+        options = [dict(id=i, label=label, messages=[], about=f"{about} {STILL} {RULE}", done=done, same=not (to != holds or gap and fix or to == "autopilot" and bool(hours or until)),
+                        rule=dict(level=to, hours=hours, names=also, text=f"level: {to}" + (f", until {hours} hours after you press" if hours else "") + (f", for {also[0]} too" if also else "")))
+                   for i, label, to, hours, about, done in SET] if self.may else []
+        row = seal(dict(kind="dial", title="Autopilot", sub=f"What agents may settle without you. {STILL} {RULE}", seats=[COORDINATOR], refs=[DIAL], options=options), r["address"] if r else "")
+        return dict(level=holds, until=int(until), at=int(_ts(r["t"], 0)) if r else 0, by=r["agent"] if r and not reach & self.mine else "", gap=gap, fix=fix, on=next(iter(reach & self.mine - {self.me, self.called}), "") if holds != "ask" else "",
+                    seq=r["seq"] if r else 0, row=row)
+
+    @cached_property
+    def undone(self) -> set[str]:
+        """The answers that the person took back: they filed so, or their message about it is out and only the filing failed."""
+        out = {c for r in self.s.claims.claims.values() if r["agent"] == self.me and r["active"] and str(r["key"] or "").startswith(f"proposal/{self.called}-undo-") for c in r.get("cites") or ()}
+        at = {str(r["seq"]): r["address"] for r, _ in self.autos}
+        for m in self.s.messages.messages.values() if at else ():
+            if m["from"] == self.me and not m["cancelled"] and isinstance(m["body"], str) and (named := UNDO.search(m["body"])) and named[1] in at:
+                out.add(at[named[1]])
+        return out
+
+    @cached_property
+    def settled(self) -> list[tuple[dict[str, Any], dict[str, str], dict[str, Any] | None]]:
+        """What agents settled on the person's behalf in the last week, oldest first, each with the dial it cites. An agent can write over its own
+        answer, so the first text stays, and a later one with the same question and the same option is not a second answer."""
+        out, again = [], set()
+        for r, said in sorted(self.autos, key=lambda x: x[0]["seq"]):
+            after = self.next(r)
+            then = auto_read(after["body"])
+            if then and all(then[k] == said[k] for k in ("for", "question", "recommend")):
+                again.add(after["seq"])
+            under = next((d for c in r.get("cites") or () if (d := self.dials.get(c)) and self.reach(d) & self.mine), None)
+            if r["seq"] not in again and said["for"] in self.mine | (self.reach(under) if under else set()):
+                out.append((r, said, under))
+        return out
+
+    @cached_property
+    def away(self) -> list[dict[str, Any]]:
+        """The newest of what agents settled, newest first. Each can be undone: the words go to the seat that did it, or to the coordinator when that
+        seat has closed. Two in a row undone under one dial also set the dial back to ask."""
+        runs: dict[str, list[str]] = {}  # dial -> the answers given under it, in order
+        for r, _, under in self.settled:
+            if under:
+                runs.setdefault(under["address"], []).append(r["address"])
+        spot = {a: (run, i) for run in runs.values() for i, a in enumerate(run)}
+        out = []
+        for r, said, under in self.settled[:-TALK - 1:-1]:
+            run, i = spot.get(r["address"], ([], 0))
+            second = self.dial["level"] != "ask" and under is not None and under["active"] and any(a in self.undone for a in (*run[max(0, i - 1):i], *run[i + 1:i + 2]))
+            covered = under is not None and r["seq"] < self.next(under)["seq"] and said["for"] in self.reach(under) and said["kind"] in LEVELS[level(under["body"], _ts(r["t"], 0))]
+            said = {k: safe(v, 400) for k, v in said.items()}
+            it = dict(key=r["key"], seq=r["seq"], at=int(_ts(r["t"], 0)), seat=r["agent"], undone=r["address"] in self.undone, covered=covered, row=None, **{k: said[k] for k in ("question", "kind", "recommend", "undo", "level")})
+            it["title"] = it["recommend"][:1].upper() + it["recommend"][1:]  # an agent writes its option as the end of a sentence. Here it is a line of its own
+            if not it["undone"]:
+                it["row"] = self.reverse(it, r["address"], second)
+            out.append(it)
+        return out
+
+    def reverse(self, it: dict[str, Any], address: str, second: bool) -> dict[str, Any]:
+        seat, gone = it["seat"], self.closed(it["seat"]) or self.state(it["seat"]) == "absent"
+        words = f"Undo {it['key']} (number {it['seq']} in the log). The answer is no to: {it['recommend']}. To undo it: {it['undo']}. Tell me when it is done."
+        msg = dict(to=self.target(COORDINATOR), ask=True, text=f"{seat} has closed, so this comes to you. {words}") if gone and seat != COORDINATOR else dict(to=self.target(seat), text=words)
+        option = dict(id="undo", label="Undo it", messages=[msg], record=dict(key=f"proposal/{self.called}-undo-{it['key'].split('/', 1)[1]}-{it['seq']}", cites=[address], text=words),
+                      about="tz changes nothing itself. It tells the agent to undo this and files that you said no.", done=f"Told {msg['to']['seat']} to undo it")
+        if second:
+            option |= dict(rule=dict(level="ask", hours=0, names=[], text="level: ask"), about=option["about"] + " This is the second undo in a row, so it also turns autopilot off.", done=option["done"] + ", and autopilot is off")
+        return seal(dict(kind="auto", title=it["title"], sub=f"{seat} asked: {it['question']}", at=it["at"], seats=[seat, COORDINATOR], refs=[address, it["key"]], options=[option]), address)
+
+    def capped(self) -> bool:
+        """Does the last word of the coordinator's driver today leave doubt that it starts one for the next question? Its record driver/coordinator says
+        "started coordinator: ... (2 of 3 today)" after a start with starts left. Anything else from today leaves doubt: the cap reached, the last start used, or a worker that failed, which says no count."""
+        r = self.s.claims.claims.get(self.s.claims.by_board_key.get((None, f"driver/{COORDINATOR}")) or "") or {}
+        day = lambda t: datetime.date.fromtimestamp(t)
+        left = re.match(r"started .*\((\d+) of (\d+) today\)\s*$", str(r.get("body") or ""), re.S)
+        return bool(r.get("active")) and day(_ts(r.get("t"), 0)) == day(self.now) and not (left and int(left[1]) < int(left[2]))
+
     def view(self) -> dict[str, Any]:
-        crew = self.target(COORDINATOR) if COORDINATOR in self.agents or f"{COORDINATOR}-driver" in self.status else None
+        crew = self.target(COORDINATOR) if COORDINATOR in self.agents or self.driven or f"{COORDINATOR}-driver" in self.status else None
+        if crew and self.driven and crew["state"] in ("closed", "absent") and not self.capped():  # nobody runs it now, and the page knows that one would start
+            crew |= dict(driver=True, why="not running: a driver on this computer starts it when a question waits for it")
         rows = self.needs()
-        return dict(coordinator=crew, needs=rows, aside=[k for r in self.rows() for k in self.hidden(r)], handled=self.handled(), tracker=self.tracker(),
+        return dict(coordinator=crew, needs=rows, aside=[k for r in self.rows() for k in self.hidden(r)], handled=self.handled(), tracker=self.tracker(), talk=self.talk(), dial=self.dial, freeze=self.freeze, owes=self.owes(), away=self.away, away_n=len(self.settled), away_new=sum(r["seq"] > self.caught and r["address"] not in self.undone for r, _, _ in self.settled),
                     agents=self.seats(rows), span_s=SPAN_S)
 
     def find(self, rid: str, option: str) -> tuple[dict[str, Any], dict[str, Any]] | None:
         rows = self.needs()
-        for r in [*rows, *(a["row"] for a in self.seats(rows))]:
+        for r in [*rows, self.dial["row"], self.freeze["row"], *(a["row"] for a in self.away if a["row"]), *(a["row"] for a in self.seats(rows))]:
             if r["id"] == rid:
-                o = next((o for o in r["options"] if o["id"] == option), None)
+                o = next((o for o in r["options"] if o["id"] == option and not o.get("same")), None)  # setting what is set already writes nothing
                 return (r, o) if o else None
         return None
 
@@ -535,8 +822,20 @@ def act(data: object, read: Callable[[], Fleet], say: Say, aside: Callable[[str]
         raise Refused("moved")  # the row changed or went since the person looked: show the new state
     row, option = got
     text = " ".join(data.get("text", "").split())
+    if rule := option.get("rule"):  # first, so that a press that also stops the dial never leaves it on
+        res = say([("publish", dict(key=DIAL, if_seq=fleet.s.seq, claim=dict(kind="decision", priority="standing", body=dial_text(rule, fleet.now))))])[0]
+        if not address(res):
+            raise Refused("moved" if "CAS conflict" in str(res.get("refused")) else "rights")
+        if not option["messages"]:
+            return dict(ok=True, sent=[])
+    if switch := option.get("set"):  # a rule agents are told, written as the person: tz refuses it for a seat that has no steer right and is not in rule/switches
+        res = say([("publish", dict(key=switch["key"], if_seq=fleet.s.seq, claim=dict(kind="decision", priority="standing", body=switch["text"])))])[0]
+        if not address(res):
+            raise Refused("moved" if "CAS conflict" in str(res.get("refused")) else "rights")
+        return dict(ok=True, sent=[])
     if not option["messages"]:
-        aside(row["was"] if any(o.get("record") for o in row["options"]) else PREFIX + rid)  # that row's id moves when the seat it answers closes
+        for key in row["was"].split() if any(o.get("record") for o in row["options"]) else [PREFIX + rid]:  # that row's id moves when the seat it answers closes
+            aside(key)
         return dict(ok=True, sent=[])
     write, record = option.get("write"), option.get("record")
     if write and not 1 <= len(text) <= 2000:
@@ -568,10 +867,19 @@ def act(data: object, read: Callable[[], Fleet], say: Say, aside: Callable[[str]
     filed = None
     if record:  # the words are out, so a record that fails is said, never a reason to send again
         try:
-            filed = bool(address(say([("publish", dict(key=record["key"], claim=dict(kind="evidence", body=record["text"] + text, cites=[record["cites"], sent[0]])))])[0]))
+            filed = bool(address(say([("publish", dict(key=record["key"], claim=dict(kind="evidence", body=record["text"] + (text if write else ""), cites=[*record["cites"], *sent])))])[0]))
         except Exception:
             filed = read().filed(sent[0])
     return dict(ok=True, sent=[a.rsplit("/", 1)[-1] for a in sent], filed=filed)
+
+
+def dial_text(rule: dict[str, Any], now: float) -> str:
+    """The dial as agents read it: the lines tz reads, then what they mean."""
+    end = datetime.datetime.fromtimestamp(now + rule["hours"] * 3600, datetime.timezone.utc)
+    lines = [f"level: {rule['level']}", *([f"until: {end:%Y-%m-%dT%H:%M:%SZ}"] if rule["hours"] else []), *([f"names: {', '.join(rule['names'])}"] if rule["names"] else [])]
+    means = dict(ask="Every question waits for me.", review="Take the option you recommend for a step on this computer that you can undo.",
+                 autopilot="Take the option you recommend when you can undo it, for steps on this computer and for choices.")[rule["level"]]
+    return "\n".join(lines) + f"\n\n{means} Ask with tz ask and its kind, recommend and undo, so that it is on record. {STILL.replace('this setting', 'this record').replace('wait for you', 'wait for me')}"
 
 
 def address(r: object) -> str:

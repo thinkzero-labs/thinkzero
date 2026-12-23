@@ -76,6 +76,13 @@ def _git(cwd: str, *args: str) -> None:
 
 
 class TestTarget(unittest.TestCase):
+    def test_a_link_record_can_not_pass_ssh_an_option(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            for host, ok in (("ada@mini", True), ("-oProxyCommand=true", False), ("-Fconf", False)):
+                with open(os.path.join(folder, "link.json"), "w", encoding="utf-8") as fh:
+                    json.dump({"host": host, "path": "p", "sock": "s", "here": "a", "there": "b"}, fh)
+                self.assertEqual(link_of(folder) is not None, ok, host)
+
     def test_a_target_is_told_from_a_code(self) -> None:
         self.assertEqual(parse_target("dana@mac:dev/app"), ("dana@mac", "dev/app"))
         self.assertEqual(parse_target("mac:/dev/my app"), ("mac", "/dev/my app"))
@@ -133,7 +140,7 @@ class TestJoin(unittest.TestCase):
                     pass
 
     def tz(self, home: str, *args: str, agent: str = "bob", cwd: str = "app") -> subprocess.CompletedProcess[str]:
-        env = {k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CLAUDE", "CODEX", "XDG_"))}
+        env = {k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CLAUDE", "CODEX", "XDG_", "SSH_"))}
         env.update(HOME=home, PYTHONPATH=SRC, TZ_AGENT=agent, TZ_TELEMETRY="0", TZ_SSH=self.ssh, TMPDIR=os.path.join(home, "t"))
         return subprocess.run([sys.executable, "-W", "error", "-m", "tz", *args], cwd=os.path.join(home, cwd), env=env, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=60)
 
@@ -161,11 +168,13 @@ class TestJoin(unittest.TestCase):
         fleet = self.join()
         self.assertEqual(self.tz(self.far, "claim", "src/a.py", "rename", agent="alice").returncode, 0)
         met = self.tz(self.near, "claim", "src/a.py", "use it")
-        self.assertEqual(met.returncode, 3, met.stdout + met.stderr)
-        self.assertIn("alice", met.stdout + met.stderr)
+        self.assertEqual(met.returncode, 0, met.stdout + met.stderr)  # her own copy on another machine: told, not stopped
+        self.assertIn("note: alice has src/a.py", met.stdout)
         self.assertEqual(self.tz(self.near, "claim", "src/b.py", "new file").returncode, 0)
         back = self.tz(self.far, "claim", "src/b.py", "mine", agent="alice")
-        self.assertEqual(back.returncode, 3, "a claim made on the second machine must outlive the process check of the first")
+        self.assertEqual(back.returncode, 3, "a claim made on the second machine must outlive the process check of the first")  # neither has b.py yet: two new files do not merge
+        self.assertEqual(self.tz(self.near, "claim", "--mode", "exclusive", "src/c.py", "alone").returncode, 0)
+        self.assertEqual(self.tz(self.far, "claim", "src/c.py", "mine too", agent="alice").returncode, 3)  # exclusive holds on every machine
         self.assertIn("machine: ", self.tz(self.near, "me").stdout)  # the page names the machine of a seat that joined from one
         self.assertNotIn("machine: ", self.tz(self.far, "me", agent="alice").stdout)
         big = "x is an int. " * 4000  # over 32 KB, so it is stored outside the log
@@ -185,8 +194,8 @@ class TestJoin(unittest.TestCase):
         self.assertEqual(self.tz(self.far, "claim", "src/a.py", "rename", agent="alice").returncode, 0)
         _git(self.near, "clone", "-q", os.path.join(self.far, "app"), "late")
         met = self.tz(self.near, "claim", "-f", fleet, "src/a.py", "use it", cwd="late")
-        self.assertEqual(met.returncode, 3, met.stdout + met.stderr)
-        self.assertIn("alice", met.stdout + met.stderr)
+        self.assertEqual(met.returncode, 0, met.stdout + met.stderr)
+        self.assertIn("note: alice has src/a.py", met.stdout)
         self.assertEqual(self.tz(self.near, "done", "-f", fleet, "src/a.py", cwd="late").returncode, 0)
         other = os.path.join(self.near, "other")
         shutil.copytree(os.path.join(self.near, "app", "src"), os.path.join(other, "src"))
@@ -195,6 +204,7 @@ class TestJoin(unittest.TestCase):
         _git(other, "commit", "-qm", "another project")
         got = self.tz(self.near, "claim", "-f", fleet, "src/a.py", "mine", cwd="other")
         self.assertEqual(got.returncode, 0, got.stdout + got.stderr)
+        self.assertNotIn("alice", got.stdout + got.stderr)
 
     def test_a_file_outside_git_belongs_to_one_machine(self) -> None:
         fleet = self.join()
@@ -483,8 +493,16 @@ class TestJoin(unittest.TestCase):
             whole = fh.read()
         with open(self.ssh, "w", encoding="utf-8") as fh:  # it answers the question, and drops every line opened after it
             fh.write(whole.replace("import os,", 'import sys\nif "-L" in sys.argv: sys.exit(255)\nimport os,', 1))
+        self.assertEqual(self.tz(self.far, "me", agent="alice").returncode, 0)
+        [name] = [n for n in os.listdir(self._homes()[1]) if n.startswith("repo-")]
+        early = os.path.join(self._homes()[0], name)  # a folder of that name with no log in it yet
+        os.makedirs(early)
+        with open(os.path.join(early, "notes"), "w", encoding="utf-8") as fh:
+            fh.write("mine")
+        before = sorted([*before, name])
         got = self.tz(self.near, "join", "me@far:app")
         self.assertEqual(got.returncode, 2, got.stdout)
+        self.assertEqual(os.listdir(early), ["notes"], "the failed join gave back the folder it found")
         self.assertIn("from before", self.tz(self.near, "get", "contract/mine").stdout)
         self.assertEqual([n for n in sorted(os.listdir(self._homes()[0])) if n != ".machine"], before)  # the id this machine will join with next time stays
         self.assertIn("Nothing changed here", got.stderr)
@@ -496,7 +514,7 @@ class TestJoin(unittest.TestCase):
         made = os.path.join(self.tmp, "made")
         got = self.tz(self.near, "join", f"me@far:--home={made}")
         self.assertEqual(got.returncode, 2, got.stdout)
-        self.assertIn(f"no folder --home={made} there", got.stderr)
+        self.assertIn(f"no folder ./--home={made} there", got.stderr)
         self.assertFalse(os.path.exists(made))
 
     def test_an_edit_nobody_can_see_says_so(self) -> None:

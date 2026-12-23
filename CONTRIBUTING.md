@@ -29,4 +29,6 @@ Pull requests run only a Linux smoke in CI (the tests on Python 3.12 and the pac
 git config core.hooksPath tools/githooks
 ```
 
+With `core.hooksPath` set, `tz init` leaves its own git hooks out of this checkout, so run `tz init` again in each new worktree.
+
 The hook runs the fast test dirs plus the replay in about a minute. `TZ_PREPUSH=full` runs the whole suite, and `TZ_PREPUSH=0` skips it.

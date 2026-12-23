@@ -343,7 +343,7 @@ class Wire(unittest.TestCase):
     def test_a_reviewed_request_lands_as_a_keyed_ask_from_the_person_and_then_from_a_coordinator(self):
         from tz import Fleet
         from tz.daemon.paths import fleet_log_path
-        from tz.face.server import serve
+        from tz.daemon.server import serve
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"TMPDIR": tmp + "/", "HOME": tmp, "TZ_TELEMETRY": "0"}):
             for k in ("TZ_AGENT", "TZ_FLEET", "TZ_SEAT_FILE"):
@@ -537,7 +537,13 @@ class Http(unittest.TestCase):
                     self.assertEqual(call(path)[0], 404)
                 for path in ("/fleet.js", "/board.js", "/fleet.css", "/favicon.svg"):
                     self.assertEqual(call(path)[0], 200)
+                for path in ("/?x=1", "/?", "/live.json?x=1", "/board.js?v=2"):  # a link with a query is the same page
+                    self.assertEqual(call(path)[0], 200)
+                self.assertEqual(call("/?x=1", {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"})[0], 200)
+                self.assertEqual(call("/live.json?x=1", {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate"})[0], 403)
+                self.assertEqual(call("/fleet.py?x=/board.js")[0], 404)
                 good = dict(sender="nova", seat="claude", project="Ledger", title="Http", body="Check", rid="d" * 16, thread="d" * 16, after="")
+                self.assertEqual(post("/threads?x=1", "send", good)[0], 403)  # a send still needs the exact path
                 self.assertEqual(call("/threads", verb="POST")[0], 403)
                 self.assertEqual(post("/threads", "send", good, Origin="http://wrong.invalid")[0], 403)
                 self.assertEqual(post("/threads", "local", good)[0], 403)

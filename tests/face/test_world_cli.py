@@ -416,7 +416,7 @@ class TestProgramFleetRestart(WorldTest):
         self._track("other", home)
         renamed = self._tz(home, "get", "k/one", *at)
         self.assertNotEqual(renamed.returncode, 0)
-        self.assertIn("now names fleet 'other', not 'pf'", renamed.stderr)
+        self.assertIn("is not the one it was last started from", renamed.stderr)  # refused before it runs, so its name is not read
         self.assertFalse(stand_status("other", home=home)["running"])
         os.rename(prog, prog + ".moved")
         gone = self._tz(home, "get", "k/one", *at)
@@ -620,13 +620,15 @@ class TestDay0AndChaos(WorldTest):
         self.assertNotEqual(stale.returncode, 0)
         self.assertRegex(stale.stderr, r"was written at seq (\d+), after your --if-seq 0\. Try: tz read tz://\S+, then tz put contract/api \.\.\. --if-seq \1")
 
+        joins = subprocess.run([sys.executable, "-m", "tz", "recv", "--fleet", "day0", "--home", home], cwd=work, env={**env, "TZ_AGENT": "bob", "TZ_SEAT_FILE": os.path.join(self.tmp, "bob.json")}, capture_output=True, text=True, encoding="utf-8", timeout=20)
+        self.assertIn(joins.returncode, (0, 1), joins.stderr)  # an empty inbox. Bob is a seat now, so he can be told
         # mail spends no wake slot: after 60 wake sends, --notify still goes and says nothing else
         self.assertIn("told bob\n", tz("put", "finding/first", "seen", "--notify", "bob").stdout)
         empty = tz("put", "finding/first", "")  # clearing a record is tz done, and the refusal says so
         self.assertIn("To close finding/first instead. Try: tz done finding/first", empty.stderr)
         self.assertIn("ok done finding/first closed", tz("done", "finding/first").stdout)
-        both = tz("put", "finding/both", "seen", "--notify", "bob,ada")  # a comma list, as briefs write it
-        self.assertEqual((both.stdout.count("told bob\n"), both.stdout.count("told ada\n"), "not told" in both.stderr), (1, 1, False), both.stderr)
+        both = tz("put", "finding/both", "seen", "--notify", "bob,ada")  # a comma list, as briefs write it. No seat is called ada
+        self.assertEqual((both.stdout.count("told bob\n"), both.stdout.count("told ada\n"), "no agent is named ada" in both.stderr), (1, 0, True), both.stderr)
         spend = f"from tz.cli.verbs import _rpc\nfor i in range(60): _rpc('day0', {home!r}, [('send', {{'to': 'bob', 'body': f'wake {{i}}', 'wake': True}})])"
         spent = subprocess.run([sys.executable, "-c", spend], cwd=work, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
         self.assertEqual(spent.returncode, 0, spent.stderr)

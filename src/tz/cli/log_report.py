@@ -15,6 +15,7 @@ from ..core.log import scan_bytes
 from ..core.types import FINAL_STATUSES, V, scopes_intersect
 
 STALE_SECONDS = 60.0
+_OWN_KEYS = ("claim/", "done/", "branch/")  # what tz writes beside a claim or a done, not a put of its own
 W_INPUT, W_CACHE_WRITE, W_CACHE_READ, W_OUTPUT = 1.0, 1.25, 0.1, 5.0
 
 
@@ -119,6 +120,23 @@ def _fold_events(
     task_add_seq: dict[str, int] = {}
     task_init_writes: dict[str, list[str]] = {}
     running_writes: dict[str, tuple[str, list[str]]] = {}
+
+    acts: dict[str, dict[str, Any]] = {}
+
+    def act(name: Any, what: str, now_t: float) -> None:
+        """One claim, put or done: how much waited, untold, for the seat that did it, and how old the oldest of it was."""
+        if _type(name) is not _str or name not in p_inbox:
+            return
+        ages = [now_t - et for q in (p_inbox[name], p_standing[name], p_high[name], p_task[name], p_col[name]) for et in q.values() if et is not None]
+        n, oldest = _len(ages), round(max(0.0, max(ages, default=0.0)), 3)
+        row = acts.setdefault(name, {"acts": 0, "behind": 0, "late": 0, "max_not_told": 0, "max_age_s": 0.0, "last": {}})
+        if (last := row["last"]) and last["what"] == what and now_t - last["ts"] < 1.0:
+            return  # one done of three files is one act
+        row["acts"] += 1
+        row["behind"] += n > 0
+        row["late"] += oldest > STALE_SECONDS  # younger than that is mostly mail that crossed the act on its way
+        row["max_not_told"], row["max_age_s"] = max(row["max_not_told"], n), max(row["max_age_s"], oldest)
+        row["last"] = {"what": what, "seq": seq, "ts": now_t, "not_told": n, "age_s": oldest}
 
     collisions_detected = written_behind = 0
     written_behind_tasks: list[dict[str, Any]] = []
@@ -362,6 +380,8 @@ def _fold_events(
                 bget = body.get
                 board, key, prio = bget("board"), bget("key"), bget("priority", "low")
                 by, withdrawn = agent or bget("agent") or bget("by") or "", bget("withdrawn")
+                if in_win and not withdrawn and not (key and key.startswith(_OWN_KEYS)):
+                    act(by, "put", now_t)
                 kpair = (board, key) if key else None
                 if kpair is not None and (old := keyed_claims.get(kpair)) is not None:
                     drop_active(old)
@@ -385,6 +405,10 @@ def _fold_events(
                         for a in attached:
                             if a != by:
                                 p_high[a][seq] = now_t
+
+            elif kind == "resource.tx":
+                if in_win and (op := body.get("op")) in ("acquire", "release"):
+                    act(agent or body.get("holder"), "claim" if op == "acquire" else "done", now_t)
 
             elif kind == "msg":
                 to = body.get("to")
@@ -580,6 +604,7 @@ def _fold_events(
         },
         "untold": [row for _, _, _, row in untold_pairs],
         "collisions": {"detected": collisions_detected, "written_behind": written_behind, "written_behind_tasks": written_behind_tasks},
+        "acts": acts,
         "tokens": {
             "tokens": tot_tokens,
             "input": tot_input,
@@ -641,6 +666,18 @@ def analyze_log(
     return _fold_events(events, torn, lo, hi, validate_inline=False)
 
 
+def _act_lines(acts: dict[str, dict[str, Any]]) -> list[str]:
+    """What each seat had not been told when it claimed, put or finished something. Not told, never ignored: tz only knows what it showed."""
+    if not acts:
+        return []
+    rows = sorted(((n, r) for n, r in acts.items() if r["late"]), key=lambda x: (-x[1]["late"], x[0]))
+    out = ["", f"Acts (claim, put, done): {sum(r['acts'] for r in acts.values())}  with records not told={sum(r['behind'] for r in acts.values())}  not told for over {STALE_SECONDS:g}s={sum(r['late'] for r in acts.values())}"]
+    for name, r in rows[:5]:
+        last = r["last"]
+        out.append(f"  {name[:24]:<24} late={r['late']}/{r['acts']}  most not told={r['max_not_told']}  at its last act={last['not_told']}" + (f" (oldest {last['age_s']:.0f}s)" if last["not_told"] else ""))
+    return out
+
+
 def format_report(data: dict[str, Any]) -> str:
     """Concise human-readable CLI report from `analyze_log()` output."""
     tok, col, rst = data["tokens"], data["collisions"], data["restarts"]
@@ -657,6 +694,7 @@ def format_report(data: dict[str, Any]) -> str:
         f"  untold={len(data['untold'])}",
         "",
         f"Collisions & Drift: detected={col['detected']}  written_behind={col['written_behind']}",
+        *_act_lines(data.get("acts") or {}),
         "",
         f"Tokens & Context: total={tok['tokens']:,}  w={tok['weighted_w']:,.1f}  cache_hit={tok['cache_hit_ratio']*100:.1f}%  peak_ctx={tok['peak_ctx_window']:,}",
         f"  split: in={tok['input']:,}  cache_read={tok['cache_read']:,}  cache_write={tok['cache_write']:,}  out={tok['output']:,}",

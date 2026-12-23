@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Any, TextIO
 
 from ..core.log import read_log
-from ..core.types import SYSTEM_NAMES, overlap_scope
+from ..core.types import NOT_YOURS, SYSTEM_NAMES, overlap_scope, valid_name
 from ..core.values import is_ref
 from ..daemon.paths import fleet_dir, fleet_log_path
 from ..daemon.process import git_dirty_or_none, git_dirty_paths, git_text
@@ -33,7 +33,8 @@ from ..daemon.autostart import (
 )
 from ..daemon.leases import LeaseStore, OldDaemonError, repo_id
 from ..daemon.repos import spell
-from .output import _KIND_RULES, EXIT_MISS, EXIT_OVERLAP, _clean, ago, drift_line, fail, held_for, next_step, overlap_line
+from .receipt import NO_READER
+from .output import _KIND_RULES, EXIT_MISS, EXIT_OVERLAP, _clean, ago, apart_line, drift_line, fail, held_for, merged_pipe, next_step, overlap_line
 
 _TOKEN = re.compile(r"\w+|[^\w\s]", re.UNICODE)
 _LIST_KEYS = ("unread", "news", "active_seats", "hot_files", "rules", "contracts", "frontiers", "dead_ends", "stale_handovers")
@@ -560,23 +561,46 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
                       for r in sorted(recs, key=lambda r: -float(r.get("updated_t") or 0))
                       if r.get("seat") != me and r.get("status") == "live" for p in r.get("paths") or [] if (str(r.get("seat")), p) not in overlapped]
     held_by_others = [h for i, h in enumerate(held_by_others) if (h["seat"], h["path"]) not in {(g["seat"], g["path"]) for g in held_by_others[:i]}]  # one line per seat and file, newest first
+    # A path and an intent are free text. An invited machine's go in no brief, which a hook prints among a session's own
+    # instructions: they are counted here and read with `tz live --once`.
+    from .inbox import guests
+
+    theirs = guests(events)
+    invited_claims = sum(h["seat"] in theirs for h in held_by_others)
+    held_by_others = [h for h in held_by_others if h["seat"] not in theirs]
     at_work = __import__("tz.cli.cards", fromlist=["plans"]).plans(events, me, time.time())  # what other open seats said they are doing, so work with no file shows too
     from . import prompts
+    from .client import held_ticket, is_joined
 
-    told = [] if seen.get("sub") else prompts.recent(name, home, me, str(seen.get("told") or ""))  # what the person typed to other sessions, once they said yes to saving it
+    told = [] if seen.get("sub") or is_joined(held_ticket(name)) else prompts.recent(name, home, me, str(seen.get("told") or ""))  # what the person typed to other sessions, for the person's own seats and not one that came in with a code
+    late: list[dict[str, Any]] = []
+    try:  # this seat's own words that nobody opened: said once, 15 minutes after they were sent
+        from .receipt import waiting as unopened
+        from .wake import waiting as hooked
+
+        late = unopened(events, me, time.time(), hooked(name, home), seen.get("late") or [])
+    except Exception:
+        pass
     if json_out:
         doc: dict[str, Any] = {"fleet": name, "seat": me, "since": since, "seq": tip, "offers": offers, "unread": mail, "news": fresh, "facts": new_facts, "leases_status": leases_status, "overlaps": overlaps_out, "lapsed": lapsed_out, "held": held_by_others if leases_status == "ok" else None}
         if landed:  # a new key, present only while another seat finished something since the last look
             doc["done"] = landed
+        if invited_claims:  # a new key, present only while an invited machine holds a claim
+            doc["held_invited"] = invited_claims
         if at_work:  # a new key, present only while another open seat has a plan
             doc["plans"] = at_work
+        if late:  # a new key, present only while mail this seat wrote sits unopened
+            doc["unopened"] = [{k: v for k, v in row.items() if k != "line"} for row in late]
         if told:  # a new key, present only while the person saves what they type and another session was told something
             doc["typed"] = {"note": prompts.LABEL, "sessions": told}
-        try:  # a new key, present only while a steer proposal is open
-            from .handoff import _loader, fold, proposals_of
+        try:  # new keys, present only while a steer proposal is open or a rule is on
+            from .handoff import _loader, fold, proposals_of, rules_on
 
-            if props := proposals_of(fold(events, _loader(fleet_dir(name, home)))):
+            steer = fold(events, _loader(fleet_dir(name, home)))
+            if props := proposals_of(steer):
                 doc["steer_proposals"] = props
+            if on := rules_on(steer):
+                doc["rules_on"] = on
         except Exception:
             pass
         from ..ui.text import safe_json
@@ -592,11 +616,12 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
         except Exception as err:  # this section must never cost a seat its mail and news
             short, short_new = "", False
             print(f"tz brief: the steer and handoff section could not be read ({type(err).__name__}). The rest follows.", file=sys.stderr)
-        lines = [f"unread {row}" for row in unread_rows(mail)]
-        shown_news = fresh if show_all else fresh[:BRIEF_NEWS_MAX]  # news comes newest first, so these are the newest; the cursor still moves past all of them
+        lines = [f"unread {row}" for row in unread_rows(mail)] + [row["line"] for row in late]
+        listed = [n for n in fresh if not (str(n.get("key")).startswith("rule/") and f"\non {n['key'][5:]} (" in short)]  # a rule that is on was shown above
+        shown_news = listed if show_all else listed[:BRIEF_NEWS_MAX]  # news comes newest first, so these are the newest; the cursor still moves past all of them
         lines += [f"news {row}" if n.get('withdrawn') else f"news {row}: {_clean(n['head'], 120)}" for row, n in zip(news_rows(shown_news), shown_news)]
-        if len(shown_news) < len(fresh):
-            lines.append(f"and {len(fresh) - len(shown_news):,} older changes since seq {since}. List them: tz find --since {since} --sort recent")
+        if len(shown_news) < len(listed):
+            lines.append(f"and {len(listed) - len(shown_news):,} older changes since seq {since}. List them: tz find --since {since} --sort recent")
         if offers:
             lines.extend(f"offer {_clean(t['id'], 40)}  {_clean(t['goal'], 160)}" for t in offers[:3])
             more = f"{len(offers) - 3} more. " if len(offers) > 3 else ""
@@ -613,9 +638,9 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
 
             lines += [f"overlap {clean_controls(row)}" for row in shared] + [_lapsed_line(p) for p in lapsed]
             try:  # a file this seat holds that another seat changed on a branch that has not merged here
-                from .unmerged import held_lines
+                from .unmerged import held_lines, held_users
 
-                lines += held_lines(me, sorted(held), events)
+                lines += held_lines(me, sorted(held), events) + held_users(me, sorted(held), events)
             except Exception:
                 pass
         if short:  # the direction and handoff were shown in full above
@@ -626,14 +651,22 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
             lines += [f"fact {row}: {_clean(f['head'], 120)}" for row, f in zip(news_rows(shown_facts), shown_facts)]
             if len(shown_facts) < len(new_facts):
                 lines.append(f"and {len(new_facts) - len(shown_facts):,} more facts since seq {since}. Read one: tz get <key>. List them: tz find --since {since} --sort recent")
+        try:  # a bug this seat reported that a later record fixed, once
+            from .bugs import fixed_lines
+
+            if fixed := fixed_lines(events, name, me, since):
+                fresh = fresh or [{}]
+                lines += fixed
+        except Exception:
+            pass
         if landed:
             fresh = fresh or [{}]  # a teammate finished something: exit 0
             shown_done = landed if show_all else landed[:BRIEF_DONE_MAX]
             lines += [f"done {_clean(_short(d['agent']), 40)} {row.rsplit(' ', 1)[-1]}: {_clean(d['head'], 120)}" for row, d in zip(news_rows(shown_done), shown_done)]
         if told:
             fresh = fresh or [{}]  # exit 0
-            lines += [f"typed to {_short(r['seat'])} {ago(prompts.age(r['t']))}: {_clean(r['text'], 240)}" + (f" ({r['messages']} messages)" if r["messages"] > 1 else "") for r in told]
-            lines.append(f"{prompts.LABEL} All of it: tz prompts show {_short(told[0]['seat'])}")
+            lines += [f"typed to {_clean(_short(r['seat']), 40)} {ago(prompts.age(r['t']))}: {_clean(r['text'], 240)}" + (f" ({r['messages']} messages)" if r["messages"] > 1 else "") for r in told]
+            lines.append(f"{prompts.LABEL} All of it: tz prompts show {_clean(_short(told[0]['seat']), 40)}")
         if short:
             if short_new:
                 fresh = fresh or [{}]  # a new direction or handoff, or a decision still open: exit 0
@@ -643,6 +676,8 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
         held_lines = [] if leases_status != "ok" else [f"held {_cc(h['path'])} by {_clean(_short(h['seat']), 40)}" + (f": {h['intent']}" if h["intent"] else "") for h in (held_by_others if show_all else held_by_others[:BRIEF_HELD_MAX])]
         if len(held_lines) < len(held_by_others) and leases_status == "ok":
             held_lines.append(f"and {len(held_by_others) - len(held_lines):,} more claims. See them: tz live --once")
+        if invited_claims:
+            held_lines.append(f"{invited_claims:,} claim{'s' if invited_claims != 1 else ''} from invited machines. See them: tz live --once")
         plan_lines = [f"plan {_clean(_short(p['seat']), 40)} {ago(p['acted_s'])}: {_clean(p['plan'], 160)}" for p in (at_work if show_all else at_work[:BRIEF_PLANS_MAX])]
         if len(plan_lines) < len(at_work):
             plan_lines.append(f"and {len(at_work) - len(plan_lines):,} more plans. See them: tz live --once")
@@ -658,7 +693,7 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
         w.write("\n".join(([wt_line] if wt_line else []) + (lines or [f"Nothing else is new for {me} since seq {since}." if short else f"nothing new for {me} since seq {since}. Every stored key: tz get"]) + plan_lines + held_lines) + "\n")
     w.flush()
     if not keep:
-        save_seen(name, home, me, seq=tip, **({"told": told[0]["t"]} if told else {}))
+        save_seen(name, home, me, seq=tip, **({"told": told[0]["t"]} if told else {}), **({"late": [*(seen.get("late") or []), *(i for row in late for i in row["ids"])][-200:]} if late else {}))
     if mail:
         next_step("tz recv")
     return 0 if (offers or mail or fresh or shared or lapsed or leases_status != "ok" or not since) else EXIT_MISS
@@ -857,11 +892,16 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
     try:
         name = auto_join(fleet, home, cwd)
         agent = _held_agent(name, home)
-        if solo and (held := hook_holders(name, targets, home=home, cwd=work, agent=agent, ahead=True)) and not any(h["exclusive"] for h in held):  # an exclusive hold refuses below, in its own words
+        held = hook_holders(name, targets, home=home, cwd=work, agent=agent, ahead=True) if solo else []
+        if solo and (by := os.environ.get("TZ_EDIT_CHECK_BY", "")).isdigit() and time.time() * 1000 + 50 < int(by):
+            from .claude_trust import mark_ran  # Pi's extension asks before an edit and waits until then. A later answer does not stop it
+
+            mark_ran(name, home, "pi", "stops")
+        if held and not any(h["exclusive"] for h in held):  # an exclusive hold refuses below, in its own words
             h = held[0]
             note = f" ({_clean(h['intent'], 80)})" if h.get("intent") else ""
             return fail("claim", f"{labels.get(h['path'], h['path'])} held by {h['seat']}{note}, so --solo took nothing",
-                        f"tz ask {h['seat']} \"may I edit {labels.get(h['path'], h['path'])}?\", or tz wait --scope {h['path']}", out, EXIT_OVERLAP)
+                        f"tz ask {h['seat']} \"may I edit {labels.get(h['path'], h['path'])}?\", or tz wait --scope {h['path']}{' --alone' if any(o.get('quota') for o in held if o['path'] == h['path']) else ''}", out, EXIT_OVERLAP)
         acquired = LeaseStore(name, home=home).acquire(
             agent,
             harness_pid(),
@@ -881,13 +921,14 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
     if not acquired.get("ok"):
         busy = [str(p) for p in acquired.get("paths") or []] or [shown]  # name the path that is held, not every path asked for
         when = (f" ({_clean(acquired['intent'], 80)})" if acquired.get("intent") else "") + held_for(acquired, time.time())
-        return fail("claim", f"{acquired.get('reason') or 'exclusive conflict'}: {' '.join(busy)} held by {acquired['holder']}{when}", f"tz wait --scope {busy[0] if acquired.get('paths') else targets[0]}", out, EXIT_OVERLAP)
+        return fail("claim", f"{acquired.get('reason') or 'exclusive conflict'}: {' '.join(busy)} held by {acquired['holder']}{when}", f"tz wait --scope {busy[0] if acquired.get('paths') else targets[0]}{' --alone' if acquired.get('quota') else ''}", out, EXIT_OVERLAP)
     lease = acquired["lease"]
     over = acquired.get("overlaps") or []
     stale_in = acquired.get("stale_inputs") or []
     in_quota = lease.get("mode") == "quota"  # a quota is meant to be shared up to its size, so the other holders are not a warning
     after = [] if in_quota else [item for item in over if item.get("later")]  # seats that claimed after this one: they wait, it does not
-    over = [item for item in over if item not in after]
+    apart = [item for item in over if item.get("apart") and item not in after and (item.get("machine") or not in_quota)]  # another copy: git merges the two, so nobody waits. Another machine's takes no place in a quota
+    over = [item for item in over if item not in after and item not in apart]
     others = sorted({"your other editor" if isinstance(item.get("sibling"), str) else str(item.get("seat")) for item in over if item.get("kind") != "drift" and item.get("seat")})
     for item in over:  # the warning comes first: a reader who stops at line one must not think the file is theirs alone
         if item.get("kind") == "drift" or not in_quota:
@@ -895,8 +936,10 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
     for item in after:
         what = ", ".join(_clean(p, 120) for p in ([item["within"]] if item.get("within") else item["paths"])[:4])
         print(f"note: {_clean(item['seat'], 40)} claimed {what} after you, so you keep it", file=w)
+    if apart:
+        print(apart_line(apart), file=w)
     for item in stale_in:
-        print(f"stale input: {item['scope']} is now {item['current']} (by {item['by']}), you built on {item['expected']}", file=w)
+        print(stale_line(item), file=w)
     held = (f"{lease['mode']} " if lease.get("mode") in ("exclusive", "quota") else "") + f"agent={agent} lease={lease['lease_id']} ttl={float(lease['ttl']):g}s"
     theirs = sorted({str(p) for item in over if item.get("kind") != "drift" and item.get("seat") for p in ([item["within"]] if item.get("within") else item.get("paths") or ())})  # what they hold, not what was typed here
     if "." in targets:  # a worktree's top folder is the whole repo, so the claim covers every worktree and the main checkout
@@ -907,7 +950,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
                               "key": f"claim/{agent}/{labels.get(t, t)}", "about": _about(t, labels.get(t, t), work) if files else [t]}) for t in targets]
         warnings = [{"seat": item["seat"], "paths": item["paths"]}
                     for item in over if item.get("kind") != "drift"]
-        if warnings and not in_quota:
+        if warnings and not in_quota and not acquired.get("logged"):  # an older daemon leaves this record to the client
             calls.append(("publish", {"claim": {"kind": "evidence", "priority": "low",
                                                 "body": {"observation": "claim.overlap", "warnings": warnings}}}))
         for reply in _rpc(name, home, calls):
@@ -936,8 +979,14 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
                 seen.add(key or str(row.get("address")))
                 print(f"{key or row.get('kind')}: {row.get('head') or ''}", file=w)
     if files:  # a seat that released its claim may still have this file changed on a branch that has not merged
-        from .unmerged import print_lines
+        from .unmerged import contracts, print_lines, print_users
+        try:  # what others agreed about a file this one is built on
+            for line in contracts(work, agent, targets, [r for r in _find(name, home, {"key": "contract", "limit": 256}) if str(r.get("key")).startswith("contract/") and r.get("key") not in seen]):
+                print(line, file=w)
+        except Exception:
+            pass
         print_lines(agent, work, targets, lambda t: _find(name, home, {"about": t, "limit": 20}), lambda rows: _read_bodies(name, home, rows, full=True), w)
+        print_users(name, home, agent, work, targets, _rpc, w)
     if not in_quota and any(item.get("kind") != "drift" for item in over):
         return EXIT_OVERLAP
     if stale_in:
@@ -1004,12 +1053,16 @@ def run_put(
         address = _ok(res)
         print(f"ok put {key} {address}", file=out or sys.stdout)
         told, missed = _notify(name, home, key, fact, notify, address if isinstance(address, str) and address.startswith("tz://") else None)
-        for seat in told:
-            print(f"told {seat}", file=out or sys.stdout)
+        for seat in told:  # named by hand: say when one of them will not read it, and do not call a name nobody has told
+            note = warn_reach(name, home, seat, _held_agent(name, home), "put") if notify and "," not in seat else None
+            if not (note or "").startswith(NO_SEAT):
+                print(f"told {seat}", file=out or sys.stdout)
         for seat, missed_why in missed:  # the record is written either way, so this is a warning and the exit code stays 0
             print(f"not told {seat}: {missed_why}. Try: " + ("tz agents" if "is closed" in missed_why else f"tz send {seat} 'see {key}'"), file=sys.stderr)
         if hint:
-            next_step(watch_offer(key, fact) or f"tz get {key}")
+            to = key.split("/")[1] if key.startswith("ask/") and not told else ""  # the shape of a question to a seat, which only tz ask delivers
+            untold = valid_name(to) and to != _held_agent(name, home)
+            next_step(f'tz ask {to} "..." to ask {to}. This record told nobody' if untold else watch_offer(key, fact) or f"tz get {key}")
     except Exception as err:
         why = str(err)
         if about is None and len(scopes) > 64 and 'about must be a list of up to 64' in why:
@@ -1133,17 +1186,38 @@ def _tracked_scope(root: str, target: str) -> bool:
     return False
 
 
+def _msg_receipt(name: str, home: str | None, address: str, item: dict[str, Any]) -> str:
+    """Whether the seat a message went to opened it: one line, and the same as `delivery` on `item`. "" when the log cannot say."""
+    try:
+        from .receipt import receipt
+        from .wake import waiting
+
+        log_path = fleet_log_path(name, home)
+        got = receipt(read_log(log_path)[0], address.rsplit("/", 1)[-1], time.time(), waiting(name, home)) if os.path.isfile(log_path) else None
+    except Exception:
+        return ""
+    if not got:
+        return ""
+    item["delivery"] = {k: v for k, v in got.items() if k != "line"}
+    return str(got["line"])
+
+
 def run_get(
     fleet: str | None, home: str | None, target: str | None, *, about: str | None = None, full: bool = False, jsonl: bool = False, cwd: str | None = None, out: TextIO | None = None
 ) -> int:
     """`tz get [target] [--about path]`. A target is an address, a key prefix, a path or words. `--about` keeps
     the rows about that path, with or without a target, and never turns into a word search."""
     name, _root = resolve_repo_fleet(cwd, fleet=fleet)
+    whole = full  # asked for by flag. An exact key turns `full` on by itself below
     bases = (cwd or os.getcwd(), worktree_root(cwd)) if target and '://' not in target else ()
     on_disk = any(os.path.lexists(os.path.join(base, str(target))) for base in bases)
     scoped: list[dict[str, Any]] = []
     scope_limit = 20
     try:
+        if target and not about and re.fullmatch(r"m\d+", target) and not any(r.get("key") == target for r in _find(name, home, {"key": target, "limit": 20})):
+            address = f"tz://{name}/msg/{target}"  # tz brief and tz recv print a message as m12. A record with that very key comes first
+            if "ok" in _rpc(name, home, [("read", {"address": address, "limit": 1})])[0]:
+                target = address
         if target and target.startswith("tz://"):
             reply = _rpc(name, home, [("read", {"address": target, "limit": 65_536 if full else 4096})])[0]
             body = _ok(reply)
@@ -1221,7 +1295,15 @@ def run_get(
                     and not _tracked_scope(bases[1], target)):
                 found = []
             items += _grant_rows(found, shown)
+    opened = _msg_receipt(name, home, target, items[0]) if items and target and target.startswith("tz://") and "/msg/" in target else ""  # mail: say whether its seat opened it
+    if whole or jsonl and full:
+        from ..mcp.stdio import name_session_file
+        items = [name_session_file(item) for item in items]
     _print_items(items, full=full, jsonl=jsonl, out=out)
+    if whole and not jsonl and len(items) == 1 and items[0].get("session") and not merged_pipe():
+        print(f"session: {items[0]['session']} {items[0].get('session_file') or '(its transcript is not on this machine)'}", file=sys.stderr)
+    if opened and not jsonl:
+        print(opened, file=out or sys.stdout)
     if not items and about:
         what = f"{target} about {about}" if target else f"stored about {about}"
         return fail("get", f"nothing {what}" if not target else f"nothing matches {what}", f"tz get {target}" if target else "tz get", out, EXIT_MISS)
@@ -1302,16 +1384,20 @@ def ask_key(target: str, asker: str, taken: list[str]) -> str:
     return f"{base}{max(used, default=0) + 1}"
 
 
+NO_SEAT = "no agent is named "
+
+
 def reach_note(target: str, me: str, rows: list, heard: dict[str, float], now: float, active_s: float = 120.0, waiting: Collection[str] = (),
-               finished: float | None = None) -> str | None:
-    """Why mail to `target` may sit unread, or None when it is active or in `waiting`, the seats a hook wakes on mail. Pure.
+               finished: float | None = None, hosted: Collection[str] = ()) -> str | None:
+    """Why mail to `target` may sit unread, or None when it is active, in `waiting`, the seats a hook wakes on mail, or in
+    `hosted`, those `tz host` wakes, with their session open or closed. Pure.
 
     A seat keeps its seat id after it leaves, so only its phase and its last call say whether anyone reads.
     A row's `idle` (seconds since its last call) wins; without view rights, `heard` from the log stands in.
     `finished`: seconds since `target` ran `tz done`, if it has written nothing since and holds nothing.
     """
     rows = [r for r in rows if isinstance(r, dict)]
-    if target in waiting and not any(r.get("closed") for r in rows if r.get("name") == target):  # a wait on a closed seat ends without reading
+    if target in hosted or target in waiting and not any(r.get("closed") for r in rows if r.get("name") == target):  # a wait on a closed seat ends without reading
         return None
     known = set(SYSTEM_NAMES) | {str(v) for row in rows for v in (row.get("agent"), row.get("name"), row.get("role"), row.get("seat")) if v}
     last = dict(heard)
@@ -1320,11 +1406,13 @@ def reach_note(target: str, me: str, rows: list, heard: dict[str, float], now: f
     live = sorted(a for a, t in last.items() if a != me and a not in gone and now - t <= active_s)
     now_line = f"Active now: {', '.join(live[:6])}." if live else "No other agent is active now."
     if known - SYSTEM_NAMES and target not in known:
-        return f"no agent is named {target}. It is stored, nobody is told. {now_line}"
+        return f"{NO_SEAT}{target}. It is stored, nobody is told. {now_line}"
     row = next((r for r in rows if r.get("name") == target), None)
     seen = last.get(target)
     if finished is not None and row is not None and not row.get("closed") and (seen is None or finished - (now - seen) <= 60):  # a call well after its tz done: it is still at work
         return f"{target} ran tz done {ago(finished)} ago and holds nothing. It is stored, but no reader is confirmed. If it is about a file, that file is free: tz claim <path>. {now_line}"
+    if row is not None and not row.get("closed") and isinstance(n := row.get("inbox_unread"), int) and n >= NO_READER:  # it acts, and its mail piles up
+        return f"{target} has {n} unopened messages and has not been reading its mail. It is stored, but no reader is confirmed. {now_line}"
     if row is None or (target not in gone and seen is not None and now - seen <= active_s):
         return None  # tz itself, a role, a seat id, or an agent that is working now
     if shut := row.get("closed"):
@@ -1358,8 +1446,8 @@ def finished_s(name: str, home: str | None, seat: str, now: float) -> float | No
     return None
 
 
-def warn_reach(name: str, home: str | None, target: str, me: str, verb: str, tail: str = "") -> None:
-    """Say on stderr when mail to `target` will sit unread. Never fails the send."""
+def warn_reach(name: str, home: str | None, target: str, me: str, verb: str, tail: str = "") -> str | None:
+    """Say on stderr when mail to `target` will sit unread, and return what it said. Never fails the send."""
     try:
         reply = _rpc(name, home, [("agents", {"all": True})])[0]  # a seat whose connection is gone still gets mail, so it must be in the rows
         if "refused" in reply:  # a daemon from before `all`
@@ -1370,13 +1458,14 @@ def warn_reach(name: str, home: str | None, target: str, me: str, verb: str, tai
             from ..ui.top import load
 
             heard = load(name, home).heard
-        from .wake import waiting
+        from .wake import host_wakes, waiting
 
-        now = time.time()
-        if note := reach_note(target, me, rows, heard, now, waiting=waiting(name, home), finished=finished_s(name, home, target, now) if verb in ("ask", "send") else None):
+        now, hosted = time.time(), {str(r.get("seat")) for r in host_wakes(name, home)}
+        if note := reach_note(target, me, rows, heard, now, waiting=waiting(name, home, hosts=False), hosted=hosted, finished=finished_s(name, home, target, now) if verb in ("ask", "send") else None):
             print(f"warn {verb}: {note}{tail}", file=sys.stderr)
+        return note
     except Exception:
-        pass
+        return None
 
 
 def run_ask(fleet: str | None, home: str | None, target: str, question: str, *, cwd: str | None = None, thread: str | None = None) -> int:
@@ -1481,10 +1570,12 @@ def _barrier(name: str, home: str | None, prefix: str, names: list[str], value: 
 
 def run_wait(fleet: str | None, home: str | None, topic: str, timeout: float = 30.0, *,
              cwd: str | None = None, kind: str | None = None, since: int | None = None,
-             names: list[str] | None = None, value: str | None = None) -> int:
+             names: list[str] | None = None, value: str | None = None, alone: bool = False) -> int:
     from ..mcp.worker_stdio import local_transport, rpc
+    if alone and kind != "free":
+        return fail("wait", "--alone goes with --scope: it waits until every other holder has left", f"tz wait --scope {shlex.quote(topic)} --alone")
     flag = {"free": "--scope ", "changed": "--key "}.get(kind, "")
-    barrier = (f" --for {shlex.quote(','.join(names))}" + (f" --value {shlex.quote(value)}" if value is not None else "")) if names else ""
+    barrier = (f" --for {shlex.quote(','.join(names))}" + (f" --value {shlex.quote(value)}" if value is not None else "")) if names else " --alone" if alone else ""
     retry = f"tz wait {flag}{shlex.quote(topic)}{barrier} --timeout"
     if not 0 <= timeout <= 600:
         return fail("wait", "--timeout takes 0 to 600 seconds", f"{retry} 60")
@@ -1508,7 +1599,7 @@ def run_wait(fleet: str | None, home: str | None, topic: str, timeout: float = 3
         value = topic if "://" in topic else (_under(top, os.path.normpath(os.path.join(work, topic))) or outside) if kind in ("free", "topic") else topic
         if os.path.isabs(value):
             kind = "free"  # a file behind a link is held under its real path, and only a claim has that name
-        params: dict[str, Any] = {"until": {kind: value}}
+        params: dict[str, Any] = {"until": {kind: value}, **({"alone": True} if alone else {})}
         if kind == "topic":
             params["topic_key"] = topic
         if since is not None:
@@ -1520,7 +1611,15 @@ def run_wait(fleet: str | None, home: str | None, topic: str, timeout: float = 3
         # one ended at, so nothing that lands between them is missed.
         deadline, piece, seen = time.monotonic() + timeout, 0.0, None
         while True:
-            result = rpc(local_transport(name, home), "tz/subscribe", {**params, "timeout_ms": int(piece * 1000)}, timeout=max(5, piece + 5))
+            try:
+                result = rpc(local_transport(name, home), "tz/subscribe", {**params, "timeout_ms": int(piece * 1000)}, timeout=max(5, piece + 5))
+            except Exception as err:
+                from .logview import blocked, wait_free
+
+                if kind != "free" or not blocked(err) or (got := wait_free(name, home, value, _held_agent(name, home), max(0.0, deadline - time.monotonic()))) is None:
+                    raise
+                result = got
+                break
             if result.get("status") == "ready" or (left := deadline - time.monotonic()) <= 0:
                 break
             if kind != "free" and isinstance(result.get("head"), int):
@@ -1586,11 +1685,17 @@ def _claimed_elsewhere(leases: Iterable[dict[str, Any]], agent: str, token: str)
     return any(rec.get("seat") == agent and name in {str(p).rstrip("/") for p in (*(rec.get("paths") or []), *(rec.get("labels") or {}).values())} for rec in leases)
 
 
-def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | None = None, out: TextIO | None = None, strict_slash: bool = True, etag: str | None = None, produces: list[str] | None = None, freed: list[str] | None = None, file_only: bool = False) -> int | None:
+def stale_line(item: dict[str, Any]) -> str:
+    """An input another seat shipped again after this work named it. `tz claim` and `tz done` both say it."""
+    return f"stale input: {item['scope']} is now {item['current']} (by {item['by']}), you built on {item['expected']}"
+
+
+def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | None = None, out: TextIO | None = None, strict_slash: bool = True, etag: str | None = None, produces: list[str] | None = None, freed: list[str] | None = None, file_only: bool = False, cites: list[str] | None = None) -> int | None:
     """`tz done <key>` withdraws that key. `tz done <path>` releases that one claim. Neither touches a task.
     A name that is both, like a record this seat claimed to edit, only loses the claim: the record stays.
 
     Returns None when `token` is neither, so the caller treats it as a summary. A released path is added to `freed`.
+    With `cites` a key is refused and stays open: closing a record is not work, so there is no done record to cite on.
     """
     try:
         name = auto_join(fleet, home, cwd)
@@ -1627,6 +1732,8 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
             own_question = token.startswith('ask/') and now.get('kind') == 'question' and now.get('agent') == agent
             if not own_question and any(isinstance(row, dict) and row.get("key") == token for row in _ok(_rpc(name, home, [("tasks", {})])[0]) or []):
                 return fail("done", f"{token} is a task, not a key", "tz finish <result>", out)
+            if cites:
+                return fail("done", f"{token} is a key and stays open: --cites needs work to keep it with, a released file or a whole tz done", f'tz done {shlex.quote(token)}, then tz done "what you did" {" ".join(f"--cites {c}" for c in cites)}', out)
             try:
                 _withdraw(name, home, token, now['address'] if token.startswith('ask/') else None)
             except Exception as err:
@@ -1667,6 +1774,8 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
             for ck in logged_keys:
                 _withdraw(name, home, ck)
             print(f"ok done {disp} released", file=out or sys.stdout)
+            for item in closed.get("stale_inputs") or ():
+                print(stale_line(item), file=out or sys.stdout)
             if kept:
                 print(f"note: the record {token} stays as it is", file=out or sys.stdout)
             if freed is not None:
@@ -1709,23 +1818,34 @@ def _seat_or(fleet: str | None, home: str | None, cwd: str | None) -> str:
 def note_done(fleet: str | None, home: str | None, why: str, paths: list[str], *, cwd: str | None = None, out: TextIO | None = None, cites: list[str] | None = None) -> int:
     """`tz done a.py "why"`: keep the why. It goes in `done/<seat>` with the paths released, as a whole `tz done` writes.
     `--cites` keeps the records this work acted on in the same `done/<seat>`."""
+    from .concerns import names_of, said_line
+
     work, said = os.path.abspath(cwd or os.getcwd()), io.StringIO()
     try:
-        agent = _held_agent(auto_join(fleet, home, cwd), home)
-        body = json.dumps({"summary": why, "sha": git_text(work, ["rev-parse", "HEAD"]).strip(), "paths": paths}, ensure_ascii=False, separators=(",", ":"))
+        name = auto_join(fleet, home, cwd)
+        agent = _held_agent(name, home)
+        names = names_of(name, home, agent, work, why)
+        body = json.dumps({"summary": why, "sha": git_text(work, ["rev-parse", "HEAD"]).strip(), "paths": paths, **names}, ensure_ascii=False, separators=(",", ":"))
         if run_put(fleet, home, f"done/{agent}", body, about=paths, kind="evidence", priority="low", cwd=work, out=said, hint=False, cites=cites) == 0:
             print(said.getvalue(), end="", file=out or sys.stdout)
+            if names:
+                print(said_line(names["names"]), file=out or sys.stdout)
             return 0
         reason = said.getvalue().strip().split(". Try:")[0].removeprefix("tz put: ") or "the put failed"
     except Exception as err:
         reason = str(err)
     # The claim is gone, so the same command again would be a whole `tz done`. Say how to keep the text instead.
-    return fail("done", f"{', '.join(paths)} released, but the text was not kept: {reason}", f'tz doctor, then tz claim {" ".join(paths)} "keep the note" and the same tz done again', out)
+    return fail("done", f"{', '.join(paths)} released, but the {'text' if why else 'record of it'} was not kept: {reason}", f'tz doctor, then tz claim {" ".join(paths)} "keep the note" and the same tz done again', out)
 
 
-def _nothing_to_cite(token: str, cites: list[str], out: TextIO | None) -> int:
-    """`tz done <key> --cites`: the key is closed, but closing a record is not work, so there is no done record to cite on."""
-    return fail("done", f"{token} closed, but --cites needs work to keep it with: a released file or a whole tz done", f'tz done "what you did" --cites {cites[0]}', out)
+def _unknown_cite(fleet: str | None, home: str | None, cites: list[str]) -> str | None:
+    """The first `tz://` address here that this fleet does not know, or None, also when tz cannot tell: the put says why then."""
+    links = [c for c in cites if c.startswith("tz://")]
+    try:
+        read = _rpc(auto_join(fleet, home), home, [("read", {"address": c}) for c in links]) if links else []
+    except Exception:
+        return None
+    return next((c for c, res in zip(links, read) if NOT_YOURS in str(res.get("refused") or "")), None)
 
 
 def _looks_like_path(word: str, cwd: str | None, *, lone: bool = True) -> bool:
@@ -1770,8 +1890,10 @@ def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | No
     if code == 0:
         try:
             name = auto_join(fleet, home, cwd)
-            from .unmerged import record
-            record(name, home, _held_agent(name, home), os.path.abspath(cwd or os.getcwd()), _rpc)
+            from .unmerged import print_users, record
+            agent, work = _held_agent(name, home), os.path.abspath(cwd or os.getcwd())
+            if foot := record(name, home, agent, work, _rpc):
+                print_users(name, home, agent, work, foot["paths"], _rpc, out or sys.stdout)
         except Exception:
             pass
     return code
@@ -1780,6 +1902,8 @@ def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | No
 def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None, relay: bool = False, cites: list[str] | None = None) -> int:
     token = summary.strip()
     cites = [c for c in cites or [] if c]
+    if gone := _unknown_cite(fleet, home, cites):  # before anything is released: the record that cites it would be refused after
+        return fail("done", f"{NOT_YOURS}: --cites {gone}. Nothing was released", "tz find <words from the record>, for its address in this fleet", out)
     # Resolve one exact identity before guessing path list vs task summary.
     item = words[0] if words else summary
     first = item.strip()
@@ -1788,18 +1912,14 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
             return fail('done', 'ambiguous question or file name', 'tz get', out)
         released: list[str] = []
         code = close_one(fleet, home, item, cwd=cwd, out=out, etag=etag, produces=produces,
-                         freed=released, file_only=not item.startswith('ask/'))
+                         freed=released, file_only=not item.startswith('ask/'), cites=cites)
         if code is None:
             return fail('done', 'no matching question or file claim', 'tz get', out)
         why = ' '.join(words[1:]).strip() if words else ''
-        if not code and cites and not released:
-            return _nothing_to_cite(item, cites, out)
         return note_done(fleet, home, why, released, cwd=cwd, out=out, cites=cites) if not code and (why or cites) and released else code
     one: list[str] = []
-    if token and len(token.split()) == 1 and (code := close_one(fleet, home, token, cwd=cwd, out=out, etag=etag, produces=produces, freed=one)) is not None:
-        if code or not cites:
-            return code
-        return note_done(fleet, home, "", one, cwd=cwd, out=out, cites=cites) if one else _nothing_to_cite(token, cites, out)
+    if token and len(token.split()) == 1 and (code := close_one(fleet, home, token, cwd=cwd, out=out, etag=etag, produces=produces, freed=one, cites=cites)) is not None:
+        return note_done(fleet, home, "", one, cwd=cwd, out=out, cites=cites) if not code and cites and one else code
     # Keep the relay's original whitespace while consuming *each* path.
     # A spaced first path must not turn the rest of the release into a note.
     rest = words or [summary]
@@ -1823,7 +1943,7 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
             return fail('done', 'ambiguous file name', 'tz get', out)
         path = target or word
         code = close_one(fleet, home, path, cwd=cwd, out=out, strict_slash=False, etag=etag,
-                         produces=produces, freed=freed, file_only=bool(target) or spaced)
+                         produces=produces, freed=freed, file_only=bool(target) or spaced, cites=cites)
         if code is None:
             break
         if code:
@@ -1864,9 +1984,12 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
         sha = git_text(work, ["rev-parse", "HEAD"]).strip()
         dirty = agent_dirty(work)
         live, lapsed, taken = lapsed_claims(agent, leases, [str(row["key"])[len(f"claim/{agent}/") :] for row in mine])
+        from .concerns import names_of, said_line
+
+        names = names_of(name, home, agent, work, summary)
         body = json.dumps(
             {"summary": summary or "done", "sha": sha, "dirty": dirty, "committed": not dirty,
-             "lapsed_count": len(lapsed)},
+             "lapsed_count": len(lapsed), **names},
             ensure_ascii=False,
             separators=(",", ":"),
         )
@@ -1895,7 +2018,7 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
         )
         if posted != 0:
             return posted
-        LeaseStore(name, home=home).release(agent)
+        moved_in = LeaseStore(name, home=home).release(agent).get("stale_inputs") or ()
         for row in mine:
             _rpc(name, home, [("publish", {"claim": {"kind": "evidence", "priority": "low", "body": None}, "key": row["key"]})])
     except Exception as err:
@@ -1905,6 +2028,10 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
                     f'tz finish "{summary or "result"}" --attempt N' + (" --input KEY=REV" if kept[1] != "protected" else "") + ", with the numbers tz take printed", out)
     sha_part = f" sha={sha}" if sha else ""
     print(f"ok done {agent}{sha_part} released={len(live)} file{'s' if len(live) != 1 else ''}", file=out or sys.stdout, flush=True)
+    if names:
+        print(said_line(names["names"]), file=out or sys.stdout)
+    for item in moved_in:
+        print(stale_line(item), file=out or sys.stdout)
     if lapsed:
         now_held = "".join(f"; {path} is now held by {seat}" for path, seat in taken.items())
         print(f"lapsed {' '.join(lapsed)}: the ttl ran out before done, so other agents could take them{now_held}", file=out or sys.stdout)

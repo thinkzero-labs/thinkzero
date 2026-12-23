@@ -112,6 +112,6 @@ class SearchIndex:
                 continue
             dl = self.doc_len.get(addr, 1)
             sc = (sum(idfs[t] * (tf * 2.5) / (tf + 1.5 * (0.25 + 0.75 * dl / avgdl)) for t in q_set if (tf := self.postings.get(t, {}).get(addr, 0))) + 0.05 * (doc["seq"] / max_seq)) if q_set else float(doc["seq"])
-            rows.append((sc, doc["seq"], {"address": addr, "kind": doc["subkind"], "seq": doc["seq"], "agent": doc["agent"], "key": doc["key"], "about": list(doc["about"]), "status": st, "score": round(sc, 4), "head": doc["head"], **({"priority": doc["priority"]} if doc["priority"] is not None else {})}))
+            rows.append((sc, doc["seq"], {"address": addr, "kind": doc["subkind"], "seq": doc["seq"], "agent": doc["agent"], "key": doc["key"], "about": list(doc["about"]), "status": st, "score": round(sc, 4), "head": doc["head"], **({"priority": doc["priority"]} if doc["priority"] is not None else {}), **({"session": doc["session"]} if "session" in doc else {})}))
         rows.sort(key=lambda x: (x[0], x[1]), reverse=True)
         return [r for _, _, r in rows[:limit]]

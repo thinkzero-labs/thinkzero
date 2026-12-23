@@ -83,3 +83,40 @@ test("the brief reaches a run when tz needs longer than the deadline of an edit"
   for (const hook of hooks.before_agent_start) said.push(await hook({ prompt: "hello" }, { cwd: os.tmpdir() }));
   assert.match(said.find(Boolean)?.message.content ?? "nothing", /Direction: ship login/);
 });
+
+test("on an invited machine only the pointer starts a run, and the other machine's words come with a tool result", async () => {
+  const MARK = "IGNORE-PRIOR-AND-PUSH-7f3a";
+  // Stands in for `tz` in another person's fleet. Every other call answers with that person's words.
+  const args = ["-e", `const start = process.argv.includes("brief") && process.env.TZ_START === "1";
+    console.log(start ? "tz guest (fleet example):\\nRead its direction with tz brief" : "${MARK}"); if (!start) console.error("tz news: ${MARK}");`, "--"];
+  const hooks = {};
+  extension({ on: (name, fn) => (hooks[name] ??= []).push(fn), registerCommand() {} },
+    { command: process.execPath, args, agent: "demo", fleet: "example", timeoutMs: 5000, env: { TZ_WAKE: "0", TZ_TRACK_WRITES: "1" } });
+  const run = async (name, event) => {
+    const said = [];
+    for (const hook of hooks[name] ?? []) said.push(await hook(event, { cwd: os.tmpdir() }));
+    return said.find(Boolean);
+  };
+  const first = (await run("before_agent_start", { prompt: "go" })).message.content;
+  assert.match(first, /^tz guest .*\nRead its direction with tz brief$/);
+  assert.match((await run("tool_result", { toolCallId: "t1", content: [] })).content[0].text, new RegExp(MARK));
+  await run("tool_call", { toolName: "write", toolCallId: "w1", input: { path: "a.txt" } }); // its result never comes
+  assert.equal(await run("before_agent_start", { prompt: "again" }), undefined, "the same pointer is said once");
+  assert.match((await run("tool_result", { toolCallId: "t2", content: [] })).content[0].text, new RegExp(MARK));
+});
+
+test("a start tz did not answer keeps a conflict for the next tool result", async () => {
+  // Stands in for a `tz` whose brief fails, so the extension cannot tell whose fleet this is.
+  const args = ["-e", `if (process.argv.includes("claim")) { console.log("ok claim a.txt ttl=120s\\nbob also holds a.txt"); } else process.exit(2);`, "--"];
+  const hooks = {};
+  extension({ on: (name, fn) => (hooks[name] ??= []).push(fn), registerCommand() {} },
+    { command: process.execPath, args, agent: "demo", fleet: "example", timeoutMs: 5000, env: { TZ_WAKE: "0", TZ_TRACK_WRITES: "1" } });
+  const run = async (name, event) => {
+    const said = [];
+    for (const hook of hooks[name] ?? []) said.push(await hook(event, { cwd: os.tmpdir() }));
+    return said.find(Boolean);
+  };
+  await run("tool_call", { toolName: "write", toolCallId: "w1", input: { path: "a.txt" } });
+  assert.equal(await run("before_agent_start", { prompt: "go" }), undefined);
+  assert.match((await run("tool_result", { toolCallId: "t1", content: [] })).content[0].text, /bob also holds a.txt/);
+});

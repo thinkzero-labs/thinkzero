@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import io
 import json
 import os
@@ -9,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 from tz.hooks import git_exclude
@@ -118,12 +120,12 @@ class InitChecks(unittest.TestCase):
 
         read = {"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {}, "session_id": "s1"}
         hook(read)  # Claude Code's own hook settles nothing for the others
-        self.assertIn("Codex skips them until you trust them once", self._init(which=both)[0])
+        self.assertIn("Codex skips them until", self._init(which=both)[0])
         hook({**read, "turn_id": "t1", "model": "gpt-5", "permission_mode": "default"}, CODEX_THREAD_ID="s1")
         hook(read, GROK_SESSION_ID="s1")
         hook({"hook_event_name": "SessionEnd", "harness": "pi", "reason": "quit", "session_id": "pi-1"})
         after = self._init(which=both)[0]
-        for ask, done in (("Codex skips them until you trust them once", "Trusted: Codex has run them"), ("/hooks-trust", "Trusted: Grok has run them"), ("Pi asks once", "Trusted: Pi has run it")):
+        for ask, done in (("Codex skips them until", "Trusted: Codex has run them"), ("/hooks-trust", "Trusted: Grok has run them"), ("Pi asks once", "Trusted: Pi has run it")):
             self.assertNotIn(ask, after)
             self.assertIn(done, after)
         self.assertIn("approve once", after)
@@ -139,57 +141,123 @@ class InitChecks(unittest.TestCase):
         subprocess.run([sys.executable, "-m", "tz", "stop", "chk", "--home", home], capture_output=True, env=env, cwd=self.repo, timeout=20)
         self.assertIn("Approved: Cursor has used it", self._init(which=both)[0])
 
-    def test_setup_ends_with_the_step_codex_waits_for(self) -> None:
+    def test_codex_says_nothing_when_it_skips_the_hooks_so_tz_does(self) -> None:
         """Codex runs a hook only once a person trusted it in its window, and `codex exec` skips it in silence."""
-        from tz.cli.claude_trust import mark_ran
-        from tz.hooks.install import codex_step
+        from tz.cli.claude_trust import ran
+        from tz.hooks.install import codex_step, harness_rows, wire_prompts
 
         which = lambda n: "/bin/codex" if n == "codex" else None  # noqa: E731
-        home, opens = os.path.join(self.tmp, "h"), f"cd {os.path.realpath(self.repo)} && codex"
+        home, main = os.path.join(self.tmp, "h"), os.path.realpath(self.repo)
         text, ready = self._init(which=which)
-        self.assertIn(f"Codex skips them until you trust them once: {opens}, then pick Trust all and continue", text)
-        self.assertEqual(codex_step(ready, True).splitlines()[1], "    " + opens)
+        self.assertIn("→ codex", text)
+        opens = f"cd {main} && codex"
+        self.assertIn(f"Codex skips them until you trust them once. Check that every command in .codex/hooks.json runs tz, then: {opens}, and pick Trust all and continue", text)
+        self.assertEqual(codex_step(ready, True).splitlines()[1], f"    cd {self.repo} && codex")
         self.assertIn("codex exec does so without telling you", codex_step(ready, True))
         self.assertTrue(codex_step(ready, False).startswith('tell the person: "One step left for Codex'))
-        os.makedirs(os.path.join(home, "chk", "face"), exist_ok=True)
-        mark_ran("chk", home, "codex", "stops")
+
+        src = os.path.abspath(git_exclude.__file__).rsplit(os.sep + "tz" + os.sep, 1)[0]
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CODEX", "CLAUDE", "GROK", "CURSOR"))}, "TZ_HOME": home, "TZ_TELEMETRY": "0", "HOME": self.tmp, "PYTHONPATH": src}
+
+        def tz(*args: str, text: str = "", at: str = self.repo, **more: str) -> subprocess.CompletedProcess:
+            return subprocess.run([sys.executable, "-m", "tz", *args], input=text, encoding="utf-8", capture_output=True, env={**env, **more}, cwd=at, timeout=30)
+
+        def git(*args: str, **more: str) -> subprocess.CompletedProcess:
+            return subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", *args], encoding="utf-8", capture_output=True, env={**env, **more}, timeout=30)
+
+        said = "tz: Codex skipped tz's hooks in this session"
+        self.assertIn(f"Codex skips them until you trust them once. Check that every command in .codex/hooks.json runs tz, then: {opens}, and pick Trust all and continue", tz("doctor", TZ_FLEET="chk").stdout)
+        first = tz("me", "plan=x", CODEX_THREAD_ID="t1")
+        self.assertIn(said, first.stderr)
+        self.assertIn(opens, first.stderr)
+        self.assertNotIn(said, first.stdout)
+        self.assertNotIn(said, tz("me", "plan=y", CODEX_THREAD_ID="t1").stderr)  # once a session
+        self.assertNotIn(said, tz("me", "plan=x", "--json", CODEX_THREAD_ID="t2").stderr)  # a program reads this
+        self.assertNotIn(said, tz("me", "plan=x", CLAUDE_CODE_SESSION_ID="c1", CODEX_THREAD_ID="t2").stderr)  # another tool, opened from a Codex shell
+        self.assertNotIn(said, tz("me", "plan=x").stderr)
+        from tz.runner.host import fleet_join
+        from tz.runner.keep import running
+
+        fleet_join({"seat": "hosty", "harness": "codex", "session": "t8", "env": {**env, "TZ_FLEET": "chk", "TZ_AGENT": "hosty"}, "cwd": self.repo})
+        os.makedirs(os.path.join(home, "chk", "host"))
+        with open(os.path.join(home, "chk", "host", "hosty.json"), "w", encoding="utf-8") as f:
+            json.dump({"seat": "hosty", "session": "t8", "harness": "codex", "cwd": self.repo}, f)
+        full = said + ", so your edits are not claimed and mail does not reach you by itself. Before"
+        off = tz("brief", CODEX_THREAD_ID="t8").stderr  # tz host's own join did not use up the one notice
+        self.assertIn(full, off)  # no tz host runs, so nothing brings its mail
+        self.assertIn("For your mail: tz recv", off)
+
+        def notice() -> str:
+            for f in glob.glob(os.path.join(home, "*", "face", "heard", "codex-*.json")):
+                os.unlink(f)  # said once a session
+            return tz("me", "plan=x", CODEX_THREAD_ID="t8").stderr
+
+        run = subprocess.Popen([sys.executable, "-m", "tz", "host", "run", "--fleet", "chk", "--poll", "0.2"], cwd=self.repo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               env={**env, "TZ_HOST_NOTIFY": "true", "CODEX_HOME": os.path.join(self.tmp, "no-codex")})
+        self.addCleanup(lambda: run.poll() is None and (run.terminate(), run.wait(30)))
+        for _ in range(200):
+            if running(os.path.join(home, "chk", "host")):
+                break
+            time.sleep(0.1)
+        on = notice()
+        self.assertIn(said + ", so your edits are not claimed. Before", on)
+        self.assertNotIn("mail", on.split("Tell the person")[0])  # tz host brings it
+        run.kill()  # no clean stop
+        run.wait(30)
+        self.assertIn(full, notice())
+        call = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": "codex-mcp-client"}}},
+                {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "put", "arguments": {"key": "note/a", "fact": "x"}, "_meta": {"threadId": "t3"}}}]
+        self.assertIn(said, tz("relay", "--fleet", "chk", text="".join(json.dumps(c) + "\n" for c in call)).stdout)
+        with open(os.path.join(self.repo, "a.py"), "w", encoding="utf-8") as f:
+            f.write("1\n")
+        git("add", "a.py")
+        done = git("commit", "-qm", "a", CODEX_THREAD_ID="t4")  # a run that never calls tz hears it here
+        self.assertEqual((done.returncode, done.stderr.count(said)), (0, 1), done.stderr)
+        tree = os.path.join(self.tmp, "tree")
+        self.assertEqual(git("worktree", "add", "-q", tree).returncode, 0)
+        self.assertIn(opens, tz("me", "plan=x", at=tree, CODEX_THREAD_ID="t5").stderr)  # the main checkout's hooks run there
+
+        edit = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_input": {"command": "ls"}, "turn_id": "u1", "session_id": "t6", "cwd": self.repo}
+        tz("hook", "--fleet", "chk", "--claim", text=json.dumps(edit))  # the person trusted them
+        self.assertNotIn(said, tz("me", "plan=x", CODEX_THREAD_ID="t6").stderr)
         text, ready = self._init(which=which)
         self.assertIn("Trusted: Codex has run them", text)
         self.assertEqual(codex_step(ready, True), "")
+        # a second clone that shares the fleet has a hooks file of its own, and Codex asks for it there
+        clone = os.path.join(self.tmp, "clone")
+        subprocess.run(["git", "clone", "-q", self.repo, clone], check=True, capture_output=True)
+        there = lambda: run_init(directory=clone, fleet="chk", home=home, no_daemon=True, stream=io.StringIO(), environ={"HOME": self.tmp}, home_dir=self.tmp, which_fn=which)  # noqa: E731
+        self.assertIn("/clone && codex", codex_step(there(), True))
+        self.assertIn("Trusted: Codex has run them", self._init(which=which)[0])
+        self.assertNotIn(said, tz("brief", at=clone, CODEX_THREAD_ID="t6").stderr)  # its hooks run in the first clone
+        self.assertIn(said, tz("brief", at=clone, CODEX_THREAD_ID="t7").stderr)
+        tz("hook", "--fleet", "chk", "--claim", text=json.dumps({**edit, "cwd": clone}), at=clone)
+        self.assertEqual(codex_step(there(), True), "")
         # Codex asks again for a hook that changed, so what ran before no longer counts
         hooks = os.path.join(self.repo, ".codex", "hooks.json")
         with open(hooks, encoding="utf-8") as f:
             old = f.read().replace(" hook --fleet chk", " hook --fleet other")
         with open(hooks, "w", encoding="utf-8") as f:
             f.write(old)
-        self.assertIn(opens, codex_step(self._init(which=which)[1], True))
-        # the end of the command itself, as an agent gets it
-        env = {**{k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CODEX", "CLAUDE", "GROK", "CURSOR"))}, "TZ_HOME": home, "TZ_TELEMETRY": "0", "HOME": self.tmp,
-               "PYTHONPATH": os.path.abspath(git_exclude.__file__).rsplit(os.sep + "tz" + os.sep, 1)[0]}
-        said = subprocess.run([sys.executable, "-m", "tz", "init", "--fleet", "chk", "--no-daemon"], env=env, cwd=self.repo, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=30)
-        self.assertTrue(said.stdout.splitlines()[-1].startswith('tell the person: "One step left for Codex'), said.stdout + said.stderr)
-
-    def test_in_a_worktree_the_step_names_the_main_checkout(self) -> None:
-        from tz.hooks.install import harness_rows
-
-        git = lambda *a: subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", *a], check=True, capture_output=True)  # noqa: E731
-        git("commit", "-q", "--allow-empty", "-m", "x")
-        tree, main, rel = os.path.join(self.tmp, "tree"), os.path.realpath(self.repo), os.path.join(".codex", "hooks.json")
-        git("worktree", "add", "-q", tree)
-        self._init(which=lambda n: "/bin/codex" if n == "codex" else None)
-        os.makedirs(os.path.join(tree, ".codex"), exist_ok=True)
-        shutil.copy(os.path.join(self.repo, rel), os.path.join(tree, rel))
-        row = lambda: harness_rows([], directory=tree, environ={"HOME": self.tmp}, home_dir=self.tmp)[0]  # noqa: E731
+        self.assertIn("Codex skips them until", self._init(which=which)[0])
+        # the same when `tz prompts` is what writes the changed hook, and a worktree with no hooks file of its own goes by the main checkout
+        row = lambda: next(r for r in harness_rows([{"name": "codex", "installed": True}], directory=tree, environ={"HOME": self.tmp}, home_dir=self.tmp, ran=ran("chk", home)) if r[1] == "codex")  # noqa: E731
+        os.unlink(os.path.join(tree, ".codex", "hooks.json"))
         self.assertEqual(row()[0], "todo")
-        self.assertIn(f"cd {main} && codex", row()[2])
-        os.unlink(os.path.join(self.repo, rel))  # Codex reads the hooks of the main checkout only
-        self.assertEqual(row()[0], "fail")
-        self.assertIn(f"fix: cd {main} && tz init", row()[2])
+        tz("hook", "--fleet", "chk", "--claim", text=json.dumps(edit))
+        self.assertEqual(row()[0], "ok")
+        wire_prompts(self.repo, "chk", home, True)  # adds a hook of its own and leaves the edit check as it was
+        self.assertEqual(row()[0], "ok")
+        with open(hooks, "w", encoding="utf-8") as f:
+            f.write(old)
+        wire_prompts(self.repo, "chk", home, True)
+        self.assertEqual(row()[0], "todo")
+        tz("stop", "-f", "chk")
 
     def test_the_guard_line_goes_by_what_ran_not_by_what_is_wired(self) -> None:
         """A harness that skips tz's hooks says nothing, so doctor and the status screen say it."""
         home = os.path.join(self.tmp, "h")
-        self.assertIn("Edit check: starts with the next Claude Code session here", self._init()[0])
+        self.assertIn("Edit check: starts with the next edit, in open sessions too", self._init()[0])
         src = os.path.abspath(git_exclude.__file__).rsplit(os.sep + "tz" + os.sep, 1)[0]
         env = {**{k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CODEX", "CLAUDE", "GROK", "CURSOR"))}, "TZ_HOME": home, "TZ_TELEMETRY": "0", "HOME": self.tmp, "PYTHONPATH": src}
 
@@ -216,8 +284,61 @@ class InitChecks(unittest.TestCase):
         said = tz("doctor")
         self.assertIn("cursor warns: says no to an edit of a held file, but Cursor may still let it through", said)
         self.assertRegex(tz("live", "--once", TZ_AGENT="a-codex"), r"guard: .*claude on . codex OFF . cursor warns")
+        # Codex edits from its shell too, and Pi's extension runs `tz claim --solo` before each edit and blocks a refused one
+        shell = {**start, "hook_event_name": "PreToolUse", "tool_name": "Bash", "turn_id": "t1", "session_id": "s3"}
+        tz("hook", "--fleet", "chk", "--claim", text=json.dumps({**shell, "tool_input": {"command": "git status"}}))
+        self.assertIn("codex ready: ", tz("doctor"))
+        tz("hook", "--fleet", "chk", "--claim", text=json.dumps({**shell, "tool_input": {"command": "echo 1 >> b.py"}}))
+        def pi(file: str, **env: str) -> None:
+            tz("claim", "--solo", file, "pi: x", TZ_AGENT="a-pi", TZ_HARNESS="pi", **env)
+
+        pi("c.py")  # typed in Pi's shell: no edit waits for it
+        pi("d.py", TZ_EDIT_CHECK_BY=str(int(time.time() * 1000)))  # answered too late to stop the edit
+        self.assertNotIn("pi on", tz("doctor"))
+        pi("e.py", TZ_EDIT_CHECK_BY=str(int(time.time() * 1000) + 30_000))
+        said = tz("doctor")
+        for harness in ("codex", "pi"):
+            self.assertIn(f"{harness} on: stops an edit to a file another agent holds. Last check just now", said)
         tz("stop", "-f", "chk")
         self.assertIn("Edit check: running", self._init()[0])
+
+    def test_doctor_says_when_the_hook_that_wakes_an_idle_session_is_gone(self) -> None:
+        from tz.cli.output import run_doctor
+
+        def wake(at: str = self.repo) -> list[str]:
+            out = io.StringIO()
+            run_doctor("chk", os.path.join(self.tmp, "h"), cwd=at, out=out)
+            return [line for line in out.getvalue().splitlines() if line.startswith("wake")]
+
+        def cut(path: str) -> None:
+            with open(path, encoding="utf-8") as f:
+                data = json.load(f)
+            data["hooks"]["Stop"] = [e for e in data["hooks"]["Stop"] if "--wake" not in json.dumps(e)]
+            with open(path, "w", encoding="utf-8") as f:
+                json.dump(data, f)
+
+        self.assertEqual(wake(), [])  # nothing is wired here, so nothing is missing
+        which = lambda n: "/bin/codex" if n == "codex" else None  # noqa: E731
+        self._init(which=which)
+        self.assertEqual(wake(), [])
+        for rel, name in ((".claude/settings.local.json", "claude"), (".codex/hooks.json", "codex")):
+            cut(os.path.join(self.repo, rel))
+            self.assertEqual(wake(), [f"wake     {name}: mail does not wake an idle session, because the Stop hook with --wake is missing from {rel}. Put it back: tz init"])
+            self._init(which=which)
+            self.assertEqual(wake(), [])
+        # in a worktree Codex runs the main checkout's hooks, and never the copy beside them
+        tree, rel = os.path.join(self.tmp, "tree"), os.path.join(".codex", "hooks.json")
+        subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null", "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+        subprocess.run(["git", "-C", self.repo, "worktree", "add", "-q", tree], check=True, capture_output=True)
+        os.makedirs(os.path.join(tree, ".codex"), exist_ok=True)
+        shutil.copy(os.path.join(self.repo, rel), os.path.join(tree, rel))
+        cut(os.path.join(tree, rel))
+        self.assertEqual(wake(tree), [])
+        cut(os.path.join(self.repo, rel))
+        main = os.path.realpath(self.repo)
+        self.assertEqual(wake(tree), [f"wake     codex: mail does not wake an idle session, because the Stop hook with --wake is missing from {main}/.codex/hooks.json. Put it back: cd {main} && tz init"])
+        self._init(which=which)
+        self.assertEqual(wake(tree), [])
 
     def test_a_broken_file_reads_back_as_a_fail_row_with_a_fix(self) -> None:
         from tz.hooks.install import verify_init
@@ -264,10 +385,27 @@ class InitChecks(unittest.TestCase):
         with open(os.path.join(self.repo, ".mcp.json"), "w", encoding="utf-8") as f:
             f.write('{"mcpServers": {}}\n')
         subprocess.run(["git", "-C", self.repo, "add", ".mcp.json"], check=True)
-        self._init()
+        text, _ = self._init()
         body = self._exclude()
         self.assertNotIn("/.mcp.json\n", body)
         self.assertIn("/.claude/settings.local.json\n", body)
+        flat = " ".join(text.split())  # a row wraps at the screen's width
+        self.assertIn("kept out of git via .git/info/exclude: fleet_program.py, .claude/", flat)
+        self.assertIn("tracked init also wrote .mcp.json. This repo's git tracks it, so init cannot keep it out. It can hold paths on this computer: leave tz's lines out of your commits", flat)
+        self.assertIn("kept out of git via .git/info/exclude, but for the tracked ones below", " ".join(self._init(verbose=True)[0].split()))
+
+    def test_a_reader_that_leaves_early_gets_no_error_line(self) -> None:
+        """`tz init | head -1`: setup stands, and init ends like any Unix filter."""
+        src = os.path.abspath(git_exclude.__file__).rsplit(os.sep + "tz" + os.sep, 1)[0]
+        env = {**{k: v for k, v in os.environ.items() if not k.startswith("TZ_")}, "TZ_HOME": os.path.join(self.tmp, "h"), "TZ_TELEMETRY": "0", "HOME": self.tmp, "PYTHONPATH": src}
+        r, w = os.pipe()
+        os.close(r)
+        try:
+            p = subprocess.run([sys.executable, "-m", "tz", "init", "--fleet", "chk", "--no-daemon"], stdin=subprocess.DEVNULL, stdout=w, stderr=subprocess.PIPE, encoding="utf-8", env=env, cwd=self.repo, timeout=30)
+        finally:
+            os.close(w)
+        self.assertEqual((p.returncode, p.stderr), (141, ""))
+        self.assertIn("/.mcp.json\n", self._exclude())
 
     def test_worktree_writes_the_shared_exclude_file(self) -> None:
         subprocess.run(["git", "-C", self.repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"], check=True)

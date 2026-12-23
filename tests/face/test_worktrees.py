@@ -4,6 +4,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
 from tz.cli import unmerged, worktrees
@@ -115,6 +116,14 @@ class Worktrees(unittest.TestCase):
         worktrees.run_sync(self.repo, every=True, w=io.StringIO())
         worktrees.run_retire(self.repo, [], merged_only=True, moved=True, w=io.StringIO())
         self.assertIsNone(worktrees.brief_line(self.repo))
+
+    def test_brief_line_is_about_the_main_checkout_and_this_worktree_only(self):
+        asked, real = [], worktrees.inspect
+        with mock.patch.object(worktrees, "inspect", lambda row, ref, main: asked.append(row["path"]) or real(row, ref, main)):
+            line = worktrees.brief_line(self.wt["stale"])
+        self.assertEqual({os.path.realpath(p) for p in asked}, {os.path.realpath(self.repo), os.path.realpath(self.wt["stale"])})  # a hundred others cost nothing
+        self.assertRegex(line, r"^wt: main checkout \d+ behind: fast-forward\. this worktree \d+ behind: rebase\. Run: tz wt sync$")
+        self.assertIn(f"this worktree merged. Run: tz wt sync and tz wt retire {os.path.realpath(self.wt['done'])}", worktrees.brief_line(self.wt["done"]))
 
 
 if __name__ == "__main__":

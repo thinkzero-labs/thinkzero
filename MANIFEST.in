@@ -6,4 +6,5 @@ graft .claude-plugin
 graft hooks
 graft skills
 prune telemetry-worker
+prune door-worker
 global-exclude __pycache__ *.py[cod]

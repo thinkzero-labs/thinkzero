@@ -179,6 +179,8 @@ class McpSession:
         return tools
 
     def _handle_invite(self, arguments: dict) -> dict:
+        if (check := getattr(self.fleet, "member_check", None)) is not None and (why := check(self.agent, "invite", arguments)):
+            return {"refused": why}  # a member machine's seat mints no join code: its invite says what it may do
         if not self._has_steer():
             return {"refused": "invite requires steer right"}
         if unknown := set(arguments.keys()) - {"agent", "role", "ttl"}:

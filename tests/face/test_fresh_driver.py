@@ -167,13 +167,19 @@ class FreshDriverTests(unittest.TestCase):
         self.assertEqual(len(self.starts()), 2)
 
     def test_one_driver_per_seat_no_driver_as_its_own_seat_and_cap_needs_fresh(self):
+        from tz.cli.wake import driven
+
+        self.assertFalse(driven("demo", self.home, "coordinator"))
         proc = self.driver("--cap", "2")
         self.wait_for(proc, "watching")
+        self.assertTrue(driven("demo", self.home, "coordinator"))  # the Fleet page's sign that a driver runs
+        self.assertFalse(driven("demo", self.home, "reed"))
         second = self.driver("--once")
         code, err = self.finish(second)
         self.assertEqual(code, 2, err)
         self.assertIn("another driver already starts workers as coordinator", err)
         self.stop(proc)
+        self.assertFalse(driven("demo", self.home, "coordinator"))  # its lock file stays, and nobody holds it
         itself = self.driver("--once", agent="coordinator")
         code, err = self.finish(itself)
         self.assertEqual(code, 2, err)

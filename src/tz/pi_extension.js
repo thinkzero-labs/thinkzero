@@ -333,7 +333,8 @@ function toolPath(event, cwd, tools) {
  *
  * 1. Registers the `tz` MCP server (`tz relay --fleet <fleet>`, exposure: "direct", timeout: 120).
  * 2. `before_agent_start`: injects `tz brief` (what changed since the last look) and `tz peek`
- *    (asks owed, unread mail). Nothing new means nothing injected.
+ *    (asks owed, unread mail). Nothing new means nothing injected. On a machine that joined another person's
+ *    fleet with an invite it injects one fixed pointer, and nothing the other machine says.
  * 3. `tool_call` on `edit`/`write`: runs `tz claim <path> "<intent>"`. A refused claim blocks the
  *    edit with the conflict as the reason. A shared claim lets the edit run and adds the conflict
  *    to the tool result, so the agent reads who holds the file before its next edit.
@@ -341,6 +342,8 @@ function toolPath(event, cwd, tools) {
  *    `read:<path>`. If another agent is reading or editing that file, the read's result says who, so the
  *    agent knows before it plans. A read is never blocked or held up past the deadline, and a read that
  *    meets nobody adds no text. Read interest never holds off an edit claim, not even an exclusive one.
+ *    After every tool call `tz peek --news` asks for a new direction, or a teammate's finished work that names this seat
+ *    or a file it holds. The tool's result says it, once.
  * 5. `agent_settled`: starts `tz hook --wake` in the background, which waits for mail to this seat. When mail comes,
  *    `pi.sendMessage` with `triggerTurn` starts the idle session's next turn with it.
  * 6. `session_shutdown`: runs `tz done`, which frees every file this session claimed or read. When Pi quits it also
@@ -379,6 +382,9 @@ export default function thinkzeroExtension(pi, opts = {}) {
   else delete childEnv.TZ_AGENT;
   if (agent && process.env.TZ_AGENT !== agent) process.env.TZ_AGENT = agent; // a `tz ask` typed in Pi's bash tool comes from the seat that holds the claims
   if (agent) process.env.TZ_HARNESS_PID = String(process.pid);
+  // One session id as well, the one the hooks below send. By it tz knows which directions this session has heard. A terminal's
+  // own id would be another one, and an inherited one is the parent Pi's.
+  if (agent && (!env.TZ_SESSION || inherited)) childEnv.TZ_SESSION = process.env.TZ_SESSION = agent;
   if (!process.env.TZ_HARNESS) process.env.TZ_HARNESS = "pi"; // the same for a `tz` typed in Pi's bash tool
 
   const cmdSpec = resolveTzCommand(opts, env);
@@ -417,7 +423,14 @@ export default function thinkzeroExtension(pi, opts = {}) {
 
   const where = [...(fleet ? ["-f", fleet] : []), ...(home ? ["--home", String(home)] : [])];
   const none = { code: -1, stdout: "", stderr: "" };
-  const tzNow = (args, cwd, ms = timeoutMs) => (missing ? Promise.resolve(none) : runTz(cmdSpec, args, { timeoutMs: ms, cwd, env: childEnv }));
+  // tz says a new direction once, on stderr of whichever command comes first. When that was a call of this extension the
+  // agent has not seen it, so the next tool result carries it.
+  const heard = (res) => {
+    if (res.code >= 0) heardAt = Date.now();
+    late.push(...(res?.stderr || "").split("\n").filter((line) => line.startsWith("tz news: ")));
+    return res;
+  };
+  const tzNow = (args, cwd, ms = timeoutMs, extra) => (missing ? Promise.resolve(none) : runTz(cmdSpec, args, { timeoutMs: ms, cwd, env: extra ? { ...childEnv, ...extra } : childEnv }).then(heard));
   // One tz call at a time for this seat. A daemon before 2.1 keeps one connection per seat: a second call that
   // joins while the first is still talking gets the first one closed, and that call is lost.
   // An edit's claim goes first: it waits for the call running now, never for read interest still queued.
@@ -434,8 +447,8 @@ export default function thinkzeroExtension(pi, opts = {}) {
       pump();
     });
   };
-  const tz = (args, cwd, ms, first = false) => new Promise((resolve) => {
-    (first ? urgent : queued).push({ call: [args, cwd, ms], resolve });
+  const tz = (args, cwd, ms, first = false, extra) => new Promise((resolve) => {
+    (first ? urgent : queued).push({ call: [args, cwd, ms, extra], resolve });
     pump();
   });
   const within = (call, ms, late) => new Promise((resolve) => {
@@ -453,7 +466,11 @@ export default function thinkzeroExtension(pi, opts = {}) {
   const unread = new Map(); // tool call id -> conflict text the agent has not read yet
   const reads = new Map(); // path -> when this session recorded read interest in it
   const reading = new Map(); // tool call id of a read -> { target, wait: the conflict text, or "" }
+  let heardAt = 0; // when tz last answered: that call also said any news
+  let asking = null; // the news check running now
   let late = []; // conflict text for a read whose answer came after the deadline: the next tool result carries it
+  let pointer = ""; // what tz said at the start on a machine that joined another person's fleet, "" on one's own
+  let own = false; // this machine's own fleet answered the last start
   let edited = false;
   let intent = "";
   let lastCall = 0; // start of the last tz call known to have renewed this seat's leases
@@ -473,7 +490,27 @@ export default function thinkzeroExtension(pi, opts = {}) {
     return `tz conflict on ${note.target}.${what} Read this before the next edit:\n${note.text}`;
   };
 
-  // What the person typed. `tz hook` saves it only when they said yes to `tz prompts on`, and nothing waits for it.
+  // An edit of a file this session already holds makes no tz call, and most tools make none either, so after a tool the
+  // extension asks for it: `tz peek --news` reads what the log gained and writes no record. The result waits for the
+  // answer to the deadline. A later one rides on the next result, so the call is not cut: tz would count it as said.
+  // The answer names the log, and while that file has not grown there is nothing to ask.
+  let nextNews = missing ? Infinity : 0;
+  let log = "", readTo = -1, askedIn = "";
+  const logSize = () => (log ? fs.statSync(log, { throwIfNoEntry: false })?.size ?? -1 : -1);
+  const news = () => {
+    if (Date.now() < nextNews || Date.now() - heardAt < 1000) return Promise.resolve();
+    if (askedIn !== workDir) [log, askedIn] = ["", workDir]; // another folder can be another fleet, with a log of its own
+    const size = logSize();
+    if (!asking && size >= 0 && size === readTo) return Promise.resolve();
+    asking ??= tzNow(["peek", ...where, "--news"], workDir || process.cwd(), Math.max(timeoutMs, 3000)).then((res) => {
+      if (res.code === 2) nextNews = Infinity; // a tz older than --news, or an invited machine, where there is none
+      else if (res.code < 0) nextNews = Date.now() + 30_000; // a tz that hangs does not hold up every tool
+      else [log, readTo] = [(/^log (.+)$/m.exec(res.stdout) || [])[1] || "", size];
+    }).finally(() => { asking = null; });
+    return within(asking, timeoutMs);
+  };
+
+  // What the person typed. `tz hook` saves it only while `tz prompts` is on, and nothing waits for it.
   // `pi -p` calls its prompt interactive too, but a program may have written that one.
   registerHook("input", (event, ctx) => {
     if (missing || ctx?.mode !== "tui" || event?.source !== "interactive" || typeof event.text !== "string" || !event.text.trim()) return;
@@ -501,16 +538,23 @@ export default function thinkzeroExtension(pi, opts = {}) {
     } else {
       try {
         const cwd = workDir || process.cwd();
-        const [brief, peek] = await Promise.all([tz(["brief", ...where], cwd, Math.max(timeoutMs, BRIEF_MS)), tzNow(peekArgs, cwd)]);
-        if (brief.code === 0 && brief.stdout) parts.push(cut(brief.stdout, opts.briefMaxChars ?? 2000));
-        if (peek.code === 0 && peek.stdout) parts.push(peek.stdout);
+        const [brief, peek] = await Promise.all([tz(["brief", ...where], cwd, Math.max(timeoutMs, BRIEF_MS), false, { TZ_START: "1" }), tzNow(peekArgs, cwd)]);
+        // This text lands beside the person's own words. In a fleet of another person tz answers with a pointer, and the
+        // agent reads that fleet with a tool call.
+        if (brief.code === 0 && brief.stdout.startsWith("tz guest ")) {
+          if (brief.stdout !== pointer) parts.push(brief.stdout);
+          pointer = brief.stdout;
+        } else if (!pointer) {
+          own = brief.code === 0;
+          if (own && brief.stdout) parts.push(cut(brief.stdout, opts.briefMaxChars ?? 2000));
+          if (peek.code === 0 && peek.stdout) parts.push(peek.stdout);
+        }
       } catch {
         // never hold up the run
       }
     }
-    for (const note of unread.values()) parts.push(say(note)); // a conflict no tool result carried
-    parts.push(...late);
-    late = [];
+    late = [...[...unread.values()].map((note) => say(note)), ...late]; // a conflict no tool result carried
+    if (own) parts.push(...late.splice(0)); // on an invited machine, or when tz did not say, it waits for the next tool result
     unread.clear();
     reading.clear();
     if (!parts.length) return undefined;
@@ -605,7 +649,7 @@ export default function thinkzeroExtension(pi, opts = {}) {
           return undefined;
         }
         if (ownTz) return undefined;
-        const readTarget = trackReads ? extractReadPath(event, cwd) : null;
+        const readTarget = trackReads && !pointer ? extractReadPath(event, cwd) : null;
         // Only a file that is there. To tz a folder covers every file under it, so a read of `src` that fails
         // anyway would meet every reader of a file in `src`.
         const isFile = (file) => fs.statSync(path.resolve(cwd, file), { throwIfNoEntry: false })?.isFile() === true;
@@ -653,7 +697,8 @@ export default function thinkzeroExtension(pi, opts = {}) {
       const args = ["claim", ...where, ...(solo ? ["--solo"] : []), ...(claimMode ? ["--mode", claimMode] : []), ...(opts.claimTtl ? ["--ttl", opts.claimTtl] : []), "--", target, `pi: ${said}`];
       touched = true;
       edited = true;
-      let asked = tz(args, cwd, undefined, true);
+      const check = solo ? { TZ_EDIT_CHECK_BY: String(Date.now() + timeoutMs * 2) } : undefined; // tz doctor counts an edit as checked only when tz answers by then
+      let asked = tz(args, cwd, undefined, true, check);
       let answer = await within(asked, timeoutMs * 2, none); // its own deadline, and one more for the call already running
       if (solo && /unrecognized arguments: --solo/.test(answer?.stderr || "")) {
         solo = false; // a tz older than --solo: claim as before rather than leave the edit unclaimed
@@ -671,7 +716,7 @@ export default function thinkzeroExtension(pi, opts = {}) {
       }
       if (claim.state !== "refused") renewed(now);
       claims.set(target, { at: now, ttl: claim.ttl, state: claim.state });
-      if (trackReads && claim.state !== "refused") {
+      if (trackReads && !pointer && claim.state !== "refused") { // an invited machine claims files only
         // A later reader looks at `read:<path>`. Mark it, so that reader is told "is editing" and not "is reading".
         reads.delete(target);
         tz(["claim", ...where, "--mode", "advisory", "--ttl", claim.ttl || 120, "--", READ_SCOPE + target, `pi edit: ${said}`], cwd);
@@ -698,19 +743,12 @@ export default function thinkzeroExtension(pi, opts = {}) {
       if (event.structuredContent !== undefined) patch.structuredContent = event.structuredContent; // Pi drops it when content is replaced alone
       return patch;
     };
-    const texts = late;
-    late = [];
     const read = reading.get(event.toolCallId);
-    if (read) {
-      reading.delete(event.toolCallId);
-      return read.wait.then((text) => patched([...texts, text].filter(Boolean).join("\n"))); // "" when nobody else is on the file
-    }
+    reading.delete(event.toolCallId);
     const note = unread.get(event.toolCallId);
-    if (note) {
-      unread.delete(event.toolCallId);
-      texts.push(say(note, !event.isError));
-    }
-    return patched(texts.join("\n"));
+    unread.delete(event.toolCallId);
+    return Promise.all([read?.wait, news()]).then(([text]) => // "" when nobody else is on the file
+      patched([...late.splice(0), text, note && say(note, !event.isError)].filter(Boolean).join("\n")));
   });
 
   // The end of the session, told once the files are free. It runs on by itself if Pi exits first, and holds the exit up to a second.

@@ -1,8 +1,10 @@
 """Fleet kernel: deterministic `State` fold, hard security walls, door `call`/`peek`, and 6+5+6 API."""
 from __future__ import annotations
 import os, secrets, threading, time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from types import SimpleNamespace
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Iterator
 from .claims import ClaimStore, check_board_access, clean_board
 from .log import MARK_EVERY, Log, follow_log, read_log
 from .messages import MessageStore
@@ -15,6 +17,15 @@ from .types import SYSTEM, SYSTEM_NAMES, DEFAULT_LIMITS, FINAL_STATUSES, NOT_YOU
 from .values import ValueStore, is_ref
 QUIET_BEAT_S = 300.0  # a seat that only reads still writes one call record this often, so its last act and a count of its calls survive a restart
 QUIET_TOOLS = frozenset(("find", "read", "tasks", "agents", "resources", "recv", "room", "wait", "wait_resource"))  # only reads may go unwritten; every act keeps its call record
+
+_WRITER: ContextVar[tuple[str, str] | None] = ContextVar("tz_writer", default=None)
+
+@contextmanager
+def writing(agent: str | None, session: str | None) -> Iterator[None]:
+    """Every record `agent` writes inside carries `session`, the harness session that asked for it. A record the program or another seat writes meanwhile does not."""
+    mark = _WRITER.set((agent, session) if agent and session else None)
+    try: yield
+    finally: _WRITER.reset(mark)
 
 def _spec(name: str, desc: str, props: dict[str, Any] | None = None, req: tuple[str, ...] = ()) -> dict[str, Any]: return {"name": name, "description": desc, "schema": {"type": "object", "properties": props or {}, **({"required": list(req)} if req else {})}}
 
@@ -38,7 +49,7 @@ _TOOL_SPECS: tuple[dict[str, Any], ...] = tuple(_spec(*row) for row in (
     ("release_resource", "Release a grant. An etag names the version left behind; produces lists other scopes it sets.", {"grant_id": _S, "etag": _SN, "produces": _SL, "note": _S}, ("grant_id",)),
     ("resources", "List live grants.", {"scope": _SN, "board": _SN}),
     ("leave", "Close yourself, or with the steer right another agent whose session is over. Asks it owes go back to the asker and asks it sent are cancelled. Its next call opens it again.", {"agent": _SN, "why": _SN}),
-    ("wait_resource", "Wait until no other agent holds a scope.", {"scope": _S, "board": _SN, "timeout": {"type": ["number", "null"]}}, ("scope",)),
+    ("wait_resource", "Wait until no other agent holds a scope, or a quota has a free place. alone=true waits until every other holder has left a quota too.", {"scope": _S, "board": _SN, "timeout": {"type": ["number", "null"]}, "alone": _B}, ("scope",)),
 ))
 _SCORE_SPEC = _spec("score", "Run the fleet evaluator and return the score.")
 
@@ -53,6 +64,8 @@ class State:
         self.search, self.seats = SearchIndex(fleet_name), SeatStore(fleet_name)
         self.tasks, self.claims = TaskStore(fleet_name, self.seats, self.search), ClaimStore(fleet_name, self.seats, self.search)
         self.messages, self.usage, self.resources = MessageStore(fleet_name, self.seats, self.tasks, self.search), UsageStore(fleet_name, self.search), ResourceStore(fleet_name)
+        self.members: dict[str, str] = {}  # seat of an invited machine -> the machine, from the program's member/<seat> records: their words are data, never direction
+        self.messages.members = self.members
 
     def rights(self, agent: str, role: str | None = None) -> frozenset[str]:
         r = role if role is not None else self.seats.agents.get(agent, {}).get("role")
@@ -92,6 +105,11 @@ class State:
             elif kind.startswith("task.") or kind in ("claim", "msg") or kind.startswith("msg."):
                 (self.tasks if kind.startswith("task.") else (self.claims if kind == "claim" else self.messages)).fold(ev)
                 owner = make_address(self.fleet_name, "task", body["id"] if kind == "task.add" else ev["task"]) if kind.startswith("task.") else (make_address(self.fleet_name, kind, body["id"]) if kind in ("claim", "msg") else None)
+                if kind == "claim" and ev.get("agent") == SYSTEM and str(body.get("key")).startswith("member/") and isinstance(body.get("body"), str):
+                    self.members[body["key"][7:]] = body["body"]
+                if owner and kind in ("claim", "msg") and isinstance(ev.get("trace"), str):  # only where there is one, so a reader of older records sees what it always saw
+                    for rec in ((self.claims.claims if kind == "claim" else self.messages.messages)[body["id"]], self.search.docs.get(owner)):
+                        if rec is not None: rec["session"] = ev["trace"]
             elif kind in ("usage", "landed", "transcript", "commit", "check.run"):
                 self.usage.fold(ev)
             elif kind in ("resource.policy", "resource.tx"):
@@ -116,6 +134,7 @@ class Fleet:
         self._cond, self._evaluator, self._rules = threading.Condition(self._lock), evaluator, (rules if rules is not None else StandingRules())
         self.state._active_rules, self._guards, self._gdepth, self._gqueue = self._rules, [], 0, []
         self._quiet: dict[str, dict[str, Any]] = {}  # seat id -> when its last call record was written and the calls left out since, in order
+        self.member_check: Callable[[str, str, dict[str, Any]], str | None] | None = None  # set by a hub: (agent, tool or "$record", args) -> why a member machine's seat may not, else None
         try:
             adms, rmap, bmap = sorted({str(c) for c in (*captains, *admins)}), {str(w): sorted({str(r) for r in rs}) for w, rs in (rights or {}).items()}, {}
             require(all(r in RIGHTS for rs in rmap.values() for r in rs), "invalid right name")
@@ -151,6 +170,8 @@ class Fleet:
             self._cond.notify_all()
 
     def _append(self, kind: str, body: dict[str, Any], *, agent: str | None = None, task: str | None = None, trace: str | None = None) -> dict[str, Any]:
+        if trace is None and (w := _WRITER.get()) and w[0] == agent:
+            trace = w[1]
         with self._lock:
             require(self.log._fd is not None, "fleet is closed")
             ev = self.log.append(self.log.make(self.name, kind, body, agent=agent, task=task, trace=trace))
@@ -318,13 +339,13 @@ class Fleet:
         with self._lock: return self.state.resources.renew(self, _caller, grant_id, ttl_ms=ttl_ms, now_ms=now_ms, also=also, meta=meta)
     def expire_resource(self, grant_id: str, *, now_ms: int | None = None, _caller: Caller = PROGRAM_CALLER) -> dict[str, Any]:
         with self._lock: return self.state.resources.expire(self, _caller, grant_id, now_ms=now_ms)
-    def release_resource(self, grant_id: str, *, etag: str | None = None, produces: Iterable[str] = (), note: str = "", _caller: Caller = PROGRAM_CALLER) -> dict[str, Any]:
-        with self._lock: return self.state.resources.release(self, _caller, grant_id, etag=etag, produces=produces, note=note)
+    def release_resource(self, grant_id: str, *, etag: str | None = None, produces: Iterable[str] = (), note: str = "", finished: bool = False, _caller: Caller = PROGRAM_CALLER) -> dict[str, Any]:
+        with self._lock: return self.state.resources.release(self, _caller, grant_id, etag=etag, produces=produces, note=note, finished=finished)
     def resources(self, scope: str | None = None, *, board: str | None = None, now_ms: int | None = None, _caller: Caller = PROGRAM_CALLER) -> list[dict[str, Any]]:
         with self._lock:
             bname = clean_board(board)
             return _seen([g for g in self.state.resources.active(scope, board=bname, now_ms=now_ms) if g["board"] is None or _caller.program or _caller.agent in self.state._boards.get(g["board"], frozenset()) or _caller.role in self.state._boards.get(g["board"], frozenset())], _caller)
-    def wait_resource(self, scope: str, *, board: str | None = None, timeout: float | None = None, _caller: Caller = PROGRAM_CALLER) -> dict[str, Any]:
+    def wait_resource(self, scope: str, *, board: str | None = None, timeout: float | None = None, alone: bool = False, _caller: Caller = PROGRAM_CALLER) -> dict[str, Any]:
         with self._lock:
             bname = clean_board(board)
             check_board_access(_caller, bname, self.state._boards)
@@ -332,9 +353,10 @@ class Fleet:
             deadline = None if eff_to is None else time.monotonic() + max(0.0, float(eff_to))
             while True:
                 now_ms = int(round(time.time() * 1000))
-                others = [g for g in self.state.resources.active(scope, now_ms=now_ms) if g["holder"] != _caller.agent]
-                if not others:
-                    return {"free": True, "scope": scope, "holders": [], "etag": self.state.resources.etags.get((bname, scope))}
+                live = self.state.resources.active(scope, now_ms=now_ms)
+                others = [g for g in live if g["holder"] != _caller.agent]
+                if not others or (not alone and self.state.resources.has_place(scope, _caller.agent, live, bname, members=self.state.members)):
+                    return {"free": True, "scope": scope, "holders": _seen(others, _caller, self.state._boards), "etag": self.state.resources.etags.get((bname, scope))}
                 if self.log._fd is None or (deadline is not None and (rem := deadline - time.monotonic()) <= 0):
                     return {"free": False, "scope": scope, "holders": _seen(others, _caller, self.state._boards), "etag": self.state.resources.etags.get((bname, scope))}
                 soonest_exp = min(max(0.01, (g["expires_ms"] - now_ms) / 1000.0) for g in others)
@@ -421,6 +443,8 @@ class Fleet:
                 require(not (bad := next((k for k in raw if not isinstance(k, str) or k.startswith("_")), None)), f"invalid argument {bad!r}")
                 require(not (tool.endswith("_resource") and (raw.keys() & {"meta", "space"})), "meta and space are set by the daemon, not by a caller")
                 require("now_ms" not in raw, "now_ms is the daemon's clock, not set by a caller")
+                if self.member_check is not None and (why := self.member_check(caller.agent, tool, raw)):
+                    raise Refused(why)
                 if tool in ("spawn", "wait", "cancel", "send", "publish", "tasks", "agents", "find", "read", "room", "leave", "resource_policy", "acquire_resource", "renew_resource", "expire_resource", "release_resource", "resources", "wait_resource"):
                     result = getattr(self, tool)(**raw, _caller=caller)
                 elif tool in ("take", "handoff", "note", "finish", "fail"):

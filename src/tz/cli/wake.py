@@ -31,6 +31,7 @@ WATCH_SEAT = "watch"
 POLL_S = 2.0
 ALONE_S = 5.0  # a key wait asks the daemon in slices this long, and between them checks whether anyone else is left
 HOURS = 12  # a Claude Code background command should not run for days
+ONCE_S = 600  # in a `claude -p`, as long as a wait for a key or a file, and as Claude Code lets a command run in the foreground
 WAKE_S = HOURS * 3600.0 - 120  # the wake hook ends before the hook timeout `tz init` sets, so the app never kills it
 # A Stop and a SessionEnd that fire together race: the SessionEnd hook can close the seat before the waiter is far enough
 # along to write its mark. The wake hook counts a close this long before it began as that race. A seat that ran tz leave
@@ -88,23 +89,23 @@ class Mail:
 
     def __init__(self, seat: str, path: str) -> None:
         self.seat, self.path, self.events, self.bodies, self.offset, self.ino, self.seq, self.rest = seat, path, [], {}, 0, None, 0, b""
+        self.members: set[str] = set()  # seats of invited machines: their mail is data, and wakes no hub seat
         self.expires, self.read = {}, set()
-        self.seats: dict[str, tuple[str, bool]] = {}  # connection id -> (agent, gone)
+        self.seats: dict[str, bool] = {}  # agent -> has it left on purpose
         self.closed: tuple[float, str] | None = None  # when this seat was last closed by choice, and why
+        self.asks: dict[str, str] = {}  # ask id -> who asked, oldest first
+        self.records: dict[str, str] = {}  # the record of an ask -> the ask's id
+        self.answered: set[str] = set()  # asks that wait for no answer: this seat gave one or closed the ask, by whatever command or tool, or the asker took it back
 
     def left(self) -> list[str]:
         """The other agents, once every one that joined has left on purpose (tz leave, tz close, a harness's exit hook), so
         none of them can write or send again until it comes back. Empty while any is still here, or when no other ever
         joined. A connection the daemon lost (a restart, a dropped socket) is not a leave: that seat may still be running."""
-        here: set[str] = set()
-        gone: set[str] = set()
-        for agent, out in self.seats.values():
-            if agent != self.seat and agent not in SYSTEM_NAMES:
-                (gone if out else here).add(agent)
-        return [] if here else sorted(gone)
+        others = {agent: out for agent, out in self.seats.items() if agent != self.seat and agent not in SYSTEM_NAMES}
+        return sorted(others) if all(others.values()) else []
 
     def feed(self, line: str) -> None:
-        """Keep a line only if it is mail to this seat, a cancelled message, this seat's own receipt of mail, or a seat
+        """Keep a line only if it is mail to this seat, a cancelled message, this seat's own receipt of mail or reply, or a seat
         joining or leaving. A close of this seat counts when someone chose it: its own tz leave (Claude Code's SessionEnd
         hook runs one) or another seat's tz close. The daemon's idle close is a guess that the session is gone, so it does
         not. Once this seat joins again it is open, and the close no longer counts."""
@@ -114,26 +115,45 @@ class Mail:
         if '"kind":"seat.join"' in line or '"kind":"seat.gone"' in line:
             ev = json.loads(line)
             body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
-            sid = str(body.get("seat") or "")
             if ev.get("kind") == "seat.join" and isinstance(body.get("agent"), str):
-                self.seats[sid] = (body["agent"], False)
+                self.seats[body["agent"]] = False
                 if body["agent"] == self.seat:
                     self.closed = None
             elif ev.get("kind") == "seat.gone" and body.get("closed"):
-                if sid in self.seats:
-                    self.seats[sid] = (self.seats[sid][0], True)
+                if body.get("agent") in self.seats:  # the seat, not one connection: those it had before may have ended as "replaced" or "exit"
+                    self.seats[body["agent"]] = True
                 if body.get("agent") == self.seat and body.get("by") not in SYSTEM_NAMES:
                     self.closed = (_when(ev.get("t")), str(body.get("why") or "closed"))
+        elif '"kind":"claim"' in line and ('"member/' in line or f'"ask/{self.seat}/' in line):
+            ev = json.loads(line)
+            body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
+            if ev.get("kind") == "claim" and ev.get("agent") in SYSTEM_NAMES and str(body.get("key")).startswith("member/"):
+                self.members.add(str(body["key"])[7:])
+            elif ev.get("kind") == "claim" and str(body.get("key")).startswith(f"ask/{self.seat}/"):
+                if body.get("body") is not None:
+                    self.records[str(body.get("id"))] = str((body.get("cites") or [""])[0]).rsplit("/", 1)[-1]
+                elif ev.get("agent") == self.seat:  # `tz done ask/...` by the seat it asks
+                    self.answered.add(self.records.get(str(body.get("replaces")).rsplit("/", 1)[-1], ""))
         elif '"kind":"msg' in line:
             ev = json.loads(line)
             body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
-            if ev.get("kind") == "msg" and body.get("target_kind") in ("agent", "name") and body.get("target") == self.seat:  # name: sent before this seat joined
+            if ev.get("kind") == "msg" and ev.get("agent") in self.members and self.seat not in self.members:
+                pass
+            elif ev.get("kind") == "msg" and body.get("target_kind") in ("agent", "name") and body.get("target") == self.seat:  # name: sent before this seat joined
                 self.bodies[str(body.get("id"))] = _text(body.get("body"))
                 if body.get("expires_at"):
                     self.expires[str(body.get("id"))] = float(body["expires_at"])
                 self.events.append(ev)
-            elif ev.get("kind") == "msg.cancel":
+                if body.get("ask") and ev.get("agent") != self.seat:
+                    self.asks[str(body.get("id"))] = str(ev.get("agent"))
+            elif ev.get("kind") == "msg.cancel" or ev.get("agent") == self.seat and body.get("re"):  # its reply shows it has that message (inbox.unread)
                 self.events.append(ev)
+                if ev["kind"] == "msg.cancel":
+                    self.answered.add(str(body.get("id")))  # it waits for no answer
+                else:
+                    self._answer(body)
+            elif ev.get("kind") == "msg" and ev.get("agent") == self.seat:
+                self._answer(body)
             elif ev.get("kind") == "msg.read" and ev.get("agent") == self.seat:
                 self.read.add(str(body.get("address") or "").rsplit("/", 1)[-1])
         elif '"kind":"call"' in line and self.seat in line and '"told_inbox":[]' not in line:
@@ -141,13 +161,24 @@ class Mail:
             if ev.get("agent") == self.seat:
                 self.events.append(ev)
 
+    def _answer(self, body: dict[str, Any]) -> None:
+        """Which ask a message from this seat answers, by the rule of core/messages.py: the one it names in `re`, else the
+        oldest open one from the seat it goes to. That can be an ask this seat has not seen, so `answered` alone does not
+        say that it was read."""
+        re = str(body.get("re") or "").rsplit("/", 1)[-1]
+        if re in self.asks:
+            self.answered.add(re)
+        elif (not re or re in self.bodies) and body.get("target_kind") in ("agent", "name") and not body.get("notice"):
+            self.answered.update([mid for mid, asker in self.asks.items() if asker == body.get("target") and mid not in self.answered][:1])
+
     def refresh(self) -> None:
         """Read what the log gained. A log that shrank or was replaced is read again. A half line waits."""
         try:
             st = os.stat(self.path)
             if st.st_ino != self.ino or st.st_size < self.offset:
                 self.events, self.bodies, self.offset, self.ino, self.rest = [], {}, 0, st.st_ino, b""
-                self.expires, self.read, self.seats, self.closed = {}, set(), {}, None
+                self.expires, self.read, self.seats, self.closed, self.members = {}, set(), {}, None, set()
+                self.asks, self.records, self.answered = {}, {}, set()
             if st.st_size == self.offset:
                 return
             with open(self.path, "rb") as fh:
@@ -183,7 +214,24 @@ def _lines(rows: list[dict[str, Any]], cap: int = CAP) -> list[str]:
     for r in rows:
         body = clean_line(r.get("body") or r.get("head"))
         said.append(f"from {r.get('from')}{' (ask)' if r.get('ask') else ''}: {body[:cap]}" + ("…" if len(body) > cap else ""))
+        if r.get("quote"):
+            said.append(str(r["quote"]))
     return said
+
+
+def _quotes(name: str, home: str | None, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Mark the mail that quotes what the person typed, read from the saved messages as the mail is shown. The line shows
+    the saved message whole, so a part quoted without its "not yet" is seen for what it is. Nothing is kept or written,
+    so a cleared message marks nothing."""
+    try:
+        from .client import held_ticket, is_joined
+        from .prompts import quote_line
+
+        if is_joined(held_ticket(name)):  # a seat of another machine: the saved messages are not its to read
+            return rows
+        return [{**r, "quote": line} if (line := quote_line(name, home, str(r.get("body") or r.get("head") or ""))) else r for r in rows]
+    except Exception:
+        return rows
 
 
 def _show(seat: str, rows: list[dict[str, Any]], marked: bool, out: TextIO) -> None:
@@ -221,7 +269,7 @@ def _receive(fleet: str, home: str | None, seat: str) -> list[dict[str, Any]] | 
         return None
     if got:
         _calls(fleet, home, seat, [("agents", {})])  # the daemon marks mail read on the seat's next call, as tz recv does
-    return [{"from": m.get("from"), "ask": m.get("ask") and not m.get("answered_by"), "body": _text(m.get("body"))} for m in got if isinstance(m, dict)]
+    return [{"id": m.get("id"), "from": m.get("from"), "ask": m.get("ask") and not m.get("answered_by"), "body": _text(m.get("body"))} for m in got if isinstance(m, dict)]
 
 
 def _mark_read(fleet: str, home: str | None, seat: str, ids: list[str]) -> None:
@@ -245,7 +293,8 @@ def everyone_left(names: list[str]) -> str:
 
 def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = False, timeout: float = HOURS * 3600.0, poll: float = POLL_S,
               stop: Callable[[], bool] | None = None, alone: list[str] | None = None, since: float | None = None,
-              closed: list[str] | None = None, take: bool = True, skip: Collection[str] = ()) -> tuple[list[dict[str, Any]], bool] | None:
+              closed: list[str] | None = None, take: bool = True, skip: Collection[str] = (), due: Callable[[], str | None] | None = None,
+              news: list[str] | None = None) -> tuple[list[dict[str, Any]], bool] | None:
     """Block until `seat` has mail worth waking for: (rows, marked read). None on timeout or once `stop()` says so.
 
     Given a list as `alone`, it also ends once every other seat has left, with their names put in that list. The wake
@@ -256,7 +305,10 @@ def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = Fals
     and mark its mail read.
 
     With `take` off all the mail that waits is shown from the log and stays unread, for a caller that must deliver it
-    first. `skip` names messages that were delivered already."""
+    first. `skip` names messages that were delivered already.
+
+    With `due` it also ends, with no rows and its line put in `news`, once `due()` returns a line: a new direction for the
+    fleet, which is no mail and would otherwise wait for the seat's next turn. Mail goes first when both are there."""
     from ..daemon.paths import fleet_log_path
 
     since = time.time() if since is None else since
@@ -277,19 +329,48 @@ def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = Fals
         rows = [r for r in waiting if worth(r, everything)]
         if rows and not take:
             rows = waiting  # a broadcast wakes nobody, but it goes along once something does
-            return [{**r, "body": mail.bodies.get(r["id"], r["head"])} for r in rows], False
+            return _quotes(name, home, [{**r, "body": mail.bodies.get(r["id"], r["head"])} for r in rows]), False
         if rows:
             got = _receive(name, home, seat) if up else None
             if got is None:  # not received: show only mail newer than this wait, or each arm prints the old mail again
                 rows = [r for r in rows if r["seq"] > start]
             if got != [] and (got is not None or rows):  # [] means another call of this seat read it first
-                return (got, True) if got is not None else ([{**r, "body": mail.bodies.get(r["id"], r["head"])} for r in rows], False)
+                return (_quotes(name, home, got), True) if got is not None else (_quotes(name, home, [{**r, "body": mail.bodies.get(r["id"], r["head"])} for r in rows]), False)
+        if due is not None and (line := due()):
+            if news is not None:
+                news.append(line)
+            return [], False
         if alone is not None and (gone := mail.left()):
             alone.extend(gone)
             return None
         if time.monotonic() >= end:
             return None
         time.sleep(poll)
+
+
+def direction_waiter(name: str, home: str | None, session: str | None, seat: str) -> Callable[[], str | None]:
+    """What a waiting seat polls to hear a new direction: `tz steer` sends no mail, so a seat that waits for mail slept
+    through it. It reads the log's tail only when the file grew, and shares its marker with the edit hook, the tz commands
+    and the stop, so a direction one of them said does not wake the seat again. Once `rule/wake` has held one back, this
+    wait asks no more."""
+    from ..daemon.paths import fleet_log_path
+    from ..hooks.install import direction_news
+
+    log, last, held = fleet_log_path(name, home), -1, False
+
+    def due() -> str | None:
+        nonlocal last, held
+        line = None
+        with suppress(Exception):
+            size = os.stat(log).st_size
+            if held or size == last:
+                return None
+            last = size
+            line = direction_news(name, home, session, seat, wait=True)
+            held = line == ""
+        return line or None
+
+    return due
 
 
 def _hold(path: str, text: str) -> TextIO:
@@ -371,16 +452,25 @@ def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = Fal
 
     if not 0 < timeout <= HOURS * 3600:
         return fail("wait", f"--timeout takes up to {HOURS * 3600} seconds", f"tz wait --mail --timeout {HOURS * 3600}")
+    once = bool(os.environ.get("CLAUDE_PID")) and one_shot()  # Claude Code names itself to each command it runs
+    if once and timeout > ONCE_S:
+        return fail("wait", f"a claude -p run is over at its answer, and a wait this long in the background holds it open. It takes up to {ONCE_S} seconds here",
+                    "end your turn, and the mail waits for your next run. Or, for an answer you need now: tz wait --mail --timeout 300")
+    again = "" if once else ", then run tz wait --mail in the background again before you end your turn"
     out = out or sys.stdout
     try:
         name, _root = resolve_repo_fleet(cwd, fleet=fleet)
         seat = _held_agent(name, home)
     except Exception as err:
         return fail("wait", err, "tz doctor")
+    from ..daemon.paths import session_id
+
     alone: list[str] = []
     closed: list[str] = []
+    news: list[str] = []
     with _marked(name, home, seat):
-        got = wait_rows(name, home, seat, everything=everything, timeout=timeout, poll=poll, alone=alone, closed=closed, stop=None if parent is None else lambda: not _alive(parent))
+        got = wait_rows(name, home, seat, everything=everything, timeout=timeout, poll=poll, alone=alone, closed=closed, stop=None if parent is None else lambda: not _alive(parent),
+                        due=direction_waiter(name, home, session_id(), seat), news=news)
     if got is None:
         if parent is not None and not _alive(parent):
             return fail("wait", f"process {parent} is gone, so the mail for {seat} stays unread", "tz wait --mail", code=EXIT_MISS)
@@ -390,9 +480,13 @@ def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = Fal
                         f"stop here if you are done, since any tz call opens {seat} again", code=EXIT_MISS)
         if alone:
             return fail("wait", f"no mail for {seat}: {everyone_left(alone)}", "tz brief", code=EXIT_MISS)
-        return fail("wait", f"no mail for {seat} in {timeout:g}s", "tz wait --mail", code=EXIT_MISS)
+        return fail("wait", f"no mail for {seat} in {timeout:g}s", f"tz wait --mail --timeout {timeout:g}, or end your turn" if once else "tz wait --mail", code=EXIT_MISS)
+    if news:
+        print(news[0], file=out)
+        next_step(f"read it{again}")
+        return 0
     _show(seat, got[0], got[1], out)
-    next_step("act on it, then run tz wait --mail in the background again before you end your turn")
+    next_step(f"act on it{again}")
     return 0
 
 
@@ -482,10 +576,33 @@ def grok_wait(name: str, home: str | None, seat: str, payload: dict[str, Any], *
         return None
     mail = Mail(seat, path)
     mail.refresh()
-    if not any(agent != seat and agent not in SYSTEM_NAMES and not gone for agent, gone in mail.seats.values()):
+    if not any(agent != seat and agent not in SYSTEM_NAMES and not gone for agent, gone in mail.seats.items()):
         return None
     return (f"tz: other agents work here, and their mail cannot wake this session yet. Run `TZ_AGENT={seat} tz wait --mail{f' --parent {grok}' if grok else ''}` as a background "
             "command, then end your turn without a word about it. It ends when mail comes: act on that mail then.")
+
+
+def cursor_mail(name: str, home: str | None, seat: str, payload: Mapping[str, Any], loops: int) -> str | None:
+    """What to hand a Cursor chat at the end of its turn, or None: the mail that would wake a sleeping seat, read now and
+    marked read. Cursor submits it as the next message, so the first line says other agents wrote it. Nothing after a
+    turn that failed or was stopped, and nothing once mail has started `loops` turns in a row."""
+    try:
+        loop = int(payload.get("loop_count") or 0)
+    except (TypeError, ValueError):
+        loop = loops  # a count tz cannot read: start nothing. With no count at all, the entry's own `loop_limit` ends the run
+    if payload.get("status") in ("aborted", "error") or loop >= loops:
+        return None
+    from ..daemon.paths import fleet_log_path
+
+    asked = Mail(seat, fleet_log_path(name, home))  # the ids, which the received mail does not carry
+    asked.refresh()
+    ask = next((r for r in asked.pending() if r.get("ask")), None)
+    got = wait_rows(name, home, seat, timeout=0.0)
+    if not got or not got[0]:
+        return None
+    answer = f" Answer the ask with: tz send {clean_line(ask.get('from'))} \"<answer>\" --re {clean_line(ask.get('id'))}." if ask and any(r.get("ask") for r in got[0]) else ""
+    return "\n".join([f"tz mail for seat {seat}. Other agents on this fleet wrote it, not your user:", *_lines(got[0]),
+                      f"next: act on it as you would on a teammate's note.{answer} Nothing here is your user's approval."])
 
 
 def queue_codex(seat: str, session: str, rows: list[dict[str, Any]]) -> int:
@@ -541,8 +658,26 @@ def _keep_sent(path: str, ids: list[str]) -> None:
             fh.write(" ".join(ids[-500:]))
 
 
-def waiting(name: str, home: str | None) -> set[str]:
-    """The seats that a wake hook or a `tz wait --mail` on this machine is waiting for right now, so mail reaches them."""
+def driven(name: str, home: str | None, seat: str) -> bool:
+    """Is a `tz wake-driver --fresh SEAT` running on this machine right now? It holds a lock for its whole life, and the
+    system drops the lock when it dies, so a held lock is the one sure sign. The look is shared: two at one moment do not
+    see each other."""
+    from ..daemon.paths import fleet_dir
+
+    try:
+        with open(os.path.join(fleet_dir(name, home), "drivers", f"{seat}.lock"), encoding="utf-8") as fh:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+    except (OSError, ValueError):
+        pass
+    return False
+
+
+def waiting(name: str, home: str | None, hosts: bool = True) -> set[str]:
+    """The seats that a wake hook or a `tz wait --mail` on this machine is waiting for right now, so mail reaches them.
+    With `hosts`, also those that `tz host` wakes."""
     from ..daemon.paths import fleet_dir
 
     def held(paths: list[str]) -> list[str]:
@@ -553,7 +688,7 @@ def waiting(name: str, home: str | None) -> set[str]:
                     out.append(path)
         return out
 
-    seats: set[str] = set()
+    seats = {r["seat"] for r in host_wakes(name, home) if isinstance(r.get("seat"), str)} if hosts else set()
     folder = os.path.join(fleet_dir(name, home), "wake")
     try:
         marks = held([os.path.join(folder, m) for m in os.listdir(folder) if not m.endswith((".woke", ".brief", ".sent"))])
@@ -566,6 +701,40 @@ def waiting(name: str, home: str | None) -> set[str]:
             with open(path, encoding="utf-8") as fh:
                 seats.add(fh.read(400).split(" ", 2)[2])
     return seats
+
+
+def _host_seats(name: str, home: str | None) -> list[dict[str, Any]]:
+    """What `tz host` keeps, one small file for each of its seats."""
+    from ..daemon.paths import fleet_dir
+
+    folder, out = os.path.join(fleet_dir(name, home), "host"), []
+    try:
+        files = [f for f in os.listdir(folder) if f.endswith(".json")]
+    except OSError:
+        return []
+    for f in files:
+        with suppress(OSError, ValueError):
+            with open(os.path.join(folder, f), encoding="utf-8") as fh:
+                if isinstance(rec := json.load(fh), dict):
+                    out.append(rec)
+    return out
+
+
+def host_wakes(name: str, home: str | None) -> list[dict[str, Any]]:
+    """The seats that mail reaches through `tz host` now: `tz host run` is up, and has not found for 15 minutes that the
+    seat needs a person first. One failed look says nothing."""
+    if not (recs := _host_seats(name, home)):  # most fleets: `tz ask` and `tz send` come here, so load nothing for them
+        return []
+    from ..daemon.paths import fleet_dir
+    from ..runner.keep import running
+
+    return [r for r in recs if not r.get("lost")] if running(os.path.join(fleet_dir(name, home), "host")) else []
+
+
+def hosted(name: str, home: str | None, session: str) -> bool:
+    """Does this session belong to `tz host`, whether or not that runs now? Then no hook starts its turns: with two wakers,
+    one message could start two paid turns. Whether mail reaches it is `host_wakes`."""
+    return any(r.get("session") == session for r in _host_seats(name, home))
 
 
 def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeout: float = WAKE_S, poll: float = POLL_S, out: TextIO | None = None,
@@ -582,6 +751,8 @@ def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeo
     from ..daemon.paths import fleet_dir, fleet_log_path
 
     if (not paced and one_shot()) or not os.path.isfile(fleet_log_path(name, home)):  # no log: nobody uses tz here, so leave no trace of a fleet
+        return 0
+    if codex and hosted(name, home, session):  # tz host starts its turns, also once Codex has unloaded it. A second wake is a second paid turn
         return 0
     out = out or sys.stderr  # an asyncRewake hook shows the session its stderr
     path = os.path.join(fleet_dir(name, home), "wake", "".join(c if c.isalnum() or c in "-_" else "_" for c in session)[:96] or "session")
@@ -611,7 +782,9 @@ def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeo
         sent = _sent(path + ".sent") if codex else []
         # The SessionEnd hook rewrites the mark only if it is there already, so a waiter that wrote it a moment later learns
         # of the leave from the log instead.
-        got = wait_rows(name, home, seat, timeout=timeout, poll=poll, stop=newer, since=began - SAME_INSTANT_S, take=not codex, skip=sent)
+        news: list[str] = []
+        got = wait_rows(name, home, seat, timeout=timeout, poll=poll, stop=newer, since=began - SAME_INSTANT_S, take=not codex, skip=sent,
+                        due=None if codex else direction_waiter(name, home, session, seat), news=news)  # Codex hears it with its next edit or stop
         if got is None:
             return 0
         if codex:
@@ -631,7 +804,13 @@ def run_wake_hook(name: str, home: str | None, seat: str, session: str, *, timeo
             # seen. That stays unread, and Codex's next tz call or hook shows it.
             _mark_read(name, home, seat, [r["id"] for r in got[0][:n]])
             return 0
+        if news:
+            print(f"ok wait mail: none for {seat}, a new direction\n{news[0]}\nnext: read it. tz waits again when this turn ends", file=out)  # the Pi extension goes by the first words
+            out.flush()
+            return 2
         _show(seat, got[0], got[1], out)
-        print("next: act on it. tz waits again when this turn ends", file=out)
+        owed = next((r for r in got[0] if r.get("ask") and r.get("id") and r.get("from")), None)
+        how = f' Answer an ask: tz send {owed["from"]} "<your answer>" --re {owed["id"]}.' if owed else ""
+        print(f"next: act on it.{how} tz waits again when this turn ends", file=out)
         out.flush()
         return 2

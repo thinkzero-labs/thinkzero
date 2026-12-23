@@ -17,7 +17,9 @@ import tz
 from tz import Fleet
 from tz.core.fleet import State
 from tz.core.log import read_log
-from tz.face import make_invite, run_join_relay, serve
+from tz.daemon.auth import make_invite
+from tz.daemon.server import serve
+from tz.mcp.stdio import run_join_relay
 from tz.cli.client import _mcp_ticket_path, _tmp_file, call_cli, sweep_seat_files
 from tz.daemon.paths import SESSION_VARS
 from tz.mcp.detect_harness import detect_harness
@@ -195,6 +197,38 @@ class TestJoinHarness(unittest.TestCase):
                 h.close()
             wrote = [ev["agent"] for ev in read_log(fleet.path)[0] if ev["kind"] == "claim.put" or (ev.get("body") or {}).get("key", "").startswith("note/")]
             self.assertEqual(wrote, want)  # the seats the hooks of these two threads claim as
+
+    def test_a_codex_with_no_hooks_hears_news_from_its_mcp_tools_once(self) -> None:
+        clean = {k: v for k, v in _clean_env(TMPDIR=self.tmp).items() if k not in (*SESSION_VARS, "TZ_AGENT", "TZ_SEAT_FILE")}
+
+        def ann(*args: str) -> None:
+            env = {**os.environ, "TZ_AGENT": "ann", "TZ_SESSION": "s-ann", "PYTHONPATH": os.path.dirname(os.path.dirname(tz.__file__))}
+            ran = subprocess.run([sys.executable, "-m", "tz", *args, "-f", "demo", "--home", self.tmp], env=env, capture_output=True, text=True)  # the same folder as the relay: b.py is one file to both
+            self.assertEqual(ran.returncode, 0, ran.stdout + ran.stderr)
+
+        with Fleet("demo", home=self.tmp) as fleet, serve(fleet, home=self.tmp), mock.patch.dict(os.environ, clean, clear=True):
+            h = RelayHarness(run_join_relay, "demo", home=self.tmp)
+            ids = iter(range(2, 99))
+
+            def call(name: str, **args: object) -> str:
+                return h.rpc(next(ids), "tools/call", {"name": name, "arguments": args, "_meta": {"threadId": "thread-1"}})["result"]["content"][0]["text"]
+
+            try:
+                h.rpc(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "codex-mcp-client", "version": "0.179.0"}})
+                call("brief")
+                self.assertNotIn("tz news", call("claim", target="b.py", intent="print totals"))
+                ann("claim", "load.py", "tidy")
+                ann("done", "load now returns cents, b.py still prints dollars")
+                self.assertNotIn("tz news", call("get", target="note/x"))  # a read says only what was asked for
+                self.assertEqual(list(json.loads(call("put", key="note/b"))), ["refused"])  # a malformed call answers in JSON, and stays JSON
+                self.assertIn("tz news: ann is done and names b.py, which you hold", call("put", key="note/b", fact="half way"))
+                self.assertNotIn("tz news", call("put", key="note/b", fact="nearly"))
+                ann("claim", "load.py", "name it")
+                ann("done", "load is now load_cents, b.py still calls load")
+                self.assertIn("b.py still calls load", call("done", summary="b.py prints totals"))
+                self.assertNotIn("tz news", call("put", key="note/b", fact="over"))
+            finally:
+                h.close()
 
     def test_two_cursor_chats_in_one_terminal_are_two_sessions(self) -> None:
         from tz.daemon.paths import session_id
