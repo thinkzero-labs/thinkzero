@@ -15,7 +15,7 @@ A harness runs one agent's loop. tz touches that loop at four moments and leaves
   <img src="media/moments-dark.svg" alt="Four moments in a harness. 1, a session starts and asks what changed: direction, mail and news. 2, before an edit it asks if the file is free: who holds it, and why. 3, while work goes on tz tells it only what touches the work: a new direction or message. 4, when the session idles, mail for it starts the next turn." width="100%">
 </picture>
 
-Each tool opens different doors, so tz can do more in some than in others. This is what tz 2.6.6 does after `tz init`, or after you install the plugin:
+Each tool opens different doors, so tz can do more in some than in others. This is what tz 2.7.0 does after `tz init`, or after you install the plugin:
 
 | Tool | 1. Start | 2. Before an edit | 3. While working | 4. Idle | You do once |
 |---|---|---|---|---|---|
@@ -54,7 +54,7 @@ We haven't settled these. Each one names a test that would settle it, so anyone 
 
 | Question | Where it stands | What would settle it |
 |---|---|---|
-| When should news reach an agent that is already working? | In 2.6.6 a direction and finished work that names the agent or its file reach most tools mid-task, and mail reaches Claude Code and Codex. A changed contract still waits for a brief or a claim | The same job with and without the push: did the agent act on the news, and what did it cost in tokens? |
+| When should news reach an agent that is already working? | In 2.7.0 a direction and finished work that names the agent or its file reach most tools mid-task, and mail reaches Claude Code and Codex. A changed contract still waits for a brief or a claim, and a dead end waits for a brief or a search | The same job with and without the push: did the agent act on the news, and what did it cost in tokens? |
 | Does an agent act on what it was shown? | Seen, cited and enforced are three different things, and only enforced stops a mistake | Count how often a shown change alters the next action |
 | Can agents learn to query the world well? | They get one skill file and a few commands | A practice environment that rewards the right question at the right time |
 | When does shared state beat one strong agent? | If one agent can finish the job, use one | Jobs too big or too coupled for one agent, scored by a fixed grader |
@@ -66,7 +66,7 @@ We haven't settled these. Each one names a test that would settle it, so anyone 
 
 The order follows one rule: an item moves up when it helps an agent learn something it needs in time. Nothing here has a promised date. An item is done when its test passes, not when its code merges.
 
-**In 2.6.6**
+**In 2.7.0**
 
 - [`tz query`](operations.md#ask-the-log-anything) answers any question you can write in SQL.
 - A working agent hears once when a teammate's finished work names it or a file it holds.
@@ -76,12 +76,15 @@ The order follows one rule: an item moves up when it helps an agent learn someth
 
 **Next**
 
-| Item | Done when |
-|---|---|
-| Hear when a contract your work depends on changes | An agent that never runs `tz brief` learns of the change before it finishes |
-| Watch a file without holding it | An agent hears once about a change to a file it doesn't hold, and nothing else wakes it |
-| Try a merge before it lands | A trial merge names the branch that breaks the repo's tests, and stays quiet when nothing breaks |
-| A restyled [Fleet page](fleet-page.md) | A person can name the current owner, the evidence and the next decision without reading a transcript |
+| Item | What changes in tz | Done when |
+|---|---|---|
+| Tell an agent when something it depends on changes | A `contract/` or `tz done` about a file the agent holds reaches it through the edit hook, once, with no `tz brief` | An agent that never runs `tz brief` learns of the change before it finishes |
+| Show what others learned about a file before an agent touches it | `tz claim` and the edit hook share one filter. It passes live `rule/`, `contract/`, `finding/`, `dead-end/` and `learn/` notes whose `--about` covers the path | An agent that claims or edits the file sees each note once a session, with its first sentence whole. An agent on other files sees nothing |
+| Link a note to its file | `tz put` fills in `about` when the text names a file in the repo, so `--about` is optional | `tz get --about <path>` finds a note that only named the path in its text |
+| Know whether a wake worked | `worker.landed` proves only that the wake command exited 0. The log also records whether a turn followed | Every wake in the log has an outcome: a turn, or none |
+| Try a merge before it lands | Run the repo's own tests on a trial merge of the active branches | It names the branch that breaks the tests, and stays quiet when nothing breaks |
+| Run the fleet from the [Fleet page](fleet-page.md) | `tz fleet` shows every seat and what waits on you, and sends or wakes from there. Its Missed row uses the same filter as `tz claim` | A person can name the current owner, the evidence and the next decision without reading a transcript |
+| Let one agent coordinate | `tz put handback/...` and `proposal/...` also mail the `coordinator` seat while it runs, not only the captains named when the fleet opened | A running coordinator hears of each hand-over at its next edit or tz command, without `--notify` |
 
 **Exploring**
 
