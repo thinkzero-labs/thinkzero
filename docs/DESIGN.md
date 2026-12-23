@@ -54,7 +54,7 @@ We haven't settled these. Each one names a test that would settle it, so anyone 
 
 | Question | Where it stands | What would settle it |
 |---|---|---|
-| When should news reach an agent that is already working? | In 2.6.6 a direction and finished work that names the agent or its file reach most tools mid-task, and mail reaches Claude Code and Codex. A changed contract still waits for a brief or a claim | The same job with and without the push: did the agent act on the news, and what did it cost in tokens? |
+| When should news reach an agent that is already working? | In 2.6.6 a direction and finished work that names the agent or its file reach most tools mid-task, and mail reaches Claude Code and Codex. A changed contract still waits for a brief or a claim, and a dead end waits for a brief or a search | The same job with and without the push: did the agent act on the news, and what did it cost in tokens? |
 | Does an agent act on what it was shown? | Seen, cited and enforced are three different things, and only enforced stops a mistake | Count how often a shown change alters the next action |
 | Can agents learn to query the world well? | They get one skill file and a few commands | A practice environment that rewards the right question at the right time |
 | When does shared state beat one strong agent? | If one agent can finish the job, use one | Jobs too big or too coupled for one agent, scored by a fixed grader |
@@ -79,7 +79,10 @@ The order follows one rule: an item moves up when it helps an agent learn someth
 | Item | Done when |
 |---|---|
 | Hear when a contract your work depends on changes | An agent that never runs `tz brief` learns of the change before it finishes |
+| Hear about a dead end before you repeat it | An agent that claims or edits a file sees each live finding and contract about it, once. An agent on other work sees nothing |
+| Say what a note is about | A note that names a file in its text is linked to that file without `--about`, so tz can tell who needs it |
 | Watch a file without holding it | An agent hears once about a change to a file it doesn't hold, and nothing else wakes it |
+| Know that a wake worked | The log says whether a turn followed each wake, not only that the command ran |
 | Try a merge before it lands | A trial merge names the branch that breaks the repo's tests, and stays quiet when nothing breaks |
 | A restyled [Fleet page](fleet-page.md) | A person can name the current owner, the evidence and the next decision without reading a transcript |
 
