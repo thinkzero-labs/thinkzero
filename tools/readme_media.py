@@ -151,19 +151,29 @@ def moments(t: dict[str, str]) -> str:
 
 
 def layers(t: dict[str, str]) -> str:
-    """The essay's first figure: the world around one agent's harness, session and turn."""
-    row = lambda x, y, right, name, what: f'<text x="{x}" y="{y}" font-size="17" font-weight="500">{name}</text><text class="mid" x="{right}" y="{y}" font-size="16" text-anchor="end">{what}</text>'
-    out = ['<rect class="surface" x="28" y="28" width="824" height="358" rx="10"/>', row(48, 60, 832, "World", "everything that can change the work")]
-    for n, name in enumerate(("You", "Other agents", "Other software", "Anything else")):
-        x, last = 48 + n * 198, n == 3
-        out.append(f'<rect class="{"dash" if last else "card"}" x="{x}" y="80" width="190" height="44" rx="7"/><text class="{"mid" if last else ""}" x="{x + 16}" y="108" font-size="16">{name}</text>')
-    out.append(f'<rect x="48" y="164" width="784" height="202" rx="9" fill="{t["bg"]}" stroke="{t["hot"]}" stroke-width="1.6"/><rect x="238" y="152" width="404" height="24" fill="{t["surface"]}"/>'
-               '<text class="hot2" x="440" y="170" font-size="16" text-anchor="middle">↓ coordination engineering pulls in what’s relevant</text>')
-    out.append(row(68, 200, 812, "Harness", "what this agent can see and do"))
-    out.append('<rect class="card" x="68" y="218" width="744" height="130" rx="8"/>' + row(88, 248, 792, "Session", "what it has read and learned so far"))
-    out.append(f'<rect x="88" y="266" width="704" height="64" rx="7" fill="{t["bg"]}" stroke="{t["edge2"]}"/>' + row(108, 304, 772, "Turn", "what the model sees now"))
-    label = "Four nested layers, outermost first. World: everything that can change the work, which is you, other agents, other software and anything else. Then one agent: its harness is what it can see and do, its session is what it has read and learned so far, and its turn is what the model sees now. On the line between World and Harness, coordination engineering pulls in what is relevant."
-    return svg(880, 414, label, sheet(t), "\n".join(out))
+    """The essay's first figure: what each layer around a model holds, and what gets pulled into it."""
+    rows = (("World", (("You", 58), ("Other agents", 126), ("Other software", 142), ("Anything else", 134)), "", 0),
+            ("Harness", (("Repo files", 106), ("Tools", 72), ("Memory files", 126), ("Relevant changes", 160)), "↓ coordination engineering pulls in what’s relevant", 404),
+            ("Session", (("Your messages", 138), ("Files it read", 118), ("Command output", 154)), "↓ the agent reads and runs", 226), ("Turn", (), "↓ what still fits", 146))
+    out = []
+    for n, (name, holds, pulled, gap) in enumerate(rows):
+        x, y, hot = 28 + n * 20, 28 + n * 88, n == 1
+        w, h = 880 - 2 * x, (388, 280, 172, 64)[n]
+        out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{10 - n}" fill="{t["bg"]}" stroke="{t["hot"] if hot else t["edge2"]}" stroke-width="{1.6 if hot else 1}"/>')
+        if pulled:
+            out.append(f'<rect x="{440 - gap / 2:g}" y="{y - 10}" width="{gap}" height="20" fill="{t["bg"]}"/><text class="{"hot2" if hot else "mid"}" x="440" y="{y + 5}" font-size="16" text-anchor="middle">{pulled}</text>')
+        out.append(f'<text x="{x + 20}" y="{y + 45}" font-size="17" font-weight="500">{name}</text>')
+        at = x + w - 20
+        for word, wide in reversed(holds):
+            at -= wide
+            last, new = word == "Anything else", word == "Relevant changes"
+            out.append(f'<rect class="{"dash" if last else "card"}" x="{at}" y="{y + 22}" width="{wide}" height="34" rx="7"{f" style={chr(34)}stroke:{t["hot"]}{chr(34)}" if new else ""}/>'
+                       f'<text class="{"mid" if last else "hot2" if new else ""}" x="{at + wide / 2:g}" y="{y + 45}" font-size="16" text-anchor="middle">{word}</text>')
+            at -= 8
+        if not holds:
+            out.append(f'<text class="mid" x="{at}" y="{y + 45}" font-size="16" text-anchor="end">what the model sees now</text>')
+    label = "Four nested layers, outermost first, with what each one holds. World: you, other agents, other software, anything else. On the line into the next layer: coordination engineering pulls in what is relevant. Harness: repo files, tools, memory files, and the relevant changes that coordination pulled in. On the next line: the agent reads and runs. Session: your messages, files it read, command output. On the last line: what still fits. Turn: what the model sees now."
+    return svg(880, 444, label, sheet(t), "\n".join(out))
 
 
 def query(t: dict[str, str]) -> str:
