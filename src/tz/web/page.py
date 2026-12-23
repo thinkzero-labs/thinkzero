@@ -28,13 +28,12 @@ from tz.core.log import encode_line, stamp
 from tz.core.types import SYSTEM_NAMES, valid_name
 from tz.ui.top import _ts
 
-from . import door, hosts, needs, reader
+from . import door, hosts, needs, reader, tools
 from .reader import DAY, clean, safe
 
 HOST, DEMO_PORT = "127.0.0.1", 8831
 PORTS = range(20000, 60000)  # where a page with no fixed port picks one
 STATIC = Path(__file__).resolve().parent / "static"
-HARNESS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor", "pi": "Pi"}
 PROJECT = r"[A-Za-z][A-Za-z0-9_-]{0,23}"
 KEY = re.compile(rf"brief:({PROJECT}):([0-9a-f]{{16}}):([0-9a-f]{{16}})")
 TITLE = re.compile(r"[\w .,?!()&+'-]{1,68}")
@@ -646,7 +645,7 @@ class World(reader.World):
             rec = s.seats.agents.get(name) or {}
             a = known.get(name) or dict(seat=name, at=int(_ts(rec.get("last_t"), 0)) if rec.get("last_t") else 0,
                                         state="closed" if rec.get("closed") else "quiet", holds=0, report=None)
-            seats.append(dict(a, name=self.label(name), harness=HARNESS.get(harness.get(name) or "", ""),
+            seats.append(dict(a, name=self.label(name), harness=tools.kind(harness.get(name), tools.card(s, name).get("model")),
                               closed=safe(rec.get("closed") or "", 140), joined=bool(rec), sends=name in voices, asks=name in targets))
         names = self.topics()
         decisions = []
@@ -772,6 +771,8 @@ class Demo:
         for agent, harness in [("nova", "codex"), ("claude", "claude"), ("iris", "unknown"), ("reed", "claude")]:
             self.join(agent, harness)
         A, C, Q, H = "nova", "claude", "iris", 3600
+        self.note(A, "seat/nova", "model: gpt-5.4", 9.6 * H)
+        self.note(C, "seat/claude", "model: claude-opus-5-6", 9.6 * H)
         self.note(A, "page/coordinator/nova", "yes", 9.5 * H)
         self.note(C, "page/coordinator/claude", "yes", 9.4 * H)
         self.note(A, "proposal/ada-ledger-pilot-demo", "Ada in chat, demo: \"You have my approval for the Ledger pilot once checks pass.\"", 9 * H)

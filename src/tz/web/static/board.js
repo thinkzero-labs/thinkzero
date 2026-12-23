@@ -296,15 +296,17 @@ function sayWho() {
   if (g.sig !== sig) { g.sig = sig; g.replaceChildren(...now); }
 }
 const kids = x => [x].flat(Infinity).filter(y => y != null && y !== false && y !== '');
-// The agents offered while a tag is typed: those whose name holds what is typed so far, a name that starts with it first.
+// The agents offered while a tag is typed: those whose name, tool or model holds what is typed so far. A name that starts with it comes first, then who is at work, then who acted last. An agent whose connection ended comes last.
 function offerFor(b, typing) {   // a name that stands there in full is offered only while it is typed at the end, and no other name for an agent that has closed
   const end = b.selectionStart ?? b.value.length, upto = b.value.slice(0, end), behind = /^[\w.\-]*/.exec(b.value.slice(end))[0], m = held?.row?.kind === 'agent' && held.o?.write && here() ? TAGGING.exec(upto) : null, part = m?.[1].toLowerCase();
   const by = m && taggable().find(a => a.seat.toLowerCase() === (part + behind).replace(/[.\-]+$/, '').toLowerCase()), whole = by && !(typing && end === b.value.length && writeOf(by.row));
-  const list = m && !whole ? taggable().filter(a => writeOf(a.row) && a.seat.toLowerCase().includes(part)).map(a => a.seat).sort((x, y) => y.toLowerCase().startsWith(part) - x.toLowerCase().startsWith(part) || x.localeCompare(y)).slice(0, 6) : [];
+  const list = m && !whole ? taggable().filter(a => writeOf(a.row) && (a.seat + ' ' + a.kind).toLowerCase().includes(part)).sort((x, y) => (part && begins(y, part) - begins(x, part)) || x.ended - y.ended || atWork(y) - atWork(x) || y.acted - x.acted || x.seat.localeCompare(y.seat)).slice(0, 6).map(a => a.seat) : [];
   offer = list.length ? { from: upto.length - part.length, end, list, at: 0, box: held.row.refs[0] } : null;
   drawOffer();
 }
-const offered = () => offer ? offer.list.map((s, i) => h('li', { id: 'tag' + i, role: 'option', 'aria-selected': String(i === offer.at), class: i === offer.at ? 'at' : null, onmousedown: e => e.preventDefault(), onclick: () => pickTag(i) }, '@' + s)) : [];
+const begins = (a, part) => a.seat.toLowerCase().startsWith(part);
+const offered = () => offer ? offer.list.map((s, i) => h('li', { id: 'tag' + i, role: 'option', 'aria-selected': String(i === offer.at), class: i === offer.at ? 'at' : null, onmousedown: e => e.preventDefault(), onclick: () => pickTag(i) }, offeredAs(s))) : [];
+const offeredAs = s => { const a = W.agents.find(x => x.seat === s) || {}; return [a.kind ? h('b', { text: a.kind }) : null, ' ', h('span', { text: '@' + s }), ' ', h('small', { text: a.ended ? 'disconnected' : atWork(a) ? 'working' : a.acted ? ago(a.acted) : '' })]; };
 function drawOffer() {
   const ul = $('tags'), b = box();
   if (!ul || !b) return;
@@ -618,7 +620,7 @@ function opts(row, where) {   // the main action always shows. Set aside comes w
 const needLine = r => pickable(keyOf(r), 'need', icon(r.kind === 'reply' ? 'done' : 'ring'),
   txt(r.title, h('span', { class: 'kind ' + r.kind, text: kindOf(r) }), ' ', [r.project, r.mins, r.what ? r.waits || r.sub.split('. ')[0] : r.sub, ago(r.at)].filter(Boolean).join(' · ')), opts(r, 'l'));
 const doing = a => a.plan || (a.files.length ? 'Holds ' + a.files[0] + (a.files.length > 1 ? ' and ' + (a.files.length - 1) + ' more' : '') : 'No plan said');
-const who = a => txt([a.seat, ' ', waits(a) ? h('span', { class: 'kind', text: waits(a) }) : null], doing(a));
+const who = a => txt([a.kind ? [a.kind, ' '] : null, h('span', { class: a.kind ? 'seat' : null, text: a.seat })], waits(a) ? h('span', { class: 'kind stands', text: waits(a) }) : null, doing(a));
 const workLine = a => pickable({ list: 'agent', id: a.seat }, 'work', icon(a.state),
   who(a), h('span', { class: 'when', text: ago(a.acted) }));
 function handledLine() {
@@ -733,7 +735,7 @@ function linePanel() {
   const row = rowOf(sel);
   if (sel.list === 'need') return [headOf(row), chooseFrom(row)];
   const a = W.agents.find(x => x.seat === sel.id), ts = a.ticks.filter(t => t.at >= W.time - W.span_s), checks = ts.filter(t => t.mark === 'check').length;
-  return [label((a.harness ? a.harness + ' · ' : '') + (atWork(a) ? LIFE.active : LIFE[a.state] || a.state)), h('h3', {}, h('a', { href: '#/a/' + a.seat, title: 'Its threads and reports', text: a.seat })), h('p', { class: 'about', text: a.plan || 'No plan said.' }),
+  return [label((a.kind ? a.kind + ' · ' : '') + (atWork(a) ? LIFE.active : LIFE[a.state] || a.state)), h('h3', {}, h('a', { href: '#/a/' + a.seat, title: 'Its threads and reports', text: a.seat })), h('p', { class: 'about', text: a.plan || 'No plan said.' }),
     pairs([['Last acted', since(a.acted)], ['Last ' + dur(W.span_s), ts.length ? plural(ts.length, 'act') + (checks ? ', ' + plural(checks, 'test') + ' passed' : '') : 'No acts'],
       ['Holds', a.files.length ? a.files.join('\n') : 'No files', 'files'], ...(a.after || []).map(([f, s]) => ['Goes after', s + ' on ' + f]), ...(a.before || []).map(([f, s]) => ['Goes first', 'on ' + f + ', then ' + s]), a.apart.length ? ['Also edited by', a.apart.join(', ') + ', in another checkout. It meets at the merge.'] : null].filter(Boolean)),
     driven(a) ? h('p', { class: 'note', text: 'Waiting for you to drive. ' + a.drive }) : null, hostSays(a),

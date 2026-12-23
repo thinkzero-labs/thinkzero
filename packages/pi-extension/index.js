@@ -521,7 +521,7 @@ export default function thinkzeroExtension(pi, opts = {}) {
       child.on("error", () => {});
       child.stdin.on("error", () => {});
       child.stdin.end(JSON.stringify({ hook_event_name: "UserPromptSubmit", harness: "pi", source: "interactive", prompt: event.text,
-        session_id: agent || `pi-${process.pid}`, conversation: ctx?.sessionManager?.getSessionId?.(), cwd }));
+        session_id: agent || `pi-${process.pid}`, conversation: ctx?.sessionManager?.getSessionId?.(), cwd, model: ctx?.model?.id }));
     } catch {
       // never hold up the run
     }
@@ -595,7 +595,7 @@ export default function thinkzeroExtension(pi, opts = {}) {
       pi.sendMessage({ customType: "tz-mail", content: mail.trim(), display: true }, { triggerTurn: true, deliverAs: "followUp" });
     });
     child.stdin.on("error", () => {}); // it may be gone already
-    child.stdin.end(JSON.stringify({ hook_event_name: "Stop", harness: "pi", session_id: agent || `pi-${process.pid}`, cwd: ctx.cwd || workDir || process.cwd() }));
+    child.stdin.end(JSON.stringify({ hook_event_name: "Stop", harness: "pi", session_id: agent || `pi-${process.pid}`, cwd: ctx.cwd || workDir || process.cwd(), model: ctx.model?.id }));
   });
   registerHook("session_shutdown", stopWaiting);
 

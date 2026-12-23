@@ -18,14 +18,13 @@ from functools import cached_property
 from itertools import combinations
 from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
 
-from tz.cli import cards
 from tz.cli.asks import AUTO, DIAL, LEVELS, auto_read, ends, fields, level, names
 from tz.cli.handoff import _SWITCH
 from tz.cli.wake import seat_state
 from tz.core.types import SYSTEM_NAMES
 from tz.ui.top import _ts
 
-from . import plain
+from . import plain, tools
 from .reader import DAY, KEY, KINDS as REPORTS, clean, safe, secret
 
 QUIET_S = 15 * 60  # a seat's state is wake.seat_state's. This only says when a quiet seat holding work becomes a row for the person
@@ -59,6 +58,7 @@ class Pulse:
 
     def __init__(self) -> None:
         self.last: dict[str, int] = {}
+        self.at: dict[str, float] = {}
         self.checks: dict[str, list[tuple[int, bool, float]]] = {}
         self.ticks: dict[str, list[tuple[float, str]]] = {}
 
@@ -67,7 +67,7 @@ class Pulse:
         if not isinstance(who, str) or who in SYSTEM_NAMES or kind in ("msg.read", "seat.gone", "worker.lost", "worker.offer"):
             return
         self.last[who] = ev["seq"]
-        at = _ts(ev["t"], 0)
+        at = self.at[who] = _ts(ev["t"], 0)
         if kind == "check.run" and isinstance(ev.get("body"), dict):
             log = self.checks.setdefault(who, [])
             log.append((ev["seq"], bool(ev["body"].get("ok")), at))
@@ -162,8 +162,15 @@ class Fleet:
     # who is who
 
     def heard(self, seat: str) -> float:
+        if self.ended(seat):  # the end of its session is not something it did
+            return self.p.at.get(seat, 0)
         t = self.s.heard.get(seat)
         return _ts(t, 0) if t else 0
+
+    def ended(self, seat: str) -> bool:
+        """Its session is over and it has done nothing since, but nobody closed its seat, so it may come back."""
+        a = self.agents.get(seat, {})
+        return a.get("phase") == "gone" and not a.get("closed") and self.p.last.get(seat, 0) <= self.s.seats.seats.get(a.get("seat") or "", {}).get("last_seq", 0)
 
     def closed(self, seat: str) -> bool:
         return bool(self.agents.get(seat, {}).get("closed"))
@@ -186,8 +193,7 @@ class Fleet:
     def plan_of(self, seat: str) -> str:
         if seat in self.status:
             return self.status[seat].rstrip(".")
-        c = self.s.claims.claims.get(self.s.claims.by_board_key.get((None, cards.PREFIX + seat)) or "") or {}
-        if c.get("agent") == seat and (plan := cards.parse(c["body"]).get("plan")):  # what tz me plan="..." wrote
+        if plan := tools.card(self.s, seat).get("plan"):  # what tz me plan="..." wrote
             return safe(str(plan), 160).rstrip(".")
         for tid in self.s.tasks.open_held.get(seat, ()):
             t = self.s.tasks.tasks.get(tid) or {}
@@ -649,8 +655,9 @@ class Fleet:
             if old > DAY and not (self.grants.get(seat) or task or seat in asked or drive and old <= 7 * DAY or self.hosts.get(seat, {}).get("open")):
                 continue
             ticks = [dict(at=int(t), mark=k) for t, k in self.p.ticks.get(seat, ()) if self.now - t <= SPAN_S]
-            out.append(dict(seat=seat, state=state, acted=int(heard), plan=self.plan_of(seat),
-                            files=self.grants.get(seat, [])[:8], after=order.get(seat, {}).get("after", [])[:8], before=order.get(seat, {}).get("before", [])[:8], apart=sorted(apart.get(seat, ())), harness=self.s.seats.seats.get(info.get("seat") or "", {}).get("harness") or "", ticks=ticks, drive=drive, task=task, host=self.hosts.get(seat),
+            harness = self.s.seats.seats.get(info.get("seat") or "", {}).get("harness") or ""
+            out.append(dict(seat=seat, kind=tools.kind(harness, tools.card(self.s, seat).get("model")), ended=self.ended(seat), state=state, acted=int(heard), plan=self.plan_of(seat),
+                            files=self.grants.get(seat, [])[:8], after=order.get(seat, {}).get("after", [])[:8], before=order.get(seat, {}).get("before", [])[:8], apart=sorted(apart.get(seat, ())), harness=harness, ticks=ticks, drive=drive, task=task, host=self.hosts.get(seat),
                             row=self.agent_row(seat, state, went.get(seat, 0))))
         out.sort(key=lambda a: (a["state"] != "active", a["state"] == "closed", -a["acted"]))
         return out

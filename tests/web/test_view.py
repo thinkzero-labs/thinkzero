@@ -21,7 +21,7 @@ from tz.core.fleet import State
 from tz.core.log import encode_line
 from tz.daemon.autostart import os_user
 from tz.daemon.paths import fleet_log_path
-from tz.web import needs
+from tz.web import needs, tools
 from tz.web.page import Demo, Local, Refused, World, make, wire_say
 from tz.web.reader import clean, safe, secret
 
@@ -294,6 +294,30 @@ class View(unittest.TestCase):
         self.assertEqual(plan("reed"), "Fix the export header")
         self.d.note("reed", "status/reed", "Export header fixed.", 0)
         self.assertEqual(plan("reed"), "Export header fixed")
+
+    def test_an_agent_is_called_by_its_tool_and_model_and_nothing_is_guessed(self) -> None:
+        for raw, says in {"claude-opus-5-6[1m]": "Opus 5.6", "claude-haiku-4-5-20251001": "Haiku 4.5", "claude-3-5-sonnet-20241022": "Sonnet 3.5", "claude-opus-4-7-thinking-max": "Opus 4.7 Thinking Max",
+                          "openai-codex/gpt-5.4": "GPT-5.4", "gpt-5.4-codex": "GPT-5.4 Codex", "grok-4.7": "Grok 4.7", "gemini-4-pro-high": "Gemini 4 Pro High", "claude-fable-5-2": "Fable 5.2",
+                          "Opus 5.6": "Opus 5.6", "haiku": "Haiku", "": "", None: "", "5": "5"}.items():
+            self.assertEqual(tools.model(raw), says, raw)
+        self.assertEqual([tools.kind(h, m) for h, m in (("claude", "claude-opus-5-6"), ("codex", None), (None, "grok-4.7"), ("unknown", ""), ("goose", None))],
+                         ["Claude Code · Opus 5.6", "Codex", "Grok 4.7", "", "goose"])
+        kind = lambda seat: next(a["kind"] for a in self.f().seats() if a["seat"] == seat)
+        self.assertEqual(kind("reed"), "Claude Code")
+        self.d.note("reed", "seat/reed", "model: claude-opus-5-6", 0)
+        self.assertEqual(kind("reed"), "Claude Code · Opus 5.6")
+        self.assertEqual(next(s["harness"] for s in self.w.view()["seats"] if s["seat"] == "reed"), "Claude Code · Opus 5.6")
+        self.d.note("nova", "seat/reed", "model: gpt-5.4", 0)  # another seat wrote it: not reed's word
+        self.assertEqual(kind("reed"), "Claude Code")
+
+    def test_the_end_of_a_session_is_not_something_the_agent_did(self) -> None:
+        at = lambda: next((a["ended"], a["acted"], a["state"]) for a in self.f().seats() if a["seat"] == "kai")
+        was = at()
+        self.assertFalse(was[0])
+        self.d.ev("seat.gone", dict(seat=self.d.seat["kai"], agent="kai", why="exit"), "kai", 0)
+        self.assertEqual(at(), (True, was[1], was[2]))
+        self.d.note("kai", "status/kai", "Back on it.", 0)
+        self.assertEqual((at()[0], at()[2]), (False, "active"))
 
     def test_it_does_not_matter_sets_the_row_aside_here_only(self) -> None:
         sync = self.row("sync")

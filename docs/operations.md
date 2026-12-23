@@ -353,7 +353,7 @@ tz history [path]         # git-log-style lane view of landed work, claims, and 
 tz agents --tree          # active seats, lag, unread mail, owed asks, and parent/worktree/model cards
 tz alive <seat>           # before a takeover: exit 1 only if it is closed, gone or absent; quiet means ask it first
 tz thread add <name> k=v  # register a cloud thread tz cannot see, so seats see its work (tz thread done <name>)
-tz me model=<id> plan="…" # publish or update your seat card
+tz me plan="…"            # publish or update your seat card. The model fills itself in where the harness tells its hooks (Claude Code 2.1.345, Codex, Cursor, Pi). Else add model=<id>
 tz brief                  # ready offers, unread mail, news, overlaps, lapsed leases and what other seats plan
 tz take --wait 3600       # stand ready when you are free: block until there is a task to take, exit 1 when none came
 tz claim <path> "intent"  # take a TTL lease (--mode exclusive | quota --capacity N | --depends-on P=ETAG)

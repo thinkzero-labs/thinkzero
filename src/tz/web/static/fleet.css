@@ -491,8 +491,11 @@ h3.group{font-size:13px;font-weight:400;color:var(--mid);margin:8px 0 2px;paddin
 .fly .state{font-size:13px;color:var(--dim)}
 .fly.sending .line.mine{border-style:dashed}.fly.sending .title{color:var(--mid)}
 .fly.failed .line.mine{border-color:var(--hot)}.fly.failed .title{color:var(--mid)}.fly .state.no{color:var(--hot-text)}.fly .state{margin-right:12px}
-#tags{list-style:none;margin:0 0 6px;padding:4px;border:1px solid var(--edge);border-radius:6px;background:var(--panel);font-size:13px;max-height:12em;overflow:auto}
-#tags li{padding:4px 8px;border-radius:6px;cursor:pointer}#tags li.at{background:var(--raise);color:var(--fg)}
+#tags{list-style:none;margin:0 0 6px;padding:4px;border:1px solid var(--edge);border-radius:6px;background:var(--panel);font-size:13px;max-height:15.5em;overflow:auto}
+#tags li{display:flex;gap:10px;align-items:baseline;padding:5px 8px;border-radius:6px;cursor:pointer;white-space:nowrap}#tags li.at{background:var(--raise);color:var(--fg)}
+#tags b{font-weight:500;color:var(--fg);flex:none}#tags span{color:var(--mid);overflow:hidden;text-overflow:ellipsis}#tags span:first-child{color:var(--fg)}#tags small{font-size:13px;color:var(--mid);margin-left:auto;flex:none}
+.sub .stands{color:var(--fg)}
+.title .seat{font-weight:400;color:var(--mid);margin-left:4px}
 .line.full{align-items:start;grid-template-columns:16px minmax(0,1fr)}
 .line.full>.ic{margin-top:6px}
 .line.full .title{white-space:normal}

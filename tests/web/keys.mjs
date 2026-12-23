@@ -188,7 +188,7 @@ async function open(small = false, at = '#/needs') {   // small: a window where 
   p.go = hash => p.does('go', () => p.run(`go('${hash}')`));
   p.poll = () => p.does('poll', () => p.run('refresh()'));
   p.select = e => { doc.picked = e; doc.fire('selectionchange'); };
-  p.line = re => doc.getElementById('main').querySelectorAll('div.line').find(e => re.test(e.textContent));
+  p.line = re => doc.getElementById('main').querySelectorAll('div.line').find(e => re.test(e.textContent) || re.test(e.textContent.slice(Math.max(0, e.textContent.indexOf(e.querySelector('.seat')?.textContent)))));   // an agent's line starts with its tool and model, then its name
   p.box = () => doc.getElementById('peek').querySelector('textarea');
   for (const f of ['board.js', 'fleet.js']) vm.runInContext(fs.readFileSync(path.join(folder, f), 'utf8'), ctx, { filename: f });
   await p.idle();
@@ -645,7 +645,7 @@ await scene('who goes first on a file is shown on the agents, and asks nothing',
 });
 // What tz host says of a session is not in the log. The page asks for it with the log's size, once a second.
 const page = async (p, seat) => {
-  await p.go('#/a/' + seat); const main = p.doc.getElementById('main'), line = main.querySelector('.whois').querySelector('.quiet').textContent.split(' · ')[1], notes = main.querySelectorAll('p.note').map(e => e.textContent).filter(t => /^(Waiting|Needs a look)/.test(t)).map(t => t.replace(/(to drive\.) .*/, '$1'));
+  await p.go('#/a/' + seat); const main = p.doc.getElementById('main'), line = main.querySelector('.whois').querySelector('.quiet').textContent.split(' · ').at(-2), notes = main.querySelectorAll('p.note').map(e => e.textContent).filter(t => /^(Waiting|Needs a look)/.test(t)).map(t => t.replace(/(to drive\.) .*/, '$1'));
   p.run(`ui.open['seat${seat}'] = true; render()`); const dts = main.querySelectorAll('dt').map(e => e.textContent), dd = main.querySelectorAll('dd')[dts.indexOf('Session')];
   return [line, notes, dts.includes('Session') ? dd.querySelector('b').textContent + ' | ' + dd.querySelector('code').textContent : ''];
 };
@@ -894,12 +894,12 @@ await scene('a message lands after its person left the page, and is there on the
   return { back, then: [flies(p), mine(p)], toast: p.toast() };
 });
 // @ tags in an agent's own box: who the line over the box names is who gets it, and a name of no agent never is.
-const tags = p => { const ul = p.doc.getElementById('tags'); return ul && !ul.hidden ? ul.querySelectorAll('li').map(e => e.textContent + (e.className === 'at' ? '*' : '')) : null; };
+const tags = p => { const ul = p.doc.getElementById('tags'); return ul && !ul.hidden ? ul.querySelectorAll('li').map(e => e.querySelector('span').textContent + (e.className === 'at' ? '*' : '')) : null; };
 const over = p => p.doc.getElementById('peek').querySelector('.goes').childNodes.filter(n => !n.hidden).map(n => n.textContent).join(''), got = (p, ...seats) => seats.map(s => p.run(`(W.talk[${JSON.stringify(s)}] || []).filter(m => m.mine).map(m => m.body)`));
 const states = p => p.doc.getElementById('main').querySelectorAll('li.fly').map(e => [e.className.slice(4), e.querySelector('.title').textContent, ...e.querySelectorAll('.state').map(x => x.textContent)]);
 await scene('typing @ offers agents by name, and Enter picks one without sending', async p => {
-  await p.go('#/a/kai'); await p.write('@'); const all = tags(p); await p.write('no'); const one = tags(p); await p.key('Enter'); const picked = [p.box().value, tags(p), over(p), p.sends];
-  await p.write('look at this'); await under(p, 'Enter'); const flies = states(p); await p.land(); return { all, one, picked, flies, sent: p.sent, got: got(p, 'kai', 'nova') };
+  await p.go('#/a/kai'); await p.write('@'); const all = tags(p); await p.write('no'); const one = tags(p); await p.type('@codex'); const tool = tags(p).map(t => t.replace('*', '')), said = p.doc.getElementById('tags').querySelectorAll('li').map(e => e.textContent); p.run("W.agents.find(a => a.seat === 'nova').ended = true"); await p.type('@'); const last = tags(p).at(-1); await p.type('@no'); await p.key('Enter'); const picked = [p.box().value, tags(p), over(p), p.sends];
+  await p.write('look at this'); await under(p, 'Enter'); const flies = states(p); await p.land(); return { all, one, tool, said, last, picked, flies, sent: p.sent, got: got(p, 'kai', 'nova') };
 });
 await scene('the arrows move in the list of agents, Escape closes only the list, and a program’s seat is not offered', async p => {
   await p.go('#/a/kai'); p.run("W.agents.push({ ...W.agents.find(a => a.seat === 'nova'), seat: 'coordinator-driver' }, { ...W.agents.find(a => a.seat === 'nova'), seat: W.human })");

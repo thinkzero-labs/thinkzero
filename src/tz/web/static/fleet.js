@@ -288,13 +288,13 @@ function renderSide() {
   const link = (href, label, on, trail) => h('a', { class: 'nav', href, 'aria-current': on ? 'page' : null, 'data-fid': 'nav' + href }, h('span', { class: 'grow', text: label }), trail);
   const row = a => {
     const mine = decisions().filter(r => r.seats.includes(a.seat)).length, last = said(a)?.title, doing = a.seat === HUB && dialOn() ? 'Autopilot: ' + dialSays().toLowerCase() : prompted(a) ? 'Waiting at a prompt' + satFor(a) : driven(a) ? 'Waiting for you to drive' : a.plan || last || (a.files.length ? 'Holds ' + a.files[0] : LIFE[a.state]);
-    const e = h('a', { class: 'nav agent', href: '#/a/' + a.seat, 'aria-current': route.view === 'agent' && route.seat === a.seat ? 'page' : null, 'data-fid': 'side' + a.seat, title: [a.seat, a.plan].filter(Boolean).join(': ') }, icon(a.state),
+    const e = h('a', { class: 'nav agent', href: '#/a/' + a.seat, 'aria-current': route.view === 'agent' && route.seat === a.seat ? 'page' : null, 'data-fid': 'side' + a.seat, title: [a.seat, a.kind, a.plan].filter(Boolean).join(': ') }, icon(a.state),
       h('span', { class: 'grow' }, h('span', { class: 'what', text: a.seat }), h('small', { text: doing })),
       mine ? h('span', { class: 'count', text: mine, title: mine + ' waiting on you' }) : h('small', { text: ago(a.acted) }));
     if (tint(a)) e.style.setProperty('--a', tint(a));
     return e;
   };
-  const hit = q ? sorted().filter(a => [a.seat, a.plan, said(a)?.title].join(' ').toLowerCase().includes(q)) : [];
+  const hit = q ? sorted().filter(a => [a.seat, a.kind, a.plan, said(a)?.title].join(' ').toLowerCase().includes(q)) : [];
   $('nav').replaceChildren(...[
     link('#/', 'Home', route.view === 'home', n ? h('span', { class: 'count', text: n, title: plural(n, 'thing') + (n === 1 ? ' needs your call' : ' need your call') }) : null),
     link('#/activity', 'Activity', route.view === 'activity'),

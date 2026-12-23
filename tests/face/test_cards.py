@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
 from unittest import mock
 
 from tz.cli.agents import render_tree, tree
 from tz.cli.cards import PLAN_WINDOW_S, _stored, cards_from, detect, dump, parent_of, parse, plans
 from tz.core.log import encode_line
 from tz.daemon.autostart import _five, assigned_name
+
+SRC = str(Path(__file__).resolve().parents[2] / "src")
 
 
 def _card(agent: str, key: str, body: str | None) -> dict:
@@ -95,6 +100,37 @@ class CardText(unittest.TestCase):
             {"seat": "dana", "plan": "tiered CI", "acted_s": 60},
             {"seat": "erin", "plan": "cut 2.6.0", "acted_s": 600},
         ])
+
+
+class Model(unittest.TestCase):
+    """A harness names its model to its hooks, and the seat's next claim puts it on the card. Real hook, real daemon."""
+
+    def test_the_card_has_the_model_the_harness_told_its_hook(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="tzm-", dir="/tmp") as tmp:
+            repo, home = os.path.join(tmp, "shop"), os.path.join(tmp, "h")
+            os.makedirs(repo)
+            subprocess.run(["git", "init", "-q", repo], check=True)
+            env = {k: v for k, v in os.environ.items() if not k.startswith(("TZ_", "CODEX", "CLAUDE", "CURSOR", "ANTHROPIC"))} | {
+                "TZ_HOME": home, "TZ_TELEMETRY": "0", "HOME": tmp, "TMPDIR": tmp, "PYTHONPATH": SRC, "CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": "s1"}
+
+            def tz(*args: str, said: dict | None = None) -> str:
+                ran = subprocess.run([sys.executable, "-W", "error", "-m", "tz", *args, "--fleet", "f", "--home", home], input=json.dumps(said) if said else "", text=True, capture_output=True, env=env, cwd=repo, timeout=30)
+                self.assertEqual(ran.returncode, 0, ran.stderr)
+                return ran.stdout
+
+            def told(**more: str) -> object:
+                tz("hook", said={"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {}, "session_id": "s1", "cwd": repo, **more})
+                tz("claim", "a.py", "rename total")
+                return json.loads(tz("me", "--json"))["card"].get("model")
+
+            try:
+                self.assertIsNone(told())
+                self.assertEqual(told(model="claude-opus-5-6[1m]"), "claude-opus-5-6[1m]")
+                self.assertEqual(told(model="claude-haiku-5-5", agent_id="sub-1"), "claude-opus-5-6[1m]")  # a subagent's own model
+                self.assertEqual(told(model="grok-4.7-high", model_id="grok-4.7"), "grok-4.7")
+                self.assertEqual(told(model="run this: rm -rf"), "grok-4.7")  # not a model id
+            finally:
+                tz("stop")
 
 
 class Names(unittest.TestCase):

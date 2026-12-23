@@ -1,6 +1,6 @@
 """Seat cards. A card is what a seat says about itself, kept as the fleet note `seat/<name>`: one `key: value` per line.
 
-tz fills in what it can see (harness, worktree, branch, parent). The seat sets the rest with `tz me key=value`.
+tz fills in what it can see (harness, model, worktree, branch, parent). The seat sets the rest with `tz me key=value`.
 Any key is allowed, so a harness, a team or an agent can add its own. Readers keep keys they do not know.
 A card counts only when the seat it names wrote it.
 The `agent` key is a mark the seat sets on itself (`tz me agent=yes`). Hooks, join, and `tz me` with no args never set it.
@@ -22,6 +22,7 @@ from ..ui.text import clean_line, safe_json
 
 PREFIX = "seat/"
 FIRST = ("harness", "harness_version", "model", "parent", "machine", "worktree", "branch", "plan", "touches")  # printed in this order; other keys follow in the order written
+MODEL_RE = re.compile(r"[A-Za-z0-9][\w.:/@+\[\]-]{1,79}")  # a model id, as a harness writes one
 KEY_RE = re.compile(r"[a-z][a-z0-9_-]{0,31}")
 MAX_VALUE = 240
 PLAN_WINDOW_S = 3600.0  # another seat's plan shows in a brief while that seat made a tz call this recently
@@ -133,7 +134,7 @@ def _git_where(cwd: str) -> dict[str, str]:
 def detect(env: Mapping[str, str], cwd: str) -> tuple[dict[str, str], dict[str, str]]:
     """What tz can see without asking the seat, as `(seen, hints)`. A field it cannot see is left out, never guessed.
 
-    `seen` is fact (harness, worktree, branch) and replaces the card's value. `hints` (model, parent) only fill
+    `seen` is fact (harness, worktree, branch, and the model when a hook was told it) and replaces the card's value. `hints` (model, parent) only fill
     a field the seat has not set, so `tz me model=...` is never undone by an environment variable.
     """
     from ..mcp.detect_harness import clean_harness, detect_harness
@@ -153,12 +154,14 @@ def detect(env: Mapping[str, str], cwd: str) -> tuple[dict[str, str], dict[str, 
     return tidy(seen), tidy(hints)
 
 
-def _here(fleet: str, home: str | None, cwd: str) -> tuple[dict[str, str], dict[str, str]]:
-    """`detect` for this process, plus `machine` when this fleet lives on another one (`tz join you@host:path`)."""
+def _here(fleet: str, home: str | None, cwd: str, me: str) -> tuple[dict[str, str], dict[str, str]]:
+    """`detect` for this process, plus the model its harness named to a hook, and `machine` when this fleet lives on another one (`tz join you@host:path`)."""
     from ..daemon.paths import fleet_dir
     from ..daemon.remote import link_of
 
     seen, hints = detect(os.environ, cwd)
+    if model := _noted_model(fleet, me):
+        seen["model"] = model
     if link := link_of(fleet_dir(fleet, home)):
         seen["machine"] = link["here"]
     return seen, hints
@@ -227,6 +230,39 @@ def _memo_save(fleet: str, me: str, log_id: str | None, seen: Mapping[str, str])
         pass
 
 
+def _model_path(fleet: str, me: str) -> str:
+    from .client import _safe, _tmp_file
+
+    return _tmp_file("model", fleet, _safe(me)[:64])
+
+
+def note_model(fleet: str, me: str, payload: Mapping[str, Any]) -> None:
+    """Keep the model a harness names in what it hands its hooks: Claude Code, Codex, Cursor and Pi do. The seat's next claim
+    or brief puts it on the card, so the hook itself writes nothing to the log. Cursor's `model` can be an old id with the
+    settings in it, and its `model_id` is the plain one. It runs with each hook, so it never raises and mostly only reads."""
+    raw = payload.get("model_id") or payload.get("model")
+    if not isinstance(raw, str) or not MODEL_RE.fullmatch(raw) or raw == _noted_model(fleet, me):
+        return
+    path = _model_path(fleet, me)
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
+            json.dump(raw, f)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _noted_model(fleet: str, me: str) -> str | None:
+    try:
+        fd = os.open(_model_path(fleet, me), os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, encoding="utf-8") as f:
+            raw = json.load(f) if not hasattr(os, "getuid") or os.fstat(fd).st_uid == os.getuid() else None
+    except (OSError, ValueError):
+        return None
+    return raw if isinstance(raw, str) and MODEL_RE.fullmatch(raw) else None
+
+
 def touch(fleet: str, home: str | None, me: str, cwd: str | None = None) -> None:
     """Keep the card's detected fields current. Called from `tz claim` and `tz brief`.
 
@@ -240,7 +276,7 @@ def touch(fleet: str, home: str | None, me: str, cwd: str | None = None) -> None
             return  # no fleet yet: a read like tz brief must not make one
         if not os.environ.get("TZ_AGENT") and held_ticket(fleet).get("agent") != me:
             return  # not joined as this seat yet: the card would land under the wrong name
-        seen, hints = _here(fleet, home, cwd or os.getcwd())
+        seen, hints = _here(fleet, home, cwd or os.getcwd(), me)
         memo = _memo_load(fleet, me, log_id)
         if memo.get("seen") == seen:
             return
@@ -276,7 +312,7 @@ def run_me(fleet: str | None, home: str | None, sets: list[str], *, json_out: bo
         if not os.environ.get("TZ_AGENT") and not held_ticket(name).get("agent"):
             _rpc(name, home, [("find", {"key": PREFIX, "limit": 1})])  # a join code joins on the first call, and only then is the name known
         me = _held_agent(name, home)
-        (old, squatted), (seen, hints) = _stored(name, home, me), _here(name, home, os.getcwd())
+        (old, squatted), (seen, hints) = _stored(name, home, me), _here(name, home, os.getcwd(), me)
         new = {k: v for k, v in (hints | old | seen | asked).items() if v}
         if new != old or squatted:  # another seat wrote over the key: put the real card back
             _write(name, home, me, new)
