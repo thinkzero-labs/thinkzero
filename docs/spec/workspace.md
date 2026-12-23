@@ -15,7 +15,7 @@ The key words MUST, MUST NOT, REQUIRED, SHALL, SHALL NOT, SHOULD, SHOULD NOT, RE
 
 ## Abstract
 
-Coding agents now run in many harnesses at once: Claude Code, Codex, Pi, Grok Build (formerly Cursor) and others. When a person corrects one of them, the correction stays in that one session. The next worker, often in a different harness, repeats the mistake, and a person relays the fix by hand.
+Coding agents now run in many harnesses at once: Claude Code, Codex, Pi, Grok Build, Cursor and others. When a person corrects one of them, the correction stays in that one session. The next worker, often in a different harness, repeats the mistake, and a person relays the fix by hand.
 
 This extension defines a shared workspace that any MCP client can join through plain tools. Workers lease what they touch, store and read keyed records, hand tasks to each other, and finish with the revisions they relied on. Its central requirement is one testable claim:
 
@@ -215,7 +215,7 @@ An implementation conforms to revision `0` when a scenario with two seats, ideal
 | Re-pin earlier inputs on the next `take` | Since 2.6.0 |
 | `if_revision` | Named `if_seq` on `take`, `handoff` and `finish`. `put` takes neither over MCP |
 | `capabilities.extensions` advertisement | Since 2.6.0, in the `initialize` result of `tz relay`. `offer` maps to the `spawn` tool |
-| Extension `tools` map | Lists all ten operations in every profile, but the default `core` profile lists only five in `tools/list`. The other five answer when called by name. Revision 0 says operations not offered MUST be absent. Fix planned for 2.6.3 |
+| Extension `tools` map | Lists all ten operations in every profile, but the default `core` profile lists only five in `tools/list`. The other five answer when called by name. Revision 0 says operations not offered MUST be absent |
 | `offer` arguments | The `spawn` tool takes `objective` and `agent`, not `goal` and `to` |
 | `handoff` arguments | Takes `agent` and `if_seq`, not `to` and `if_revision` |
 | `take` with `task` | Also requires `if_seq` |
