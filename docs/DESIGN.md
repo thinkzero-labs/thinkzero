@@ -76,13 +76,15 @@ The order follows one rule: an item moves up when it helps an agent learn someth
 
 **Next**
 
-- Tell an agent once when something it depends on changes, even if it never asks.
-- Before an agent touches a file, show it what others learned about that file.
-- Make it easy to say which file a note is about.
-- Know whether waking an agent worked.
-- Try a merge before it lands, and name the branch that breaks the tests.
-- See every agent and what waits on you on one [Fleet page](fleet-page.md), and send or wake from there.
-- Let one agent coordinate: every hand-over reaches it, and it brings you only what needs you.
+| Item | What changes in tz | Done when |
+|---|---|---|
+| Tell an agent when something it depends on changes | A `contract/` or `tz done` about a file the agent holds reaches it through the edit hook, once, with no `tz brief` | An agent that never runs `tz brief` learns of the change before it finishes |
+| Show what others learned about a file before an agent touches it | `tz claim` and the edit hook share one filter. It passes live `rule/`, `contract/`, `finding/`, `dead-end/` and `learn/` notes whose `--about` covers the path | An agent that claims or edits the file sees each note once a session, with its first sentence whole. An agent on other files sees nothing |
+| Link a note to its file | `tz put` fills in `about` when the text names a file in the repo, so `--about` is optional | `tz get --about <path>` finds a note that only named the path in its text |
+| Know whether a wake worked | `worker.landed` proves only that the wake command exited 0. The log also records whether a turn followed | Every wake in the log has an outcome: a turn, or none |
+| Try a merge before it lands | Run the repo's own tests on a trial merge of the active branches | It names the branch that breaks the tests, and stays quiet when nothing breaks |
+| Run the fleet from the [Fleet page](fleet-page.md) | `tz fleet` shows every seat and what waits on you, and sends or wakes from there. Its Missed row uses the same filter as `tz claim` | A person can name the current owner, the evidence and the next decision without reading a transcript |
+| Let one agent coordinate | `tz put handback/...` and `proposal/...` also mail the `coordinator` seat while it runs, not only the captains named when the fleet opened | A running coordinator hears of each hand-over at its next edit or tz command, without `--notify` |
 
 **Exploring**
 
