@@ -1,6 +1,8 @@
 # Design
 
-How tz fits the harness you already use, why it is built this way, what we don't know yet and what comes next. We call this work coordination engineering.
+How tz fits the harness you already use, why it is built this way, what we don't know yet and what comes next.
+
+Coordination engineering is how an agent queries the shared world and leaves a trace in it, from any session or harness. This page says how tz does it.
 
 [Harnesses](#how-tz-fits-your-harness) · [Design choices](#design-choices) · [Open questions](#open-questions) · [Roadmap](#roadmap) · [Architecture](ARCHITECTURE.md)
 
