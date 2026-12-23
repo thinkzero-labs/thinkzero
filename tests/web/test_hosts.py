@@ -130,6 +130,15 @@ class Reading(unittest.TestCase):
         h.read()
         self.assertFalse(h.busy)
 
+    def test_a_slow_look_after_quick_ones_is_no_gap(self):
+        said = [[row(state="working")], [row(state="prompt")]]
+        h = Hosts(lambda: said.pop(0))
+        for clock, took in ((1000.0, 1), (1125.0, 110)):  # it rests 15 s, then takes 110 s: past the 120 s that a quick look holds
+            with mock.patch("time.time", return_value=clock), mock.patch("time.monotonic", side_effect=[0.0, took]):
+                h.run()
+        got = h.seats["reed"]
+        self.assertEqual((got["since"], got["sure"], got["stuck"]), (1125, True, False))
+
     def test_a_thread_that_cannot_start_is_tried_again(self):
         h = Hosts(lambda: [row(state="idle")])
         with mock.patch("tz.web.hosts.Thread.start", side_effect=RuntimeError("can't start new thread")):

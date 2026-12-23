@@ -846,7 +846,7 @@ function theirLine(x) {
 function askLine(r) {
   const key = 'all' + r.id, all = !r.what || ui.open[key], says = full(r);
   return pickable(keyOf(r), 'need full', icon(r.kind === 'reply' ? 'done' : 'ring'),
-    h('div', { class: 'txt' }, h('div', { class: 'title' }, r.title, h('span', { class: 'kind ' + r.kind, text: kindOf(r) })), h('div', { class: 'body', text: all && says && says !== r.title ? cut(says, 1200) : short(r) }),
+    h('div', { class: 'txt' }, h('div', { class: 'title' }, r.title, ' ', h('span', { class: 'kind ' + r.kind, text: kindOf(r) })), h('div', { class: 'body', text: all && says && says !== r.title ? cut(says, 1200) : short(r) }),
       all || !says || says === short(r) ? null : btn('Show all it says', 'link more', e => { e.stopPropagation(); ui.open[key] = true; render(); }, { 'data-fid': key }),
       r.asks?.recommend ? h('div', { class: 'sub', text: 'Suggests: ' + r.asks.recommend + (r.asks.undo ? '. To undo: ' + r.asks.undo : '') }) : null, h('div', { class: 'sub', text: [r.mins, ago(r.at)].filter(Boolean).join(' · ') }), opts(r, 'l')));
 }

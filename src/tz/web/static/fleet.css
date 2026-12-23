@@ -1,5 +1,6 @@
 /* thinkzero, the look of the site: dark first on warm charcoal, Paper for light. Flat, 1px lines, squares and never circles, light headings.
-   Corners: 8px boxes, 6px buttons and fields, 4px small controls. Ember is the one accent: the mark, and what waits on the person.
+   Corners: 8px boxes, 6px buttons and fields, 4px small controls. Ember is the one accent: the mark, what waits on the person
+   or failed to go out, and a switch that is on.
    Agents have colors (by harness), people don't. Green only means a check passed. Fonts stay local: the page loads nothing from outside. */
 :root{
  --bg:#1a1917;--panel:#211f1d;--card:#242220;--raise:#2f2d2a;--edge:#35322e;--edge2:#4c4943;--fg:#f6f4ef;--body:#e7e4dd;--mid:#bfbcb4;--dim:#a3a098;--faint:#8d8a82;
@@ -30,10 +31,10 @@ button:disabled{cursor:default;opacity:.5}
 a{color:inherit;text-decoration:none}
 :focus-visible{outline:2px solid var(--fg);outline-offset:2px}
 main:focus{outline:0}
-::selection{background:var(--hot-tint);color:var(--fg)}
+::selection{background:var(--edge2);color:var(--fg)}
 kbd{font:500 11px/16px var(--mono);color:var(--mid);border:1px solid var(--edge2);border-radius:4px;padding:0 4px;min-width:16px;display:inline-block;text-align:center}
 
-#demo{background:var(--hot-tint);color:var(--hot-text);font-size:13px;font-weight:500;text-align:center;padding:7px 16px;position:sticky;top:0;z-index:6}
+#demo{background:var(--raise);color:var(--mid);font-size:13px;font-weight:500;text-align:center;padding:7px 16px;position:sticky;top:0;z-index:6}
 #app{display:grid;grid-template-columns:252px minmax(0,1fr);min-height:100vh}#demo:not([hidden])~#app{min-height:calc(100vh - 33px)}
 #side{position:sticky;top:0;height:100vh;overflow-y:auto;background:var(--bg);border-right:1px solid var(--edge);padding:22px 12px 14px;display:flex;flex-direction:column}
 #demo:not([hidden])~#app #side{top:33px;height:calc(100vh - 33px)}
@@ -163,7 +164,7 @@ section.folded+section.folded{margin-top:0}
 .link{color:var(--fg);font-weight:500;font-size:13.5px;text-decoration:underline;text-decoration-color:var(--dim);text-underline-offset:3px}
 .more{padding:10px 0;display:inline-block}
 .group{margin-top:22px}
-.tag{font:13px var(--sans);color:var(--dim);border:1px solid var(--edge);border-radius:5px;padding:1px 5px;white-space:nowrap}
+.tag{font:13px var(--sans);color:var(--dim);border:1px solid var(--edge);border-radius:4px;padding:1px 5px;white-space:nowrap}
 
 .chip{font-size:13px;font-weight:500;padding:2px 9px;border-radius:4px;white-space:nowrap;background:var(--panel);color:var(--mid);box-shadow:inset 0 0 0 1px var(--edge);transition:background .3s,color .3s}
 .chip.wait{color:var(--fg)}
@@ -171,7 +172,6 @@ section.folded+section.folded{margin-top:0}
 .chip.done{background:var(--ok);color:var(--bg);box-shadow:none}
 .chip.bad{background:var(--fg);color:var(--bg);box-shadow:none}
 .avatar{width:30px;height:30px;border-radius:4px;display:grid;place-items:center;font:500 13px var(--sans);flex:none;background:var(--panel);color:var(--fg);box-shadow:inset 0 0 0 1px var(--edge2)}
-.avatar.sm{width:22px;height:22px;font-size:13px}
 .avatar.lg{width:44px;height:44px;font-size:18px}
 
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:7px 14px;border-radius:6px;font-size:14px;font-weight:500;border:1px solid var(--edge2);background:var(--card);white-space:nowrap;min-height:36px;transition:background .15s,border-color .15s}
@@ -217,7 +217,7 @@ textarea{min-height:120px;resize:vertical;display:block}
 .ladder li.on{color:var(--fg);font-weight:500}
 .ladder li.on::before{background:var(--fg);box-shadow:none}
 .ladder li.past::after{border-color:var(--fg)}
-.ladder.bad li.on::before{border-radius:2px}
+.ladder.bad li.on::before{background:var(--bg);box-shadow:inset 0 0 0 1.5px var(--fg)}
 .status{font-size:15px;color:var(--mid);max-width:62ch}
 .status b{color:var(--fg);font-weight:500}
 .status+.actions{margin-top:12px}
@@ -314,7 +314,6 @@ dialog::backdrop{background:#0006}
  .node{gap:9px;padding-left:4px}
  .node .chip{margin-left:0}
  .msg.reply{margin-left:-10px;padding-left:10px}
- .ladder li{font-size:13px}
  dialog#drawer{padding:18px 18px 40px;border-left:0}
  .btn{min-height:40px}
 }
@@ -324,7 +323,7 @@ select{min-height:36px;padding:6px 10px;border-radius:6px;border:1px solid var(-
 .msgs.hist{margin-top:0}
 
 /* ---------- Now, Agents, Activity: one list of lines on the left, what a choice sends on the right */
-/* Row icons: filled is working, a ring is waiting on you or quiet, dashed is closed, ember is two agents on one file. */
+/* Row icons: filled is working, a hollow square is waiting on you or quiet, dashed is closed. */
 .ic{--c:var(--a,var(--fg));width:10px;height:10px;border-radius:2px;justify-self:center;box-shadow:inset 0 0 0 1.5px var(--c)}
 .ic.active{background:var(--c)}
 .ic.quiet{--c:var(--a,var(--dim))}
@@ -344,7 +343,7 @@ select{min-height:36px;padding:6px 10px;border-radius:6px;border:1px solid var(-
 .board .prov{padding:0 10px 22px}
 .board section>.rows,.board section>.tl,.board section>.empty{padding-left:10px;padding-right:10px}
 #status{font-size:34px;line-height:1.15;padding:18px 10px 6px;margin:0}
-#status::after{content:".";color:var(--hot)}
+#status::after{content:"."}
 #statusSub{font-size:13px;color:var(--mid);padding:0 10px 20px}
 .n{font-size:13px;color:var(--mid);font-weight:400}
 .lines>li{border-radius:6px}
@@ -363,7 +362,7 @@ li.on>.line{background:var(--raise)}
 .opt.pick{background:var(--fg);color:var(--on-ink);border-color:var(--fg)}
 .opt.pick kbd,.send kbd{color:var(--on-ink);border-color:var(--mid)}
 .opt.now{border-color:var(--fg)}   /* what the dial is set to now */
-.opt small{font:400 13px/1.5 var(--sans);color:var(--dim)}
+.opt small{font:400 13px/1.5 var(--sans);color:var(--mid)}
 .opt.pick small{color:var(--on-ink)}
 .lines li:not(.on) .opt kbd{display:none}
 .lines .opt.skip{order:-1}   /* it comes in on the left, so the main action does not move under the pointer */
@@ -400,7 +399,7 @@ h3.group{font-size:13px;font-weight:400;color:var(--mid);margin:8px 0 2px;paddin
 #axis{display:flex;justify-content:space-between;font-size:13px;font-weight:400;color:var(--mid)}
 .line.agent{grid-template-columns:var(--loom);gap:0 14px;min-height:44px}
 .line.agent .title{font-size:13.5px}
-.agent.closed .txt,.agent.closed .when{opacity:.6}
+.agent.closed .txt,.agent.closed .title,.agent.closed .sub,.agent.closed .when{color:var(--dim)}
 .lane{position:relative;height:16px}
 .lane::before{content:"";position:absolute;left:0;right:0;top:50%;border-top:1px dotted var(--edge2)}
 .lane::after{content:"";position:absolute;right:0;top:0;bottom:0;border-right:1px solid var(--edge2)}
@@ -534,7 +533,7 @@ a.sw:hover,button.sw:hover{border-color:var(--fg)}
 button.pl:hover{color:var(--fg);text-decoration:underline;text-underline-offset:3px}
 .pl.key{flex-basis:100%;display:flex;align-items:center;gap:7px}
 .cells{display:flex;flex-wrap:wrap;gap:3px;margin-top:6px;max-width:300px}
-.cell{width:12px;height:12px;border-radius:3px;background:var(--edge2);flex:none}
+.cell{width:12px;height:12px;border-radius:2px;background:var(--edge2);flex:none}
 .cell.working{background:var(--mid)}.cell.quiet{background:transparent;box-shadow:inset 0 0 0 2px var(--mid)}
 .cell.wait{background:var(--hot);box-shadow:none}
 a.cell:hover{outline:2px solid var(--fg);outline-offset:1px}

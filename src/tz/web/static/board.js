@@ -531,7 +531,7 @@ function dialNote() {   // on Needs you: that it is on, with the way to stop it,
 // The dial and the away list, at the top of the coordinator's page.
 function dialPart() {
   const d = W.dial, shown = awayShown(), more = W.away.length - shown.length, cut = W.away_n - W.away.length, called = W.local.also, row = d.row;
-  const line = a => { const inside = [icon(a.undone ? 'closed' : 'done'), h('div', { class: 'txt' }, h('div', { class: 'title' }, a.title, h('span', { class: 'kind', text: a.undone ? 'You undid it' : a.kind })), h('div', { class: 'sub', text: a.seat + ' asked: ' + a.question }), h('div', { class: 'sub', text: 'To undo: ' + a.undo }), h('div', { class: 'sub', text: since(a.at) }),
+  const line = a => { const inside = [icon(a.undone ? 'closed' : 'done'), h('div', { class: 'txt' }, h('div', { class: 'title' }, a.title, ' ', h('span', { class: 'kind', text: a.undone ? 'You undid it' : a.kind })), h('div', { class: 'sub', text: a.seat + ' asked: ' + a.question }), h('div', { class: 'sub', text: 'To undo: ' + a.undo }), h('div', { class: 'sub', text: since(a.at) }),
     a.covered ? null : h('div', { class: 'sub heed', text: 'No setting of yours allowed this one.' }), a.row ? opts(a.row, 'l') : null)]; return a.row ? pickable(keyOf(a.row), 'need full auto', ...inside) : h('li', {}, h('div', { class: 'line full auto' }, inside)); };
   return h('section', { id: 'autopilot', 'aria-label': 'Autopilot' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Autopilot' })),
     h('ol', { class: 'lines' }, pickable(DIAL, 'need full dial', icon(dialOn() ? 'active' : 'quiet'), h('div', { class: 'txt' }, h('div', { class: 'title', text: dialSays() }),
@@ -607,9 +607,9 @@ function opts(row, where) {   // the main action always shows. Set aside comes w
       onclick: e => { e.stopPropagation(); pick(row, o); } }, h('kbd', { text: o.key && !here() ? o.key.toUpperCase() : String(numbered(row).indexOf(o) + 1) }), o.label)));
 }
 const needLine = r => pickable(keyOf(r), 'need', icon(r.kind === 'reply' ? 'done' : 'ring'),
-  txt(r.title, h('span', { class: 'kind ' + r.kind, text: kindOf(r) }), [r.project, r.mins, r.what ? r.waits || r.sub.split('. ')[0] : r.sub, ago(r.at)].filter(Boolean).join(' · ')), opts(r, 'l'));
+  txt(r.title, h('span', { class: 'kind ' + r.kind, text: kindOf(r) }), ' ', [r.project, r.mins, r.what ? r.waits || r.sub.split('. ')[0] : r.sub, ago(r.at)].filter(Boolean).join(' · ')), opts(r, 'l'));
 const doing = a => a.plan || (a.files.length ? 'Holds ' + a.files[0] + (a.files.length > 1 ? ' and ' + (a.files.length - 1) + ' more' : '') : 'No plan said');
-const who = a => txt([a.seat, waits(a) ? h('span', { class: 'kind', text: waits(a) }) : null], doing(a));
+const who = a => txt([a.seat, ' ', waits(a) ? h('span', { class: 'kind', text: waits(a) }) : null], doing(a));
 const workLine = a => pickable({ list: 'agent', id: a.seat }, 'work', icon(a.state),
   who(a), h('span', { class: 'when', text: ago(a.acted) }));
 function handledLine() {

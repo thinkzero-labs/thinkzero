@@ -88,10 +88,12 @@ class Hosts:
             rows = None
         with self.lock:
             now, took = time.time(), time.monotonic() - began
+            rest = min(MOST, max(EVERY, 10 * took))
+            old = max(OLD, rest + 2 * took)
+            self.old = max(self.old, old)  # a slow look after quick ones is no gap
             self.take(rows or [], now)
             self.seen = now if rows is not None else 0.0  # a look that failed saw nothing begin
-            self.ended, self.rest = now, min(MOST, max(EVERY, 10 * took))
-            self.old = max(OLD, self.rest + 2 * took)
+            self.ended, self.rest, self.old = now, rest, old
             self.busy = False
 
     def take(self, rows: list[dict[str, Any]], now: float) -> None:
