@@ -30,7 +30,7 @@ from tz.ui.top import _ts
 from . import door, hosts, needs, reader
 from .reader import DAY, clean, safe
 
-HOST, PORT, DEMO_PORT = "127.0.0.1", 8830, 8831
+HOST, DEMO_PORT = "127.0.0.1", 8831
 STATIC = Path(__file__).resolve().parent / "static"
 HARNESS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor", "pi": "Pi"}
 PROJECT = r"[A-Za-z][A-Za-z0-9_-]{0,23}"
@@ -439,7 +439,7 @@ def summaries(state: Any, changes: list[dict[str, Any]], names: list[str], label
 
 class Local:
     """What the person decided on this page. Kept in one local file, never on the fleet."""
-    BLANK: dict[str, Any] = dict(verified={}, goals={}, coordinators={}, aside=[], caught=0, caught_at=0, reviewed={}, also="")
+    BLANK: dict[str, Any] = dict(verified={}, goals={}, coordinators={}, aside=[], caught=0, caught_at=0, reviewed={}, also="", theme="", home={})
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -506,6 +506,11 @@ class Local:
             local["reviewed"][data["task"]] = data["rev"]
         elif op == "also" and set(data) == {"op", "name"} and type(data["name"]) is str and named_seat(data["name"]):
             local["also"] = data["name"].lower()  # the person's own word for who they are. Nothing here guesses it
+        elif op == "theme" and set(data) == {"op", "name"} and data["name"] in ("dark", "light"):
+            local["theme"] = data["name"]  # the browser forgets it: the page has a new address after each start
+        elif op == "home" and set(data) == {"op", "mids", "id"} and type(data["id"]) is str and re.fullmatch(r"[\w-]{1,40}", data["id"]) and type(data["mids"]) is list \
+                and 1 <= len(data["mids"]) <= 20 and all(type(m) is str and MID.fullmatch(m) for m in data["mids"]):  # sent from the home, under one id
+            local["home"] = dict([*local["home"].items(), *((m, data["id"]) for m in data["mids"])][-300:])
         elif op == "caught" and set(data) == {"op", "seq"} and type(data["seq"]) is int and 0 <= data["seq"] <= world.state.seq:
             local.update(caught=data["seq"], caught_at=now if data["seq"] else 0)
         else:
@@ -666,7 +671,7 @@ class World(reader.World):
                     summaries=summaries(s, base["changes"], [p["name"] for p in projects], self.label, owners),
                     decisions=decisions, seats=seats, projects=projects, senders=voices, targets=targets, human=self.me,
                     requests=requests(s, self.me, self.label, self.task_log, local["reviewed"], now),
-                    start=None if crew else start(self.path.parent), local=dict(caught=local["caught"], caught_at=local["caught_at"], also=local["also"], hint=self.hint if self.hint != self.me else ""),
+                    start=None if crew else start(self.path.parent), local=dict(caught=local["caught"], caught_at=local["caught_at"], also=local["also"], theme=local["theme"], home=local["home"], hint=self.hint if self.hint != self.me else ""),
                     suffix=suffix("{sender}").strip(), stale_after=STALE)
 
 
@@ -1091,7 +1096,7 @@ class Web(BaseHTTPRequestHandler):
         self.out(200, payload)
 
 
-def make(port: int = PORT, *, demo: bool = False, fleet: str = "tz", home: str | None = None, me: str = "human", only: set[str] | None = None,
+def make(port: int = 0, *, demo: bool = False, fleet: str = "tz", home: str | None = None, me: str = "human", only: set[str] | None = None,
          state: str | Path | None = None) -> Any:
     """A server bound to loopback, not yet serving. Port 0 picks a free one."""
     from tz.cli.wake import driven, waiting
@@ -1146,7 +1151,7 @@ def run(fleet: str | None, home: str | None, *, demo: bool = False, port: int | 
     if not demo and not os.path.isfile(fleet_log_path(name, home)):
         print(f"tz fleet: fleet {name} has no log yet. Start: tz claim <path> \"what you will change\". Or look around first: tz fleet --demo", file=sys.stderr)
         return 1
-    want = port if port is not None else DEMO_PORT if demo else PORT
+    want = port if port is not None else DEMO_PORT if demo else 0  # a new address each time: see `mission.serve`
     try:
         server = make(want, demo=demo, fleet=name, home=home, me=person, only=set(only or ()))
     except OSError:

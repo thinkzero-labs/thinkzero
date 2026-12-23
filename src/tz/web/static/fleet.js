@@ -890,7 +890,7 @@ function conn() {
   const n = $('notice');
   if (shutOut && !W) $('main').replaceChildren(h('p', { class: 'quiet', text: SHUT }));
   n.hidden = !stale || shutOut && !W;
-  if (stale) n.textContent = shutOut ? SHUT + ' Showing the ' + clock(W?.time) + ' snapshot.' : W ? 'Cannot reach the local server. Showing the ' + clock(W.time) + ' snapshot. Sending is off until it is back.' : 'Cannot read the fleet. Check that the local server is running.';
+  if (stale) n.textContent = shutOut ? SHUT + ' Showing the ' + clock(W?.time) + ' snapshot.' : W ? 'Cannot reach the page on this computer. If it stopped, run tz fleet in a terminal. Showing the ' + clock(W.time) + ' snapshot.' : 'Cannot read the fleet. Run tz fleet in a terminal to open it again.';
 }
 function offline() { const was = stale; stale = true; conn(); if (!was) render(); }
 function refresh(force) {   // one read at a time. Who asks during one waits for the next
@@ -909,6 +909,7 @@ async function read(force) {
     const changed = force || !W || stale || next.seq !== W.seq || next.hosts !== W.hosts || Date.now() - lastRender > 60000;
     W = next; W.asked = lastTry; stale = false; lastOk = Date.now();   // asked: when this read set out. What landed before that is in it
     for (const k of ['summaries', 'senders', 'targets', 'talk']) W[k] = bare(W[k]);
+    if (W.local.theme && !store('tz-theme')) { document.documentElement.dataset.theme = W.local.theme; store('tz-theme', W.local.theme); }
     W.me = W.human; W.crew = W.seats.filter(s => s.seat !== W.me);
     const at = 'tz:\\/\\/' + esc(W.fleet) + '\\/msg\\/';
     RX = { regarding: new RegExp('^Regarding ' + at + 'm\\d+(?: —|\\.) '), forked: new RegExp('^Forked from ' + at + 'm\\d+[^\\n]*\\n?'), follows: new RegExp('^Regarding ' + at + '(m\\d+)'),

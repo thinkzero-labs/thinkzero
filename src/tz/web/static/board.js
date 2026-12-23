@@ -10,7 +10,7 @@ const tint = a => { const m = /claude|codex|cursor|grok|\bpi\b|shell/i.exec(a.ha
 const dur = s => s < 3600 ? Math.round(s / 60) + ' min' : Math.round(s / 360) / 10 + 'h';
 const store = (k, v) => { try { return v === undefined ? localStorage.getItem(k) : localStorage.setItem(k, v); } catch { return null; } };
 // The page reads and sends only with its key. The link that tz opens or prints has a code, which gets the key once. Both end with the page.
-const CODE = /^#code=([\w-]+)$/.exec(location.hash)?.[1], SHUT = 'This page needs a new link. Run tz fleet in a terminal to get one.';
+const CODE = /^#code=([\w-]+)$/.exec(location.hash)?.[1], SHUT = 'This page needs a new link. Run tz fleet in a terminal to get one. If it runs there already, stop it and start it again.';
 if (CODE) history.replaceState(null, '', location.pathname);
 window.addEventListener('hashchange', () => { if (location.hash.startsWith('#code=')) location.reload(); });
 let ownKey = '', shutOut = false;   // ownKey is for a browser that keeps nothing. The kept one wins, since another tab may have a newer one
@@ -493,10 +493,11 @@ function fleetTile() {
 }
 // Which messages went out from the home: every one to the coordinator, and those with tags that this browser sent from there. What went to several agents at one press shares an id, so it is one line.
 let wentOut = null;
-const sentHome = () => { if (wentOut?.fleet !== W.fleet) { let ids = {}; try { ids = JSON.parse(store('tz-home-' + W.fleet)) || {}; } catch { } wentOut = { fleet: W.fleet, ids: bare(ids) }; } return wentOut.ids; };
+const sentHome = () => { if (wentOut?.fleet !== W.fleet) { let ids = {}; try { ids = JSON.parse(store('tz-home-' + W.fleet)) || {}; } catch { } wentOut = { fleet: W.fleet, ids: bare({ ...W.local.home, ...ids }) }; } return wentOut.ids; };
 function keepSent(c) {   // read again first: another tab may have sent since
   const had = sentHome(); wentOut = null; const ids = Object.assign(sentHome(), { ...had, ...sentHome() }); for (const m of c.mids) ids[m] = c.gid;
   store('tz-home-' + W.fleet, JSON.stringify(Object.fromEntries(Object.entries(ids).slice(-300))));
+  post('/local', 'local', { op: 'home', mids: c.mids, id: c.gid });   // the browser forgets it when the page stops, since the next one has a new address
 }
 const RECENT = 6;
 function chat() {   // what the person sent from here, the answers to it and all that the coordinator wrote to them, oldest first
@@ -755,7 +756,7 @@ function fill(p) {
 // ---------- keys
 function theme() {
   const root = document.documentElement, now = root.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-  root.dataset.theme = now === 'dark' ? 'light' : 'dark'; store('tz-theme', root.dataset.theme);
+  root.dataset.theme = now === 'dark' ? 'light' : 'dark'; store('tz-theme', root.dataset.theme); post('/local', 'local', { op: 'theme', name: root.dataset.theme });
 }
 if (['dark', 'light'].includes(store('tz-theme'))) document.documentElement.dataset.theme = store('tz-theme');
 function keys() { const k = $('keys'); k.hidden = !k.hidden; $('keysBtn').setAttribute('aria-expanded', String(!k.hidden)); }

@@ -88,7 +88,7 @@ def start_page(fleet: str, home: str | None) -> str | None:
     root = str(Path(__file__).resolve().parents[2])
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join(dict.fromkeys([root, *filter(None, env.get("PYTHONPATH", "").split(os.pathsep))]))
-    cmd = [sys.executable, "-P", "-m", "tz.cli.mission", fleet, os.path.abspath(home) if home else "", str(got.get("port") or 0)]
+    cmd = [sys.executable, "-P", "-m", "tz.cli.mission", fleet, os.path.abspath(home) if home else ""]
     try:
         child = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, cwd="/", start_new_session=True, close_fds=True)
     except OSError:
@@ -138,12 +138,12 @@ def after_setup(fleet: str, home: str | None, *, open_it: bool = True) -> str:
     return "mission control, the page you steer from: tz fleet"
 
 
-def serve(fleet: str, home: str | None, port: int, idle_s: float = IDLE_S) -> int:
+def serve(fleet: str, home: str | None, idle_s: float = IDLE_S) -> int:
     """The background process. It leaves when nobody has asked for the page in `idle_s`, or when another took its place."""
     from .. import __version__
     from ..daemon.autostart import os_user
     from ..web.door import proof
-    from ..web.page import PORT, Web, make
+    from ..web.page import Web, make
 
     seen, me = [time.monotonic()], os.urandom(8).hex()
 
@@ -159,14 +159,11 @@ def serve(fleet: str, home: str | None, port: int, idle_s: float = IDLE_S) -> in
                 seen[0] = time.monotonic()
             return ok
 
-    server = None
-    for want in dict.fromkeys((port or PORT, PORT, 0)):  # the address it had before, so an old tab finds it again
-        try:
-            server = make(want, fleet=fleet, home=home, me=os_user() or "human")
-            break
-        except OSError:
-            continue
-    if server is None:
+    # A free port, new at each start. On an address that comes back, another program could have served its own files while
+    # this was down, and a browser that saw them can keep them and run them later in the real page
+    try:
+        server = make(0, fleet=fleet, home=home, me=os_user() or "human")
+    except OSError:
         return 1
     server.RequestHandlerClass = Page
     try:
@@ -199,4 +196,4 @@ def serve(fleet: str, home: str | None, port: int, idle_s: float = IDLE_S) -> in
 
 
 if __name__ == "__main__":
-    sys.exit(serve(sys.argv[1], sys.argv[2] or None, int(sys.argv[3])))
+    sys.exit(serve(sys.argv[1], sys.argv[2] or None))

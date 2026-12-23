@@ -487,14 +487,19 @@ class Store(Base):
         for bad in [dict(op="verify", mid="m1"), dict(op="verify", mid="m999"), dict(op="verify", mid="m2", note="x" * 201),
                     dict(op="goal", project="../x", text="a"), dict(op="goal", project="Ledger", text="API_KEY=dummy-value"),
                     dict(op="goal", project="Secrets", text="a"), dict(op="goal", project="Password", text="a"),
-                    dict(op="caught", seq=10 ** 9), dict(op="caught", seq="1"), dict(op="aside", id="n:1", on="yes"), dict(op="nope")]:
+                    dict(op="caught", seq=10 ** 9), dict(op="caught", seq="1"), dict(op="aside", id="n:1", on="yes"), dict(op="nope"),
+                    dict(op="theme", name="red"), dict(op="theme", name=[]), dict(op="home", mids=["x"], id="g1"), dict(op="home", mids=[], id="g1"), dict(op="home", mids=["m1"], id="<b>")]:
             with self.assertRaises(Refused):
                 apply(**bad)
         apply(op="goal", project="Ledger", text="  Show the pilot is fair  ")
         row = next(r["id"] for r in self.w.view()["needs"] if r["kind"] == "record")
         apply(op="aside", id="fleet:" + row, on=True)
         apply(op="caught", seq=self.w.state.seq)
+        apply(op="theme", name="light")
+        apply(op="home", mids=["m1", "m2"], id="g1-0")
+        apply(op="home", mids=["m3"], id="g2-0")
         v = self.w.view()
+        self.assertEqual((v["local"]["theme"], v["local"]["home"]), ("light", dict(m1="g1-0", m2="g1-0", m3="g2-0")))
         self.assertEqual(v["projects"][0]["goal"]["text"], "Show the pilot is fair")
         self.assertEqual((v["aside"], v["local"]["caught"]), (["fleet:" + row], self.w.state.seq))
         self.assertNotIn(row, [r["id"] for r in v["needs"]])

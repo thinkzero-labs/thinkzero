@@ -168,8 +168,10 @@ class Mission(unittest.TestCase):
         with open(os.path.join(self.home, folder, "page.addr"), "w", encoding="utf-8") as fh:
             json.dump(old | {"version": "0.0.1"}, fh)
         rc, out = self.tz("fleet")
+        self.assertNotEqual((self.addr()["pid"], self.addr()["port"]), (old["pid"], old["port"]))
+        self.gone(url)
+        url = f"http://127.0.0.1:{self.addr()['port']}/"
         self.assertEqual((rc, url in out), (0, True), out)
-        self.assertNotEqual(self.addr()["pid"], old["pid"])
         self.assertEqual(self.addr()["version"], old["version"])
         self.assertEqual(self.tz("stop")[0], 0)
         self.gone(url)
@@ -216,7 +218,7 @@ class Mission(unittest.TestCase):
         self.assertIn("mission control, the page you steer from: tz fleet", self.tz("init", "--no-open")[1])
         self.assertEqual(self.urls(), [])
 
-    def test_a_page_that_died_comes_back_on_its_address(self) -> None:
+    def test_a_page_that_died_comes_back_on_a_new_address(self) -> None:
         import signal
 
         from tz.cli import mission
@@ -231,8 +233,9 @@ class Mission(unittest.TestCase):
         with self.squat(int(str(old["port"])), str(old["id"])):
             self.assertFalse(mission.answers(mission.saved(fleet, self.home)))
             self.assertIsNone(mission.way_in(fleet, self.home))
-        self.assertEqual(mission.start_page(fleet, self.home), url)
-        self.assertEqual(mission.start_page(fleet, self.home), url)  # and a second call reuses it
+        again = mission.start_page(fleet, self.home)
+        self.assertNotIn(again, (url, None))  # a browser may have kept what the other program served there
+        self.assertEqual(mission.start_page(fleet, self.home), again)  # and a second call reuses it
         self.assertNotEqual(self.addr()["key"], old["key"])
         self.assertEqual(os.stat(mission.addr_path(fleet, self.home)).st_mode & 0o777, 0o600)
         self.assertTrue(mission.stop_page(fleet, self.home))

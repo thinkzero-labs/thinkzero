@@ -12,9 +12,9 @@ The first `tz init` or `tz join` you run in a terminal opens this page by itself
 
 The page runs on your computer and listens on loopback only. It reads the fleet log. It sends and sets only what you pressed for, after it showed who gets it or the exact text.
 
-The page has a key, and it shows the fleet and takes a message only from a browser that has it. The link that `tz fleet` opens or prints ends in a code. The first browser to open that link within ten minutes gets the key and keeps it, so a reload, a bookmark and a second tab work. The link then lets nobody else in. For another browser, run `tz fleet` again: it prints a new link each time.
+The page has a key, and it shows the fleet and takes a message only from a browser that has it. The link that `tz fleet` opens or prints ends in a code. The first browser to open that link within ten minutes gets the key and keeps it, so a reload and a second tab work. The link then lets nobody else in. For another browser, run `tz fleet` again: it prints a new link each time.
 
-The key ends when the page stops. A tab from before says **This page needs a new link**. Run `tz fleet`, and that tab works again too, if it is in the same browser.
+The key ends when the page stops, and the next page has another address. So a bookmark or a tab from before does not come back: run `tz fleet`, which opens the page that runs or starts one. The background page stops after 8 hours with nobody looking, and when tz is upgraded. Your theme and what you sent from the home stay.
 
 ## The page
 
@@ -240,7 +240,7 @@ These stay in `page.json` beside the fleet log and never reach the fleet: the ot
 | `--demo` | Open a made-up fleet |
 | `--me NAME` | The seat you send as. Default is your login name. If agents call you something else, the page asks once and then reads for both names |
 | `--ask SEAT` | Only these seats can be asked. Repeat for more |
-| `--port N` | Default 8830, or 8831 with `--demo` |
+| `--port N` | Default: a new one at each start, or 8831 with `--demo`. A port you fix yourself is only for a computer that nobody else uses |
 | `--no-open` | Print the link only |
 
 ## Limits
@@ -250,4 +250,4 @@ These stay in `page.json` beside the fleet log and never reach the fleet: the ot
 - Reports are filed under a project by keyword. That is a guess, not ownership.
 - Text that looks like a key, a login or a signed link is hidden on the page and refused in a request. The check is a pattern match. It can miss a secret, so keep them out of the fleet. It also hides some plain text: a 40-character commit id, a link with `?`, the words after "password". A title or project name with such a word is refused too, so say "sign-in reset", not "password reset".
 - A program that runs as you can read the key and act as you on the page. Other users of the computer and other sites cannot.
-- A tab you leave open after the page stopped keeps asking the same port. If another program takes that port, it can show things in that tab. `tz fleet` checks that the page is its own before it opens it, so go back in that way.
+- A tab you leave open after the page stopped keeps asking the same address. If another program takes that address, it can show things in that tab, but it cannot read or send. Close the tab and run `tz fleet`.
