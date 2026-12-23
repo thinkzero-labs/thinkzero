@@ -27,7 +27,7 @@ from tz.core.log import encode_line, stamp
 from tz.core.types import SYSTEM_NAMES, valid_name
 from tz.ui.top import _ts
 
-from . import needs, reader
+from . import hosts, needs, reader
 from .reader import DAY, clean, safe
 
 HOST, PORT, DEMO_PORT = "127.0.0.1", 8830, 8831
@@ -523,6 +523,7 @@ class World(reader.World):
         self.ears: Callable[[], set[str] | None] = lambda: None  # who something on this computer waits for mail as
         self.driven: Callable[[], bool] = lambda: False  # is a driver on this computer running that starts the coordinator when it is asked
         self.drove = False  # what driven() said for the read that is kept
+        self.hosts, self.hosted = hosts.Hosts(), 0  # what tz host says of its sessions, and the revision of it in the read that is kept
         self.role = "local"  # what the page's seat joins as with its first write. Not known for a fleet on another computer
         super().__init__(path, fleet, me, names, local.load()["also"])
 
@@ -617,7 +618,7 @@ class World(reader.World):
         return threads
 
     def snapshot(self) -> dict[str, Any]:
-        if self.cached and self.driven() != self.drove:  # a driver that started or died is not in the log, so the kept read would not show it
+        if self.cached and (self.driven() != self.drove or self.hosts.read()[1] != self.hosted):  # neither a driver that started or died nor a hosted session is in the log, so the kept read would not show it
             self.cached = None
         return super().snapshot()
 
@@ -659,8 +660,9 @@ class World(reader.World):
         owners[""] = next((p["coordinator"] for p in projects if p["threads"]), first)
         crew = any(n not in SYSTEM_NAMES and n != self.me for n in s.seats.agents)
         self.drove = self.driven()
-        self.reading = needs.Fleet(s, self.pulse, self.me, now, frozenset(local["aside"]), threads, base["needs"], local["caught"], self.label, self.called, self.ears(), "" if local["also"] else self.hint, self.login, self.drove, self.role)
-        return dict(self.reading.view(), mode=self.mode, fleet=self.fleet, seq=base["seq"], size=self.used, time=now, threads=threads, changes=base["changes"],
+        sessions, self.hosted = self.hosts.read()
+        self.reading = needs.Fleet(s, self.pulse, self.me, now, frozenset(local["aside"]), threads, base["needs"], local["caught"], self.label, self.called, self.ears(), "" if local["also"] else self.hint, self.login, self.drove, self.role, sessions)
+        return dict(self.reading.view(), mode=self.mode, fleet=self.fleet, seq=base["seq"], size=self.used, hosts=self.hosted, time=now, threads=threads, changes=base["changes"],
                     summaries=summaries(s, base["changes"], [p["name"] for p in projects], self.label, owners),
                     decisions=decisions, seats=seats, projects=projects, senders=voices, targets=targets, human=self.me,
                     requests=requests(s, self.me, self.label, self.task_log, local["reviewed"], now),
@@ -873,6 +875,16 @@ class Demo:
                 out.append(dict(ok=f"tz://{self.FLEET}/msg/{mid}"))
         return out
 
+    def sessions(self) -> hosts.Hosts:
+        """What tz host would say, one agent for each state. Reed came to its prompt six minutes ago."""
+        held = "wake held: cannot tell whether the session is busy. Open it and look. If it is gone, run stop kai, then start it again"
+        rows = [dict(seat=seat, state=state, note=note, attach=f"tz host open {seat} --fleet {self.FLEET}")
+                for seat, state, note in (("nova", "working", ""), ("claude", "idle", ""), ("reed", "prompt", ""), ("kai", "unknown", held), ("iris", "closed", ""))]
+        h, now = hosts.Hosts(lambda: rows), time.time()
+        for ago in range(420, -1, -60):
+            h.take(rows if ago < 420 else [], now - ago)
+        return h
+
     def requests(self, H: float) -> None:
         """Request threads: one task each, handed between harnesses, with a question for Ada in one."""
         A, C, me = "nova", "claude", self.ME
@@ -1050,9 +1062,9 @@ class Web(BaseHTTPRequestHandler):
             return self.out(200, (STATIC / name).read_bytes(), mime)
         if path == "/view":  # an old link. The browser carries its #now, #agents or #activity over to the one page
             return self.out(302, b"", "text/html", Location="/")
-        if path == "/size":  # has the log grown? Asked every second, so it reads nothing. live.json says the size it covers
+        if path == "/size":  # has the log grown, or a hosted session moved? Asked every second, so it reads nothing. live.json says what it covers
             try:
-                return self.out(200, {"size": self.server.world.path.stat().st_size})
+                return self.out(200, {"size": self.server.world.path.stat().st_size, "hosts": self.server.world.hosts.read()[1]})
             except OSError:
                 return self.out(503, {"error": "Fleet unavailable"})
         if path != "/live.json":
@@ -1080,6 +1092,7 @@ def make(port: int = PORT, *, demo: bool = False, fleet: str = "tz", home: str |
         server.demo = Demo(tempfile.mkdtemp(prefix="tz-fleet-demo-"))
         server.world = World(server.demo.path, Local(server.demo.folder / "local.json"), Demo.FLEET, Demo.ME, Demo.NAMES, mode="demo")
         server.world.ears = set  # nothing listens for a made-up agent
+        server.world.hosts = server.demo.sessions()
         server.send, server.run, server.say = server.demo.send, server.demo.run, server.demo.say
     else:
         log = Path(fleet_log_path(fleet, home))
@@ -1088,6 +1101,7 @@ def make(port: int = PORT, *, demo: bool = False, fleet: str = "tz", home: str |
         if link_of(str(log.parent)) is None:  # a copy of another computer's log: its seats wait over there
             server.world.ears = lambda: waiting(fleet, home)
             server.world.driven = seldom(lambda: driven(fleet, home, needs.COORDINATOR))
+            server.world.hosts = hosts.Hosts(hosts.looker(fleet, home))
         else:
             server.world.role = ""
         server.send, server.run, server.say = wire(fleet, home), wire_tasks(fleet, home, me), wire_say(fleet, home, me)

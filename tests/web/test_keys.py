@@ -6,10 +6,12 @@ import json
 import shutil
 import subprocess
 import threading
+import time
 import unittest
 from pathlib import Path
 
 from tz.cli.asks import with_fields
+from tz.web.hosts import Hosts
 from tz.web.page import STATIC, Demo, make
 
 
@@ -145,7 +147,26 @@ SCENES: dict[str, dict[str, object]] = {
     "U on an answer that nobody has seen": dict(sends=1, landed=1, seen=False, toast="An answer can\u2019t be taken back. Send a correction instead.", panel=True, left=1),
     "another window sends half of another answer": dict(sends=2, landed=1, note="Not sent to reed and iris" + CHANGED, text="Yes.", toast="Answered iris.", other=[]),
     "who goes first on a file is shown on the agents, and asks nothing": dict(
-        sends=0, landed=0, work=["coordinator"], asks=False, tag=["Waits on you", "After reed", ""], claude=["reed on src/ledger/export.py"], reed=["on src/ledger/export.py, then claude"]),
+        sends=0, landed=0, work=["coordinator", "nova"], asks=False, tag=["Waits on you", "After reed", "Waiting at a prompt"], claude=["reed on src/ledger/export.py"], reed=["on src/ledger/export.py, then claude"]),
+    "what tz host says of each session": dict(
+        sends=0, landed=0, squares=['nova, working, 3 waiting on you | orange', 'reed, quiet, waiting at a prompt for 6 min | orange'], key='3 agents wait on you, 1 waits at a prompt', side='Waiting at a prompt for 6 min', needs=0, copy='tz host open reed --fleet demo',
+        nova=['working', [], 'Working | tz host open nova --fleet demo'],
+        claude=['quiet', [], 'Idle | tz host open claude --fleet demo'],
+        reed=['quiet', ['Waiting at a prompt in its terminal for 6 min. Open it to answer.'], 'Waiting at a prompt | tz host open reed --fleet demo'],
+        kai=['quiet', ['Waiting for you to drive.', 'Needs a look: wake held: cannot tell whether the session is busy. Open it and look. If it is gone, run stop kai, then start it again'], 'Can’t tell | tz host open kai --fleet demo'],
+        iris=['closed', [], 'Closed | tz host open iris --fleet demo'],
+        coordinator=['working', [], '']),
+    "a note of tz host is shown as text": dict(
+        sends=0, landed=0, notes=['Waiting for you to drive.', 'Needs a look: <img src=x onerror=alert(1)><b>look</b>'], made=0, bold=0),
+    "a prompt is orange after two minutes, and the page sees it with no change in the log": dict(
+        sends=0, landed=0, same=True,
+        new=['reed, quiet, waiting at a prompt', '3 agents wait on you'],
+        long=['reed, quiet, waiting at a prompt for 3 min | orange', '3 agents wait on you, 1 waits at a prompt'],
+        unseen=['reed, quiet, waiting at a prompt | orange', '3 agents wait on you, 1 waits at a prompt'],
+        answered=['reed, working', '3 agents wait on you'],
+        closed=['reed, quiet', '3 agents wait on you'],
+        unsure=['reed, quiet', '3 agents wait on you'],
+        gone=['reed, quiet', '3 agents wait on you']),
     "an agent behind a file you hold is a row that opens the agent, and sends nothing": dict(
         sends=0, landed=1, rows=[["kai waits for a file you hold", "You hold src/mine.py. kai goes on when you run tz done.", "#/a/kai", "skip"]], count=1, tag="Waits on you", me=0, label="You hold it",
         btns=["↵Open", "1Set aside"], left=0, after=0),
@@ -275,7 +296,7 @@ SCENES: dict[str, dict[str, object]] = {
     "a name inside a path or a word is not a tag": dict(sends=0, landed=0, r={'see lib/@nova': 'kai', 'x_@nova': 'kai', 'a.@nova': 'kai', 'a-@nova': 'kai', 'é@nova': 'kai', '(@nova)': 'nova', '"@nova"': 'nova', 'ok,@nova': 'nova', "@nova's": 'nova', '@nova.': 'nova', '@nova/ui': 'kai', '@nova@host': 'kai', '@novaé': 'kai', 'x?u=@nova': 'kai', '@nova-x/y': 'kai'}),
     "a tag in an answer is plain words to who asked": dict(sends=1, landed=1, list=None, sent=['nova'], got=[[]]),
     "the home shows every agent once, and the sidebar only those that match the finder": dict(sends=0, landed=0, once=True, side=['#/ Home6', '#/activity Activity'], found=['#/a/nova']),
-    "the home in one look": dict(sends=0, landed=0, head=['6 things need your call\xa0›', '#/needs'], tiles=['BUTTON Code freezeOffNothing is frozen by rule.', 'A AutonomousOffEvery question comes to you.'], groups=['1 working', '4 quiet', '1 idle', '3 agents wait on you', '2 asks with no answer'], wait=3, owes=True, over='Goes to coordinator, as one line. It reads this on its next tz call.', focus=True, title='(6) ThinkZero', bar='Home', count=['2 asks with no answer']),
+    "the home in one look": dict(sends=0, landed=0, head=['6 things need your call\xa0›', '#/needs'], tiles=['BUTTON Code freezeOffNothing is frozen by rule.', 'A AutonomousOffEvery question comes to you.'], groups=['2 working', '3 quiet', '1 idle', '3 agents wait on you, 1 waits at a prompt', '2 asks with no answer'], wait=4, owes=True, over='Goes to coordinator, as one line. It reads this on its next tz call.', focus=True, title='(6) ThinkZero', bar='Home', count=['2 asks with no answer']),
     "what an agent wrote shows its formatting, and never as HTML": dict(sends=0, landed=0, same=True, home=[
         "B Result", "\n", "B Numbers", " and ", "CODE run/x", ":\n• ", "B first", ": 2**3\n• second <b onclick=\"x\">no</b>\n• src/**/a.js and **/b.js\n", "CODE - **as is**", "\nDone, **not closed"]),
     "text that comes as one line is no heading, and a fence loses no words": dict(sends=0, landed=0, report=["# Export tests Done: ", "B three", " files. ", "CODE sh make test "], seen=[
@@ -361,6 +382,7 @@ class Keys(unittest.TestCase):
             (d.folder / "local.json").unlink(missing_ok=True)
             self.asked.clear()
             self.server.world.driven = lambda: False
+            self.server.world.hosts, self.server.world.cached = d.sessions(), None
             self.server.say = d.say
         elif op == "kai":
             d.note("kai", "handback/demo-export-tests", "Export tests are done. Demo record.", 0)
@@ -389,6 +411,14 @@ class Keys(unittest.TestCase):
             d.join(arg, "claude")
         elif op == "driver":  # the server saw a driver on this computer that starts the coordinator
             self.server.world.driven, self.server.world.cached = (lambda: True), None
+        elif op == "host":  # what tz host says now: one session. A prompt began so many seconds ago, and with 0 nobody saw it begin
+            ago, seat, state, note = [*arg.split(" ", 3), "", "", ""][:4]
+            rows = [dict(seat=seat, state=state, note=note, attach=f"tz host open {seat} --fleet {d.FLEET}")] if seat else []
+            h, now, rev = Hosts(lambda: rows), time.time(), self.server.world.hosts.rev
+            for back in range(int(ago) + 60 if int(ago) else 0, -1, -30):
+                h.take(rows if back <= int(ago) else [], now - back)
+            h.rev += rev + 1
+            self.server.world.hosts = h
         elif op == "plan":  # a quiet seat's words changed, so what the page asks about it did too
             d.note("kai", "status/kai", "Writing import tests now. Demo record.", 1500)
         elif op == "ask":

@@ -286,7 +286,7 @@ function renderSide() {
   const n = decisions().length, q = find.value.trim().toLowerCase(), said = a => W.changes.find(c => c.seat === a.seat);
   const link = (href, label, on, trail) => h('a', { class: 'nav', href, 'aria-current': on ? 'page' : null, 'data-fid': 'nav' + href }, h('span', { class: 'grow', text: label }), trail);
   const row = a => {
-    const mine = decisions().filter(r => r.seats.includes(a.seat)).length, last = said(a)?.title, doing = a.seat === HUB && dialOn() ? 'Autopilot: ' + dialSays().toLowerCase() : a.drive ? 'Waiting for you to drive' : a.plan || last || (a.files.length ? 'Holds ' + a.files[0] : LIFE[a.state]);
+    const mine = decisions().filter(r => r.seats.includes(a.seat)).length, last = said(a)?.title, doing = a.seat === HUB && dialOn() ? 'Autopilot: ' + dialSays().toLowerCase() : prompted(a) ? 'Waiting at a prompt' + satFor(a) : driven(a) ? 'Waiting for you to drive' : a.plan || last || (a.files.length ? 'Holds ' + a.files[0] : LIFE[a.state]);
     const e = h('a', { class: 'nav agent', href: '#/a/' + a.seat, 'aria-current': route.view === 'agent' && route.seat === a.seat ? 'page' : null, 'data-fid': 'side' + a.seat, title: [a.seat, a.plan].filter(Boolean).join(': ') }, icon(a.state),
       h('span', { class: 'grow' }, h('span', { class: 'what', text: a.seat }), h('small', { text: doing })),
       mine ? h('span', { class: 'count', text: mine, title: mine + ' waiting on you' }) : h('small', { text: ago(a.acted) }));
@@ -793,6 +793,7 @@ function viewHandoff() {
 }
 
 // ---------- agents
+const SESSION = { idle: 'Idle', working: 'Working', prompt: 'Waiting at a prompt', closed: 'Closed', unknown: 'Can’t tell' };
 const factOf = r => { const b = btn('', 'fact', () => openRecord(r)); b.append(h('b', { text: r.title }), h('small', { text: r.key + ' · ' + ago(r.at) })); return b; };
 function viewAgent() {
   const s = seatOf(route.seat), a = W.agents.find(x => x.seat === s.seat), threads = W.threads.filter(t => t.seat === s.seat || t.sender === s.seat);
@@ -800,16 +801,18 @@ function viewAgent() {
   const more = a ? a.row.options.filter(o => !o.write) : [];
   return [
     h('div', { class: 'whois' }, avatar(s.seat, 'lg'), h('div', { class: 'grow' }, h('h1', { text: s.name }),
-      h('p', { class: 'quiet', text: [s.harness || 'Coding tool unknown', s.closed ? 'closed' : a?.state === 'active' ? 'working' : 'quiet', s.at || a ? 'last seen ' + since(a?.acted || s.at) : ''].filter(Boolean).join(' · ') })),
+      h('p', { class: 'quiet', text: [s.harness || 'Coding tool unknown', s.closed ? 'closed' : a && atWork(a) ? 'working' : 'quiet', s.at || a ? 'last seen ' + since(a?.acted || s.at) : ''].filter(Boolean).join(' · ') })),
       more.length ? h('div', { class: 'opts' }, more.map(o => h('button', { type: 'button', class: 'opt', 'data-fid': 'more' + o.id, onclick: () => pick(a.row, o), text: o.label }))) : null),
     h('p', { class: 'doing', text: a?.plan || s.report?.title || 'It has not said what it is doing.' }),
-    a?.drive ? h('p', { class: 'note', text: 'Waiting for you to drive. ' + a.drive }) : null,
+    a && driven(a) ? h('p', { class: 'note', text: 'Waiting for you to drive. ' + a.drive }) : null, a ? hostSays(a) : null,
     hub() ? dialPart() : null,
     fold('seat' + s.seat, 'Details', [a?.files.length ? 'holds ' + plural(a.files.length, 'file') : 'no files held', threads.length ? plural(threads.length, 'thread') : ''].filter(Boolean).join(', '), () => [
       a ? [h('p', { class: 'note', text: 'The last ' + dur(W.span_s) + '. A thick line is work.' }), h('div', { class: 'agent ' + a.state }, lane(a))] : null,
       h('dl', { class: 'brief' },
         h('dt', { text: 'Holds' }), h('dd', { text: a?.files.join(', ') || 'No files' }),
         h('dt', { text: 'Seat' }), h('dd', {}, h('b', { text: s.seat }), h('small', { text: (s.closed ? s.closed + '. ' : '') + 'All of this comes from what it wrote to the fleet. A quiet agent may still be working.' })),
+        a?.host ? [h('dt', { text: 'Session' }), h('dd', {}, h('b', { text: SESSION[a.host.state] }), h('small', { text: 'From tz host. The page only looks. To open it, run this in a terminal:' }), h('code', { class: 'cmd', text: a.host.attach }),
+          btn('Copy', 'link', e => copy(a.host.attach, e.currentTarget), { 'data-fid': 'attach' + s.seat, 'aria-label': 'Copy the command that opens ' + s.seat }))] : null,
         h('dt', { text: 'Says' }), h('dd', {}, s.report ? factOf(s.report) : h('span', { class: 'quiet', text: 'No status posted this week.' })),
         h('dt', { text: 'Threads' }), h('dd', {}, threads.length ? h('ul', { class: 'rows' }, threads.map(t => h('li', {}, h('a', { class: 'row', href: '#/t/' + t.id }, h('span', { class: 'grow' }, h('b', { text: t.title }), h('small', { text: [t.project, t.sender === s.seat ? 'asked ' + nameOf(t.seat) : 'asked by ' + nameOf(t.sender), ago(t.items.at(-1).at)].join(' · ') })), chip(t.state))))) : h('span', { class: 'quiet', text: 'None. ' }),
           s.asks && !s.closed && first ? btn('New thread', 'link', () => startDraft({ kind: 'new', project: first.name, seat: s.seat }), { disabled: stale }) : null))]),
@@ -899,7 +902,7 @@ async function read(force) {
     const next = await r.json();
     took = Date.now() - lastTry;
     if (!next.seq || !next.projects || Math.abs(Date.now() / 1000 - next.time) > 60) throw 0;
-    const changed = force || !W || stale || next.seq !== W.seq || Date.now() - lastRender > 60000;
+    const changed = force || !W || stale || next.seq !== W.seq || next.hosts !== W.hosts || Date.now() - lastRender > 60000;
     W = next; W.asked = lastTry; stale = false; lastOk = Date.now();   // asked: when this read set out. What landed before that is in it
     for (const k of ['summaries', 'senders', 'targets', 'talk']) W[k] = bare(W[k]);
     W.me = W.human; W.crew = W.seats.filter(s => s.seat !== W.me);
@@ -934,9 +937,9 @@ async function tick() {
   try {
     if (!stale && rest < 60000) {
       const r = await fetch('/size', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
-      if (r.ok && (await r.json()).size === W.size) { lastOk = Date.now(); return; }
+      if (r.ok) { const is = await r.json(); if (is.size === W.size && is.hosts === W.hosts) { lastOk = Date.now(); return; } }
     }
-    await refresh();   // the log grew, or the server did not answer, which refresh() says
+    await refresh();   // the log grew, a hosted session moved, or the server did not answer, which refresh() says
   } catch { await refresh(); } finally { asking = false; }
 }
 setInterval(tick, 1000);

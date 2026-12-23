@@ -643,6 +643,30 @@ await scene('who goes first on a file is shown on the agents, and asks nothing',
   await p.go('#/agents'); const tag = p.run("[waits(W.agents.find(a => a.seat === 'claude')), waits({ ...W.agents.find(a => a.seat === 'claude'), seat: 'bob' }), waits(W.agents.find(a => a.seat === 'reed'))]"), says = async re => { await p.click(p.line(re)); return peek(p).querySelectorAll('dl')[0].querySelectorAll('dd').map(e => e.textContent).filter(t => / on |^on /.test(t)); };
   return { work, asks, tag, claude: await says(/^claude/), reed: await says(/^reed/) };
 });
+// What tz host says of a session is not in the log. The page asks for it with the log's size, once a second.
+const page = async (p, seat) => {
+  await p.go('#/a/' + seat); const main = p.doc.getElementById('main'), line = main.querySelector('.whois').querySelector('.quiet').textContent.split(' · ')[1], notes = main.querySelectorAll('p.note').map(e => e.textContent).filter(t => /^(Waiting|Needs a look)/.test(t)).map(t => t.replace(/(to drive\.) .*/, '$1'));
+  p.run(`ui.open['seat${seat}'] = true; render()`); const dts = main.querySelectorAll('dt').map(e => e.textContent), dd = main.querySelectorAll('dd')[dts.indexOf('Session')];
+  return [line, notes, dts.includes('Session') ? dd.querySelector('b').textContent + ' | ' + dd.querySelector('code').textContent : ''];
+};
+const square = (p, seat) => { const e = p.doc.getElementById('main').querySelectorAll('a.cell').find(e => e.getAttribute('href') === '#/a/' + seat); return e ? e.getAttribute('aria-label') + (/wait/.test(e.className) ? ' | orange' : '') : 'folded'; };
+const key$ = p => p.doc.getElementById('main').querySelectorAll('.key').map(e => e.textContent).join();
+const side = async (p, seat) => { const find = p.doc.getElementById('find'); await p.does('find', () => { find.value = seat; find.fire('input'); }); return p.doc.getElementById('nav').querySelectorAll('a.agent').find(e => e.getAttribute('href') === '#/a/' + seat).querySelectorAll('small')[0].textContent; };
+await scene('what tz host says of each session', async p => {
+  await p.go('#/'); const out = { squares: ['nova', 'reed'].map(s => square(p, s)), key: key$(p), side: await side(p, 'reed'), needs: p.run('decisions().filter(r => r.seats.includes("reed")).length') };
+  for (const s of ['nova', 'claude', 'reed', 'kai', 'iris', 'coordinator']) out[s] = await page(p, s);
+  await page(p, 'reed'); p.run('navigator.clipboard = { writeText: async t => { globalThis.copied = t; } }'); await p.click(p.doc.getElementById('main').querySelectorAll('button').find(b => b.getAttribute('data-fid') === 'attachreed')); out.copy = p.run('copied');
+  return out;
+});
+await scene('a note of tz host is shown as text', async p => {
+  await change('host 0 kai unknown <img src=x onerror=alert(1)><b>look</b>'); await p.poll(); const [, notes] = await page(p, 'kai'), main = p.doc.getElementById('main');
+  return { notes, made: main.querySelectorAll('img').length, bold: main.querySelectorAll('b').filter(e => e.textContent === 'look').length };
+});
+await scene('a prompt is orange after two minutes, and the page sees it with no change in the log', async p => {
+  const tick = () => { p.run('lastTry -= 13000'); return p.does('tick', () => p.second()); }, look = async () => { await p.go('#/'); return [square(p, 'reed'), key$(p)]; }, size = p.run('W.size'), out = {};
+  for (const [name, what] of [['new', '30 reed prompt'], ['long', '180 reed prompt'], ['unseen', '0 reed prompt'], ['answered', '0 reed working'], ['closed', '0 reed closed'], ['unsure', '0 reed unknown'], ['gone', '0']]) { await change('host ' + what); await tick(); out[name] = await look(); }
+  return { ...out, same: p.run('W.size') === size };
+});
 await scene('an agent behind a file you hold is a row that opens the agent, and sends nothing', async p => {
   const before = p.run('decisions().length'); await change('mine'); await p.poll();
   const rows = p.run("W.needs.filter(r => r.kind === 'yours').map(r => [r.title, r.sub, r.href, r.options.map(o => o.id).join()])"), count = p.run('decisions().length') - before, tag = p.run("waits(W.agents.find(a => a.seat === 'kai'))"), me = p.run('W.agents.filter(a => a.seat === W.human).length');
@@ -658,7 +682,7 @@ await scene('a coordinator that a driver starts is not called gone', async p => 
 });
 await scene('a quiet agent is not counted as working', async p => {
   const work = p.doc.getElementById('main').querySelectorAll('section').find(s => s.getAttribute('aria-label') === 'Working now'), rows = work.querySelectorAll('div.line').map(e => e.s.id), quiet = p.run("W.agents.filter(a => a.state !== 'active' && a.files.length).length > 0");
-  return { quiet, idle: rows.filter(s => p.run(`W.agents.find(a => a.seat === '${s}').state`) !== 'active'), same: p.doc.getElementById('statusSub').textContent.startsWith(rows.length + ' agent') };
+  return { quiet, idle: rows.filter(s => !p.run(`atWork(W.agents.find(a => a.seat === '${s}'))`)), same: p.doc.getElementById('statusSub').textContent.startsWith(rows.length + ' agent') };
 });
 await scene('the home shows every agent once, and the sidebar only those that match the finder', async p => {
   await p.go('#/'); const main = p.doc.getElementById('main'), cells = () => main.querySelectorAll('a.cell').map(e => e.getAttribute('href').slice(4)), nav = p.doc.getElementById('nav'), links = () => nav.querySelectorAll('a').map(a => a.getAttribute('href') + ' ' + a.textContent);

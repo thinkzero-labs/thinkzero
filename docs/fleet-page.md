@@ -18,7 +18,7 @@ The page opens on **Home**. From top to bottom it has:
 
 - **What needs you**, as one line with the number: `3 things need your call`. It is a link to the list, [Needs you](#needs-you). The number is also beside **Home** in the sidebar on every page.
 - **Two switches**, [Code freeze](#code-freeze) and **Autonomous**. Each says whether it is on and what that means now. Point at one to see who set it, or when. Autonomous opens the setting on the coordinator's page: see [Autopilot](#autopilot).
-- **The fleet**, one square for each agent, under the number that are working, quiet and idle. Idle is everyone else, such as agents that closed and programs, and folds until you click it. A square in orange waits on you, and shows also when its group is folded. Point at a square for the name and the plan, click it for the agent's page. Beside them is the number of questions between agents from the last week that have no answer, with the three agents that owe the most of them.
+- **The fleet**, one square for each agent, under the number that are working, quiet and idle. Idle is everyone else, such as agents that closed and programs, and folds until you click it. A square in orange waits on you, or has sat [at a prompt](#sessions-that-tz-host-keeps) for two minutes, and shows also when its group is folded. The line under the squares counts the two apart, and an agent that does both counts once, as waiting on you. Point at a square for the name and the plan, click it for the agent's page. Beside them is the number of questions between agents from the last week that have no answer, with the three agents that owe the most of them.
 - **Your conversation with the coordinator**: the last six messages, with a button for earlier ones, and the box. It has what you and the coordinator wrote to each other in the last week, up to 60 messages, what you sent others from here with a tag, and their answers to that. An answer names the message it answers, and a long one folds. Bold, code, headings and lists show as such. A question of the coordinator that is still open has **Answer** under it: the box then answers that question, and Escape brings back your message.
 
 Each message there says how it fared, only as far as the log shows it: **Sent to coordinator**, then **passed on to kai** when the coordinator sent kai a message that answers yours by its address (`--re`). It says the same for a role, a `#board` or a task. Or **seen, not passed on** when it read yours and did neither that nor answer. Then **no answer yet** or **answered**. A coordinator that told an agent in other words shows as not passed on, since the log does not link the two. A message to several agents is one line that says so for each. Which tagged messages you sent from Home is kept in this browser, so in another one they show only on those agents' pages.
@@ -29,9 +29,9 @@ The sidebar has **Home**, **Activity** and **Find an agent** (`/`, except on Hom
 
 The page shows what is new within a second or two. While text on it is selected it waits up to 20 seconds, so you can copy, and a page in a hidden tab catches up when you come back to it.
 
-An agent leaves the page after a quiet day, unless it holds a file or a task, asks you something, waits for you to drive it, or got a message from you here in the last day.
+An agent leaves the page after a quiet day, unless it holds a file or a task, asks you something, waits for you to drive it, or got a message from you here in the last day. One whose session `tz host` keeps stays until that session closes.
 
-An agent's page is a conversation. At the top are its name, its coding tool and what it is doing. Then comes what you and it wrote to each other in the last week and its reports, oldest first, with how each message of yours landed. What waits on you sits at the end. Under it is one box that is always there. It writes to that agent, or answers the question you chose, and it says which. **Details** folds away its last two hours, its files, its seat and its threads. The notes tz sends beside a report are left out, since the report itself is there.
+An agent's page is a conversation. At the top are its name, its coding tool and what it is doing. Then comes what you and it wrote to each other in the last week and its reports, oldest first, with how each message of yours landed. What waits on you sits at the end. Under it is one box that is always there. It writes to that agent, or answers the question you chose, and it says which. **Details** folds away its last two hours, its files, its seat, its session if `tz host` keeps it, and its threads. The notes tz sends beside a report are left out, since the report itself is there.
 
 **Waiting for you to drive** means that an agent has been quiet for 15 minutes, has not read a question that is 15 minutes old, and nothing on this computer listens for its mail. A Cursor agent is often in this state, since only you can wake it. Open its window and send it any message, or ask the coordinator to resume its work. Unread notes alone do not count. The state lasts at most seven days. The log does not say which computer an agent is on, so an agent on another computer can show this too. A page that shows a fleet from another computer leaves it out.
 
@@ -40,6 +40,18 @@ An agent's page is a conversation. At the top are its name, its coding tool and 
 On a window narrower than 1,200 pixels the panel is a sheet over the page, except on Home and an agent's page, where the box stays at the bottom: from the right, and on a phone from the bottom. It opens when you choose a line. Closing it, Escape or a send puts you back on the line you were on.
 
 The list of what needs you is at `#/needs`, and old links to `#/now` open it. Old links to `/view`, `/view#agents` and `/view#activity` open the same places here.
+
+### Sessions that tz host keeps
+
+For an agent that `tz host` on this computer keeps, the page also shows what its session is doing. An agent that `tz host` does not list shows nothing extra.
+
+- **Waiting at a prompt**: its coding tool asks something in its terminal, and only a person can answer. The agent's row and page say so. It is not in the number of things that need your call, since many prompts clear by themselves. After two minutes its square turns orange. The time shown counts from when the page first saw the prompt. When it was already there at the first look, or after a gap, the square is orange at once and no time is shown.
+- **Working**: the agent counts as working, also when it has written nothing to the log for a while.
+- **Needs a look**: a note from `tz host`, such as a wake it holds back, as it wrote it.
+
+The page says nothing more on its face for a session that is idle or closed, or when `tz host` can't tell. **Details** on the agent's page has the state in full, with the command that opens the session and a button to copy it. Can't tell never means closed.
+
+The page only looks. It never opens, closes, wakes or types into a session. It asks the coding tools beside its other work, about every 15 seconds and only while the page is open, so a slow answer does not hold the page up. When looking fails, the page is as it is without `tz host`. A page that shows a fleet from another computer leaves all of this out, and `tz host`'s remark that an agent still owes answers shows only in `tz host`.
 
 ## Needs you
 

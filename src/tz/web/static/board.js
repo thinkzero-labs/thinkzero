@@ -18,12 +18,18 @@ small.addEventListener('change', () => { if (W && BOARD.includes(route.view)) dr
 const inPlay = a => a.state === 'active' || a.files.length > 0 || (a.state === 'quiet' && W.time - a.acted < W.span_s);
 const sorted = () => W.agents.map((a, i) => [a, i]).sort((p, q) => (RANK[p[0].state] ?? 9) - (RANK[q[0].state] ?? 9) || p[1] - q[1]).map(x => x[0]);
 const lanes = () => all ? sorted() : sorted().filter(inPlay);
-const working = () => sorted().filter(a => a.state === 'active');
+const atWork = a => a.state === 'active' || a.host?.state === 'working';   // tz host sees a long turn in which the agent writes nothing to the log
+const working = () => sorted().filter(atWork);
 // A nudge to an agent is not a decision. It folds away, and only decisions are counted as needing the person.
 const isNudge = r => r.kind === 'handoff' || r.kind === 'sync';
 const decides = r => !isNudge(r) && !r.unclear;   // what an agent wrote without saying plainly what it needs is folded away, and not counted either
 const decisions = () => W.needs.filter(decides);
-const waits = a => decisions().some(r => r.seats.includes(a.seat)) ? 'Waits on you' : a.drive ? 'Waiting for you to drive' : a.after?.length ? 'After ' + a.after[0][1] : a.apart.length ? 'Same file, other checkout' : '';   // one file, and tz settled who goes first. A page server from before this sends no after
+// What tz host says of a session it keeps: only what adds to the log's own word. Nobody but the person can answer a prompt. Idle, closed and can't tell are in Details.
+const prompted = a => a.host?.state === 'prompt', stuck = a => !!a.host?.stuck;
+const satFor = a => a.host.sure && W.time - a.host.since >= 60 ? ' for ' + dur(W.time - a.host.since) : '';   // no time when nobody saw it begin
+const hostSays = a => [prompted(a) ? h('p', { class: 'note', text: 'Waiting at a prompt in its terminal' + satFor(a) + '. Open it to answer.' }) : null, a.host?.note ? h('p', { class: 'note', text: 'Needs a look: ' + a.host.note }) : null];
+const driven = a => a.drive && !prompted(a) && a.host?.state !== 'working' ? a.drive : '';   // tz host knows more than the log's guess
+const waits = a => prompted(a) ? 'Waiting at a prompt' : decisions().some(r => r.seats.includes(a.seat)) ? 'Waits on you' : driven(a) ? 'Waiting for you to drive' : a.after?.length ? 'After ' + a.after[0][1] : a.apart.length ? 'Same file, other checkout' : a.state !== 'active' && atWork(a) ? 'Working' : '';   // one file, and tz settled who goes first. A page server from before this sends no after
 const inFlight = () => W.tracker.filter(t => t.people.some(p => !p.acted));
 
 // Handled rows the daemon wrote one per seat ("Closed ada: closed by _tz: quiet 1h ...") read as one line per reason.
@@ -464,16 +470,17 @@ function switches() {
   return h('div', { class: 'switches', role: 'group', 'aria-label': 'Switches' }, z.may ? h('button', { type: 'button', ...zp, onclick: () => pick(z.row, z.row.options[0]) }, ...zk) : h('div', zp, ...zk),
     z.may ? h('a', { ...dp, href: '#/a/' + HUB + '/autopilot' }, ...dk) : h('div', dp, ...dk));
 }
-// One square for each agent. Orange waits on the person, and is shown also when its group is folded.
+// One square for each agent. Orange waits on the person, with a question or for two minutes at a prompt, and is shown also when its group is folded.
 function fleetTile() {
-  const as = sorted(), asks = a => decisions().filter(r => r.seats.includes(a.seat)).length, work = as.filter(a => a.state === 'active' && !program(a.seat)), quiet = as.filter(a => a.state === 'quiet' && !program(a.seat)), idle = as.filter(a => !work.includes(a) && !quiet.includes(a));
-  const cell = word => a => { const n = asks(a), says = a.seat + ', ' + word + (n ? ', ' + n + ' waiting on you' : ''); return h('a', { class: 'cell ' + word + (n ? ' wait' : ''), href: '#/a/' + encodeURIComponent(a.seat), 'aria-label': says, title: says + (a.plan ? '\n' + a.plan : ''), 'data-fid': 'cell' + a.seat }); };
+  const as = sorted(), asks = a => decisions().filter(r => r.seats.includes(a.seat)).length, hot = a => asks(a) || stuck(a), work = as.filter(a => atWork(a) && !program(a.seat)), quiet = as.filter(a => a.state === 'quiet' && !atWork(a) && !program(a.seat)), idle = as.filter(a => !work.includes(a) && !quiet.includes(a));
+  const cell = word => a => { const n = asks(a), says = a.seat + ', ' + word + (n ? ', ' + n + ' waiting on you' : '') + (prompted(a) ? ', waiting at a prompt' + satFor(a) : ''); return h('a', { class: 'cell ' + word + (hot(a) ? ' wait' : ''), href: '#/a/' + encodeURIComponent(a.seat), 'aria-label': says, title: says + (a.plan ? '\n' + a.plan : ''), 'data-fid': 'cell' + a.seat }); };
   const group = (word, list, head, show = list) => h('div', { class: 'pg' }, head || h('div', { class: 'pl' }, h('b', { text: list.length }), ' ' + word), show.length ? h('div', { class: 'cells' }, show.map(cell(word))) : null);
-  const on = !!ui.open.idlers, waiting = as.filter(asks).length, { top, total } = W.owes;
+  const on = !!ui.open.idlers, waiting = as.filter(asks).length, at = as.filter(a => stuck(a) && !asks(a)).length, { top, total } = W.owes;
   const bar = ([seat, n]) => { const i = h('i'); i.style.width = Math.round(100 * n / top[0][1]) + '%'; return h('a', { class: 'owe', href: '#/a/' + encodeURIComponent(seat), title: seat + ' owes other agents ' + plural(n, 'answer'), 'data-fid': 'owe' + seat }, h('span', { class: 'nm', text: seat }), h('span', { class: 'meter', 'aria-hidden': 'true' }, i), h('span', { text: 'owes ' + n })); };
   return h('section', { class: 'pulse', 'aria-label': 'The fleet' }, h('div', { class: 'pgroups' }, group('working', work), group('quiet', quiet),
-    idle.length ? group('idle', idle, idle.every(asks) ? null : h('button', { type: 'button', class: 'pl', 'aria-expanded': String(on), 'data-fid': 'idlers', onclick: () => { ui.open.idlers = !on; render(); } }, h('b', { text: idle.length }), ' idle'), on ? idle : idle.filter(asks)) : null,
-    waiting ? h('div', { class: 'pl key' }, h('span', { class: 'cell wait', 'aria-hidden': 'true' }), plural(waiting, 'agent') + (waiting === 1 ? ' waits on you' : ' wait on you')) : null),
+    idle.length ? group('idle', idle, idle.every(hot) ? null : h('button', { type: 'button', class: 'pl', 'aria-expanded': String(on), 'data-fid': 'idlers', onclick: () => { ui.open.idlers = !on; render(); } }, h('b', { text: idle.length }), ' idle'), on ? idle : idle.filter(hot)) : null,
+    waiting + at ? h('div', { class: 'pl key' }, h('span', { class: 'cell wait', 'aria-hidden': 'true' }), [waiting ? plural(waiting, 'agent') + (waiting === 1 ? ' waits on you' : ' wait on you') : '',
+      at ? (waiting ? at : plural(at, 'agent')) + (at === 1 ? ' waits at a prompt' : ' wait at a prompt') : ''].filter(Boolean).join(', ')) : null),
     top.length ? h('div', { class: 'owes' }, h('div', { class: 'pl' }, h('b', { text: total }), total === 1 ? ' ask with no answer' : ' asks with no answer'), top.map(bar)) : null);
 }
 // Which messages went out from the home: every one to the coordinator, and those with tags that this browser sent from there. What went to several agents at one press shares an id, so it is one line.
@@ -720,7 +727,7 @@ function linePanel() {
   return [label((a.harness ? a.harness + ' · ' : '') + (LIFE[a.state] || a.state)), h('h3', {}, h('a', { href: '#/a/' + a.seat, title: 'Its threads and reports', text: a.seat })), h('p', { class: 'about', text: a.plan || 'No plan said.' }),
     pairs([['Last acted', since(a.acted)], ['Last ' + dur(W.span_s), ts.length ? plural(ts.length, 'act') + (checks ? ', ' + plural(checks, 'test') + ' passed' : '') : 'No acts'],
       ['Holds', a.files.length ? a.files.join('\n') : 'No files', 'files'], ...(a.after || []).map(([f, s]) => ['Goes after', s + ' on ' + f]), ...(a.before || []).map(([f, s]) => ['Goes first', 'on ' + f + ', then ' + s]), a.apart.length ? ['Also edited by', a.apart.join(', ') + ', in another checkout. It meets at the merge.'] : null].filter(Boolean)),
-    a.drive ? h('p', { class: 'note', text: 'Waiting for you to drive. ' + a.drive }) : null,
+    driven(a) ? h('p', { class: 'note', text: 'Waiting for you to drive. ' + a.drive }) : null, hostSays(a),
     h('p', { class: 'note', text: (a.state === 'quiet' ? 'Quiet means unknown: it may sit in tz wait. It keeps its work until it answers or closes. ' : '') + 'The plan is what the agent last said. tz does not check it.' }), chooseFrom(row)];
 }
 function renderPeek(y) {   // y: where the page is. Returns where it belongs, which is not there once a sheet has closed

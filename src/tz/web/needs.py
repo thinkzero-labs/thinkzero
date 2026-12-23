@@ -16,7 +16,7 @@ import json
 import re
 from functools import cached_property
 from itertools import combinations
-from typing import Any, Callable, Collection, Iterable, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
 
 from tz.cli import cards
 from tz.cli.asks import AUTO, DIAL, LEVELS, auto_read, ends, fields, level, names
@@ -113,11 +113,12 @@ class Fleet:
 
     def __init__(self, state: Any, pulse: Pulse, me: str, now: float, aside: frozenset[str] = frozenset(), threads: Iterable[dict[str, Any]] = (),
                  records: Iterable[dict[str, Any]] = (), caught: int = 0, label: Callable[[str], str] = str, called: str = "", ears: Collection[str] | None = None,
-                 hint: str = "", login: str = "", driven: bool = False, role: str = "") -> None:
+                 hint: str = "", login: str = "", driven: bool = False, role: str = "", hosts: Mapping[str, dict[str, Any]] | None = None) -> None:
         self.s, self.p, self.me, self.now, self.aside, self.called = state, pulse, me, now, aside, called or me.lower()
         self.login = login or me  # the computer's own user: the one seat whose dial may name others
         self.mine = {me, self.called, *([hint] if hint else ())}  # `hint` is a name that may be the person's, until they said
         self.ears = ears  # the seats something on this computer waits for mail as. None: nobody looked
+        self.hosts = hosts or {}  # what tz host on this computer says of its sessions, by seat
         self.driven = driven  # a driver on this computer is running that starts the coordinator when a question waits for it
         self.threads, self.records, self.caught, self.label = list(threads), list(records), caught, label
         self.owed = re.compile(rf"\b(?:{re.escape(me)}|{re.escape(self.called)})(?:'s|’s)?\b|\bwaits? (?:for|on)\b|\byour (?:go|word|call|approval|merge)\b", re.I)
@@ -631,7 +632,8 @@ class Fleet:
         return out[:30]
 
     def seats(self, rows: Sequence[dict[str, Any]] = ()) -> list[dict[str, Any]]:
-        """Agents that acted within a day, that hold something, that `rows` asks the person about, or that they wrote to from here. One that waits for the person to drive it stays a week."""
+        """Agents that acted within a day, that hold something, that `rows` asks the person about, or that they wrote to from here. One that waits for the person to drive it stays a week, and
+        one whose session tz host keeps open stays as long as that is."""
         out, asked = [], {s for r in rows for s in r["seats"]} | {m["target"] for ms in self.sent().values() for m in ms}
         order, apart = self.order(), self.apart()
         went: dict[str, int] = {}
@@ -644,11 +646,11 @@ class Fleet:
             heard = self.heard(seat)
             state, task = self.state(seat), bool(self.s.tasks.open_held.get(seat))
             drive, old = self.drive(seat, state), self.now - heard
-            if old > DAY and not (self.grants.get(seat) or task or seat in asked or drive and old <= 7 * DAY):
+            if old > DAY and not (self.grants.get(seat) or task or seat in asked or drive and old <= 7 * DAY or self.hosts.get(seat, {}).get("state", "closed") != "closed"):
                 continue
             ticks = [dict(at=int(t), mark=k) for t, k in self.p.ticks.get(seat, ()) if self.now - t <= SPAN_S]
             out.append(dict(seat=seat, state=state, acted=int(heard), plan=self.plan_of(seat),
-                            files=self.grants.get(seat, [])[:8], after=order.get(seat, {}).get("after", [])[:8], before=order.get(seat, {}).get("before", [])[:8], apart=sorted(apart.get(seat, ())), harness=self.s.seats.seats.get(info.get("seat") or "", {}).get("harness") or "", ticks=ticks, drive=drive, task=task,
+                            files=self.grants.get(seat, [])[:8], after=order.get(seat, {}).get("after", [])[:8], before=order.get(seat, {}).get("before", [])[:8], apart=sorted(apart.get(seat, ())), harness=self.s.seats.seats.get(info.get("seat") or "", {}).get("harness") or "", ticks=ticks, drive=drive, task=task, host=self.hosts.get(seat),
                             row=self.agent_row(seat, state, went.get(seat, 0))))
         out.sort(key=lambda a: (a["state"] != "active", a["state"] == "closed", -a["acted"]))
         return out

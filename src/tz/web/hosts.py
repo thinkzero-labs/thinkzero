@@ -1,0 +1,100 @@
+"""What `tz host` says about the sessions it keeps, for the page. It only looks: it never opens, closes, wakes or types into one.
+
+A look can take seconds, since it asks each coding tool. So it runs beside the page, and a request gets what the last look saw.
+Nothing looks while no page asks.
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from threading import Lock, Thread
+from typing import Any, Callable
+
+from .reader import safe
+
+STATES = ("idle", "working", "prompt", "closed", "unknown")
+EVERY, MOST = 15.0, 60.0  # seconds between two looks. A slow look is followed by a rest of ten times what it took, a minute at most
+OLD = 120.0  # what a look saw longer ago than this says nothing about now
+LONG = 120.0  # a prompt often clears by itself, so the page points at one only after this long
+
+Look = Callable[[], list[dict[str, Any]]]
+
+
+def looker(fleet: str, home: str | None) -> Look:
+    """`tz host`'s own list, without the unread mail: the page reads the log itself."""
+    from tz.daemon.paths import fleet_dir
+
+    folder, kept = os.path.join(fleet_dir(fleet, home), "host"), []
+
+    def look() -> list[dict[str, Any]]:
+        try:
+            if not any(f.endswith(".json") for f in os.listdir(folder)):
+                return []
+        except FileNotFoundError:  # most fleets host nothing: load nothing for them, and make no folder
+            return []
+        from tz.runner.host import PROMPT, Host
+        from tz.runner.host_harness import Claude, Codex
+
+        if not kept:  # one for all looks, since it remembers what it saw
+            kept.append(Host(folder, {"codex": Codex(), "claude": Claude()}, lambda seat: [], lambda text: None))
+        return [dict(r, note="" if r["note"] == PROMPT else r["note"]) for r in kept[0].ls()]  # the state says that already
+    return look
+
+
+class Hosts:
+    """The last look, by seat. With no `look` nothing is hosted."""
+
+    def __init__(self, look: Look | None = None) -> None:
+        self.look, self.lock = look, Lock()
+        self.seats: dict[str, dict[str, Any]] = {}
+        self.rev = 0  # moves when what the page shows would change. The log says nothing of that
+        self.began = self.seen = self.rest = 0.0
+        self.busy = False
+
+    def read(self) -> tuple[dict[str, dict[str, Any]], int]:
+        """What is known now, and its revision. Never waits for a look, but starts one when it is time."""
+        if not self.look:
+            return {}, 0
+        with self.lock:
+            now = time.time()
+            if not self.busy and not 0 <= now - self.began < self.rest:
+                self.busy, self.began = True, now
+                Thread(target=self.run, daemon=True).start()
+            fresh = 0 <= now - self.seen <= OLD
+            self.keep({s: dict(r, stuck=self.long(r, now)) if fresh else dict(r, state="unknown", since=0, sure=False, stuck=False) for s, r in self.seats.items()})
+            return self.seats, self.rev
+
+    def run(self) -> None:
+        try:
+            rows = self.look() if self.look else []
+        except Exception:  # noqa: BLE001  # tz host is missing or failed: the page is as it is without it
+            rows = None
+        with self.lock:
+            now = time.time()
+            self.take(rows or [], now)
+            self.seen = now if rows is not None else 0.0  # a look that failed saw nothing begin
+            self.rest = min(MOST, max(EVERY, 10 * (now - self.began)))
+            self.busy = False
+
+    def take(self, rows: list[dict[str, Any]], now: float) -> None:
+        """tz host does not say since when a session waits at a prompt, so this counts from its own looks. `sure` is False for one that
+        was there at the first look, at the first after a gap, or after a look that could not tell: nobody saw it begin, and it may have been there all night."""
+        watched, out = 0 <= now - self.seen <= OLD, {}
+        for r in rows:
+            state, was = r["state"] if r["state"] in STATES else "unknown", self.seats.get(r["seat"], {})
+            since, sure = 0, False
+            if state == "prompt":
+                since, sure = (was["since"], was["sure"]) if watched and was.get("state") == "prompt" else (int(now), watched and was.get("state") != "unknown")
+            new = dict(state=state, note=safe(r["note"], 200), attach=str(r["attach"]), since=since, sure=sure)
+            out[r["seat"]] = dict(new, stuck=self.long(new, now))
+        self.seen = now
+        self.keep(out)
+
+    @staticmethod
+    def long(r: dict[str, Any], now: float) -> bool:
+        return r["state"] == "prompt" and (not r["sure"] or now - r["since"] >= LONG)
+
+    def keep(self, seats: dict[str, dict[str, Any]]) -> None:
+        if seats != self.seats:
+            self.seats, self.rev = seats, self.rev + 1
