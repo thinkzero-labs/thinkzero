@@ -396,7 +396,7 @@ def _cmd_fleet(args: argparse.Namespace) -> int:
         up = mission.stop_page(args.fleet, args.home)
         print("tz fleet: closed the page setup opened. tz fleet brings it back" if up else "tz fleet: no page is running in the background", file=sys.stderr)
         return 0 if up else 1
-    if args.me and not args.demo and person_name() and be(args.fleet, args.home, args.me):  # typed by the person, so it holds from now on. An agent's --me is for its own page only
+    if args.me and not args.demo and person_name() and not os.environ.get("TZ_AGENT", "").strip() and be(args.fleet, args.home, args.me):  # typed by the person, so it holds from now on. An agent's --me is for its own page only
         print(f"tz fleet: you are {args.me} on this fleet. Plain tz fleet opens as {args.me} from now on", file=sys.stderr)
         args.me = None
     plain = not (args.demo or args.port is not None or args.me or args.ask)

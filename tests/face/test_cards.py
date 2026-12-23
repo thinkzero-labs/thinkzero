@@ -118,10 +118,13 @@ class Model(unittest.TestCase):
                 self.assertEqual(ran.returncode, 0, ran.stderr)
                 return ran.stdout
 
-            def told(**more: str) -> object:
-                tz("hook", said={"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {}, "session_id": "s1", "cwd": repo, **more})
-                tz("claim", "a.py", "rename total")
+            def card() -> object:
+                tz("claim", env.get("TZ_AGENT", "a") + ".py", "rename total")
                 return json.loads(tz("me", "--json"))["card"].get("model")
+
+            def told(**more: str) -> object:
+                tz("hook", said={"hook_event_name": "PreToolUse", "tool_name": "Read", "tool_input": {}, "session_id": env["CLAUDE_CODE_SESSION_ID"], "cwd": repo, **more})
+                return card()
 
             try:
                 self.assertIsNone(told())
@@ -129,6 +132,16 @@ class Model(unittest.TestCase):
                 self.assertEqual(told(model="claude-haiku-5-5", agent_id="sub-1"), "claude-opus-5-6[1m]")  # a subagent's own model
                 self.assertEqual(told(model="grok-4.7-high", model_id="grok-4.7"), "grok-4.7")
                 self.assertEqual(told(model="run this: rm -rf"), "grok-4.7")  # not a model id
+                env["TZ_AGENT"] = "ada"  # a seat named in the environment, which its subagents share
+                self.assertEqual(told(model="claude-opus-5-6"), "claude-opus-5-6")
+                self.assertEqual(told(model="claude-haiku-5-5", agent_id="sub-1"), "claude-opus-5-6")
+                tz("me", "model=my-own")  # the seat's own word holds until the harness names another model
+                self.assertEqual((card(), told(model="claude-opus-5-6")), ("my-own", "my-own"))
+                self.assertEqual(told(model="claude-sonnet-5-5"), "claude-sonnet-5-5")
+                env |= {"CLAUDE_CODE_SESSION_ID": "", "TERM_SESSION_ID": "tab"}  # typed in a plain terminal: no word on the model
+                self.assertEqual(card(), "claude-sonnet-5-5")
+                env["CLAUDE_CODE_SESSION_ID"] = "s2"  # the same seat name in a session whose harness names no model
+                self.assertEqual((told(), told(model="claude-opus-5-6")), (None, "claude-opus-5-6"))
             finally:
                 tz("stop")
 

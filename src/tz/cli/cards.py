@@ -160,8 +160,9 @@ def _here(fleet: str, home: str | None, cwd: str, me: str) -> tuple[dict[str, st
     from ..daemon.remote import link_of
 
     seen, hints = detect(os.environ, cwd)
-    if model := _noted_model(fleet, me):
-        seen["model"] = model
+    note = _model_note(fleet, me)
+    if note and not note.get("off") and note.get("session") == _session():
+        seen["model"] = note["model"]
     if link := link_of(fleet_dir(fleet, home)):
         seen["machine"] = link["here"]
     return seen, hints
@@ -236,31 +237,52 @@ def _model_path(fleet: str, me: str) -> str:
     return _tmp_file("model", fleet, _safe(me)[:64])
 
 
-def note_model(fleet: str, me: str, payload: Mapping[str, Any]) -> None:
+def note_model(fleet: str, me: str, payload: Mapping[str, Any], session: str) -> None:
     """Keep the model a harness names in what it hands its hooks: Claude Code, Codex, Cursor and Pi do. The seat's next claim
     or brief puts it on the card, so the hook itself writes nothing to the log. Cursor's `model` can be an old id with the
     settings in it, and its `model_id` is the plain one. It runs with each hook, so it never raises and mostly only reads."""
     raw = payload.get("model_id") or payload.get("model")
-    if not isinstance(raw, str) or not MODEL_RE.fullmatch(raw) or raw == _noted_model(fleet, me):
+    if not isinstance(raw, str) or not MODEL_RE.fullmatch(raw):
         return
+    was = _model_note(fleet, me)
+    if (was.get("model"), was.get("session")) != (raw, session):
+        _save_note(fleet, me, {"model": raw, "session": session})
+
+
+def _save_note(fleet: str, me: str, note: Mapping[str, Any]) -> None:
     path = _model_path(fleet, me)
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
         with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600), "w", encoding="utf-8") as f:
-            json.dump(raw, f)
+            json.dump(note, f)
         os.replace(tmp, path)
     except OSError:
         pass
 
 
-def _noted_model(fleet: str, me: str) -> str | None:
+def _model_note(fleet: str, me: str) -> dict[str, Any]:
+    """What a hook last heard: `model`, the `session` it is true for, and `off` once the seat said another with `tz me model=`."""
     try:
         fd = os.open(_model_path(fleet, me), os.O_RDONLY | os.O_NOFOLLOW)
         with os.fdopen(fd, encoding="utf-8") as f:
             raw = json.load(f) if not hasattr(os, "getuid") or os.fstat(fd).st_uid == os.getuid() else None
     except (OSError, ValueError):
-        return None
-    return raw if isinstance(raw, str) and MODEL_RE.fullmatch(raw) else None
+        return {}
+    return raw if isinstance(raw, dict) and isinstance(raw.get("model"), str) and MODEL_RE.fullmatch(raw["model"]) else {}
+
+
+def _session() -> str | None:
+    """The harness session this runs in. A terminal tab is not one: no hook is told its id."""
+    from ..daemon.paths import session_id
+
+    return session_id({k: v for k, v in os.environ.items() if k != "TERM_SESSION_ID"})
+
+
+def _kept(fleet: str, me: str, old: Mapping[str, str]) -> dict[str, str]:
+    """The card as it was, without a model that a hook named in another session: seat names are used again, and this one may run another model."""
+    note, here = _model_note(fleet, me), _session()
+    stale = here and note and not note.get("off") and note.get("session") != here and old.get("model") == note["model"]
+    return {k: v for k, v in old.items() if not (stale and k == "model")}
 
 
 def touch(fleet: str, home: str | None, me: str, cwd: str | None = None) -> None:
@@ -281,7 +303,7 @@ def touch(fleet: str, home: str | None, me: str, cwd: str | None = None) -> None
         if memo.get("seen") == seen:
             return
         old, squatted = _stored(fleet, home, me)  # from the log, never the memo: the seat may have set a field from another shell or through MCP
-        new = hints | old | seen
+        new = hints | _kept(fleet, me, old) | seen
         if new != old or squatted:
             from ..ui.top import daemon_up
 
@@ -313,9 +335,12 @@ def run_me(fleet: str | None, home: str | None, sets: list[str], *, json_out: bo
             _rpc(name, home, [("find", {"key": PREFIX, "limit": 1})])  # a join code joins on the first call, and only then is the name known
         me = _held_agent(name, home)
         (old, squatted), (seen, hints) = _stored(name, home, me), _here(name, home, os.getcwd(), me)
-        new = {k: v for k, v in (hints | old | seen | asked).items() if v}
+        new = {k: v for k, v in (hints | _kept(name, me, old) | seen | asked).items() if v}
         if new != old or squatted:  # another seat wrote over the key: put the real card back
             _write(name, home, me, new)
+        if "model" in asked and (note := _model_note(name, me)):  # the seat's own word holds until its harness names another model
+            _save_note(name, me, note | {"off": True})
+            seen.pop("model", None)
         _memo_save(name, me, _log_id(name, home), seen)
     except Exception as err:
         return fail("me", err, "tz doctor", out)

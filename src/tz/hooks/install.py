@@ -1590,11 +1590,12 @@ def run_hook(
             follow_move(fleet_name, os.fspath(repo) if repo is not None else hook_cwd, os.fspath(home) if home is not None else None)
         except Exception:
             pass  # a repo that moved is not worth losing the write check
-        if payload.get("model") and session_id and (who or not raw_agent):  # a subagent with no seat of its own has its own model, not this seat's
+        named = who and not os.environ.get("TZ_AGENT", "").strip()  # with TZ_AGENT set, `who` is the session's seat for its subagents too
+        if payload.get("model") and session_id and (named or not raw_agent):  # a subagent with no seat of its own has its own model, not this seat's
             from ..cli.cards import note_model
             from ..daemon.autostart import session_seat
 
-            note_model(fleet_name, who or session_seat(fleet_name, session_id, os.fspath(home) if home is not None else None), payload)
+            note_model(fleet_name, who or session_seat(fleet_name, session_id, os.fspath(home) if home is not None else None), payload, session_id)
         event_low = event_name.replace("_", "").lower()
         event_low = _EVENT_ALIASES.get(event_low, event_low)
         grok = bool(session_id and os.environ.get("GROK_SESSION_ID") == session_id)  # Grok Build sets it for its hooks alone

@@ -49,7 +49,7 @@ Cursor also runs these hooks when the repo has `.claude/settings.local.json`. Th
 
 ## Names
 
-Each session gets a five-letter seat name from its session id, such as `gigen`. Ask each Claude to run `tz me plan="<task>"` once. tz fills in the model from what Claude Code tells its hooks (2.1.345 and later), at the seat's next claim or brief. On an older one, add `model=<id>`. Then `tz agents --tree` shows who runs what, and where. A subagent that runs tz with its own `TZ_AGENT` gets its own seat.
+Each session gets a five-letter seat name from its session id, such as `gigen`. Ask each Claude to run `tz me plan="<task>"` once. tz fills in the model from what Claude Code tells its hooks (2.1.345 and later), at the seat's next claim or brief. On an older one, add `model=<id>`. A model you set yourself stays until the tool names another. Then `tz agents --tree` shows who runs what, and where. A subagent that runs tz with its own `TZ_AGENT` gets its own seat.
 
 ## When two sessions reach for one file
 
