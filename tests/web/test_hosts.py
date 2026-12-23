@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import socket
 import tempfile
 import threading
 import time
@@ -122,9 +123,10 @@ class Reading(unittest.TestCase):
 
     def test_a_slow_look_is_followed_by_a_rest(self):
         h = Hosts(lambda: [])
-        h.busy, h.began = True, time.time() - 90
-        h.run()
+        with mock.patch("time.monotonic", side_effect=[1000.0, 1090.0]):
+            h.run()
         self.assertEqual(h.rest, hosts.MOST)
+        self.assertGreaterEqual(h.old, h.rest + 90)  # so what it saw still holds when the next one is in
         h.read()
         self.assertFalse(h.busy)
 
@@ -200,14 +202,20 @@ class Listing(unittest.TestCase):
         f = self.folder / "cody.json"
         f.write_text(f.read_text().replace('"claude"', '"codex"'))
         self.assertEqual(self.look(), dict(cody=("unknown", "")))
+        sock = Path(self.home, "codex", "app-server-control", "app-server-control.sock")
+        sock.parent.mkdir(parents=True)
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(str(sock))  # its file is left behind, and nothing listens
+        self.assertEqual(self.look(), dict(cody=("unknown", "")))
 
-    def test_a_clock_that_is_set_back_does_not_bring_back_an_old_list(self):
+    def test_each_look_lists_anew(self):
         self.hosted(ada=dict(pid=1, status="busy"))
         look, now = looker("f", self.home), time.time()
         self.assertEqual(look()[0]["state"], "working")
         self.hosted(ada=dict(pid=1, status="waiting"))
-        with mock.patch("time.time", lambda: now - 3600), mock.patch("tz.runner.host_harness.Claude.every", 0.0):
-            self.assertEqual(look()[0]["state"], "prompt")
+        for ago in (0, 3600):  # at once, and with the clock set back
+            with mock.patch("time.time", lambda ago=ago: now - ago):
+                self.assertEqual(look()[0]["state"], "prompt")
 
     def test_a_live_page_asks_tz_host_and_a_copy_of_another_computer_s_log_does_not(self):
         self.hosted(nova=dict(pid=3, status="waiting"))
@@ -266,6 +274,7 @@ class Page(unittest.TestCase):
 
     def test_size_says_that_a_session_moved(self):
         with make(0, demo=True) as s:
+            s.world.hosts.busy = True  # only the look below
             t = threading.Thread(target=s.serve_forever, daemon=True)
             t.start()
             try:
@@ -280,7 +289,6 @@ class Page(unittest.TestCase):
                 self.assertEqual((size["size"], size["hosts"]), (live["size"], live["hosts"]))
                 with s.world.hosts.lock:
                     s.world.hosts.take([row(state="working")], time.time())
-                    s.world.hosts.began = time.time()
                 self.assertEqual((get("/size")["size"], get("/size")["hosts"]), (live["size"], live["hosts"] + 1))
                 self.assertEqual(get("/live.json")["hosts"], live["hosts"] + 1)
             finally:

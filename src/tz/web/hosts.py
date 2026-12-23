@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import socket
 import time
 from threading import Lock, Thread
 from typing import Any, Callable
@@ -16,7 +17,7 @@ from .reader import safe
 
 STATES = ("idle", "working", "prompt", "closed", "unknown")
 EVERY, MOST = 15.0, 60.0  # seconds between two looks. A slow look is followed by a rest of ten times what it took, a minute at most
-OLD = 120.0  # what a look saw longer ago than this says nothing about now
+OLD = 120.0  # what a look saw longer ago than this says nothing about now. More when looks are so slow that the next is not in by then
 LONG = 120.0  # a prompt often clears by itself, so the page points at one only after this long
 
 Look = Callable[[], list[dict[str, Any]]]
@@ -26,7 +27,7 @@ def looker(fleet: str, home: str | None) -> Look:
     """`tz host`'s own list, without the unread mail: the page reads the log itself."""
     from tz.daemon.paths import fleet_dir
 
-    folder, kept = os.path.join(fleet_dir(fleet, home), "host"), []
+    folder = os.path.join(fleet_dir(fleet, home), "host")
 
     def look() -> list[dict[str, Any]]:
         try:
@@ -37,16 +38,22 @@ def looker(fleet: str, home: str | None) -> Look:
         from tz.runner.host import PROMPT, Host
         from tz.runner.host_harness import Claude, Codex
 
-        if not kept:  # one for all looks, since it remembers what it saw. A clock that is set back would make it reuse an old list
-            kept.append(Host(folder, {"codex": Codex(), "claude": Claude(clock=time.monotonic)}, lambda seat: [], lambda text: None))
-        said, sock, rows = ("wake held: mid-turn", PROMPT, "wake held: " + PROMPT), kept[0].harnesses["codex"].sock, kept[0].ls()
+        codex = Codex()  # new ones for each look: one that is kept would use its old list again after the Mac slept or the clock was set back
+        said, rows = ("wake held: mid-turn", PROMPT, "wake held: " + PROMPT), Host(folder, {"codex": codex, "claude": Claude()}, lambda seat: [], lambda text: None).ls()
         for r in rows:
             if r["note"] in said:  # the state says that already
                 r["note"] = ""
-            if r["harness"] == "codex" and r["state"] == "closed" and not os.path.exists(sock):
+            if r["harness"] == "codex" and r["state"] == "closed" and not answers(codex.sock):
                 r["state"] = "unknown"  # tz host takes no server for closed. The session may run under another CODEX_HOME than this page's
         return rows
     return look
+
+
+def answers(path: str) -> bool:
+    """Does a server listen on this socket? One that died can leave its file."""
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(2)
+        return s.connect_ex(path) == 0
 
 
 class Hosts:
@@ -56,8 +63,8 @@ class Hosts:
         self.look, self.lock = look, Lock()
         self.seats: dict[str, dict[str, Any]] = {}
         self.rev = 0  # moves when what the page shows would change. The log says nothing of that
-        self.began = self.ended = self.seen = self.rest = 0.0
-        self.busy = False
+        self.ended = self.seen = self.rest = 0.0
+        self.old, self.busy = OLD, False
 
     def read(self) -> tuple[dict[str, dict[str, Any]], int]:
         """What is known now, and its revision. Never waits for a look, but starts one when it is time."""
@@ -68,27 +75,29 @@ class Hosts:
             if not self.busy and not 0 <= now - self.ended < self.rest:
                 with contextlib.suppress(RuntimeError):  # no thread to be had now: the next request tries again
                     Thread(target=self.run, daemon=True).start()
-                    self.busy, self.began = True, now
-            fresh = 0 <= now - self.seen <= OLD
+                    self.busy = True
+            fresh = 0 <= now - self.seen <= self.old
             self.keep({s: dict(r, stuck=self.long(r, now)) if fresh else dict(r, state="unknown", note="", since=0, sure=False, stuck=False) for s, r in self.seats.items()})
             return self.seats, self.rev
 
     def run(self) -> None:
+        began = time.monotonic()
         try:
             rows = self.look() if self.look else []
         except Exception:  # noqa: BLE001  # tz host is missing or failed: the page is as it is without it
             rows = None
         with self.lock:
-            now = time.time()
+            now, took = time.time(), time.monotonic() - began
             self.take(rows or [], now)
             self.seen = now if rows is not None else 0.0  # a look that failed saw nothing begin
-            self.ended, self.rest = now, min(MOST, max(EVERY, 10 * (now - self.began)))
+            self.ended, self.rest = now, min(MOST, max(EVERY, 10 * took))
+            self.old = max(OLD, self.rest + 2 * took)
             self.busy = False
 
     def take(self, rows: list[dict[str, Any]], now: float) -> None:
         """tz host does not say since when a session waits at a prompt, so this counts from its own looks. `sure` is False for one that
         was there at the first look, at the first after a gap, or after a look that could not tell: nobody saw it begin, and it may have been there all night."""
-        watched, out = 0 <= now - self.seen <= OLD, {}
+        watched, out = 0 <= now - self.seen <= self.old, {}
         for r in rows:
             state, was = r["state"] if r["state"] in STATES else "unknown", self.seats.get(r["seat"], {})
             since, sure = 0, False
