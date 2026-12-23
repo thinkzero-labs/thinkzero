@@ -115,14 +115,15 @@ def advise(r: dict[str, Any], ref: str) -> tuple[str, str]:
     return "ok", "on latest"
 
 
-def scan(repo: str) -> tuple[str | None, list[dict[str, Any]]]:
+def scan(repo: str, only: set[str] | None = None) -> tuple[str | None, list[dict[str, Any]]]:
+    """Every worktree, or with `only` (real paths) the main checkout and those: git is asked about six things in each, so a hundred take 10 s."""
     rows = listed(repo)
     if not rows:
         return None, []
     ref = default_ref(rows[0]["path"])
     if not ref:
         return None, []
-    found = [inspect(row, ref, i == 0) for i, row in enumerate(rows)]
+    found = [inspect(row, ref, i == 0) for i, row in enumerate(rows) if only is None or i == 0 or os.path.realpath(row["path"]) in only]
     for r in found:
         r["action"], r["why"] = advise(r, ref)
     return ref, found
@@ -201,19 +202,22 @@ def _tally(t: dict[str, int]) -> str:
     return head + (". " + ". ".join(x for x in todo if x) if any(todo) else ". Nothing to do")
 
 
+def _top(cwd: str) -> str:
+    return os.path.realpath(out(cwd, "rev-parse", "--show-toplevel") or cwd)
+
+
 def brief_line(cwd: str) -> str | None:
-    """One line for tz brief, or None when this repo has nothing to do. Reads git only, no fetch."""
+    """One line for tz brief about the main checkout and the worktree you are in, or None when neither has anything to do.
+    Reads git only, no fetch. The others are for `tz wt`: whoever works there gets this line, and asking git about each is slow."""
     try:
         found = repos(cwd, False)
-        if not found:
+        ref, rows = scan(found[0], {_top(cwd)}) if found else (None, [])
+        todo = [(r["action"], r["why"] if r["main"] and r["action"] == "look" else f"{'main checkout' if r['main'] else 'this worktree'} {r['why']}")
+                for r in rows if ref and r["action"] in ("sync", "retire", "look")]
+        if not todo:
             return None
-        ref, rows = scan(found[0])
-        if not ref:
-            return None
-        t = summary(rows)
-        if not (t["sync"] or t["retire"] or t["unregister"] or t["look"]):
-            return None
-        return "wt: " + _tally(t) + ". List: tz wt"
+        run = " and ".join(dict.fromkeys({"sync": "tz wt sync", "retire": f"tz wt retire {_top(cwd)}"}[a] for a, _ in todo if a != "look"))
+        return "wt: " + ". ".join(why for _, why in todo) + (f". Run: {run}" if run else "")
     except Exception:
         return None
 
@@ -223,13 +227,13 @@ def run_sync(cwd: str, *, every: bool = False, w: TextIO | None = None) -> int:
     Without `every`: the main checkout and the worktree you are in. With it: every worktree of every repo in the folder."""
     w = w or sys.stdout
     failed = 0
-    mine = os.path.realpath(out(cwd, "rev-parse", "--show-toplevel") or cwd)
+    mine = _top(cwd)
     for repo in repos(cwd, every):
         rc, text = git(repo, "fetch", "--prune", "origin", timeout=120)
         if rc:
             w.write(f"{os.path.basename(repo)}: fetch failed ({text.splitlines()[-1] if text else rc}). Showing what is known\n")
             failed += 1
-        ref, found = scan(repo)
+        ref, found = scan(repo, None if every else {mine})
         if not ref:
             continue
         for r in found:
@@ -247,7 +251,7 @@ def run_sync(cwd: str, *, every: bool = False, w: TextIO | None = None) -> int:
                 else:
                     w.write(f"{name}: rebased {r['ahead']} commit{'s' * (r['ahead'] != 1)} onto {ref}\n")
             failed += rc != 0
-        ref, found = scan(repo)
+        ref, found = scan(repo, None if every else {mine})
         rest = [r for r in found if r["action"] in ("look", "retire") and (every or r["main"] or os.path.realpath(r["path"]) == mine)]
         for r in rest:
             w.write(f"{os.path.basename(repo)} {r['branch'] or 'detached'}: {r['why']}\n")
@@ -261,7 +265,7 @@ def run_retire(cwd: str, paths: list[str], *, merged_only: bool = False, moved: 
     paths_real = set(wanted)
     done, refused = 0, 0
     for repo in repos(cwd, every):
-        ref, found = scan(repo)
+        ref, found = scan(repo, None if merged_only or moved else paths_real)
         if not ref:
             continue
         for r in found:

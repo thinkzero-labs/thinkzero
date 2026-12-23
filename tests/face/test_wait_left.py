@@ -29,6 +29,13 @@ class WaitLeft(unittest.TestCase):
         self.assertEqual(self.mail(*joins, closed).left(), ["bob"])
         self.assertEqual(self.mail(*joins, closed, line(4, "seat.join", seat="c3", agent="bob", reopen=True)).left(), [])
 
+    def test_a_seat_that_left_is_gone_whatever_became_of_its_earlier_connections(self) -> None:
+        for why in ("replaced", "exit"):
+            m = self.mail(line(1, "seat.join", seat="c1", agent="alice"), line(2, "seat.join", seat="c2", agent="bob"),
+                          line(3, "seat.join", seat="c3", agent="bob"), line(4, "seat.gone", seat="c2", agent="bob", why=why),
+                          line(5, "seat.gone", seat="c3", agent="bob", why="left: done", closed=True, by="bob"))
+            self.assertEqual(m.left(), ["bob"], why)
+
     def test_this_seat_closed_by_choice_not_by_the_idle_close(self) -> None:
         join = line(1, "seat.join", seat="c1", agent="alice")
         when = 1797724800.0  # line's time, 2026-12-20T00:00:00Z

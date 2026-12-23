@@ -38,7 +38,7 @@ One data point per event, only when the event has exactly these fields and each 
 | `hour` | a whole hour, last 30 days | double 2 |
 | `n` | how many equal events, 1 to 100000 | double 3 |
 
-Anything else is dropped. A batch holds at most 200 events and 64 KB. The IP and headers are never read or stored, and request logs are off in `wrangler.toml`.
+Anything else is dropped. A batch holds at most 200 events and 64 KB. The IP is never read or stored, the only header read is `content-length`, and request logs are off in `wrangler.toml`.
 
 ## Deploy
 

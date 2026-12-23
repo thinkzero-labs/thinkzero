@@ -65,7 +65,7 @@ def _state_path(fleet_name: str, explicit: str | None = None) -> str:
     agent = (os.environ.get("TZ_AGENT") or "").strip()
     plain = session_seat_path(fleet_name, sess or "default")
     if not agent:
-        return plain
+        return _own_seat_path(fleet_name, sess or "default")
     if not sess:
         # A pre-existing joined shell keeps its role. Local workers without a
         # harness ID must not overwrite each other's identity between calls.
@@ -101,6 +101,20 @@ def agent_seat_path(fleet_name: str, session: str, agent: str) -> str:
     return _tmp_file("cli", fleet_name, f"{_safe(session)[:48]}.{'*' if agent == '*' else _safe(agent)[:64]}")
 
 
+def _own_seat_path(fleet_name: str, session: str) -> str:
+    """The seat file of a call that names no seat: the session's own file, or the named file of that same seat if it has one.
+
+    A session that ran `tz` and then `TZ_AGENT=<its own name> tz` had a key in each file, and every switch joined again
+    and ended the other key."""
+    plain = session_seat_path(fleet_name, session)
+    saved = _load_cli_seat(plain)
+    agent = saved.get("agent")
+    if saved.get("fleet") == fleet_name and isinstance(agent, str) and agent and not is_joined(saved):
+        if os.path.isfile(named := agent_seat_path(fleet_name, session, agent)):
+            return named
+    return plain
+
+
 def _is_child(name: Any, session: str, own: Any = None, home: str | None = None) -> bool:
     """`arch.ada` is a helper that `ada` started, so it never speaks for `ada`'s own session.
 
@@ -127,7 +141,7 @@ def hook_seat_file(fleet_name: str, session: str, who: str | None = None) -> str
         own = _load_cli_seat(plain)
         if not is_joined(own) and not _is_child(_load_cli_seat(named[0]).get("agent"), session, own.get("agent")):
             return named[0]
-    return plain
+    return _own_seat_path(fleet_name, session)
 
 
 def _who_path(fleet_name: str, session: str) -> str:
@@ -347,6 +361,10 @@ def _rpc_once(
     timeout: float = 30.0,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Connect, authenticate (keep/reconnect or ticket), execute 1..N MCP tool calls, close."""
+    from ..daemon.paths import trace_id
+
+    if trace := trace_id():  # each call says its own, since two sessions can share a seat. A daemon that does not know the field ignores it
+        hello = {**hello, "trace": trace}
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     sock.settimeout(timeout)
     try:
@@ -502,7 +520,15 @@ def call_cli(
     def first() -> tuple[dict[str, Any], list[dict[str, Any]]]:
         return _rpc_once(sock_path, {"tz": 2, "ticket": ticket, "seat": seat_id}, calls, timeout=timeout) if seat_id else join()
 
-    ack, out = first()
+    try:
+        ack, out = first()
+    except (FileNotFoundError, ConnectionRefusedError):  # nobody took the call, so nothing was sent
+        from ..daemon.remote import ensure_link, link_of
+
+        if socket_path or link_of(fdir) is None:
+            raise
+        ensure_link(fleet_name, home=home)  # the link dropped since this command looked: wait for it, or say why it stays down
+        ack, out = first()
     if not ack.get("ok") and seat_id and ack.get("end") in ("gone", "denied", "replaced"):
         ack, out = join()
     if not ack.get("ok") and "invalid ticket signature" in str(ack.get("error")) and saved.get("role") == "local" and not (code or ticket_file or seat_file):

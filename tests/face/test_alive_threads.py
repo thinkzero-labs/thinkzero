@@ -9,8 +9,9 @@ import sys
 import tempfile
 import unittest
 
-from tz.cli.agents import alive, seat_rows
+from tz.cli.agents import alive, mark_gone, seat_rows
 from tz.cli.threads import threads_from
+from tz.ui.seat_state import SeatState
 from tz.ui.top import Snap
 
 SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "src")
@@ -34,6 +35,9 @@ class Pure(unittest.TestCase):
         ok, state, line = alive({**row, "closed": "left: done"}, "ada", 1000.0)
         self.assertEqual((ok, state), (False, "closed"))
         self.assertIn("free to take", line)
+        ok, state, line = alive({**row, "closed": "left: session ended"}, "ada", 1000.0, hosted=True)
+        self.assertEqual((ok, state), (True, "quiet"))
+        self.assertIn("tz host opens it again when mail comes. Do not take over: tz ask ada", line)
 
     def test_a_seat_whose_window_ended_holding_files_is_gone_however_recently_it_acted(self) -> None:
         row = {"seat": "ada", "joined": True, "acted_s": 2, "holds": 0, "closed": None}
@@ -45,6 +49,23 @@ class Pure(unittest.TestCase):
         self.assertEqual(alive({**row, "holds": 1}, "ada", 1000.0, gone=1)[:2], (True, "active"))  # another window of it holds a file now
         self.assertEqual(alive({**row, "closed": "left: done"}, "ada", 1000.0, gone=1)[:2], (False, "closed"))
         self.assertEqual(alive({"seat": "homepage", "thread": True}, "homepage", 0.0, gone=1)[:2], (True, "thread"))
+
+    def test_agents_marks_a_gone_seat_and_the_seat_that_waits_on_it(self) -> None:
+        def rows() -> list[dict]:
+            return [{"seat": "ada", "holds": 0, "owes": 2, "closed": None, "state": "running", "state_reason": "wrote 5s ago"},
+                    {"seat": "bo", "holds": 0, "owes": 0, "closed": None, "state": "blocked", "state_reason": "waits on ada for 5s: which branch?"},
+                    {"seat": "cy", "holds": 1, "owes": 0, "closed": None, "state": "running", "state_reason": "holds 1 live claim: a.py, wrote 5s ago"},
+                    {"seat": "di", "holds": 0, "owes": 0, "closed": "left: done", "state": "finished", "state_reason": "closed (left: done)"}]
+        states = {"ada": SeatState("running", "wrote 5s ago"), "bo": SeatState("blocked", "waits on ada for 5s: which branch?", "ada", 995.0, "which branch?")}
+        got = rows()
+        mark_gone(got, {"ada": 3, "cy": 1, "di": 1}, states)
+        self.assertEqual((got[0]["state"], got[0]["gone"]), ("gone", 3))
+        self.assertEqual(got[0]["state_reason"], "its window's process has ended, holding 3 files. Nobody runs that work. It owes 2 answers that will not come unless it comes back")
+        self.assertEqual(got[1]["state_reason"], "waits on ada for 5s: which branch? (ada is gone: its window's process has ended)")
+        self.assertEqual(got[2:], rows()[2:])  # another window of it holds a file, or it was closed: left as they were
+        same = rows()
+        mark_gone(same, {}, states)
+        self.assertEqual(same, rows())
 
     def test_a_seat_not_in_the_fleet_is_absent(self) -> None:
         self.assertEqual(alive(None, "nobody", 0.0)[:2], (False, "absent"))

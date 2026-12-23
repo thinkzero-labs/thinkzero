@@ -3,9 +3,11 @@
     python3 tools/readme_media.py
 
 GitHub shows the copy that matches the reader's theme. Colors and type follow the thinkzero design system:
-a warm dark ground, Inter and JetBrains Mono, one ember accent for the protocol layer or a conflict, and one
-color per harness. The fleet picture plays its steps with CSS alone, and stands still for readers who ask for
-reduced motion. Edit the text and timings here, then run it again.
+a warm dark ground, Inter and JetBrains Mono, one ember accent for the layer tz adds or a conflict, and one color
+per harness. The pictures match thinkzero.ai: hero is its home page, fleet and moments its Build page, layers and
+query its essay. They are 880 wide, close to the width GitHub gives a README, so the text stays readable.
+Edit the text here, then run it again. Keep the file names: the README on PyPI for older releases loads them
+from main.
 """
 from __future__ import annotations
 
@@ -18,18 +20,14 @@ MONO = "'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consol
 THEMES = {
     "dark": dict(bg="#1a1917", surface="#211f1d", card="#242220", edge="#35322e", edge2="#4c4943", fg="#f6f4ef",
                  mid="#bfbcb4", dim="#a3a098", faint="#8d8a82", hot="#ff4b1f", hot2="#ff8a63", tint="#3a2016",
-                 claude="#e8c07d", codex="#6aa6ff", cursor="#ab95ff", pi="#45c9aa", shell="#b5b5ae"),
+                 wire="#6d6a63", claude="#e8c07d", codex="#6aa6ff", cursor="#ab95ff", pi="#45c9aa", shell="#b5b5ae"),
     "light": dict(bg="#fafaf8", surface="#f2f2ef", card="#ffffff", edge="#e5e5e0", edge2="#d4d4ce", fg="#161616",
                   mid="#55555a", dim="#6e6e73", faint="#85858a", hot="#d93c16", hot2="#b8320f", tint="#ffe6dc",
-                  claude="#8a6414", codex="#2563c9", cursor="#6d4fd8", pi="#0c7a6c", shell="#55555a"),
+                  wire="#a9a9a2", claude="#8a6414", codex="#2563c9", cursor="#6d4fd8", pi="#0c7a6c", shell="#55555a"),
 }
 AGENTS = ("claude", "codex", "cursor", "pi", "shell")
-# The mark: two rails and two curves, as Bezier control points on a 12 by 11 field.
-STROKES = [
-    ("rail", [(6, 6.5), (18, 6.5)]), ("rail", [(6, 17.5), (18, 17.5)]),
-    ("ink", [(6, 17.5), (8, 17.5), (9, 15), (9.9, 12.4)]), ("ink", [(9.9, 12.4), (10.8, 9.8), (11.6, 6.5), (14.6, 6.5)]),
-    ("hot", [(9.4, 17.5), (12.4, 17.5), (13.2, 14.2), (14.1, 11.6)]), ("hot", [(14.1, 11.6), (15, 9), (16, 6.5), (18, 6.5)]),
-]
+# The mark on a 24 by 24 grid: two bars, and the ember curve that joins them.
+CURVE, BARS = "M16.8 5.6C16.8 13.28 7.2 10.72 7.2 18.4", "M4 3.6h16v4H4zM4 16.4h16v4H4z"
 
 
 def esc(text: str) -> str:
@@ -37,7 +35,7 @@ def esc(text: str) -> str:
 
 
 def sheet(t: dict[str, str], extra: str = "") -> str:
-    agents = "".join(f".{a} {{ fill: {t[a]}; }} .{a}-box {{ fill: {t[a]}; fill-opacity: .14; stroke: {t[a]}; stroke-width: 1.4; }} " for a in AGENTS)
+    agents = "".join(f".{a} {{ fill: {t[a]}; }} .{a}-box {{ fill: {t[a]}; fill-opacity: .14; stroke: {t[a]}; stroke-width: 1.4; }} " for a in AGENTS).rstrip()
     return f"""<style>
 text {{ font-family: {SANS}; fill: {t['fg']}; }}
 .mono {{ font-family: {MONO}; }}
@@ -47,7 +45,7 @@ text {{ font-family: {SANS}; fill: {t['fg']}; }}
 .card {{ fill: {t['card']}; stroke: {t['edge']}; }}
 .knob {{ fill: {t['edge2']}; }}
 .dash {{ fill: none; stroke: {t['edge2']}; stroke-dasharray: 4 4; }}
-.line {{ stroke: {t['edge']}; }} .wire {{ stroke: {t['edge2']}; stroke-width: 1.4; fill: none; }}
+.line {{ stroke: {t['edge']}; }} .wire {{ stroke: {t['wire']}; stroke-width: 1.4; fill: none; }}
 .band {{ fill: {t['tint']}; stroke: {t['hot']}; stroke-width: 1.6; }}
 {agents}
 {extra}</style>"""
@@ -55,132 +53,149 @@ text {{ font-family: {SANS}; fill: {t['fg']}; }}
 
 def svg(w: int, h: int, label: str, style: str, body: str) -> str:
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {w} {h}" width="{w}" height="{h}" role="img" '
-            f'aria-label="{html.escape(label)}">\n{style}\n<rect class="page" x=".5" y=".5" width="{w - 1}" height="{h - 1}" rx="20"/>\n{body}\n</svg>\n')
+            f'aria-label="{html.escape(label)}">\n{style}\n<rect class="page" x=".5" y=".5" width="{w - 1}" height="{h - 1}" rx="12"/>\n{body}\n</svg>\n')
 
 
-def dots(t: dict[str, str], n: int, x: float, y: float, cell: float, r: float, fade: bool = False) -> str:
-    """The mark as a grid of dots, like the CLI banner. Each curve is sampled onto the nearest cell."""
-    m = round(n * 11 / 12)
-    cells: dict[tuple[int, int], str] = {}
-    for kind, pts in STROKES:
-        for i in range(241):
-            p, s = list(pts), i / 240
-            while len(p) > 1:
-                p = [((1 - s) * a[0] + s * b[0], (1 - s) * a[1] + s * b[1]) for a, b in zip(p, p[1:])]
-            cells[(round((p[0][0] - 6) / 12 * (n - 1)), round((p[0][1] - 6.5) / 11 * (m - 1)))] = kind
-    fill = {"rail": f'fill="{t["fg"]}" fill-opacity=".38"', "ink": f'fill="{t["fg"]}"', "hot": f'fill="{t["hot"]}"'}
-    out = []
-    for (i, j), kind in sorted(cells.items()):
-        delay = f' class="dot" style="animation-delay:{i * 22}ms"' if fade else ""
-        out.append(f'<circle cx="{x + i * cell:.1f}" cy="{y + j * cell:.1f}" r="{r}" {fill[kind]}{delay}/>')
-    return "".join(out)
+def mark(t: dict[str, str], x: float, y: float, k: float) -> str:
+    return (f'<g transform="translate({x:.1f} {y:.1f}) scale({k})"><path d="{CURVE}" fill="none" stroke="{t["hot"]}" stroke-width="4.7"/>'
+            f'<path d="{BARS}" fill="{t["fg"]}"/></g>')
+
+
+def mix(a: str, b: str, k: float) -> str:
+    return "#" + "".join(f"{round(int(a[i:i + 2], 16) * (1 - k) + int(b[i:i + 2], 16) * k):02x}" for i in (1, 3, 5))
+
+
+def cube(color: str, x: float, y: float, r: float) -> str:
+    w, q = r * .88, r * .5
+    faces = ((f"M{x} {y - r}L{x + w:.1f} {y - r + q}L{x} {y - r + 2 * q}L{x - w:.1f} {y - r + q}Z", 0),
+             (f"M{x - w:.1f} {y - r + q}L{x} {y}V{y + r}L{x - w:.1f} {y + q}Z", .26), (f"M{x + w:.1f} {y - r + q}L{x} {y}V{y + r}L{x + w:.1f} {y + q}Z", .48))
+    return "".join(f'<path d="{d}" fill="{mix(color, "#121110", k)}"/>' for d, k in faces)
 
 
 def hero(t: dict[str, str]) -> str:
-    css = "@keyframes dot { from { opacity: 0; } } .dot { animation: dot .6s both; }\n@media (prefers-reduced-motion: reduce) { .dot { animation: none; } }\n"
-    body = "\n".join([
-        dots(t, 9, 58, 52, 4.6, 1.5),
-        '<text x="112" y="82" font-size="32" font-weight="400" letter-spacing="-.6">thinkzero</text>',
-        '<text class="mono dim" x="58" y="156" font-size="15" letter-spacing="2.6">A CLI FOR AGENT FLEETS</text>',
-        '<text x="54" y="234" font-size="74" font-weight="300" letter-spacing="-3.3">Keep your agents</text>',
-        '<text x="54" y="310" font-size="74" font-weight="300" letter-spacing="-3.3">in sync<tspan class="hot">.</tspan></text>',
-        dots(t, 34, 902, 62, 7.2, 1.9, fade=True),
-    ])
-    return svg(1200, 360, "thinkzero. A CLI for agent fleets. Keep your agents in sync.", sheet(t, css), body)
+    """The home page: five harnesses above, one world below, and the mark where their lines meet."""
+    cx, half, deep, top, plate, meet, k = 644, 184, 44, 250, 7, 158, 3.6
+    dark = t["bg"] == "#1a1917"
+    at = lambda a, c, dy=0: (cx + (a - c) * half / 2, top + (a + c) * deep / 2 + dy)
+    poly = lambda pts, fill, line, extra="": f'<path d="M{"L".join(f"{x:.1f} {y:.1f}" for x, y in pts)}Z" fill="{fill}" stroke="{line}" {extra}/>'
+    g = lambda i: -1 + i / 4
+    cell = lambda i, j, fill, extra: poly([at(g(i), g(j)), at(g(i + 1), g(j)), at(g(i + 1), g(j + 1)), at(g(i), g(j + 1))], fill, "none", extra)
+    out = [mark(t, 30, 24, 1.33), '<text x="70" y="48" font-size="20" letter-spacing="-.4">thinkzero</text>',
+           '<text x="36" y="164" font-size="52" font-weight="300" letter-spacing="-2.2">Keep your</text>',
+           f'<text x="36" y="220" font-size="52" font-weight="300" letter-spacing="-2.2">agents in sync<tspan class="hot">.</tspan></text>',
+           '<text class="mid" x="38" y="262" font-size="16.5">Connect agents across harnesses through</text>',
+           '<text class="mid" x="38" y="286" font-size="16.5">one shared world they can query.</text>']
+    sides = ("#23211f", "#171615", "#262422", "#6d6a63") if dark else ("#ecece7", "#dfdfd9", "#ffffff", "#b9b9b2")
+    for n in (2, 1, 0):  # three stacked plates, the top one a grid where each harness leaves its record
+        dy = n * (plate + 5)
+        out.append(f'<g opacity="{(1, .55, .3)[n]}">' + poly([at(-1, 1, dy), at(1, 1, dy), at(1, 1, dy + plate), at(-1, 1, dy + plate)], sides[0], sides[3])
+                   + poly([at(1, 1, dy), at(1, -1, dy), at(1, -1, dy + plate), at(1, 1, dy + plate)], sides[1], sides[3])
+                   + poly([at(-1, -1, dy), at(1, -1, dy), at(1, 1, dy), at(-1, 1, dy)], sides[2], sides[3]) + "</g>")
+    for n in range(1, 8):
+        (a, b), (c, d), (e, f), (h, i) = at(g(n), -1), at(g(n), 1), at(-1, g(n)), at(1, g(n))
+        out.append(f'<path class="line" d="M{a:.1f} {b:.1f}L{c:.1f} {d:.1f}M{e:.1f} {f:.1f}L{h:.1f} {i:.1f}"/>')
+    for i, j, op in ((0, 3, .2), (1, 1, .1), (3, 7, .14), (5, 6, .22), (6, 4, .1), (7, 1, .16), (5, 0, .1), (0, 6, .1), (3, 1, .2), (6, 7, .1), (1, 4, .12), (7, 5, .14)):
+        out.append(cell(i, j, t["fg"], f'opacity="{op if dark else op * .7:.2f}"'))
+    names = (("claude", "Claude", "Code"), ("codex", "", "Codex"), ("pi", "", "Pi"), ("cursor", "Grok", "Build"), ("shell", "Any", "shell"))
+    y0, up, down = 84, meet - 8.4 * k, meet + 8.4 * k
+    for n, ((agent, above, below), spot) in enumerate(zip(names, ((2, 6), (2, 4), (4, 4), (4, 2), (6, 2)))):
+        x, a, c = cx + (n - 2) * 80, cx + (n - 2) * 3.3 * k, cx + (n - 2) * 3 * k
+        mx, my = at(g(spot[0] + .5), g(spot[1] + .5))
+        v, w = up - y0, my - down
+        out.append(cell(*spot, t[agent], 'opacity=".92"'))
+        out.append(f'<path d="M{x} {y0}C{x} {y0 + v * .62:.1f} {a:.1f} {up - v * .5:.1f} {a:.1f} {up:.1f}M{c:.1f} {down:.1f}C{c:.1f} {down + w * .5:.1f} {mx:.1f} {my - w * .62:.1f} {mx:.1f} {my:.1f}" '
+                   f'fill="none" stroke="{t[agent]}" stroke-width="1.7" stroke-linecap="round"/>')
+        out.append(cube(t[agent], x, 74, 10))
+        out += [f'<text class="{agent}" x="{x}" y="{y}" font-size="14" text-anchor="middle">{word}</text>' for word, y in ((above, 38), (below, 55)) if word]
+    out.append(mark(t, cx - 12 * k, meet - 12 * k, k))
+    label = "thinkzero. Keep your agents in sync. Claude Code, Codex, Pi, Grok Build and any shell connect through tz to one shared world."
+    return svg(880, 340, label, sheet(t), "\n".join(out))
 
 
-# The fleet picture. Each row: step, seat, kind, text. A log row and a terminal line may share a step.
-TERMS = [("claude", "claude-1", "Claude Code"), ("codex", "codex-1", "Codex"), ("pi", "pi-1", "Pi")]
-LINES = [
-    (1, "claude", "cmd", "tz claim billing.py"),
-    (4, "claude", "say", "renames total to amount"),
-    (5, "claude", "cmd", 'tz done "total → amount"'),
-    (2, "codex", "cmd", "tz claim billing.py"),
-    (3, "codex", "out", "exit 3 · claude-1 holds it"),
-    (4, "codex", "say", "takes the tests instead"),
-    (8, "codex", "cmd", "tz brief"),
-    (9, "codex", "out2", "claude-1: total → amount"),
-    (6, "pi", "cmd", "tz brief"),
-    (7, "pi", "out2", "claude-1: total → amount"),
-    (10, "pi", "cmd", "tz claim report.py"),
-    (11, "pi", "say", "writes amount in the report"),
-]
-LOG = [(1, "claude", "claim", "billing.py"), (2, "codex", "overlap", "billing.py · held by claude-1"),
-       (5, "claude", "done", "billing.py · total → amount"), (10, "pi", "claim", "report.py")]
-LOOP, FIRST, GAP = 18.0, 0.8, 1.1
-START = 14.0  # the loop opens on its full frame, so a paused or still render shows every line
+# What tz prints, shortened to the words that matter. Checked against tz 2.6.6.
+TURNS = [("claude", "Claude Code", 'tz claim api.py "rename a field"', "ok claim api.py", ""),
+         ("codex", "Codex", 'tz claim api.py "fix rounding"', "overlap: claude is editing api.py (rename a field)", "exit 3"),
+         ("pi", "Pi", 'tz claim tests.py "cover the rename"', "ok claim tests.py", ""),
+         ("claude", "Claude Code", 'tz done "the field is renamed"', "", ""),
+         ("codex", "Codex", "tz brief", "done claude: the field is renamed", "")]
 
 
 def fleet(t: dict[str, str]) -> str:
-    at = lambda step: (FIRST + (step - 1) * GAP) / LOOP * 100
-    css = [".s, .p { opacity: 0; }"]
-    for step in range(1, 12):
-        p = at(step)
-        css.append(f"@keyframes s{step} {{ 0%, {p:.2f}% {{ opacity: 0; }} {p + 1.6:.2f}%, 97% {{ opacity: 1; }} 100% {{ opacity: 0; }} }}")
-        css.append(f".s{step} {{ animation: s{step} {LOOP}s linear -{START}s infinite; }}")
-        # The dot on the wire: down for a write, up for a read.
-        for name, a, b in (("w", 0, 38), ("r", 38, 0)):
-            css.append(f"@keyframes {name}{step} {{ 0%, {p:.2f}% {{ opacity: 0; transform: translateY({a}px); }} {p + .1:.2f}% {{ opacity: 1; transform: translateY({a}px); }} "
-                       f"{p + 4:.2f}% {{ opacity: 1; transform: translateY({b}px); }} {p + 4.1:.2f}%, 100% {{ opacity: 0; transform: translateY({b}px); }} }}")
-            css.append(f".{name}{step} {{ animation: {name}{step} {LOOP}s linear -{START}s infinite; }}")
-    css.append("@media (prefers-reduced-motion: reduce) { .s { animation: none; opacity: 1; } .p { animation: none; opacity: 0; } }")
-    out, xs = [], {}
-    for k, (agent, seat, name) in enumerate(TERMS):
-        x = 40 + k * 384
-        xs[agent] = x
-        out.append(f'<rect class="card" x="{x}" y="40" width="352" height="196" rx="14"/><line class="line" x1="{x}" y1="78" x2="{x + 352}" y2="78"/>')
-        out.append("".join(f'<circle class="knob" cx="{x + 20 + i * 14}" cy="59" r="4"/>' for i in range(3)))
-        out.append(f'<text class="mono {agent}" x="{x + 68}" y="63.5" font-size="12.5" font-weight="500">{seat}</text>')
-        out.append(f'<text class="mono dim" x="{x + 336}" y="63.5" font-size="11.5" text-anchor="end">{name}</text>')
-        out.append(f'<line class="wire" x1="{x + 176}" y1="237" x2="{x + 176}" y2="283"/>')
-        rows = [row for row in LINES if row[1] == agent]
-        for i, (step, _, kind, text) in enumerate(rows):
-            lead, cls = {"cmd": ("$ ", ""), "out": ("  ", " hot2"), "out2": ("  ", " mid"), "say": ("# ", " dim")}[kind]
-            lead = f'<tspan class="faint">{lead}</tspan>' if kind == "cmd" else lead
-            out.append(f'<text class="mono s s{step}{cls}" x="{x + 18}" y="{106 + i * 25}" font-size="13" xml:space="preserve">{lead}{esc(text)}</text>')
-            if kind in ("out", "out2"):
-                out.append(f'<circle class="p r{step}" cx="{x + 176}" cy="241" r="4" fill="{t["mid"]}"/>')
-    out.append('<rect class="surface" x="40" y="284" width="1120" height="212" rx="14"/>')
-    out.append('<text class="mono dim" x="64" y="318" font-size="11.5" letter-spacing="1.8">SHARED LOG</text>'
-               '<text class="mono dim" x="1136" y="318" font-size="11.5" text-anchor="end">one local file · append only</text>')
-    for i, (step, agent, verb, what) in enumerate(LOG):
-        y = 336 + i * 38
-        seat = next(s for a, s, _ in TERMS if a == agent)
-        vcls = "hot2" if verb == "overlap" else "mid"
-        out.append(f'<line class="line" x1="64" y1="{y}" x2="1136" y2="{y}"/>')
-        out.append(f'<g class="s s{step}" font-size="13.5"><text class="mono faint" x="64" y="{y + 25}">{i + 1}</text><text class="mono {agent}" x="100" y="{y + 25}">{seat}</text>'
-                   f'<text class="mono {vcls}" x="220" y="{y + 25}">{verb}</text><text class="mono mid" x="330" y="{y + 25}">{esc(what)}</text></g>')
-        out.append(f'<circle class="p w{step}" cx="{xs[agent] + 176}" cy="241" r="4" fill="{t[agent]}"/>')
-    label = "Claude Code, Codex and Pi work in one repository. Each writes to one shared log and reads it before it edits."
-    return svg(1200, 536, label, sheet(t, "\n".join(css) + "\n"), "\n".join(out))
+    out, y = [], 46
+    for agent, name, command, answer, code in TURNS:
+        out.append(f'<text class="mono {agent}" x="32" y="{y}" font-size="16">{name}</text><text class="mono" x="190" y="{y}" font-size="16"><tspan class="faint">$ </tspan>{esc(command)}</text>')
+        if answer:
+            y += 25
+            out.append(f'<text class="mono mid" x="190" y="{y}" font-size="16">{esc(answer)}{f"<tspan class={chr(34)}hot2{chr(34)}>  {code}</tspan>" if code else ""}</text>')
+        y += 35
+    label = "Three agents in one repository. Claude Code claims a file. Codex claims the same file, is told Claude Code holds it and why, and the claim exits with code 3. Pi claims another file. Claude Code finishes, and Codex reads that in its brief."
+    return svg(880, y - 10, label, sheet(t), "\n".join(out))
 
 
-def shift(t: dict[str, str]) -> str:
-    out = ['<rect class="card" x="40" y="40" width="440" height="380" rx="16"/>',
-           '<text class="mono dim" x="64" y="80" font-size="11.5" letter-spacing="1.8">ALONE</text>',
-           '<text x="64" y="112" font-size="20" font-weight="500" letter-spacing="-.3">Each agent sees only its own context</text>']
-    for k, agent in enumerate(("claude", "codex", "pi")):
-        x = 64 + k * 134
-        out.append(f'<rect class="dash" x="{x}" y="158" width="124" height="156" rx="12"/><line class="wire" x1="{x + 62}" y1="214" x2="{x + 62}" y2="258"/>')
-        out.append(f'<rect class="card" x="{x + 12}" y="170" width="100" height="44" rx="9"/><text class="mid" x="{x + 62}" y="197" font-size="14" text-anchor="middle">Context</text>')
-        out.append(f'<rect class="{agent}-box" x="{x + 12}" y="258" width="100" height="44" rx="9"/><text class="{agent}" x="{x + 62}" y="285" font-size="14" font-weight="500" text-anchor="middle">Agent</text>')
-    out.append('<text class="mid" x="64" y="372" font-size="14.5">Two reach for the same file,</text><text class="mid" x="64" y="393" font-size="14.5">and neither knows.</text>')
-    out += ['<rect class="card" x="504" y="40" width="656" height="380" rx="16"/>',
-            '<text class="mono dim" x="528" y="80" font-size="11.5" letter-spacing="1.8">TOGETHER</text>',
-            '<text x="528" y="112" font-size="20" font-weight="500" letter-spacing="-.3">Every agent sees one shared world</text>']
-    for k, (agent, name) in enumerate((("claude", "Claude Code"), ("codex", "Codex"), ("cursor", "Cursor"), ("pi", "Pi"))):
-        x = 528 + k * 156
-        out.append(f'<rect class="{agent}-box" x="{x}" y="150" width="140" height="44" rx="10"/>'
-                   f'<text class="mono {agent}" x="{x + 70}" y="177" font-size="13" font-weight="500" text-anchor="middle">{name}</text>')
-        out.append(f'<line class="wire" x1="{x + 70}" y1="194" x2="{x + 70}" y2="226"/>')
-    out.append('<rect class="band" x="528" y="226" width="608" height="44" rx="9"/>'
-               '<text class="mono hot2" x="832" y="253" font-size="12.5" font-weight="500" letter-spacing=".9" text-anchor="middle">TZ · read · claim · act · cite · wake</text>')
-    out.append('<rect class="surface" x="528" y="282" width="608" height="44" rx="9"/>'
-               '<text class="mono mid" x="552" y="309" font-size="12">WORLD · who holds what · what changed · what is free</text>')
-    out.append('<text class="mid" x="528" y="372" font-size="14.5">Each harness keeps its own loop. tz is the layer underneath,</text>'
-               '<text class="mid" x="528" y="393" font-size="14.5">and every agent reads it before it acts.</text>')
-    label = "Alone, each agent sees only its own context. With tz, Claude Code, Codex, Cursor and Pi share one layer underneath: they read the world, claim what they touch, act, cite what they read and wake whoever is next."
-    return svg(1200, 460, label, sheet(t), "\n".join(out))
+def moments(t: dict[str, str]) -> str:
+    out = ['<text class="dim" x="32" y="42" font-size="14" letter-spacing="1.2">YOUR HARNESS</text><text class="dim" x="604" y="42" font-size="14" letter-spacing="1.2">THE SHARED LOG</text>',
+           '<rect class="surface" x="590" y="58" width="258" height="284" rx="8"/><path class="wire" d="M62 90V300"/>',
+           '<path class="wire" d="M48 300h-8a16 16 0 0 1-16-16V176a16 16 0 0 1 16-16h5m-5-5 5 5-5 5"/>']
+    rows = (("A session starts", "What changed?", "Direction, mail, news", 0), ("Before an edit", "Is the file free?", "Who holds it, and why", 0),
+            ("Work goes on", "Only what touches the work", "A new direction or message", 1), ("The session idles", "Mail starts the next turn", "Mail for this session", 1))
+    for n, (moment, say, held, tell) in enumerate(rows):
+        y, color = 92 + n * 70, t["hot"] if tell else t["fg"]
+        out.append(f'<circle cx="62" cy="{y - 2}" r="14" fill="{t["bg"]}" stroke="{t["fg"]}"/><text x="62" y="{y + 3}" font-size="15" text-anchor="middle">{n + 1}</text><text x="88" y="{y + 4}" font-size="17">{moment}</text>')
+        arrow = f"M574 {y + 6}H270m7-6-7 6 7 6" if tell else f"M270 {y + 6}H574m-7-6 7 6-7 6"
+        out.append(f'<text x="422" y="{y - 5}" font-size="15.5" text-anchor="middle">{say}</text><path d="{arrow}" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>')
+        out.append(f'<rect class="card" x="602" y="{y - 21}" width="234" height="42" rx="6"/><text x="618" y="{y + 5}" font-size="15.5">{held}</text>')
+    for x, text, color, arrow in ((32, "The agent asks", t["fg"], "M32 367h24m-5-4 5 4-5 4"), (200, "tz tells it", t["hot"], "M224 367h-24m5-4-5 4 5 4")):
+        out.append(f'<path d="{arrow}" fill="none" stroke="{color}" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><text class="mid" x="{x + 34}" y="372" font-size="15">{text}</text>')
+    label = "tz touches a harness at four moments. When a session starts, the agent asks what changed. Before an edit, it asks if the file is free. While work goes on, tz tells it only what touches the work. When the session idles, mail starts the next turn."
+    return svg(880, 392, label, sheet(t), "\n".join(out))
+
+
+def layers(t: dict[str, str]) -> str:
+    out = []
+    for n, (agent, name) in enumerate((("claude", "Claude Code"), ("codex", "Codex"), ("pi", "Pi"))):
+        x = 28 + n * 192
+        out.append(f'<rect class="{agent}-box" x="{x}" y="28" width="180" height="226" rx="8"/><text class="{agent}" x="{x + 14}" y="54" font-size="16" font-weight="500">{name}</text>')
+        for inset, y in ((12, 66), (24, 104)):
+            out.append(f'<rect x="{x + inset}" y="{y}" width="{180 - 2 * inset}" height="{254 - inset - y}" rx="7" fill="{t["bg"]}" fill-opacity=".7" stroke="{t["edge2"]}"/>')
+        out.append(f'<text class="{agent}" x="{x + 24}" y="90" font-size="14">its own plans</text><rect class="{agent}-box" x="{x + 36}" y="148" width="108" height="70" rx="6"/>'
+                   f'<text class="{agent}" x="{x + 90}" y="188" font-size="15" text-anchor="middle">model</text>')
+        out.append(f'<path d="M{x + 64} 254v24m26-24v24m26-24v24M{x + 64} 312v24m26-24v24m26-24v24" stroke="{t[agent]}" stroke-opacity=".8"/>')
+    out.append('<rect class="band" x="28" y="278" width="564" height="34" rx="8"/><text class="hot2" x="310" y="300" font-size="15.5" text-anchor="middle">query  ·  leave a trace</text>')
+    out.append('<rect class="surface" x="28" y="336" width="564" height="76" rx="8"/>')
+    for n, word in enumerate(("Shared plan", "Claims", "Decisions", "Evidence", "History")):
+        x = 84 + n * 113
+        out.append(f'<rect x="{x - 4}" y="356" width="8" height="8" rx="2" fill="{t["fg"]}"/><text x="{x}" y="392" font-size="15" text-anchor="middle">{word}</text>')
+    notes = ((44, "Harness engineering", ("one agent’s loop, plans,", "tasks and subagents"), 42), (126, "Context engineering", ("what one model sees",), 124),
+             (190, "Prompt engineering", ("what you say to one model",), 188), (272, "Coordination engineering", ("what each agent queries,", "and the trace it leaves"), 294), (362, "The world", ("the state every", "harness shares"), 374))
+    for y, name, lines, wire in notes:
+        start = 582 if y in (126,) else 556 if y == 190 else 594
+        out.append(f'<path class="wire" d="M{start} {wire}H624"/><text class="{"hot2" if name.startswith("Coord") else ""}" x="636" y="{y + 4}" font-size="16.5" font-weight="500">{name}</text>')
+        out += [f'<text class="mid" x="636" y="{y + 25 + i * 20}" font-size="15">{line}</text>' for i, line in enumerate(lines)]
+    label = "Prompt, context and harness engineering each work inside one agent. Coordination engineering works between harnesses: Claude Code, Codex and Pi query one shared world of plans, claims, decisions, evidence and history, and leave a trace in it."
+    return svg(880, 440, label, sheet(t), "\n".join(out))
+
+
+def query(t: dict[str, str]) -> str:
+    out = ['<text class="mid" x="32" y="44" font-size="15.5">An agent asks, from any harness</text>',
+           '<text class="mid" x="430" y="44" font-size="15.5">The world log answers with <tspan fill="' + t["fg"] + '">2 of 8 records</tspan></text>',
+           '<path class="wire" d="M397 28V148M397 240V400"/><text class="hot2" transform="translate(402 194) rotate(-90)" font-size="15" text-anchor="middle">The edge</text>']
+    for n, ask in enumerate(("Who holds what?", "What changed since I last looked?", "What was decided?")):
+        y = 62 + n * 54
+        out.append(f'<rect class="card" x="32" y="{y}" width="332" height="44" rx="6"{f" style={chr(34)}stroke:{t["fg"]}{chr(34)}" if n == 0 else ""}/><text class="{"" if n == 0 else "dim"}" x="48" y="{y + 27}" font-size="16">{ask}</text>')
+    rows = (("shell", "Plan", "You set the plan"), ("claude", "Claim", "Claude Code holds a file"), ("claude", "Decision", "Claude Code picks an interface"), ("codex", "Evidence", "Codex runs the tests"),
+            ("pi", "Claim", "Pi holds another file"), ("shell", "Plan", "You change the plan"), ("codex", "Decision", "Codex changes the interface"), ("pi", "Handoff", "Pi says who is next"))
+    out.append('<rect class="surface" x="430" y="62" width="418" height="336" rx="8"/>')
+    for n, (agent, kind, text) in enumerate(rows):
+        y, hit = 62 + n * 42, kind == "Claim"
+        if hit:
+            out.append(f'<rect class="card" x="430" y="{y}" width="418" height="42"/>')
+        elif n:
+            out.append(f'<path class="line" d="M430 {y}h418"/>')
+        cls = "" if hit else "dim"
+        out.append(f'<rect class="{agent}" x="446" y="{y + 16}" width="10" height="10" rx="2.5" opacity="{1 if hit else .45}"/><text class="{cls}" x="470" y="{y + 26}" font-size="15.5"{" font-weight=" + chr(34) + "500" + chr(34) if hit else ""}>{kind}</text>'
+                   f'<text class="{cls}" x="558" y="{y + 26}" font-size="15.5">{text}</text>')
+    label = "An agent in any harness asks the world log who holds what. The log answers with the two claims out of its eight records of plans, claims, decisions, evidence and handoffs."
+    return svg(880, 426, label, sheet(t), "\n".join(out))
 
 
 def handoff(t: dict[str, str]) -> str:
@@ -200,7 +215,7 @@ def handoff(t: dict[str, str]) -> str:
 def main() -> None:
     OUT.mkdir(parents=True, exist_ok=True)
     for theme, colors in THEMES.items():
-        for name, draw in (("hero", hero), ("fleet", fleet), ("shift", shift), ("handoff", handoff)):
+        for name, draw in (("hero", hero), ("fleet", fleet), ("moments", moments), ("layers", layers), ("shift", layers), ("query", query), ("handoff", handoff)):
             path = OUT / f"{name}-{theme}.svg"
             path.write_text(draw(colors), encoding="utf-8")
             print(path.relative_to(OUT.parent.parent))

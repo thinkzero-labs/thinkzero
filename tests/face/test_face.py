@@ -1,4 +1,4 @@
-"""Standalone unit, security, resilience, and performance tests for `tz.face`."""
+"""Standalone unit, security, resilience, and performance tests for the daemon, hooks and MCP session."""
 
 from __future__ import annotations
 
@@ -20,26 +20,11 @@ import unittest
 from dataclasses import dataclass
 from unittest import mock
 
-from tz.face import (
-    MAX_CLI_TTL,
-    MAX_MCP_TTL,
-    PROTOCOL_VERSION,
-    SERVER_INFO,
-    TicketError,
-    TranscriptTailer,
-    ensure_key,
-    format_alert,
-    issue_ticket,
-    make_invite,
-    query_peek,
-    read_join_code,
-    run_join_relay,
-    run_peek,
-    run_ticket_relay,
-    serve,
-    valid_code,
-    verify_ticket,
-)
+from tz.daemon.auth import ensure_key, issue_ticket, make_invite, read_join_code, TicketError, valid_code, verify_ticket, MAX_CLI_TTL, MAX_MCP_TTL
+from tz.daemon.server import serve
+from tz.hooks.urgent import format_alert, query_peek, run_peek
+from tz.mcp.session import PROTOCOL_VERSION, SERVER_INFO
+from tz.mcp.stdio import run_join_relay, run_ticket_relay, TranscriptTailer
 from tz.daemon.auth import read_secret_file
 
 
@@ -1140,7 +1125,7 @@ class TestPeekAndBenchmark(FaceTestBase):
                 self.assertEqual(format_alert({"cancelled": True}), "tz alert: task cancelled")
 
                 # CLI --claude-hook vs default plain flag
-                from tz.face import peek as peek_mod
+                from tz.hooks import urgent as peek_mod
 
                 cli_hook = io.StringIO()
                 with mock.patch.object(sys, "stdout", cli_hook):
@@ -1193,12 +1178,16 @@ class TestPeekAndBenchmark(FaceTestBase):
                 self.assertEqual(h.close(), 0)
 
 
-class TestFaceStdlibWall(unittest.TestCase):
-    def test_face_has_only_stdlib_imports_and_no_subprocesses(self) -> None:
-        face_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "tz", "face"))
+class TestSocketLayerStdlibWall(unittest.TestCase):
+    """The socket layer stays stdlib only and starts no process. `tz.daemon.process` holds the subprocess calls."""
+
+    SOCKET_LAYER = ("daemon/server.py", "daemon/auth.py", "mcp/session.py", "mcp/transport.py", "mcp/stdio.py", "cli/client.py")
+
+    def test_socket_layer_has_only_stdlib_imports_and_no_subprocesses(self) -> None:
+        face_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src", "tz"))
         stdlib = sys.stdlib_module_names
-        py_files = [f for f in os.listdir(face_dir) if f.endswith(".py")]
-        self.assertGreaterEqual(len(py_files), 5)
+        py_files = [f for f in self.SOCKET_LAYER if os.path.isfile(os.path.join(face_dir, f))]
+        self.assertEqual(len(py_files), len(self.SOCKET_LAYER))
 
         for fname in sorted(py_files):
             path = os.path.join(face_dir, fname)

@@ -20,7 +20,7 @@ function h(tag, props, ...kids) {
 const btn = (text, cls, onclick, props) => h('button', { type: 'button', class: cls, text, onclick, ...props });
 
 let W = null, RX = {}, IX = new Map(), KEYS = new Map(), BYSEQ = new Map();
-let stale = true, busy = null, again = false, asking = false, lastOk = 0, lastTry = 0, took = 0, lastRender = 0, pending = false, toastTimer;
+let stale = true, busy = null, again = false, asking = false, lastOk = 0, lastTry = 0, took = 0, lastRender = 0, pending = false, picked = 0, toastTimer;
 let route = parse();
 // Looked up by project, seat and record names, so no inherited names like constructor.
 const bare = o => Object.assign(Object.create(null), o);
@@ -73,7 +73,7 @@ function sv(tag, attrs, ...kids) {
 const entered = e => e.key === 'Enter' && !e.isComposing && e.keyCode !== 229;   // 229: Safari ends a composition with an Enter that means only that
 const cut = (t, n) => t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t;
 // Rows of the one needs list, without plain replies: a reply waits for a check, it does not block anyone.
-const pressing = f => W.needs.filter(r => r.kind !== 'reply' && f(r));
+const pressing = f => W.needs.filter(r => r.kind !== 'reply' && !r.unclear && f(r));
 const sumOf = name => W.summaries[name || ''] || null;
 function openKey(key) {
   const r = KEYS.get(key);
@@ -158,6 +158,7 @@ function fold(key, label, note, body) {
 function toast(text) {
   const t = $('toast');
   t.textContent = text; t.hidden = false;
+  t.style.bottom = W && here() && !$('peek').hidden ? Math.round(innerHeight - $('peek').getBoundingClientRect().top) + 10 + 'px' : '';   // over the box, not on it
   clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, 4200);
 }
 async function copy(text, button) {
@@ -186,15 +187,16 @@ async function save(data, done) {
 // ---------- routing
 function parse() {
   let p = [];
-  try { p = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent); } catch { }   // a broken link opens Now
+  try { p = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent); } catch { }   // a broken link opens the home
   if (p[0] === 'p' && p[1]) return { view: p[2] === 'new' || p[2] === 'tell' ? 'compose' : p[2] === 'handoff' ? 'handoff' : 'project', project: p[1], tell: p[2] === 'tell' };
   if (p[0] === 't' && p[1]) return { view: 'thread', thread: p[1], mid: p[2] || '' };
   if (p[0] === 'r' && p[1]) return { view: 'request', thread: p[1] };
-  if (p[0] === 'a' && p[1]) return { view: 'agent', seat: p[1] };
+  if (p[0] === 'a' && p[1]) return { view: 'agent', seat: p[1], dial: p[1] === 'coordinator' && p[2] === 'autopilot' };
   if (p[0] === 'agents') return { view: 'agents' };
   if (p[0] === 'new') return { view: 'fresh' };
   if (p[0] === 'projects') return { view: 'projects' };
-  return { view: p[0] === 'activity' ? 'activity' : 'now' };
+  if (p[0] === 'needs' || p[0] === 'now') return { view: 'now' };
+  return p[0] === 'activity' ? { view: 'activity' } : { view: 'home', seat: 'coordinator' };
 }
 const go = hash => { if (location.hash === hash) { route = parse(); render(true); } else location.hash = hash; };
 window.addEventListener('hashchange', () => { route = parse(); menu(false); ui.verify = ui.goal = ui.switching = null; render(true); });
@@ -226,7 +228,7 @@ drawer.addEventListener('click', e => { if (e.target === drawer) drawer.close();
 drawer.addEventListener('close', () => { ui.shown = null; });
 function openRecord(x, back) {
   ui.shown = x.seq;
-  const need = W.needs.find(n => n.record?.seq === x.seq);
+  const need = W.needs.find(n => [n.record, ...n.also || []].some(r => r?.seq === x.seq));
   const links = (x.links || []).map(l => [BYSEQ.get(l.seq), l.reason]).filter(([a]) => a);
   const cmd = 'tz get ' + x.key + ' --full';
   const copyCmd = btn('Copy command', 'btn', () => copy(cmd, copyCmd));
@@ -241,7 +243,7 @@ function openRecord(x, back) {
     h('p', { class: 'note', text: 'This is the latest revision in the fleet log, with secrets redacted. The command prints the full record.' }),
     h('div', { class: 'actions' }, copyCmd,
       x.channel ? btn('Ask an agent', 'btn', () => { drawer.close(); startDraft({ kind: 'new', project: x.channel, title: '', body: 'Start with ' + x.key + ' (log #' + x.seq + ', ' + x.seat + ').\nCheck what still holds and what changed. Reply with evidence.' }); }) : null,
-      need ? btn('Set aside', 'btn', async () => { await save({ op: 'aside', id: need.options.some(o => o.record) ? need.was : 'fleet:' + need.id, on: true }, 'Set aside here. The fleet is unchanged.'); drawer.close(); }) : null),
+      need ? btn('Set aside', 'btn', async () => { await save({ op: 'aside', id: need.options.some(o => o.record) ? need.was.split(' ').find(w => w.endsWith(':' + x.seq)) || need.was : 'fleet:' + need.id, on: true }, 'Set aside here. The fleet is unchanged.'); drawer.close(); }) : null),
     x.channel ? h('p', { class: 'note' }, 'Filed under ', h('a', { class: 'ref', href: '#/p/' + x.channel, onclick: () => drawer.close(), text: x.channel }), ' by keyword. That is a guess, not ownership.') : null,
     links.length ? [h('div', { class: 'label', text: 'Linked in the log' }), h('ul', { class: 'rows' }, links.map(([a, reason]) => {
       const b = btn('', 'row', () => openRecord(a, () => openRecord(x, back)));
@@ -265,42 +267,46 @@ function rich(text) {
   return out;
 }
 
-// ---------- sidebar: what needs the person, then every agent by whether it waits, works or is quiet. Projects and Activity are one link each
-const MOST = 6;   // working agents to show before the rest folds
+// What an agent wrote, with the marks agents write shown as what they mean: bold, code, headings and lists. Only text and elements made here, never HTML from the log.
+// A heading needs a line after it: a report, and a message with a secret taken out, come as one line, and all of it would be the heading.
+function prose(text) {
+  const out = [], put = to => out.push(rich(text.slice(last, to).replace(/^([ \t]*)[-*] /gm, (all, by, i) => last + i && text[last + i - 1] !== '\n' ? all : by + '• ')));
+  let last = 0;
+  for (const m of text.matchAll(/^```[\w+.-]*[ \t]*\n([\s\S]*?)\n```[ \t]*$|(`{1,3})([^`\n]+)\2|(^|[^\w/*])\*\*(?=[^\s*/])([^\n]*?[^\s*])\*\*(?![\w/*])|^#{1,6} +(\S[^\n]*)(?=\n)/gm)) {
+    put(m.index + (m[4] || '').length); last = m.index + m[0].length;
+    const strong = m[5] || m[6], code = m[1] ?? m[3];
+    out.push(strong ? h('b', {}, prose(strong)) : h('code', {}, rich(code)));
+  }
+  put(text.length);
+  return out;
+}
+
+// ---------- sidebar: the home, Activity, and the agents that match what is typed in the finder
 function renderSide() {
   const n = decisions().length, q = find.value.trim().toLowerCase(), said = a => W.changes.find(c => c.seat === a.seat);
   const link = (href, label, on, trail) => h('a', { class: 'nav', href, 'aria-current': on ? 'page' : null, 'data-fid': 'nav' + href }, h('span', { class: 'grow', text: label }), trail);
   const row = a => {
-    const mine = decisions().filter(r => r.seats.includes(a.seat)).length, last = said(a)?.title, news = a.drive ? 'Waiting for you to drive' : last && last.slice(0, 40) !== a.plan.slice(0, 40) ? last : a.files.length ? 'Holds ' + a.files[0] : LIFE[a.state];
-    const e = h('a', { class: 'nav agent', href: '#/a/' + a.seat, 'aria-current': route.view === 'agent' && route.seat === a.seat ? 'page' : null, 'data-fid': 'side' + a.seat, title: [a.seat, a.plan].filter(Boolean).join(': ') }, icon(a.clash ? 'hot' : a.state),
-      h('span', { class: 'grow' }, h('span', { class: 'what', text: a.plan || a.seat }), h('small', { text: a.plan ? a.seat + ' · ' + news : news })),
+    const mine = decisions().filter(r => r.seats.includes(a.seat)).length, last = said(a)?.title, doing = a.seat === HUB && dialOn() ? 'Autopilot: ' + dialSays().toLowerCase() : a.drive ? 'Waiting for you to drive' : a.plan || last || (a.files.length ? 'Holds ' + a.files[0] : LIFE[a.state]);
+    const e = h('a', { class: 'nav agent', href: '#/a/' + a.seat, 'aria-current': route.view === 'agent' && route.seat === a.seat ? 'page' : null, 'data-fid': 'side' + a.seat, title: [a.seat, a.plan].filter(Boolean).join(': ') }, icon(a.state),
+      h('span', { class: 'grow' }, h('span', { class: 'what', text: a.seat }), h('small', { text: doing })),
       mine ? h('span', { class: 'count', text: mine, title: mine + ' waiting on you' }) : h('small', { text: ago(a.acted) }));
     if (tint(a)) e.style.setProperty('--a', tint(a));
     return e;
   };
-  const group = (name, list, count) => list.length || count ? [h('div', { class: 'label' }, h('span', { text: name }), count === '' ? null : h('span', { text: count ?? list.length })), list.map(row)] : null;
-  const folded = (key, list, text) => !list.length ? null : [q ? null : btn((ui.open[key] ? 'Hide ' : '') + list.length + ' ' + text, 'nav', () => { ui.open[key] = !ui.open[key]; render(); }, { 'aria-expanded': String(!!ui.open[key]), 'data-fid': key }), q || ui.open[key] ? list.map(row) : null];
-  const hit = sorted().filter(a => !q || [a.seat, a.plan, said(a)?.title].join(' ').toLowerCase().includes(q)), asks = a => !!a.drive || decisions().some(r => r.seats.includes(a.seat)), rest = hit.filter(a => !asks(a));
-  const work = rest.filter(a => a.state === 'active'), held = rest.filter(a => a.state !== 'active' && busyWith(a)), idle = rest.filter(a => a.state !== 'active' && !busyWith(a)), few = q || ui.open.working || work.length <= MOST + 1 ? work : work.slice(0, MOST);
-  const above = working().length - work.length;   // the page counts them as working too, so the two numbers agree
+  const hit = q ? sorted().filter(a => [a.seat, a.plan, said(a)?.title].join(' ').toLowerCase().includes(q)) : [];
   $('nav').replaceChildren(...[
-    link('#/', 'Needs you', route.view === 'now', n ? h('span', { class: 'count', text: n, title: plural(n, 'thing') + (n === 1 ? ' needs you' : ' need you') }) : null),
-    group('Waiting on you', hit.filter(asks), ''),
-    group('Working', few, q || !above ? work.length : working().length + ', ' + above + ' above'),
-    few.length < work.length ? btn(work.length - few.length + ' more working', 'nav', () => { ui.open.working = true; render(); }, { 'data-fid': 'working' }) : null,
-    folded('quiet', held, 'quiet, holding work'), folded('idle', idle, 'with no work in hand'),
-    hit.length ? null : h('p', { class: 'empty', text: q ? 'No agent matches.' : 'No agents yet.' })].flat(Infinity).filter(Boolean));
-  $('foot').replaceChildren(link('#/agents', 'Timeline', route.view === 'agents'), link('#/activity', 'Activity', route.view === 'activity'),
-    link('#/projects', 'Projects', ['projects', 'project', 'compose', 'handoff', 'thread', 'request', 'fresh'].includes(route.view)));
+    link('#/', 'Home', route.view === 'home', n ? h('span', { class: 'count', text: n, title: plural(n, 'thing') + (n === 1 ? ' needs your call' : ' need your call') }) : null),
+    link('#/activity', 'Activity', route.view === 'activity'),
+    q ? [h('div', { class: 'label' }, h('span', { text: 'Agents' }), h('span', { text: hit.length })), hit.length ? hit.map(row) : h('p', { class: 'empty', text: 'No agent matches.' })] : null].flat(Infinity).filter(Boolean));
 }
-// The finder narrows the list and nothing else. Enter opens the agent of that name, else the first whose name starts so, else the first match. Who a message goes to does not change.
+// The finder lists the agents that match and does nothing else. Enter opens the agent of that name, else the first whose name starts so, else the first match. Who a message goes to does not change.
 const find = $('find');
 find.oninput = () => { if (W) renderSide(); };
 find.onkeydown = e => {
   const q = '#/a/' + find.value.trim().toLowerCase(), all = [...$('nav').querySelectorAll('a.agent')].map(a => a.getAttribute('href'));
   const first = all.find(x => x.toLowerCase() === q) ?? all.find(x => x.toLowerCase().startsWith(q)) ?? all[0];
-  if (entered(e) && find.value.trim() && first) { find.value = ''; go(first); }
-  else if (e.key === 'Escape') { e.stopPropagation(); find.value = ''; if (W) renderSide(); find.blur(); menu(false); if (held && BOARD.includes(route.view)) (box() || $('peek').querySelector('.rest'))?.focus(); }   // an open answer stays open. The keys go to its box, or to Close, so a stray Enter sends no choice
+  if (entered(e) && find.value.trim() && first) { e.preventDefault(); e.stopPropagation(); find.value = ''; go(first); }
+  else if (e.key === 'Escape') { e.stopPropagation(); find.value = ''; if (W) renderSide(); find.blur(); menu(false); if (here()) toEmpty(); else if (held && BOARD.includes(route.view)) (box() || $('peek').querySelector('.rest'))?.focus(); }   // an open answer stays open. The keys go to its box, or to Close, so a stray Enter sends no choice
 };
 
 // ---------- new reports, for Activity
@@ -436,7 +442,7 @@ function forkFrom(t, it) {
 function viewThread() {
   const t = W.threads.find(x => x.id === route.thread);
   if (!t && ui.sought !== route.thread) { ui.sought = route.thread; refresh(true); }   // a link can be newer than the last read
-  if (!t) return [h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Now' })), h('h1', { text: 'Thread not found' }), h('p', { class: 'lede', text: 'It is not in the fleet log this page can read.' })];
+  if (!t) return [h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Home' })), h('h1', { text: 'Thread not found' }), h('p', { class: 'lede', text: 'It is not in the fleet log this page can read.' })];
   const last = t.items.findLast(i => i.kind === 'request'), [lead, rest] = explain(t, last);
   const bad = ['undelivered', 'unmatched', 'cancelled'].includes(t.state), step = { queued: 0, read: 1, replied: 2, verified: 3 }[t.state] ?? 0;
   const own = t.sender === W.me, src = t.source && IX.get(t.source), current = currentOf(t);
@@ -515,7 +521,7 @@ function answerBox(r, it) {
 function viewRequest() {
   if (route.thread === 'new') return viewNewRequest();
   const r = reqOf(route.thread);
-  const back = h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Now' }));
+  const back = h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Home' }));
   if (!r) return [back, h('h1', { text: 'Request not found' }), h('p', { class: 'lede', text: 'It is not in the fleet log this page can read, or it finished more than a week ago.' })];
   const DID = { add: 'offered it', take: 'took it', note: 'checkpoint', hand: 'handed it off', cancel: 'cancelled it' };
   const item = (it, top) => {
@@ -541,7 +547,7 @@ function viewRequest() {
     h('div', { class: 'actions' }, r.reviewed ? null : btn('Mark #' + r.rev + ' reviewed', 'btn primary', () => save({ op: 'review', task: r.id, rev: r.rev }, 'Reviewed #' + r.rev + '. Stored on this computer only.'), { disabled: stale, 'data-fid': 'review' }),
       btn('Copy link', 'btn', e => copy(r.address + '@' + r.rev, e.currentTarget)))) : null;
   return [
-    h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Now' }), '·', 'Request ' + r.id),
+    h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Home' }), '·', 'Request ' + r.id),
     h('h1', { text: r.goal }),
     h('p', { class: 'lede', text: [TASKSTATE[r.status] || r.status, r.holder ? (r.status === 'running' ? 'held by ' : 'by ') + nameOf(r.holder) + (r.attempt ? ', attempt ' + r.attempt : '') : r.to ? 'for ' + nameOf(r.to) : 'for anyone', r.protected ? 'protected' : ''].filter(Boolean).join(' · ') }),
     r.objective !== r.goal ? h('div', { class: 'msg' }, h('div', { class: 'body' }, rich(r.objective))) : null,
@@ -565,7 +571,7 @@ function viewNewRequest() {
   const pick = h('select', { 'aria-label': 'Who takes it', 'data-fid': 'to', onchange: e => { d.to = e.target.value; render(); } },
     h('option', { value: '', text: 'Anyone', selected: !d.to }), Object.keys(W.targets).map(s => h('option', { value: s, text: W.targets[s] + (seatOf(s).closed ? ' (closed, it waits)' : ''), selected: d.to === s })));
   return [
-    h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Now' })),
+    h('div', { class: 'eyebrow' }, h('a', { href: '#/', text: '‹ Home' })),
     h('h1', { text: 'New request' }),
     h('p', { class: 'lede', text: 'One address from the first question to the result. Any seat on any harness can take it and hand it on.' }),
     h('label', { class: 'field' }, h('span', { text: 'What should be done' }),
@@ -789,54 +795,89 @@ function viewHandoff() {
 // ---------- agents
 const factOf = r => { const b = btn('', 'fact', () => openRecord(r)); b.append(h('b', { text: r.title }), h('small', { text: r.key + ' · ' + ago(r.at) })); return b; };
 function viewAgent() {
-  const s = seatOf(route.seat), threads = W.threads.filter(t => t.seat === s.seat || t.sender === s.seat), reports = W.changes.filter(c => c.seat === s.seat);
-  const a = W.agents.find(x => x.seat === s.seat), rows = askedBy(s.seat), asks = rows.filter(r => !isNudge(r)), later = rows.filter(isNudge), mail = sentTo(s.seat);
-  const first = W.projects.find(p => p.threads) || W.projects[0];
+  const s = seatOf(route.seat), a = W.agents.find(x => x.seat === s.seat), threads = W.threads.filter(t => t.seat === s.seat || t.sender === s.seat);
+  const rows = waitingOn(s.seat), asks = rows.filter(decides), later = rows.filter(r => !decides(r)), first = W.projects.find(p => p.threads) || W.projects[0], talk = talked(s.seat), key = 'talk' + s.seat, going = flyingTo(s.seat);
+  const more = a ? a.row.options.filter(o => !o.write) : [];
   return [
-    h('div', { class: 'head' }, h('div', { class: 'coord' }, avatar(s.seat, 'lg'), h('h1', { text: s.name })),
-      s.asks && !s.closed && first ? h('div', { class: 'actions' }, btn('New thread', 'btn primary', () => startDraft({ kind: 'new', project: first.name, seat: s.seat }), { disabled: stale })) : null),
-    asks.length ? part('Waiting on you', asks.length, asks.map(needLine)) : null,
+    h('div', { class: 'whois' }, avatar(s.seat, 'lg'), h('div', { class: 'grow' }, h('h1', { text: s.name }),
+      h('p', { class: 'quiet', text: [s.harness || 'Coding tool unknown', s.closed ? 'closed' : a?.state === 'active' ? 'working' : 'quiet', s.at || a ? 'last seen ' + since(a?.acted || s.at) : ''].filter(Boolean).join(' · ') })),
+      more.length ? h('div', { class: 'opts' }, more.map(o => h('button', { type: 'button', class: 'opt', 'data-fid': 'more' + o.id, onclick: () => pick(a.row, o), text: o.label }))) : null),
+    h('p', { class: 'doing', text: a?.plan || s.report?.title || 'It has not said what it is doing.' }),
+    a?.drive ? h('p', { class: 'note', text: 'Waiting for you to drive. ' + a.drive }) : null,
+    hub() ? dialPart() : null,
+    fold('seat' + s.seat, 'Details', [a?.files.length ? 'holds ' + plural(a.files.length, 'file') : 'no files held', threads.length ? plural(threads.length, 'thread') : ''].filter(Boolean).join(', '), () => [
+      a ? [h('p', { class: 'note', text: 'The last ' + dur(W.span_s) + '. A thick line is work.' }), h('div', { class: 'agent ' + a.state }, lane(a))] : null,
+      h('dl', { class: 'brief' },
+        h('dt', { text: 'Holds' }), h('dd', { text: a?.files.join(', ') || 'No files' }),
+        h('dt', { text: 'Seat' }), h('dd', {}, h('b', { text: s.seat }), h('small', { text: (s.closed ? s.closed + '. ' : '') + 'All of this comes from what it wrote to the fleet. A quiet agent may still be working.' })),
+        h('dt', { text: 'Says' }), h('dd', {}, s.report ? factOf(s.report) : h('span', { class: 'quiet', text: 'No status posted this week.' })),
+        h('dt', { text: 'Threads' }), h('dd', {}, threads.length ? h('ul', { class: 'rows' }, threads.map(t => h('li', {}, h('a', { class: 'row', href: '#/t/' + t.id }, h('span', { class: 'grow' }, h('b', { text: t.title }), h('small', { text: [t.project, t.sender === s.seat ? 'asked ' + nameOf(t.seat) : 'asked by ' + nameOf(t.sender), ago(t.items.at(-1).at)].join(' · ') })), chip(t.state))))) : h('span', { class: 'quiet', text: 'None. ' }),
+          s.asks && !s.closed && first ? btn('New thread', 'link', () => startDraft({ kind: 'new', project: first.name, seat: s.seat }), { disabled: stale }) : null))]),
+    h('section', { class: 'talked', 'aria-label': 'Conversation' },
+      talk.older ? btn('Show ' + talk.older + ' earlier', 'link more', () => { ui.open[key] = true; render(); }, { 'data-fid': key }) : null,
+      talk.shown.length + going.length ? h('ol', { class: 'lines' }, talk.shown.map(x => x.mine ? mineLine(x) : theirLine(x)), going.map(flyLine)) : h('p', { class: 'empty', text: 'Nothing between you and ' + s.name + ' this week.' })),
     later.length ? part('Can wait', 0, later.map(needLine)) : null,
-    a ? part('Last ' + dur(W.span_s), 0, [agentLine(a)]) : null,
-    mail.length ? part('You sent', mail.length, mail.map(sentLine)) : null,
-    h('dl', { class: 'brief' },
-      h('dt', { text: 'Seat' }), h('dd', {}, h('b', { text: s.seat }), h('small', { text: (s.harness || 'Harness unknown') + (s.sends ? ' · this page can send as it' : '') + (s.asks ? ' · can be asked from this page' : '') })),
-      h('dt', { text: 'State' }), h('dd', {}, h('b', { text: s.closed ? 'Seat closed' : SEAT[s.state] || s.state }), h('small', { text: (s.closed ? s.closed + '. ' : '') + (s.at ? 'Last fleet write ' + since(s.at) + '. ' : '') + 'This comes from fleet writes. A quiet seat may still be working.' })),
-      h('dt', { text: 'Says' }), h('dd', {}, s.report ? factOf(s.report) : h('span', { class: 'quiet', text: 'No status posted this week.' }))),
-    h('section', { 'aria-label': 'Threads' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Threads' })),
-      threads.length ? h('ul', { class: 'rows' }, threads.map(t => h('li', {}, h('a', { class: 'row', href: '#/t/' + t.id }, h('span', { class: 'grow' }, h('b', { text: t.title }), h('small', { text: [t.project, t.sender === s.seat ? 'asked ' + nameOf(t.seat) : 'asked by ' + nameOf(t.sender), ago(t.items.at(-1).at)].join(' · ') })), chip(t.state))))) : h('p', { class: 'empty', text: 'No threads with this seat.' })),
-    h('section', { 'aria-label': 'Reports' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Reports' }), h('small', { text: 'last 7 days' })), reports.length ? reportRows(reports, 'a' + s.seat, 5) : h('p', { class: 'empty', text: 'No reports this week.' }))];
+    asks.length ? part('Waiting on you', asks.length, asks.map(askLine)) : null];
 }
+// What this agent and the person said to each other this week, oldest first, with its reports among it. What still waits on the person sits by the box instead.
+const LATEST = 20;
+function talked(seat) {
+  const open = new Set(W.needs.filter(r => r.seats.includes(seat)).flatMap(r => [...r.refs, r.record?.key]));
+  const all = [...(W.talk[seat] || []).filter(m => !open.has(addr(m.mid))).map(m => ({ ...m, sent: m.mine && W.tracker.find(t => t.people.some(p => p.mid === m.mid)) })),
+    ...W.changes.filter(c => c.seat === seat && !open.has(c.key)).map(c => ({ ...c, report: c }))].sort((x, y) => x.seq - y.seq);
+  const shown = ui.open['talk' + seat] ? all : all.slice(-LATEST);
+  return { shown, older: all.length - shown.length };
+}
+function mineLine(x) {
+  const inside = [h('div', { class: 'title', text: strip(x.body) }), h('div', { class: 'pips' }, pips(x), h('span', { class: 'when', text: when(x.at) }), x.sent?.undo ? btn('Undo', 'link', e => { e.stopPropagation(); choose({ list: 'sent', id: x.sent.id }, false); undo(); }, { 'data-fid': 'undo' + x.sent.id }) : null)];
+  return x.sent ? pickable({ list: 'sent', id: x.sent.id }, 'mine', ...inside) : h('li', {}, h('div', { class: 'line mine' }, inside));
+}
+function theirLine(x) {
+  const r = x.report, long = x.body.length > 700 && !ui.open['m' + x.seq];
+  return h('li', {}, h('div', { class: 'theirs' }, h('div', { class: 'whom', text: [r ? r.kind : x.ask ? 'Question' : x.re ? 'Reply' : 'Message', when(x.at)].join(' · ') }),
+    h('div', { class: 'body' }, prose(long ? strip(x.body).slice(0, 500) + '…' : strip(x.body))),
+    long ? btn('Show all', 'link more', () => { ui.open['m' + x.seq] = true; render(); }, { 'data-fid': 'm' + x.seq }) : null, r ? btn(r.key, 'ref', () => openRecord(r), { 'data-fid': 'rec' + r.seq }) : null));
+}
+// A row that waits on the person: short when it is plain, and all it says when it is not, since the box under it answers it.
+function askLine(r) {
+  const key = 'all' + r.id, all = !r.what || ui.open[key], says = full(r);
+  return pickable(keyOf(r), 'need full', icon(r.kind === 'reply' ? 'done' : 'ring'),
+    h('div', { class: 'txt' }, h('div', { class: 'title' }, r.title, h('span', { class: 'kind ' + r.kind, text: kindOf(r) })), h('div', { class: 'body', text: all && says && says !== r.title ? cut(says, 1200) : short(r) }),
+      all || !says || says === short(r) ? null : btn('Show all it says', 'link more', e => { e.stopPropagation(); ui.open[key] = true; render(); }, { 'data-fid': key }),
+      r.asks?.recommend ? h('div', { class: 'sub', text: 'Suggests: ' + r.asks.recommend + (r.asks.undo ? '. To undo: ' + r.asks.undo : '') }) : null, h('div', { class: 'sub', text: [r.mins, ago(r.at)].filter(Boolean).join(' · ') }), opts(r, 'l')));
+}
+const bottom = () => document.documentElement.scrollHeight || 0;
 // ---------- render loop
 function render(nav) {
   if (!W) return;
-  if (!nav && String(getSelection()) && main.contains(getSelection().anchorNode)) { pending = true; return; }
+  if (!nav && Date.now() - picked < HOLD && String(getSelection()) && main.contains(getSelection().anchorNode)) { pending = true; return; }   // drawing takes the selection away, so it waits, but not for ever: selected text that nobody copies would keep the page from showing what is new
   pending = false; lastRender = Date.now();
   const active = document.activeElement, fid = active?.dataset?.fid, sel = fid && 'selectionStart' in active ? [active.selectionStart, active.selectionEnd] : null;
-  const y = scrollY;
+  const y = scrollY, low = here() && (atHome() ? y > 0 && y + innerHeight > bottom() - 4 : y + innerHeight > bottom() - 120);   // at the end of a conversation: stay there as it grows. The home opens at its top, so there only when the person went all the way to the end
   $('demo').hidden = W.mode !== 'demo';
   renderSide();
   if (BOARD.includes(route.view)) settle(nav);
-  const view = { now: viewNow, activity: viewActivity, project: viewProject, thread: viewThread, request: viewRequest, compose: viewCompose, handoff: viewHandoff, agent: viewAgent, agents: viewAgents, fresh: viewFresh, projects: viewProjects }[route.view];
-  document.body.classList.toggle('board', BOARD.includes(route.view));
+  const view = { home: viewHome, now: viewNow, activity: viewActivity, project: viewProject, thread: viewThread, request: viewRequest, compose: viewCompose, handoff: viewHandoff, agent: viewAgent, agents: viewAgents, fresh: viewFresh, projects: viewProjects }[route.view];
+  document.body.classList.toggle('board', BOARD.includes(route.view)); document.body.classList.toggle('talk', here()); document.body.classList.toggle('home', atHome());
   main.replaceChildren(...view().flat(Infinity).filter(Boolean));
   const to = renderPeek(y);
   const title = main.querySelector('h1')?.textContent || 'ThinkZero';
-  document.title = (route.view === 'now' ? decisions().length ? '(' + decisions().length + ') ' : '' : title + ' · ') + 'ThinkZero';
-  $('barTitle').textContent = route.view === 'now' ? 'thinkzero' : title;
+  document.title = (route.view === 'now' || route.view === 'home' ? decisions().length ? '(' + decisions().length + ') ' : '' : title + ' · ') + 'ThinkZero';
+  $('barTitle').textContent = route.view === 'home' ? 'Home' : route.view === 'now' ? 'Needs you' : title;
   if (nav) {
     main.classList.remove('enter'); void main.offsetWidth; main.classList.add('enter');
-    const target = route.mid && $('msg-' + route.mid);
-    if (target) target.scrollIntoView({ block: 'center' }); else scrollTo(0, 0);
-    main.focus({ preventScroll: true });
+    const target = route.dial ? $('autopilot') : route.mid && $('msg-' + route.mid);
+    if (target) target.scrollIntoView({ block: route.dial ? 'start' : 'center' }); else scrollTo(0, here() && !atHome() ? bottom() : 0);   // a conversation opens at its end, and the home at its top
+    if (here() && !route.dial && !phone.matches) toEmpty(); else main.focus({ preventScroll: true });   // who opens an agent's page can type to it at once. On a phone that would lift the keyboard
   } else {
-    scrollTo(0, to);
+    scrollTo(0, low ? bottom() : to);
     const again = fid && document.querySelector('[data-fid="' + CSS.escape(fid) + '"]');
     if (again) { again.focus({ preventScroll: true }); if (sel && again.setSelectionRange) try { again.setSelectionRange(...sel); } catch { } }
   }
   if (drawer.open && ui.shown && !BYSEQ.has(ui.shown)) drawer.close();
 }
-document.addEventListener('selectionchange', () => { if (pending && !String(getSelection())) render(); });
+const HOLD = 20000;
+document.addEventListener('selectionchange', () => { picked = Date.now(); if (pending && !String(getSelection())) render(); });
 function conn() {
   $('connDot').className = 'dot ' + (stale ? 'bad' : 'ok');
   $('connText').textContent = stale ? 'Offline' : (W.mode === 'demo' ? 'Demo' : 'Live') + ' · ' + clock(W.time);
@@ -859,15 +900,15 @@ async function read(force) {
     took = Date.now() - lastTry;
     if (!next.seq || !next.projects || Math.abs(Date.now() / 1000 - next.time) > 60) throw 0;
     const changed = force || !W || stale || next.seq !== W.seq || Date.now() - lastRender > 60000;
-    W = next; stale = false; lastOk = Date.now();
-    for (const k of ['summaries', 'senders', 'targets']) W[k] = bare(W[k]);
+    W = next; W.asked = lastTry; stale = false; lastOk = Date.now();   // asked: when this read set out. What landed before that is in it
+    for (const k of ['summaries', 'senders', 'targets', 'talk']) W[k] = bare(W[k]);
     W.me = W.human; W.crew = W.seats.filter(s => s.seat !== W.me);
     const at = 'tz:\\/\\/' + esc(W.fleet) + '\\/msg\\/';
     RX = { regarding: new RegExp('^Regarding ' + at + 'm\\d+(?: —|\\.) '), forked: new RegExp('^Forked from ' + at + 'm\\d+[^\\n]*\\n?'), follows: new RegExp('^Regarding ' + at + '(m\\d+)'),
       token: new RegExp('(?:handback|finding|run|change|proposal|status|handoff|ask)\\/[\\w./-]*\\w|' + at + 'm\\d+|\\bm\\d{1,7}\\b', 'g') };
     IX = new Map(); KEYS = new Map(); BYSEQ = new Map();
     for (const t of W.threads) for (const i of t.items) IX.set(i.mid, { t, i });
-    for (const x of [...W.needs.map(r => r.record).filter(Boolean), ...W.changes, ...W.decisions, ...W.seats.map(s => s.report).filter(Boolean)]) { if (!BYSEQ.has(x.seq)) BYSEQ.set(x.seq, x); if (!KEYS.has(x.key)) KEYS.set(x.key, x); }
+    for (const x of [...W.needs.flatMap(r => [r.record, ...r.also || []]).filter(Boolean), ...W.changes, ...W.decisions, ...W.seats.map(s => s.report).filter(Boolean)]) { if (!BYSEQ.has(x.seq)) BYSEQ.set(x.seq, x); if (!KEYS.has(x.key)) KEYS.set(x.key, x); }
     conn();
     if (changed) render(!lastRender);
     found();
@@ -886,6 +927,7 @@ window.addEventListener('pageshow', () => refresh());
 // a new fleet shows an agent within about a second, and a long log does not keep this computer busy.
 // With nothing new it still reads each minute, since an agent turns quiet by the clock.
 async function tick() {
+  if (pending && Date.now() - picked >= HOLD) render();
   const rest = Date.now() - lastTry;
   if (document.hidden || busy || asking || rest < (stale ? 5000 : Math.min(12000, 10 * took))) return;
   asking = true;

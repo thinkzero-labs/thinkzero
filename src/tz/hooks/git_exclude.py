@@ -98,6 +98,25 @@ def add(directory: str, rels: list[str]) -> list[str] | None:
     return new
 
 
+def drop(directory: str, rels: list[str]) -> bool:
+    """Take `rels` out of tz's block, for a file that is no longer only tz's. True when the block changed."""
+    path = exclude_path(directory)
+    if path is None:
+        return False
+    try:
+        prefix = _git(directory, "rev-parse", "--show-prefix").strip()
+    except (OSError, subprocess.SubprocessError):
+        return False
+    text = _read(path)
+    own, old = _split(text)
+    gone = {"/" + prefix + r.replace(os.sep, "/") for r in rels}
+    entries = [e for e in old if e not in gone]
+    if entries == old:
+        return False
+    _write(path, "\n".join([*own, *([""] if own and entries else []), *([BEGIN, *entries, END] if entries else [])]) + "\n" if own or entries else "")
+    return True
+
+
 def remove(directory: str) -> bool:
     """Take tz's block out of the exclude file, keeping every other line. True when there was one."""
     path = exclude_path(directory)

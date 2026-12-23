@@ -20,6 +20,9 @@
    "inputSchema": {
     "additionalProperties": false,
     "properties": {
+     "invited": {
+      "type": "boolean"
+     },
      "json": {
       "type": "boolean"
      },
@@ -818,6 +821,9 @@
   {
    "inputSchema": {
     "properties": {
+     "alone": {
+      "type": "boolean"
+     },
      "board": {
       "type": [
        "string",

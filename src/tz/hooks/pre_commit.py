@@ -6,6 +6,7 @@ hook in every setup, so the commit is the last place two seats' work on one file
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shlex
 import subprocess
@@ -69,8 +70,8 @@ def remove(directory: str, name: str = "pre-commit", marker: str = MARKER) -> st
 
 
 def run(fleet: str | None, home: str | None = None, repo: str | None = None) -> int:
-    """`tz hook --git-pre-commit`: exit 1 naming each holder when another seat held a staged file first, else 0.
-    Any failure to read git or the fleet lets the commit through."""
+    """`tz hook --git-pre-commit`: exit 1 naming each holder when another seat held a staged file first, else 0. On a
+    machine that joined by invite it only names them and exits 0: across machines a claim only warns. Any failure to read git or the fleet lets the commit through."""
     try:
         root = _git(repo or os.getcwd(), "rev-parse", "--show-toplevel").strip()
         staged = [p for p in _git(root, "diff", "--cached", "--name-only", "-z", "--diff-filter=ACDMR").split("\0") if p]
@@ -78,10 +79,22 @@ def run(fleet: str | None, home: str | None = None, repo: str | None = None) -> 
         return 0
     if not staged:
         return 0
+    from ..cli import member
     from ..daemon.autostart import hook_holders, resolve_repo_fleet
+    from .install import codex_skips
 
+    with contextlib.suppress(Exception):
+        if skipped := codex_skips(home, always=True):  # a Codex run that never called tz hears it here, or not at all
+            print(skipped, file=sys.stderr)
     try:
         name = resolve_repo_fleet(root, fleet=fleet)[0]
+        if link := member.guest_link(name, home):  # joined with an invite
+            if not (link["net"].get("rights") or {}).get("claim"):
+                return 0
+            if theirs := member.held_by(name, home, member.bare_seat(name, home), staged, root):  # across machines a claim only warns
+                print("tz: note, this commit touches files others in the fleet also hold:\n" + "\n".join(f"  {p} is held by {', '.join(who)}" for p, who in theirs.items())
+                      + '\nAcross machines a claim never stops you. To tell them: tz put note/<topic> "..." (their next tz brief shows it)', file=sys.stderr)
+            return 0
         held = hook_holders(name, staged, home=home, cwd=root, agent=os.environ.get("TZ_AGENT") or None, ahead=True)
     except Exception:
         return 0

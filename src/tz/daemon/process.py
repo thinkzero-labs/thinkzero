@@ -1,4 +1,4 @@
-"""Detached-process and git helpers. Kept out of `tz.face` so the socket layer stays subprocess-free."""
+"""Detached-process and git helpers. Kept out of `tz.daemon.server` so the socket layer stays subprocess-free."""
 
 from __future__ import annotations
 

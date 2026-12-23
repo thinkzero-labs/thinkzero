@@ -123,7 +123,7 @@ def build_news(state: State, rules: Rules, caller: Caller, s_mark: int, s_ahead:
     news, told = [], []
     for it in cands:
         addr, seq = it["address"], it["seq"]
-        if s_ahead.get(addr, 0) >= seq or (it["kind"] == "collision" and caller.agent not in it.get("agents", ()) and not caller.may("view")) or (it["kind"] not in ("collision", "rules") and not sees(caller, addr)):
+        if s_ahead.get(addr, 0) >= seq or (it["kind"] == "collision" and caller.agent not in it.get("agents", ()) and not caller.may("view")) or (it["kind"] not in ("collision", "rules") and not sees(caller, addr)) or (it.get("agent") in state.members and caller.agent not in state.members):
             continue
         if (it["kind"] != "claim" or ((p := parse_address(state.fleet_name, addr)) and state.claims.claims.get(p[1], {}).get("active", False))) and rules.include(caller, it, state):
             news.append(it)

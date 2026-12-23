@@ -8,6 +8,7 @@ saves the answer in the file that also holds the login, so tz never opens it: th
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import os
 import time
@@ -22,15 +23,20 @@ NAMES = {"claude": "Claude Code", "codex": "Codex", "grok": "Grok Build", "pi": 
 FRESH_S = 60.0  # a mark this young is not touched again
 
 
-def mark_ran(fleet: str, home: str | None, harness: str, guard: str = "") -> None:
+def codex_mark(directory: str) -> str:
+    """Codex's mark for one checkout. Its trust is for the hooks file of that folder, so clones that share a fleet each have their own."""
+    return "codex@" + hashlib.sha256(trust_folder(directory).encode("utf-8", "surrogateescape")).hexdigest()[:12]
+
+
+def mark_ran(fleet: str, home: str | None, harness: str, guard: str = "", at: str = "") -> None:
     """Called from tz's own hook, extension or server when `harness` runs it: the person has said yes to it there.
     One empty file per harness in the fleet's folder, its time moved once a minute. `guard` marks a checked edit
-    too: `stops` when the hook refuses a held file, `warns` when it only says who holds it."""
+    too: `stops` when the hook refuses a held file, `warns` when it only says who holds it. `at` is the folder Codex runs in."""
     if harness not in RAN:
         return
     folder = os.path.join(fleet_dir(fleet, home), "face", "ran")
     names = [harness] if harness != "cursor" or not guard else []  # Cursor's own mark means its MCP server was approved
-    for name in names + [f"{harness}.{guard}"] * bool(guard):
+    for name in names + [f"{harness}.{guard}"] * bool(guard) + ([codex_mark(at)] if at and harness == "codex" else []):
         path = os.path.join(folder, name)
         with contextlib.suppress(OSError):
             try:
@@ -42,23 +48,33 @@ def mark_ran(fleet: str, home: str | None, harness: str, guard: str = "") -> Non
                     os.close(os.open(path, os.O_CREAT | os.O_WRONLY, 0o600))
 
 
-def forget_ran(fleet: str, home: str | None, harness: str) -> None:
-    """tz wrote this harness's edit hook anew, and it asks the person again before it runs a changed hook."""
-    folder = os.path.join(fleet_dir(fleet, home), "face", "ran")
-    for name in (harness, f"{harness}.stops", f"{harness}.warns"):
+def forget_codex(fleet: str, home: str | None, directory: str) -> None:
+    """tz wrote Codex's edit hook anew in `directory`, and Codex asks the person again before it runs a changed hook.
+    What it ran in another clone of this fleet still counts."""
+    folder, mark = os.path.join(fleet_dir(fleet, home), "face", "ran"), codex_mark(directory)
+    others = [name for name in ran(fleet, home) if name.startswith("codex@") and name != mark]
+    for name in (mark, *(() if others else ("codex", "codex.stops", "codex.warns"))):
         with contextlib.suppress(OSError):
             os.unlink(os.path.join(folder, name))
 
 
 def ran(fleet: str, home: str | None) -> dict[str, float]:
-    """When each harness last ran what tz init wrote, in any folder of this fleet. `<harness>.stops` and `<harness>.warns` say when an edit was last checked."""
+    """When each harness last ran what tz init wrote, in any folder of this fleet. `<harness>.stops` and `<harness>.warns` say when an edit was last checked.
+    `codex@<id>` is Codex in one checkout (codex_mark)."""
     folder = os.path.join(fleet_dir(fleet, home), "face", "ran")
     out: dict[str, float] = {}
     for h in RAN:
         for name in (h, f"{h}.stops", f"{h}.warns"):
             with contextlib.suppress(OSError):
                 out[name] = os.stat(os.path.join(folder, name)).st_mtime
+    with contextlib.suppress(OSError):
+        out.update({e.name: e.stat().st_mtime for e in os.scandir(folder) if e.name.startswith("codex@")})
     return out
+
+
+def codex_ran(marks: Collection[str], directory: str) -> bool:
+    """Whether Codex has run tz's hooks in this checkout. A fleet from before tz kept a mark per checkout has only the one for all."""
+    return codex_mark(directory) in marks or ("codex" in marks and not any(m.startswith("codex@") for m in marks))
 
 
 def guard_rows(used: Collection[str], marks: Mapping[str, float], now: float) -> list[tuple[str, str, str]]:
@@ -74,8 +90,6 @@ def guard_rows(used: Collection[str], marks: Mapping[str, float], now: float) ->
             if h == "cursor":
                 what = "says no to an edit of a held file, but Cursor may still let it through"
             rows.append((h, "on" if on else "warns", f"{what}. Last check {_ago(now - checked[0])}"))
-        elif h == "pi" and h in marks:  # its extension claims each file itself, and shares it
-            rows.append((h, "warns", f"tells the agent who holds a file, and lets the edit through. Last ran {_ago(now - marks[h])}"))
         elif h in marks and h != "cursor":
             rows.append((h, "ready", "tz's hooks run here. No edit checked yet"))
         elif h == "cursor":
@@ -93,7 +107,7 @@ def guard_now(fleet: str, home: str | None, working: Collection[str], now: float
 
 _FIX = {
     "claude": "fix: tz init, then restart that session",
-    "codex": "fix: tz init, check that every command in .codex/hooks.json runs tz, then run codex here once and pick Trust all and continue",
+    "codex": "fix: tz init in the repo's main folder, check that every command in .codex/hooks.json there runs tz, then run codex there once and pick Trust all and continue",
     "grok": "fix: tz init, then /hooks-trust in Grok",
     "pi": "fix: tz init, then trust the folder when Pi asks",
 }

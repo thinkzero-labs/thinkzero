@@ -150,8 +150,21 @@ class Claim(Seats):
         mine = f"k/{self.seat('n')}"
         self.ok(b, "put", mine, "v")
         r = self.tz(b, "done", mine, "--cites", rev)
-        self.assertEqual((r.rc, r.out), (2, f"ok done {mine} closed\n"))  # closed, but closing a key is not work to cite on
-        self.assertEqual(r.err, f'tz done: {mine} closed, but --cites needs work to keep it with: a released file or a whole tz done. Try: tz done "what you did" --cites {rev}\n')
+        self.assertEqual((r.rc, r.out), (2, ""))  # closing a key is not work to cite on, and a refused call does nothing
+        self.assertEqual(r.err, f'tz done: {mine} is a key and stays open: --cites needs work to keep it with, a released file or a whole tz done. Try: tz done {mine}, then tz done "what you did" --cites {rev}\n')
+        self.assertIn("v", self.ok(b, "get", mine).out)
+        self.assertEqual(self.ok(b, "done", mine).out, f"ok done {mine} closed\n")
+
+    def test_done_with_a_citation_nobody_knows_releases_nothing(self) -> None:
+        a, p, k = self.seat(), self.path(), f"k/{self.seat('n')}"
+        rev, gone = addr(self.ok(a, "put", k, "v1").out), "tz://fx/claim/00000000deadbeef"
+        self.ok(a, "claim", p, "x")
+        for said in ((p,), (p, "why"), ("all of it",)):
+            r = self.tz(a, "done", *said, "--cites", rev, "--cites", gone)
+            self.assertEqual((r.rc, r.out), (2, ""), said)
+            self.assertIn(f"--cites {gone}. Nothing was released. Try: tz find", r.err)
+        self.assertEqual(self.tz(a, "renew").rc, 0)  # still held
+        self.assertEqual(self.ok(a, "done", p, "why", "--cites", rev).err, "")
 
     def test_renew_exit_1_without_a_lease_and_0_with_one(self) -> None:
         a = self.seat()
@@ -352,7 +365,7 @@ class Recv(Seats):
         self.assertEqual(sorted(last), ["ok"])
         self.assertEqual(last["ok"]["body"], "two")
         end = self.ok(b, "recv")  # empty is exit 0, not 1
-        self.assertEqual((end.out, end.err), ('{\n  "ok": null\n}\n', ""))
+        self.assertEqual((end.out, end.err), ('{\n  "ok": null\n}\n', "no unread mail\n"))
 
     def test_recv_jsonl_is_one_compact_line(self) -> None:
         a, b = self.seat(), self.seat()
@@ -401,6 +414,20 @@ class Recv(Seats):
         a, b = self.seat(), self.seat()
         r = self.tz(a, "send", b, "m", "--re", "m99999")
         self.assertEqual((r.rc, r.out, r.err), (2, "", "tz send: no such item, or not yours to read. Try: tz send -h\n"))
+
+    def test_a_message_goes_by_its_short_id(self) -> None:
+        a, b = self.seat(), self.seat()
+        self.tz(b, "me")
+        ref = addr(self.ok(a, "send", b, "one short text").out)
+        short = ref.rpartition("/")[2]
+        self.assertEqual(self.ok(b, "read", short).out, self.ok(b, "read", ref).out)
+        self.assertIn("one short text", self.ok(b, "get", short).out)
+        gone = self.tz(a, "get", "m99999")
+        self.assertEqual((gone.rc, gone.out), (1, ""))
+        self.assertIn("nothing matches m99999", gone.err)
+        self.assertEqual(self.ok(a, "cancel", short).out, f"ok cancel {ref} cancelled\n")
+        self.ok(a, "put", short, "a record with this very name")
+        self.assertIn("a record with this very name", self.ok(a, "get", short).out)
 
     def test_broadcast_reaches_active_seats(self) -> None:
         a, b = self.seat(), self.seat()
@@ -534,6 +561,10 @@ class PutGet(Seats):
 
     def test_put_notify_prints_told_and_the_seat_gets_mail(self) -> None:
         a, b, k = self.seat(), self.seat(), f"k/{self.seat('n')}"
+        early = self.tz(a, "put", f"{k}-early", "x", "--notify", b)  # a name no agent has: the mail is kept for it, and nobody is told
+        self.assertEqual((early.rc, "told" in early.out), (0, False))
+        self.assertIn(f"no agent is named {b}", early.err)
+        self.assertIn(f"{k}-early from {a}", self.ok(b, "recv").json()["ok"]["body"])
         r = self.tz(a, "put", k, "x", "--notify", b)
         self.assertEqual(r.rc, 0)
         self.assertRegex(r.out, rf"^ok put {k} tz://\S+\ntold {b}\n$")

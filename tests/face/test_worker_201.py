@@ -549,6 +549,17 @@ class WorkerTests(unittest.TestCase):
         self.assertEqual(self.cli("alice", ["claim", "--block", "dir/"]).returncode, 0)
         self.assertEqual(self.call(self.unix, "tz_done", {"scope": "dir"})["outcome"], "released")
 
+    def test_done_on_the_mcp_tools_returns_the_input_that_moved(self):
+        def ship(tag):
+            self.assertEqual(self.call(self.unix, "tz_claim", {"scope": "artifact://api"})["outcome"], "granted")
+            self.assertNotIn("stale_inputs", self.call(self.unix, "tz_done", {"scope": "artifact://api", "etag": tag}))
+
+        ship("v1")
+        self.assertEqual(self.call(self.peer, "tz_claim", {"scope": "exp://l2", "depends_on": {"artifact://api": "v1"}})["outcome"], "granted")
+        ship("v2")
+        done = self.call(self.peer, "tz_done", {"scope": "exp://l2"})
+        self.assertEqual([(i["scope"], i["expected"], i["current"]) for i in done["stale_inputs"]], [("artifact://api", "v1", "v2")])
+
     def test_a_link_that_leaves_the_repo_is_claimed_where_the_edit_hook_puts_it(self):
         plain, other = Path(self.home) / "plain", Path(self.home) / "other"
         for folder in (plain / "plans", other / ".git", other / "src", self.repo / "sub"):

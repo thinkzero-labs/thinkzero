@@ -302,9 +302,9 @@ class WorkerWorld:
             if kind == "free":
                 real = target.startswith("/") and len(target) <= 512 and "\x00" not in target and ".." not in target.split("/")
                 scope = posixpath.normpath(target) if real else scope_name(target)  # a file behind a link is held under its real path; waiting on it reads no file
-                holders = [r for r in self.store.reap()["leases"].values()
-                           if r["status"] == "live" and r["seat"] != caller.agent and _paths_hit([scope], r["paths"])]
-                ready = not holders
+                held = {lid: r for lid, r in self.store.reap()["leases"].items() if r["status"] == "live" and _paths_hit([scope], r["paths"])}
+                holders, rs = [r for r in held.values() if r["seat"] != caller.agent], self.fleet.state.resources
+                ready = not holders or (not params.get("alone") and all(lid in rs.grants for lid in held) and rs.has_place(scope, caller.agent, [rs.grants[lid] for lid in held], members=self.fleet.state.members))  # a quota frees one place at a time
                 if holders:
                     delay = min(delay, max(0.001, min(r["updated_t"] + r["ttl"] for r in holders) - time.time()))
             elif kind == "inbox":
@@ -455,7 +455,8 @@ class WorkerWorld:
                     check(len(check_json(args["summary"])) <= cap, "summary exceeds the fleet body limit")
                 done = self.store.release(caller.agent, [scope], etag=args.get("etag"), produces=[scope_name(s) for s in args.get("produces", [])])
                 closed = done["released"]
-                result = {"outcome": "released" if closed else "not_held", "scope": scope, **({"etag": done["etags"][scope]} if scope in done["etags"] else {})}
+                result = {"outcome": "released" if closed else "not_held", "scope": scope, **({"etag": done["etags"][scope]} if scope in done["etags"] else {}),
+                          **({"stale_inputs": done["stale_inputs"]} if done.get("stale_inputs") else {})}
                 if closed and args.get("summary"):
                     result["summary"] = args["summary"]
                     self.fleet.publish({"kind": "evidence", "body": args["summary"]}, about=[scope], _caller=caller)

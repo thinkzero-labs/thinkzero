@@ -656,6 +656,9 @@ class Daemon:
                     self._grace_timer.start()
 
             self._say(f"stand up: {self.program.name} (pid={os.getpid()}, socket={self.socket_path})")
+            from .listen import reopen
+
+            reopen(self.program.name, self.home)  # other machines reach this fleet through it, when a person opened it
             return self
         except BaseException:
             self.stop(backup=False)

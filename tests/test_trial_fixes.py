@@ -18,7 +18,8 @@ from tz import BatchPoolRules, Fleet, StandingRules, TournamentRules
 from tz.__main__ import build_parser, main as cli_main
 from tz.core.log import encode_line, stamp
 from tz.core.types import NOT_YOURS, overlap_scope
-from tz.face import make_invite, serve
+from tz.daemon.auth import make_invite
+from tz.daemon.server import serve
 from tz.mcp.session import McpSession
 from tz.mcp.stdio import run_join_relay
 from tz.cli.status_table import build_board, render_board_markdown

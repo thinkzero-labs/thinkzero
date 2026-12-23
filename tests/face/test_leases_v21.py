@@ -13,7 +13,7 @@ import unittest
 from tz.core import Caller, Fleet, Refused
 from tz.core.fleet import State
 from tz.daemon.autostart import resolve_repo_fleet
-from tz.daemon.leases import LeaseStore
+from tz.daemon.leases import LeaseStore, _caller, _log_overlap
 from tz.daemon.paths import fleet_dir
 
 from . import test_world_cli as base  # a class imported by name would run its tests twice
@@ -53,6 +53,32 @@ class TestGrantRules(base.WorldTest):
             self.assertEqual(fl.acquire_resource("gpu://0", mode="quota", capacity=1, _caller=Caller("alice"))["status"], "granted")
             full = fl.acquire_resource("gpu://0", _caller=Caller("bob"))
             self.assertEqual((full["status"], full["reason"]), ("busy", "quota (1) full"))
+
+    def test_a_quota_file_leaves_its_folder_and_its_neighbours_plain(self) -> None:
+        # Found on a live fleet: one file held as a quota of 3, then a plain claim on the whole repo. That claim became a quota,
+        # every plain claim after it took a place too, and two agents on one file were told nothing about each other.
+        with Fleet("g4", home=self.tmp) as fl:
+            def take(who: str, scope: str, **more: object) -> dict:
+                return fl.acquire_resource(scope, _caller=Caller(who), **more)  # type: ignore[arg-type]
+
+            take("ada", "docs/spec.md", mode="quota", capacity=3)
+            tree = take("bob", ".")
+            self.assertEqual((tree["grant"]["mode"], [g["holder"] for g in tree["overlaps"]]), ("advisory", ["ada"]))
+            self.assertEqual(take("bob", "docs")["grant"]["mode"], "advisory")  # the folder right above it too
+            first, second = take("carol", "f.txt"), take("dana", "f.txt")
+            self.assertEqual([r["grant"]["mode"] for r in (first, second)], ["advisory", "advisory"])
+            self.assertEqual(sorted(g["holder"] for g in second["overlaps"]), ["bob", "carol"])
+            # The quota still holds where it stands. bob's folders around it take no place: ada, carol and dana do.
+            self.assertEqual([take(who, "docs/spec.md")["grant"]["mode"] for who in ("carol", "dana")], ["quota", "quota"])
+            full = take("eve", "docs/spec.md")
+            self.assertEqual((full["status"], full["reason"], sorted(g["holder"] for g in full["holders"])), ("busy", "quota (3) full", ["ada", "carol", "dana"]))
+            self.assertEqual(take("bob", "docs/spec.md")["status"], "granted")  # as before: a seat that already holds the folder is not shut out of it
+            # A quota on a folder does reach the files under it, and a plain claim on the same scope does take a place.
+            take("ada", "gpu", mode="quota", capacity=1)
+            self.assertEqual(take("carol", "gpu/0")["reason"], "quota (1) full")
+            take("ada", "slot://m")
+            take("carol", "slot://m", mode="quota", capacity=2)
+            self.assertEqual(take("dana", "slot://m", mode="quota")["reason"], "quota (2) full")
 
     def _two_repos(self) -> tuple[str, str]:
         r1, r2 = os.path.join(self.tmp, "r1"), os.path.join(self.tmp, "r2")
@@ -124,6 +150,20 @@ class TestGrantRules(base.WorldTest):
         self.assertEqual(store.renew("alice", every=0), 2)
         # receipts sign one-call writes too: keys and receipts sit beside the log
         self.assertEqual(sorted(os.listdir(os.path.join(self.tmp, "solo"))), ["keys", "keys.jsonl", "log.jsonl", "log.jsonl.lease", "receipts.jsonl"])
+
+    def test_an_overlap_is_on_the_log_once_and_a_refused_record_never_fails_the_claim(self) -> None:
+        store = LeaseStore("met", home=self.tmp)
+        for lot in range(2):
+            store.acquire("ann", None, [f"src/{lot}{i}.py" for i in range(40)], "many", self.tmp, ttl=600)
+        for _ in range(2):  # the second claim is a renewal
+            self.assertEqual((got := store.acquire("bob", None, ["src"], "all", self.tmp, ttl=600))["ok"], True)
+            self.assertEqual(len(got["overlaps"][0]["paths"]), 80)
+        with open(os.path.join(self.tmp, "met", "log.jsonl"), encoding="utf-8") as fh:
+            met = [ev["body"] for ev in map(json.loads, fh) if ev["kind"] == "claim" and "claim.overlap" in json.dumps(ev["body"])]
+        self.assertEqual([len(m["about"]) for m in met], [64])  # the most one record may name
+        with Fleet("refuse", home=self.tmp) as fl:
+            row = {"seat": "ann", "paths": ["x" * 600], "root": None, "apart": False}
+            self.assertFalse(_log_overlap(fl, _caller(fl, "bob"), None, [row], {"x" * 600}))
 
     def test_a_running_daemon_lists_open_leases_and_the_log_is_not_read(self) -> None:
         from tz.daemon.leases import lease_rows
@@ -332,6 +372,73 @@ class TestClaimModesOnADaemon(base.WorldTest):
         self.assertTrue(etags["a.txt"].startswith("sha256:") and len(etags["a.txt"]) == 71, etags)
         self.assertFalse(os.path.exists(os.path.join(home, resolve_repo_fleet(repo)[0], "leases.json")))
 
+    def test_a_quota_wait_ends_when_one_place_frees_and_done_names_the_input_that_moved(self) -> None:
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+
+        def tz(agent: str, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=repo, env={**self._env(home, agent), "TZ_HOME": home}, capture_output=True, text=True, encoding="utf-8", timeout=20)
+
+        slot = "slot://suite"
+        self.assertEqual(tz("ann", "claim", slot, "--mode", "quota", "--capacity", "2").returncode, 0)
+        name = resolve_repo_fleet(repo)[0]
+        self._track(name, home)
+        free = tz("cy", "wait", "--scope", slot, "--timeout", "5")  # one of two places is free, so there is nothing to wait for
+        self.assertEqual((free.returncode, free.stdout.splitlines()[:1]), (0, [f"ok wait {slot} is free"]), free.stderr)
+        self.assertEqual(tz("bob", "claim", slot, "--mode", "quota").returncode, 0)
+        self.assertEqual(tz("cy", "wait", "--scope", slot, "--timeout", "1").returncode, 1)  # full
+        waiter = subprocess.Popen([sys.executable, "-m", "tz", "wait", "--scope", slot, "--timeout", "15"], cwd=repo, env={**self._env(home, "cy"), "TZ_HOME": home},
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+        time.sleep(0.7)
+        self.assertIsNone(waiter.poll())
+        self.assertEqual(tz("bob", "done", slot).returncode, 0)
+        freed = time.monotonic()
+        out, err = waiter.communicate(timeout=20)
+        self.assertLess(time.monotonic() - freed, 1.5)  # ann still holds hers
+        self.assertEqual((waiter.returncode, out.splitlines()[:1]), (0, [f"ok wait {slot} is free"]), err)
+        self.assertEqual(tz("cy", "claim", slot, "--mode", "quota").returncode, 0)  # and the claim it waited for passes
+
+        many = "slot://many"  # a plain holder came before the quota: it takes a place like the rest
+        self.assertEqual(tz("ann", "claim", many).returncode, 0)
+        self.assertEqual(tz("cy", "wait", "--scope", many, "--timeout", "1").returncode, 1)
+        tz("bob", "claim", many, "--mode", "quota", "--capacity", "3")
+        self.assertEqual(tz("cy", "wait", "--scope", many, "--timeout", "1").returncode, 0)
+        for alone in (("--solo",), ("--mode", "exclusive")):  # a claim that wants the scope alone is sent to a wait that ends only then
+            no = tz("cy", "claim", many, *alone)
+            self.assertEqual(no.returncode, 3, no.stdout)
+            self.assertTrue(no.stderr.endswith(f"tz wait --scope {many} --alone\n"), no.stderr)
+        no = tz("cy", "wait", "--scope", many, "--alone", "--timeout", "1")
+        self.assertEqual((no.returncode, no.stderr), (1, f"tz wait: no change on {many} in 1s. Try: tz wait --scope {many} --alone --timeout 60\n"))
+        for agent in ("ann", "bob"):
+            self.assertEqual(tz(agent, "done", many).returncode, 0)
+        self.assertEqual(tz("cy", "wait", "--scope", many, "--alone", "--timeout", "5").returncode, 0)
+        self.assertEqual(tz("cy", "claim", many, "--solo").returncode, 0)
+        self.assertEqual(tz("cy", "wait", many, "--alone").returncode, 2)
+
+        def ship(tag: str) -> None:
+            self.assertEqual(tz("ann", "claim", "artifact://api", "ship").returncode, 0)
+            self.assertEqual(tz("ann", "done", "artifact://api", "--etag", tag).returncode, 0)
+
+        ship("v1")
+        for path in ("a.txt", "b.txt"):
+            self.assertEqual(tz("bob", "claim", path, "--depends-on", "artifact://api=v1", "uses the api").returncode, 0)
+        still = tz("bob", "done", "a.txt")  # nothing moved: done reads as it always did
+        self.assertEqual((still.returncode, still.stdout), (0, "ok done a.txt released\n"), still.stderr)
+        self.assertEqual(tz("bob", "claim", "a.txt", "--depends-on", "artifact://api=v1", "uses the api").returncode, 0)
+        ship("v2")
+        line = "stale input: artifact://api is now v2 (by ann), you built on v1"
+        moved = tz("bob", "done", "a.txt")
+        self.assertEqual((moved.returncode, moved.stdout.splitlines()), (0, ["ok done a.txt released", line, moved.stdout.splitlines()[-1]]), moved.stderr)
+        self.assertIn('message from ann (another agent): "ann changed artifact://api, now v2. Your claim on b.txt', moved.stdout.splitlines()[-1])  # the mail about the file it still holds
+        again = tz("bob", "claim", "a.txt", "--depends-on", "artifact://api=v2", "read v2")
+        self.assertEqual(again.returncode, 0, again.stdout)
+        whole = tz("bob", "done", "both files")  # a.txt was claimed again on v2, b.txt was not
+        self.assertEqual((whole.returncode, whole.stdout.splitlines().count(line)), (0, 1), whole.stdout + whole.stderr)
+        with open(os.path.join(fleet_dir(name, home), "log.jsonl"), encoding="utf-8") as handle:
+            ends = [ev["body"] for ev in map(json.loads, handle) if ev["kind"] == "resource.tx" and ev["body"].get("stale_inputs")]
+        self.assertEqual([[(i["scope"], i["expected"], i["current"], i["by"]) for i in e["stale_inputs"]] for e in ends], [[("artifact://api", "v1", "v2", "ann")]] * 2)
+
     def test_done_closes_the_claim_of_this_worktree_not_the_other(self) -> None:
         repo, wt, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "wt2"), os.path.join(self.tmp, "home")
         base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
@@ -349,6 +456,27 @@ class TestClaimModesOnADaemon(base.WorldTest):
         self.assertEqual((done.returncode, done.stdout.splitlines()[:1]), (0, ["ok done a.txt released"]), done.stderr)
         left = [os.path.realpath(r["root"]) for r in LeaseStore(name, home=home).reap()["leases"].values() if r["status"] == "live"]
         self.assertEqual(left, [os.path.realpath(wt)])
+
+    def test_a_quota_file_and_a_claim_on_a_worktree_leave_two_editors_of_one_file_warned(self) -> None:
+        repo, wt, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "wt2"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        base._git(repo, "worktree", "add", "-q", "-b", "side", wt)
+        os.makedirs(home)
+
+        def tz(agent: str, where: str, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=where, env={**self._env(home, agent), "TZ_HOME": home}, capture_output=True, text=True, encoding="utf-8", timeout=20)
+
+        with open(os.path.join(repo, "spec.md"), "w", encoding="utf-8") as fh:
+            fh.write("spec\n")
+        self.assertEqual(tz("ada", repo, "claim", "spec.md", "--mode", "quota", "--capacity", "3", "waits on a go").returncode, 0)
+        self._track(resolve_repo_fleet(repo)[0], home)
+        whole = tz("bob", wt, "claim", ".", "docs cleanup")  # a worktree's top folder is the whole repo
+        self.assertIn("is the whole repo", whole.stdout + whole.stderr)
+        self.assertNotIn("quota", whole.stdout + whole.stderr)
+        first, second = tz("carol", repo, "claim", "a.txt", "edit it"), tz("dana", repo, "claim", "a.txt", "edit it too")
+        self.assertNotIn("quota", first.stdout + first.stderr + second.stdout + second.stderr)
+        self.assertEqual(second.returncode, 3, second.stdout + second.stderr)
+        self.assertIn("overlap: carol is editing a.txt", second.stdout + second.stderr)
 
     def test_done_refuses_punctuation_and_wrong_checkout(self) -> None:
         from tz.core.fleet import State
@@ -532,6 +660,8 @@ class TestClaimModesOnADaemon(base.WorldTest):
         self.assertEqual(merged.returncode, 0, merged.stdout)
         self.assertNotIn("at: ", merged.stdout)
         self.assertEqual(json.loads(merged.stdout)[0]["key"], "contract/api")
+        empty = subprocess.run([sys.executable, "-m", "tz", "recv"], cwd=repo, env={**self._env(home, "ada"), "TZ_HOME": home}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", timeout=20)
+        self.assertEqual((empty.returncode, json.loads(empty.stdout)["ok"]), (0, None), empty.stdout)  # `no unread mail` stays out of it too
 
     def test_get_of_one_key_prints_it_whole_and_a_cut_line_says_how_to_see_it_all(self) -> None:
         repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")

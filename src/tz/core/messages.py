@@ -20,9 +20,10 @@ class MessageStore:
     def __init__(self, fleet_name: str, seats: SeatStore, tasks: TaskStore, search: SearchIndex) -> None:
         self.fleet_name, self.seats, self.tasks, self.search, self.seq_id = fleet_name, seats, tasks, search, 0
         self.messages, self.by_key, self.by_target, self.by_board, self.by_task, self.open_asks, self.sent, self.closes = {}, {}, {}, {}, {}, {}, {}, {}  # closes: a message id to the asks it answered
+        self.members: dict[str, str] = {}  # the fleet's member seats, shared with State
 
     def send(self, fleet: Fleet, caller: Caller, to: str, body: object, re: str | None = None, ask: bool = False, wake: bool = False, key: str | None = None, expires: float | None = None, notice: bool = False, thread: str | None = None) -> str:
-        require(valid_key(key), "message key must be a non-empty string up to 256 chars")
+        require(valid_key(key), "message key must be a non-empty string of up to 256 chars with no line break, tab or control character")
         require(thread is None or (isinstance(thread, str) and bool(tid := self.tasks.resolve_id(thread, caller)) and fleet._sees(caller, self.tasks.tasks[tid]["address"])), NOT_YOURS)  # a link to a task thread; the audience stays `to`
         if key and (ex := self.by_key.get((caller.agent, key))) and not self.messages[ex]["cancelled"]:
             return self.messages[ex]["address"]
@@ -110,7 +111,11 @@ class MessageStore:
                 cands.extend(self.by_task[tid].items if tid in self.by_task else ())
             for bn, mem in (() if caller.program else boards.items()):
                 cands.extend(self.by_board[bn].after(i_mark) if (caller.agent in mem or caller.role in mem) and bn in self.by_board else ())
-        return sorted([m for mid in dict.fromkeys(cands) if not (m := self.messages[mid])["cancelled"] and m["seq"] > (0 if m["target_kind"] == "task" else i_mark) and m["address"] not in i_ahead and (m["expires_at"] is None or t_now < m["expires_at"]) and not (m["from"] == caller.agent and (m["target_kind"] in ("board", "role") or (m["target_kind"] == "name" and m["target"] != caller.agent)))], key=lambda x: x["seq"])
+        return sorted([m for mid in dict.fromkeys(cands) if not (m := self.messages[mid])["cancelled"] and m["seq"] > (0 if m["target_kind"] == "task" else i_mark) and m["address"] not in i_ahead and (m["expires_at"] is None or t_now < m["expires_at"]) and not (m["from"] == caller.agent and (m["target_kind"] in ("board", "role") or (m["target_kind"] == "name" and m["target"] != caller.agent))) and self._heeds(caller.agent, m)], key=lambda x: x["seq"])
+
+    def _heeds(self, agent: str, m: dict[str, Any]) -> bool:
+        """An invited machine's mail is data for the hub's seats: never in their inbox, never owed, never a wake. The brief lists it."""
+        return m["from"] not in self.members or agent in self.members
 
     def advance_inbox_mark(self, agent: str, member_boards: set[str]) -> None:
         if not (ag := self.seats.agents.get(agent)) or not ag["inbox_ahead"]:
@@ -128,7 +133,7 @@ class MessageStore:
     def owed(self, agent: str) -> list[dict[str, Any]]:
         """Open asks this seat must answer, oldest first: sent to it, or posted on a task it holds."""
         on_tasks = (mid for tid in self.tasks.open_held.get(agent, ()) for mid in (self.by_task[tid].items if tid in self.by_task else ()))
-        return sorted((m for i in (*self.open_asks.get(agent, ()), *on_tasks) if (m := self.messages[i])["ask"] and m["from"] != agent and not m["cancelled"] and m["answered_by"] is None), key=lambda m: m["seq"])
+        return sorted((m for i in (*self.open_asks.get(agent, ()), *on_tasks) if (m := self.messages[i])["ask"] and m["from"] != agent and not m["cancelled"] and m["answered_by"] is None and self._heeds(agent, m)), key=lambda m: m["seq"])
 
     def preview(self, unread: list[dict[str, Any]], exclude: set[str] = frozenset()) -> tuple[int, list[dict[str, Any]]]:
         items = [m for m in unread if m["address"] not in exclude] if exclude else unread

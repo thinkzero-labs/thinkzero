@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 440" width="880" height="440" role="img" aria-label="Prompt, context and harness engineering each work inside one agent. Coordination engineering works between harnesses: Claude Code, Codex and Pi query one shared world of plans, claims, decisions, evidence and history, and leave a trace in it.">
+<style>
+text { font-family: Inter, -apple-system, BlinkMacSystemFont, 'Helvetica Neue', 'Segoe UI', Arial, sans-serif; fill: #161616; }
+.mono { font-family: 'JetBrains Mono', ui-monospace, 'SF Mono', SFMono-Regular, Menlo, Consolas, monospace; }
+.mid { fill: #55555a; } .dim { fill: #6e6e73; } .faint { fill: #85858a; } .hot { fill: #d93c16; } .hot2 { fill: #b8320f; }
+.page { fill: #fafaf8; stroke: #e5e5e0; }
+.surface { fill: #f2f2ef; stroke: #e5e5e0; }
+.card { fill: #ffffff; stroke: #e5e5e0; }
+.knob { fill: #d4d4ce; }
+.dash { fill: none; stroke: #d4d4ce; stroke-dasharray: 4 4; }
+.line { stroke: #e5e5e0; } .wire { stroke: #a9a9a2; stroke-width: 1.4; fill: none; }
+.band { fill: #ffe6dc; stroke: #d93c16; stroke-width: 1.6; }
+.claude { fill: #8a6414; } .claude-box { fill: #8a6414; fill-opacity: .14; stroke: #8a6414; stroke-width: 1.4; } .codex { fill: #2563c9; } .codex-box { fill: #2563c9; fill-opacity: .14; stroke: #2563c9; stroke-width: 1.4; } .cursor { fill: #6d4fd8; } .cursor-box { fill: #6d4fd8; fill-opacity: .14; stroke: #6d4fd8; stroke-width: 1.4; } .pi { fill: #0c7a6c; } .pi-box { fill: #0c7a6c; fill-opacity: .14; stroke: #0c7a6c; stroke-width: 1.4; } .shell { fill: #55555a; } .shell-box { fill: #55555a; fill-opacity: .14; stroke: #55555a; stroke-width: 1.4; }
+</style>
+<rect class="page" x=".5" y=".5" width="879" height="439" rx="12"/>
+<rect class="claude-box" x="28" y="28" width="180" height="226" rx="8"/><text class="claude" x="42" y="54" font-size="16" font-weight="500">Claude Code</text>
+<rect x="40" y="66" width="156" height="176" rx="7" fill="#fafaf8" fill-opacity=".7" stroke="#d4d4ce"/>
+<rect x="52" y="104" width="132" height="126" rx="7" fill="#fafaf8" fill-opacity=".7" stroke="#d4d4ce"/>
+<text class="claude" x="52" y="90" font-size="14">its own plans</text><rect class="claude-box" x="64" y="148" width="108" height="70" rx="6"/><text class="claude" x="118" y="188" font-size="15" text-anchor="middle">model</text>
+<path d="M92 254v24m26-24v24m26-24v24M92 312v24m26-24v24m26-24v24" stroke="#8a6414" stroke-opacity=".8"/>
+<rect class="codex-box" x="220" y="28" width="180" height="226" rx="8"/><text class="codex" x="234" y="54" font-size="16" font-weight="500">Codex</text>
+<rect x="232" y="66" width="156" height="176" rx="7" fill="#fafaf8" fill-opacity=".7" stroke="#d4d4ce"/>
+<rect x="244" y="104" width="132" height="126" rx="7" fill="#fafaf8" fill-opacity=".7" stroke="#d4d4ce"/>
+<text class="codex" x="244" y="90" font-size="14">its own plans</text><rect class="codex-box" x="256" y="148" width="108" height="70" rx="6"/><text class="codex" x="310" y="188" font-size="15" text-anchor="middle">model</text>
+<path d="M284 254v24m26-24v24m26-24v24M284 312v24m26-24v24m26-24v24" stroke="#2563c9" stroke-opacity=".8"/>
+<rect class="pi-box" x="412" y="28" width="180" height="226" rx="8"/><text class="pi" x="426" y="54" font-size="16" font-weight="500">Pi</text>
+<rect x="424" y="66" width="156" height="176" rx="7" fill="#fafaf8" fill-opacity=".7" stroke="#d4d4ce"/>
+<rect x="436" y="104" width="132" height="126" rx="7" fill="#fafaf8" fill-opacity=".7" stroke="#d4d4ce"/>
+<text class="pi" x="436" y="90" font-size="14">its own plans</text><rect class="pi-box" x="448" y="148" width="108" height="70" rx="6"/><text class="pi" x="502" y="188" font-size="15" text-anchor="middle">model</text>
+<path d="M476 254v24m26-24v24m26-24v24M476 312v24m26-24v24m26-24v24" stroke="#0c7a6c" stroke-opacity=".8"/>
+<rect class="band" x="28" y="278" width="564" height="34" rx="8"/><text class="hot2" x="310" y="300" font-size="15.5" text-anchor="middle">query  ·  leave a trace</text>
+<rect class="surface" x="28" y="336" width="564" height="76" rx="8"/>
+<rect x="80" y="356" width="8" height="8" rx="2" fill="#161616"/><text x="84" y="392" font-size="15" text-anchor="middle">Shared plan</text>
+<rect x="193" y="356" width="8" height="8" rx="2" fill="#161616"/><text x="197" y="392" font-size="15" text-anchor="middle">Claims</text>
+<rect x="306" y="356" width="8" height="8" rx="2" fill="#161616"/><text x="310" y="392" font-size="15" text-anchor="middle">Decisions</text>
+<rect x="419" y="356" width="8" height="8" rx="2" fill="#161616"/><text x="423" y="392" font-size="15" text-anchor="middle">Evidence</text>
+<rect x="532" y="356" width="8" height="8" rx="2" fill="#161616"/><text x="536" y="392" font-size="15" text-anchor="middle">History</text>
+<path class="wire" d="M594 42H624"/><text class="" x="636" y="48" font-size="16.5" font-weight="500">Harness engineering</text>
+<text class="mid" x="636" y="69" font-size="15">one agent’s loop, plans,</text>
+<text class="mid" x="636" y="89" font-size="15">tasks and subagents</text>
+<path class="wire" d="M582 124H624"/><text class="" x="636" y="130" font-size="16.5" font-weight="500">Context engineering</text>
+<text class="mid" x="636" y="151" font-size="15">what one model sees</text>
+<path class="wire" d="M556 188H624"/><text class="" x="636" y="194" font-size="16.5" font-weight="500">Prompt engineering</text>
+<text class="mid" x="636" y="215" font-size="15">what you say to one model</text>
+<path class="wire" d="M594 294H624"/><text class="hot2" x="636" y="276" font-size="16.5" font-weight="500">Coordination engineering</text>
+<text class="mid" x="636" y="297" font-size="15">what each agent queries,</text>
+<text class="mid" x="636" y="317" font-size="15">and the trace it leaves</text>
+<path class="wire" d="M594 374H624"/><text class="" x="636" y="366" font-size="16.5" font-weight="500">The world</text>
+<text class="mid" x="636" y="387" font-size="15">the state every</text>
+<text class="mid" x="636" y="407" font-size="15">harness shares</text>
+</svg>

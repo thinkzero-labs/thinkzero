@@ -10,7 +10,9 @@ import unittest
 from tz.cli.agents import pick, render, render_tree, seat_rows
 from tz.core.fleet import Fleet, State
 from tz.core.types import Refused
-from tz.face import make_invite, run_join_relay, serve
+from tz.daemon.auth import make_invite
+from tz.daemon.server import serve
+from tz.mcp.stdio import run_join_relay
 from tz.ui.top import Snap
 
 from .test_face import RelayHarness
@@ -219,7 +221,9 @@ class SeatClose(unittest.TestCase):
             with (patch.object(verbs, 'auto_join', return_value=f.name), patch.object(verbs, '_held_agent', return_value='alice'),
                   patch.object(verbs, '_rpc', side_effect=lambda n, h, calls: [a.call(*c) for c in calls]),
                   patch.object(verbs, 'LeaseStore', side_effect=AssertionError('unexpected lease access'))):
-                for i, gap in enumerate((' ', '\t', '\u00a0')):
+                for odd in ('\t', '\n', '\x1b', '\u2028', '\u202e'):  # a key is printed on its own line, left to right
+                    self.assertFalse(a.call('publish', {'key': f'ask/lib{odd}gap.py/alice-9', 'claim': {'kind': 'question', 'body': 'check?'}}).get('ok'))
+                for i, gap in enumerate((' ', '\u00a0')):
                     key = f'ask/lib-two{gap}words.py/alice-{i+1}'
                     a.call('publish', {'key': key, 'claim': {'kind': 'question', 'body': 'check?'}})['ok']
                     for tail, code in ((['other'], 0), ([], 2), (['withdraw request'], 2)):

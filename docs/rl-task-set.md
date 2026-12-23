@@ -82,12 +82,7 @@ tz done data://corpus/shard-00
 {"id": "t1", "address": "tz://rl/task/t1", "key": "mine/shard-00", "objective": "Write task candidates from data://corpus/shard-00", "holder": "miner-1", "about": ["data://corpus/shard-00"], "status": "running"}
 ok claim data://corpus/shard-00 exclusive agent=miner-1 lease=b16e14c3701f40b9 ttl=900s
 ok put task/shard-00-1 tz://rl/claim/278d63562fb1eca4
-{
-  "ok": {
-    "address": "tz://rl/task/t1",
-    "status": "completed"
-  }
-}
+ok finish tz://rl/task/t1 completed
 ok done data://corpus/shard-00 released
 ```
 

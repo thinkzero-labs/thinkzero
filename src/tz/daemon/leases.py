@@ -166,6 +166,7 @@ def lease_rows(grants: Any, now: float | None = None, known: dict[str, Any] | No
             "status": "live" if _alive(g, int(clock * 1000)) else "stale",
             "mode": g["mode"],
             "first": _first(g),
+            "since_t": g["acquired_ms"] / 1000,
         }
         if isinstance(meta.get("root"), str):
             rec["root"], rec["cwd"] = meta["root"], meta.get("cwd") or meta["root"]
@@ -175,6 +176,8 @@ def lease_rows(grants: Any, now: float | None = None, known: dict[str, Any] | No
                     rec["known"] = seen  # every clone of it the log has seen: `repos.same_clone` tells whether this checkout is one
         else:
             rec["any_root"] = True  # a daemon-side scope names no checkout, so it meets every repo
+        if isinstance(meta.get("member"), str):
+            rec["machine"] = meta["member"]  # an invited machine's claim: across machines it is a note, never a stop
         if isinstance(meta.get("hook"), str):
             rec["hook"] = meta["hook"]
         if isinstance(meta.get("label"), str):
@@ -223,9 +226,54 @@ def _caller(fl: Any, seat: str) -> Caller:
     return Caller(seat, role=role, rights=fl.state.rights(seat, role))
 
 
+def _machines_apart(fl: Any, other: dict[str, Any], seat: str) -> bool:
+    """Whether another seat's claim was made on another machine than this seat's: one is an invited machine's and the
+    other is not, or two invited machines. Each edits its own copy, so across machines a claim is a note, never a stop."""
+    ms = getattr(fl.state, "members", {})
+    return ms.get(other["holder"]) != ms.get(seat)
+
+
+def _case_twins(fl: Any, live: list[dict[str, Any]], path: str, seat: str, met: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Another machine's claims on this path spelled with other case or another Unicode form (Notes.md, notes.md):
+    macOS and Windows keep one file under both, Linux two. Across machines a claim is only a note, so it says so."""
+    if not getattr(fl.state, "members", None):  # no invited machine: nothing to fold
+        return []
+    from .member_ops import _folded
+
+    want, seen = _folded(path), {g["id"] for g in met}
+    return [g for g in live if g["id"] not in seen and g["holder"] != seat and g["board"] is None and g["scope"] != path
+            and _folded(g["scope"]) == want and _machines_apart(fl, g, seat)]
+
+
+def _apart(other: dict[str, Any], root: str | None, exists: bool) -> bool:
+    """Whether another seat's shared claim is on its own copy of a file this seat has too, in another worktree or on another
+    machine. Nothing it writes reaches this copy, and git merges the two, so it is worth a note and never a refusal. A name
+    that is no file here (`topic/x`, a file both plan to create) and an exclusive claim still meet in every worktree."""
+    theirs = other["meta"].get("root")
+    return bool(exists and root and theirs and theirs != root and other["mode"] == "advisory" and "://" not in other["scope"])
+
+
+def _log_overlap(fl: Any, who: Caller, root: str | None, rows: list[dict[str, Any]], fresh: set[str]) -> bool:
+    """Put a new meeting of claims on the log, about each file, so any agent can look it up: `tz find claim.overlap --about FILE`.
+    Written once, when a seat first takes the path, whether an agent or an edit hook claimed it and whether or not it was told.
+    False when the log refused it: the grants are made by now, so a lost record must not fail the claim."""
+    met = [{"seat": r["seat"], "paths": hit, **({"within": r["within"]} if r.get("within") else {}), **({"where": r["root"]} if r.get("root") else {}), **({"apart": True} if r["apart"] else {})}
+           for r in rows if (hit := [p for p in r["paths"] if p in fresh])]
+    if not met:
+        return True
+    about = {p for r in met for p in r["paths"]}
+    try:
+        fl.publish({"kind": "evidence", "priority": "low", "body": {"observation": "claim.overlap", "warnings": met, **({"where": root} if root else {})}},
+                   about=sorted(about | {p[5:] for p in about if p.startswith("read:") and p[5:]})[:64], _caller=who)  # 64: the most one record may name
+    except Exception:
+        return False
+    return True
+
+
 def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, Any]:
     rs, seat = fl.state.resources, who.agent
     paths, labels, hashes = req["paths"], req.get("labels") or {}, req.get("hashes") or {}
+    here = set(req.get("here") or ())  # the paths that exist in this checkout. An older client sends none and is told as before
     root, repo, intent, soft = req.get("root"), _repo_of(req), str(req.get("intent") or "")[:200], bool(req.get("soft"))
     mode, deps, ttl_ms = req.get("mode"), req.get("depends_on") or {}, int(float(req["ttl"]) * 1000) if req.get("ttl") else None  # None: the scope's policy sets it
     sub = req.get("sub") if isinstance(req.get("sub"), str) and req.get("sub") else None  # TZ_HOLDER: one editor under this seat
@@ -235,11 +283,12 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
     for path in paths if req.get("solo") else ():  # checked under the log's lock, so of two seats that both found a file free, one gets it
         held = rs.active(path, now_ms=now, space=space)
         since = _since(held, seat, path)
-        ahead = min((g for g in held if g["holder"] != seat and (since is None or _first(g) < since)), key=_first, default=None)
+        ahead = min((g for g in held if g["holder"] != seat and (since is None or _first(g) < since) and not _apart(g, root, path in here) and not _machines_apart(fl, g, seat)), key=_first, default=None)
         if ahead is not None:
             shown = {**_span(ahead), "intent": ahead.get("note") or ""} if ahead["board"] is None else {}  # a board's note stays on the board
-            return {"ok": False, "holder": ahead["holder"], "paths": [labels.get(path, path)], "outcome": "busy", "reason": "exclusive conflict" if ahead["mode"] == "exclusive" else "claimed first", **shown}
+            return {"ok": False, "holder": ahead["holder"], "paths": [labels.get(path, path)], "outcome": "busy", "reason": "exclusive conflict" if ahead["mode"] == "exclusive" else "claimed first", **({"quota": True} if any(g["mode"] == "quota" and g["holder"] != seat for g in held) else {}), **shown}
     made: list[str] = []
+    fresh: set[str] = set()  # labels met on a path this seat did not hold a moment ago
     grants: list[dict[str, Any]] = []
     stale_inputs: list[dict[str, Any]] = []
     by_holder: dict[tuple[Any, ...], dict[str, Any]] = {}
@@ -248,6 +297,7 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
     for path in paths:
         old = mine.get(path)
         others = [g for g in rs.active(path, now_ms=now, space=space) if (g["holder"], g.get("sub")) != (seat, sub)]
+        others += _case_twins(fl, rs.active(now_ms=now, space=space), path, seat, others)
         if old is not None and mode in (None, old["mode"]) and not deps and (soft or not intent or intent == old["note"]):
             keep = max(ttl_ms or 0, old["ttl_ms"])  # a hook's 120 s must not cut a longer claim short
             moved = {"sha": hashes[path]} if hashes.get(path) and hashes[path] != old["meta"].get("sha") else None  # the holder's own edit is the new baseline
@@ -277,7 +327,8 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
                     fl.release_resource(gid, note="rolled back", _caller=who)
                 first = (res.get("holders") or [{}])[0]
                 when = {**_span(first), "intent": first.get("note") or ""} if first else {}
-                return {"ok": False, "holder": first.get("holder") or "others", "paths": [labels.get(path, path)], "outcome": "busy", "reason": res.get("reason") or "busy", **when}
+                return {"ok": False, "holder": first.get("holder") or "others", "paths": [labels.get(path, path)], "outcome": "busy", "reason": res.get("reason") or "busy",
+                        **({"quota": True} if keep_mode == "exclusive" and any(h.get("mode") == "quota" for h in res.get("holders") or ()) else {}), **when}  # `quota`: a wait for a place is not enough, this claim needs them all gone
             if not res.get("idempotent"):  # a retry with the same request id got its own live grant back: nothing new to roll back or replace
                 made.append(res["grant"]["id"])
             grants.append(res["grant"])
@@ -298,9 +349,14 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
             row = by_holder.setdefault((other["holder"], other.get("sub"), om.get("root"), above), {"seat": other["holder"], **({"sibling": other.get("sub") or ""} if other["holder"] == seat else {}), "pid": om.get("pid"), "paths": [], "intent": "" if off_board else other.get("note") or "", "root": om.get("root"), "elsewhere": om.get("root") != root, "updated_t": (other["expires_ms"] - other["ttl_ms"]) / 1000, **_span(other)})
             if above is not None:
                 row["within"] = above
+            row["apart"] = row.get("apart", True) and (_apart(other, root, path in here) or _machines_apart(fl, other, seat))
+            if _machines_apart(fl, other, seat):
+                row["machine"] = getattr(fl.state, "members", {}).get(other["holder"]) or "the hub"  # its note names how to reach them, which is not tz ask
             row["later"] = row.get("later", True) and other["holder"] != seat and since is not None and since < _first(other)  # it came after this seat on every path: told, but not a reason to wait
             if label not in row["paths"]:
                 row["paths"].append(label)
+            if old is None and grants[-1]["mode"] != "quota":
+                fresh.add(label)
         now_hash = hashes.get(path)
         for g in rs.grants.values() if now_hash else ():
             was = g["meta"].get("sha")
@@ -315,10 +371,11 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
                     lapsed.append(g["id"])  # said once: the seat has the file again, so its old claim is closed and does not warn on every later claim
     for gid in dict.fromkeys(lapsed):
         fl.release_resource(gid, note="lapsed, claimed again", _caller=who)
+    logged = _log_overlap(fl, who, root, list(by_holder.values()), fresh)
     if soft:
         _renew(fl, who, {}, now)  # an edit keeps every claim of the seat live, not only the file it touched
     lease = {"lease_id": grants[0]["id"], "grants": [g["id"] for g in grants], "seat": seat, "paths": list(paths), "ttl": max(g["ttl_ms"] for g in grants) / 1000, "mode": grants[0]["mode"], "fence": grants[0]["fence"]}
-    return {"ok": True, "lease": lease, "overlaps": [*by_holder.values(), *drift], "stale_inputs": stale_inputs}
+    return {"ok": True, "lease": lease, "overlaps": [*by_holder.values(), *drift], "stale_inputs": stale_inputs, "logged": logged}
 
 
 def _repo_of(req: dict[str, Any]) -> dict[str, Any] | None:
@@ -332,29 +389,32 @@ def _repo_of(req: dict[str, Any]) -> dict[str, Any] | None:
             **({"roots": roots} if isinstance(roots, list) and 0 < len(roots) <= 8 and all(isinstance(r, str) and len(r) <= 64 for r in roots) else {})}
 
 
-def _release(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, Any]:
-    want_root = os.path.realpath(req["root"]) if isinstance(req.get("root"), str) else None
+def _release(fl: Any, who: Caller, req: dict[str, Any], now: int, *, far: bool = False) -> dict[str, Any]:
+    real = (lambda p: p) if far else os.path.realpath  # a member's folder is not on this machine: compare it as written
+    want_root = real(req["root"]) if isinstance(req.get("root"), str) else None
     selected = None if req.get("paths") is None else {_norm(p) for p in req["paths"]}
     gone: list[str] = []
     etags: dict[str, str] = {}
+    stale: list[dict[str, Any]] = []
     moved: dict[tuple[str | None, str], str] = {}
     shared: set[tuple[str | None, str]] = set()  # moved by a claim on no board: only these are named to a holder that did not name them
     for g in list(fl.state.resources.grants.values()):
         root = g["meta"].get("root")
         if g["released_seq"] is not None or g["holder"] != who.agent or g.get("sub") != (req.get("sub") or None):  # one editor's done leaves a sibling's claims
             continue
-        if want_root is not None and isinstance(root, str) and os.path.realpath(root) != want_root:
+        if want_root is not None and isinstance(root, str) and real(root) != want_root:
             continue
         if selected is not None and _norm(g["scope"]) not in selected:
             continue
         etag = req.get("etag")
-        if etag is None and isinstance(root, str) and (sha := _file_sha(root, g["scope"])):
+        if etag is None and not far and isinstance(root, str) and (sha := _file_sha(root, g["scope"])):
             etag = f"sha256:{sha}"  # the file as it stands at done: the version later work can depend on
         elif etag is None and isinstance(sha := (req.get("hashes") or {}).get(g["scope"]), str):
             etag = f"sha256:{sha}"  # the file is on a joined machine, which read it
         made = [g["scope"], *(req.get("produces") or ())]
         was = {sc: (fl.state.resources.etags.get((g["board"], sc)) or {}).get("etag") for sc in made}
-        fl.release_resource(g["id"], etag=etag, produces=req.get("produces") or (), _caller=who)
+        done = fl.release_resource(g["id"], etag=etag, produces=req.get("produces") or (), finished=True, _caller=who)
+        stale += [i for i in done.get("stale_inputs") or () if i not in stale]  # two claims built on one input say it once
         gone.append(g["id"])
         if etag:
             etags[g["scope"]] = etag
@@ -365,7 +425,7 @@ def _release(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
             else:
                 shared.difference_update(new)
     _tell_dependents(fl, who, moved, shared, now)
-    return {"ok": True, "released": gone, "etags": etags}
+    return {"ok": True, "released": gone, "etags": etags, **({"stale_inputs": stale} if stale else {})}
 
 
 def _dep_key(space: str | None, scope: str) -> tuple[str | None, str]:
@@ -467,32 +527,72 @@ def sweep(fl: Any, now: int) -> dict[str, list[str]]:
     """Release claims lapsed over 10 min, close session seats quiet for 1 h with no live claim, and close asks the log shows are moot. Run under the fleet's lock.
 
     A named seat, a captain, a seat with rights of its own or one holding a task is never closed, only shown stale.
+    Nor is one that waits for mail: asleep, it makes no call, but mail still reaches it.
     Closing returns the asks it owes to their senders, and its next call opens it again.
     """
     rs, st = fl.state.resources, fl.state
     released = [g["id"] for g in list(rs.grants.values()) if g["released_seq"] is None and now - g["expires_ms"] >= _LAPSED_KEEP_MS]
     for gid in released:
         fl.release_resource(gid, note="lapsed", _caller=PROGRAM_CALLER)
+    from .asks import expire, listening, release_quiet_asks
     live, given, closed = {g["holder"] for g in rs.active(now_ms=now)}, given_names(os.path.dirname(fl.folder)), []
+    waits: set[str] | None = None  # read once, and only when a seat looks idle
     for name, ag in list(st.seats.agents.items()):
         if ag.get("closed") or not ag.get("seat") or name in live or name in st.captains or name in st._rights or st.tasks.open_held.get(name) or not is_auto_name(name, given):
             continue
         if (heard := st.heard.get(name)) is None or now - _iso_to_ms(heard) < _IDLE_CLOSE_MS:
+            continue
+        waits = listening(fl) if waits is None else waits
+        if name in waits:
             continue
         try:
             fl.leave(name, "quiet 1h with no live claim", _caller=PROGRAM_CALLER)
             closed.append(name)
         except (Refused, ValueError):
             pass  # a name that never took a seat has nothing to close
-    from .asks import expire, release_quiet_asks
     closed.extend(release_quiet_asks(fl, now, given))  # auto or self-marked name, unread ask itself 15 min old
     return {"released": released, "closed": closed, "asks": expire(fl, now)}
 
 
-def apply(fl: Any, req: dict[str, Any], *, key: bytes | None = None) -> Any:
-    """Run one lease request on an open fleet, under its lock. With `key`, a ticket that is sent must name the seat."""
+def cut_off(fl: Any) -> set[str]:
+    """Invited machines whose seats hold nothing now: removed (`tz invite --revoke`), missing from the hub's list, or
+    shut out by `tz invite --close`. A list the hub cannot read cuts off every machine, as it refuses their calls."""
+    ms = getattr(fl.state, "members", {})
+    if not ms:
+        return set()
+    from . import listen
+    from .members import Refused as Unlisted, strict_members
+
+    machines = set(ms.values())
+    try:
+        listed = strict_members(fl.folder)
+    except Unlisted:
+        return machines
+    if listen.saved(fl.folder).get("open") is False:
+        return machines
+    return {m for m in machines if (rec := listed.get(m)) is None or rec.get("revoked")}
+
+
+def _end_cut_off(fl: Any, now: int) -> None:
+    """Release every claim of a cut-off machine, so a hub seat's edit is not held by a machine that can no longer
+    renew or release it."""
+    ms = getattr(fl.state, "members", {})
+    held = [g for g in fl.state.resources.active(now_ms=now) if g["holder"] in ms]
+    if held and (gone := cut_off(fl)):
+        for g in held:
+            if ms[g["holder"]] in gone:
+                fl.release_resource(g["id"], note=f"machine {ms[g['holder']]} is out of the fleet", _caller=PROGRAM_CALLER)
+
+
+def apply(fl: Any, req: dict[str, Any], *, key: bytes | None = None, far: bool = False) -> Any:
+    """Run one lease request on an open fleet, under its lock. With `key`, a ticket that is sent must name the seat.
+    `far`: a member machine's claim (`member_ops` passed it). Its folders are on that machine, so the hub opens
+    no file and checks no pid of its own for it."""
+    from ..core.fleet import writing
+    from .paths import clean_trace
+
     op, seat = req.get("op"), req.get("seat")
-    with fl._lock:
+    with fl._lock, writing(seat if isinstance(seat, str) else None, None if far else clean_trace(req.get("trace"))):
         now = int(round(time.time() * 1000))
         rs = fl.state.resources
         if op == "leases":  # every open lease, from memory, so a client need not parse the whole log. A read: it does not sweep
@@ -501,6 +601,7 @@ def apply(fl: Any, req: dict[str, Any], *, key: bytes | None = None) -> Any:
         if now - _swept.get(fl.folder, -_SWEEP_EVERY_MS) >= _SWEEP_EVERY_MS:  # at most once a minute in a daemon. With no daemon each call is a new process and sweeps
             _swept[fl.folder] = now
             sweep(fl, now)
+        _end_cut_off(fl, now)  # each call, not once a minute: a hub seat's edit must not wait on a removed machine
         if op == "drop":  # forget lapsed grants that have nothing left to hand over
             for gid in req.get("ids") or []:
                 g = rs.grants.get(gid)
@@ -518,6 +619,8 @@ def apply(fl: Any, req: dict[str, Any], *, key: bytes | None = None) -> Any:
         for g in rs.active(now_ms=now):  # a holder whose process died stops holding now, not at its TTL
             if not _alive(g, now):
                 fl.expire_resource(g["id"], now_ms=now, _caller=PROGRAM_CALLER)
+        if far:
+            return _release(fl, _caller(fl, seat), req, now, far=True) if op == "release" else {"acquire": _acquire, "renew": _renew}[op](fl, _caller(fl, seat), {**req, "pid": None}, now)
         return {"acquire": _acquire, "release": _release, "renew": _renew}[op](fl, _caller(fl, seat), req, now)
 
 
@@ -625,6 +728,10 @@ class LeaseStore:
         return rows if isinstance(rows, dict) else None
 
     def _do(self, req: dict[str, Any]) -> Any:
+        from .paths import trace_id
+
+        if self.live is None and (trace := trace_id()):  # the daemon runs with the environment of the session that started it, which is not the caller's
+            req = {**req, "trace": trace}
         try:
             if self.live is not None:
                 return apply(self.live, req)
@@ -712,7 +819,8 @@ class LeaseStore:
             base = os.path.abspath(cwd or os.getcwd())
             root = worktree_root(base)
             facts = repo_facts(root, self.link) or {}
-            req.update(cwd=self._far_root(base), root=self._far_root(root), repo=facts.pop("name", None), git=facts, hashes={self._far_scope(p): sha for p in clean if (sha := _file_sha(base, p))})
+            req.update(cwd=self._far_root(base), root=self._far_root(root), repo=facts.pop("name", None), git=facts, hashes={self._far_scope(p): sha for p in clean if (sha := _file_sha(base, p))},
+                       here=[self._far_scope(p) for p in clean if "://" not in p and os.path.exists(os.path.join(base, p))])
         if self.link:
             req.update(pid=None, paths=[self._far_scope(p) for p in clean], labels={self._far_scope(p): v for p, v in req["labels"].items()},
                        depends_on={self._far_scope(p): v for p, v in req["depends_on"].items()})

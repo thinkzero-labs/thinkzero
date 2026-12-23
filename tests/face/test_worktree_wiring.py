@@ -82,6 +82,23 @@ class WorktreeWiringTest(unittest.TestCase):
         self.assertEqual((ran.returncode, ran.stderr), (0, ""))
         self.assertIn("a.py", self.tz("live", "--once").stdout)
 
+    def test_codex_in_a_worktree_needs_the_main_checkout_set_up(self) -> None:
+        row = lambda cwd, *cmd: next(ln for ln in " ".join(self.tz(*cmd, cwd=cwd).stdout.split()).replace(" ✓", "\n✓").replace(" ✗", "\n✗").replace(" →", "\n→").splitlines() if ln[2:].startswith("codex"))
+        top, _said = self.worktree("w1")  # no tz init in the main checkout yet
+        os.makedirs(os.path.join(top, ".codex"))
+        said = row(top, "init")
+        self.assertTrue(said.startswith("✗"), said)
+        self.assertIn(f"Codex runs the hooks of the main checkout, and tz is not set up there. fix: cd {self.repo} && tz init", said)
+        for cwd in (self.repo, top):  # wired: what is left is the person's trust, asked in the main checkout
+            said = row(cwd, "init")
+            self.assertTrue(said.startswith("→"), said)
+            self.assertIn(f"cd {self.repo} && codex", said)
+        bare, tree = os.path.join(self.tmp, "b.git"), os.path.join(self.tmp, "w2")
+        self.git("clone", "-q", "--bare", self.repo, bare)
+        self.git("worktree", "add", "-q", tree, cwd=bare)
+        os.makedirs(os.path.join(tree, ".codex"))
+        self.assertTrue(row(tree, "init").startswith("→"))  # a bare repository has no main checkout: Codex runs the worktree's own
+
     def test_only_what_tz_wrote_is_copied(self) -> None:
         self.write(SETTINGS, json.dumps({"permissions": {"allow": ["Bash(deploy:*)"]}, "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}]}}))
         self.write(".mcp.json", json.dumps({"mcpServers": {"private": {"command": "p", "env": {"KEY": "k"}}}}))
@@ -150,20 +167,38 @@ class WorktreeWiringTest(unittest.TestCase):
         self.assertEqual(self.tz("init", "--remove", cwd=one).returncode, 0)  # one leaves: the other and the hook stay
         self.assertFalse(os.path.exists(os.path.join(one, SETTINGS)))
         self.assertTrue(os.path.isfile(os.path.join(two, SETTINGS)))
-        for hook in ("post-checkout", "pre-commit"):
+        for hook in ("post-checkout", "pre-commit", "pre-push"):
             self.assertTrue(os.path.isfile(os.path.join(self.repo, ".git/hooks", hook)), hook)
         for top in (self.repo, two):  # tz's files there are still out of git's sight
             self.assertEqual(self.git("status", "--short", cwd=top).stdout, "")
         said = self.init("--remove")
-        for line in (f"tz's files from the worktree {two}", "the git pre-commit hook", "the git post-checkout hook", "the tz init block from .git/info/exclude"):
+        for line in (f"tz's files from the worktree {two}", "the git pre-commit hook", "the git pre-push hook", "the git post-checkout hook", "the tz init block from .git/info/exclude"):
             self.assertIn(f"dropped {line}", said)
         self.assertFalse(os.path.exists(os.path.join(two, SETTINGS)))
         self.assertFalse(os.path.exists(os.path.join(self.repo, ".git/hooks/post-checkout")))
         self.assertEqual(self.worktree("w3")[1], "")
-        self.assertFalse(os.path.exists(os.path.join(self.repo, ".git/hooks/pre-commit")))
+        for hook in ("pre-commit", "pre-push"):
+            self.assertFalse(os.path.exists(os.path.join(self.repo, ".git/hooks", hook)), hook)
         self.assertEqual(self.tz("init", cwd=one).returncode, 0)  # tz only in a worktree: nothing is left to keep the shared parts for
         self.assertEqual(self.tz("init", "--remove", cwd=one).returncode, 0)
         self.assertFalse(os.path.exists(os.path.join(self.repo, ".git/hooks/pre-commit")))
+
+    def test_remove_changes_nothing_while_a_worktree_has_a_bad_file(self) -> None:
+        self.init()
+        top, _ = self.worktree("w1")
+        with open(os.path.join(top, ".mcp.json"), encoding="utf-8") as f:
+            good = f.read()
+        with open(os.path.join(top, ".mcp.json"), "w", encoding="utf-8") as f:
+            f.write("{not json")
+        got = self.tz("init", "--remove")
+        self.assertEqual(got.returncode, 2)
+        self.assertIn(os.path.join("w1", ".mcp.json"), got.stderr)
+        self.assertIn("nothing was written", got.stderr)
+        for left in (SETTINGS, ".mcp.json", ".git/hooks/post-checkout", ".git/hooks/pre-commit"):
+            self.assertTrue(os.path.isfile(os.path.join(self.repo, left)), left)
+        with open(os.path.join(top, ".mcp.json"), "w", encoding="utf-8") as f:
+            f.write(good)
+        self.assertIn("tz's files from the worktree", self.init("--remove"))
 
 
 if __name__ == "__main__":

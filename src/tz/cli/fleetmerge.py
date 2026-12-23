@@ -206,7 +206,11 @@ def run_merge(fleet: str | None, home: str | None, source: str, *, dry_run: bool
         try:
             _ok(_rpc(name, home, [("publish", {"claim": {"kind": "evidence", "priority": "low", "body": summary}, "key": f"merged/{oid}"})])[0])
         except RuntimeError as err:
-            return fail("fleet merge", f"records came in but merged/{oid} was not written: {err}", "run the same tz fleet merge again")
+            for line in refused:
+                print(f"  refused {line}", file=sys.stderr)
+            owner = str(prev.get("agent") or "") if prev else ""
+            again = f'tz ask {owner} "run tz fleet merge {source}"' if owner and any(w in str(err) for w in ("rights", "steer")) else "run the same tz fleet merge again"
+            return fail("fleet merge", f"records came in but merged/{oid} was not written: {err}", again)
     if json_out:
         print(json.dumps({**summary, "dry_run": dry_run, "conflict_keys": p["conflicts"]}, ensure_ascii=False, sort_keys=True), file=out)
         return EXIT_OVERLAP if p["conflicts"] else EXIT_OK

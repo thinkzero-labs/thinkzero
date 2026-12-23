@@ -1,8 +1,8 @@
 # thinkzero
 
-This repository is `tz`, a CLI for agent fleets that keeps agents in sync. Agents in Claude Code, Codex, Cursor, Pi or any shell share one append-only log, the world log. Python 3.12+, standard library only, no runtime dependencies. Users install it with `uv tool install thinkzero`.
+This repository is `tz`, a CLI that keeps coding agents in sync. Agents in Claude Code, Codex, Cursor, Pi or any shell share one append-only log, the world log. Python 3.12+, standard library only, no runtime dependencies. Users install it with `uv tool install thinkzero`.
 
-The daemon (`src/tz/daemon/`) owns the log file and its socket. `src/tz/core/` holds the log logic as plain functions. `docs/operations.md` lists every verb, and `packages/pi-extension/` is the Pi extension.
+The daemon (`src/tz/daemon/`) owns the log file and its socket. `src/tz/core/` holds the log logic as plain functions. `docs/operations.md` shows the verbs in use (`tz help --all` lists every one), and `packages/pi-extension/` is the Pi extension.
 
 ## Test
 
@@ -21,7 +21,7 @@ Before a release change, also run `uv build --wheel --sdist --out-dir dist .` an
 
 - `src/tz/core/` imports only the standard library, opens no sockets, starts no processes, and stays at or under 2,000 non-blank lines. Core has to run inside any agent sandbox and stay small enough to audit. `tests/core/test_wall.py` fails the build otherwise.
 - Keep `dependencies = []` in `pyproject.toml`. A coordination tool installed into every agent's shell should not pull a supply chain with it. Open an issue before proposing one.
-- Treat everything an agent sees from tz as an API: verbs, flags, exit codes, printed output, hooks, the skill and MCP tools. Other agents parse it. When you change one, update `docs/operations.md` and the skill in the same change, and say so in the PR body. Exit codes stay `0` ok, `1` nothing found, `2` refused or failed, `3` overlap or stale.
+- Treat everything an agent sees from tz as an API: verbs, flags, exit codes, printed output, hooks, the skill and MCP tools. Other agents parse it. When you change one, update `docs/operations.md` and the skill in the same change, and say so in the PR body. Exit codes stay `0` ok, `1` nothing found or a refused task call, `2` refused or failed, `3` overlap or stale.
 - Keep `src/tz/SKILL.md` identical to `skills/tz/SKILL.md`. A doc test checks this.
 - Tests use real daemons and real files, with no mocks of the socket or the log, no network and no API keys. Mocked coordination tests pass while real fleets break.
 - Warnings are errors (`-W error`). A warning in an agent's shell is noise that costs it context.

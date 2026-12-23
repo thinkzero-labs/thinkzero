@@ -139,6 +139,13 @@ class TestFleetMerge(WorldTest):
         self.assertIn("refused only/beta: ", out.getvalue())
         self.assertIn("refused late/key: ", out.getvalue())
 
+    def test_a_seat_that_cannot_finish_a_merge_is_told_who_can(self):
+        self.merge(code=3)
+        self.call("beta", "bea", "put", "only/beta", "b2")
+        out = self.call("alpha", "cat", "fleet", "merge", "beta", code=2)
+        self.assertIn("refused only/beta: ", out.stderr)
+        self.assertIn('Try: tz ask ann "run tz fleet merge beta"', out.stderr)
+
     def test_a_fleet_cannot_merge_itself(self):
         out = self.call("alpha", "ann", "fleet", "merge", "alpha", code=2)
         self.assertIn("own log", out.stderr + out.stdout)

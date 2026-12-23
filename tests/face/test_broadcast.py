@@ -6,6 +6,7 @@ import unittest
 
 from tz.cli.broadcast import WINDOW_S, already, key_for, recipients
 from tz.core.fleet import State
+from tz.core.log import stamp
 from tz.daemon.autostart import resolve_repo_fleet
 from tz.daemon.paths import fleet_dir
 
@@ -31,6 +32,12 @@ class BroadcastTests(unittest.TestCase):
         events = [msg("bob", "hi", NOW), msg("alice", "other", NOW), msg("dan", "hi", NOW, agent="eve")]
         self.assertEqual(already(events, "sam", "hi", NOW), {"bob"})
         self.assertEqual(already(events, "sam", "hi", NOW + WINDOW_S), set())
+
+        # NOW starts a ten-minute slot. A retry one second later than a send at the end of the slot before is still a retry.
+        before = [{**msg("bob", "hi", NOW - 1, agent="ada"), "t": stamp(NOW - 1)}, {**msg("dan", "hi", NOW - WINDOW_S, agent="ada"), "t": stamp(NOW - WINDOW_S)}]
+        self.assertEqual(already(before, "ada", "hi", NOW), {"bob"})  # dan heard it a full window ago, so it is news again
+        self.assertEqual(already(before, "ada", "hi", NOW + WINDOW_S - 2), {"bob"})
+        self.assertEqual(already(before, "ada", "hi", NOW + WINDOW_S - 1), set())
         self.assertNotEqual(key_for("hi", NOW, "bob"), key_for("hi", NOW, "alice"))  # the daemon keys by sender, so one key per seat
 
 

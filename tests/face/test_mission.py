@@ -52,7 +52,7 @@ class Mission(unittest.TestCase):
         self.addCleanup(self.tz, "stop", tty=False)
 
     def tz(self, *args: str, tty: bool = True, **env: str) -> tuple[int, str]:
-        """Run tz with a terminal on stdin and stdout, press Enter at a question, and return what it printed."""
+        """Run tz with a terminal on stdin and stdout, and return what it printed."""
         cmd = [sys.executable, "-W", "error", "-P", "-m", "tz", *args]
         if not tty:
             r = subprocess.run(cmd, cwd=self.repo, env=self.env | env, stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", timeout=60)
@@ -60,13 +60,10 @@ class Mission(unittest.TestCase):
         import select
 
         p = subprocess.Popen(cmd, cwd=self.repo, env=self.env | env, stdin=self.slave, stdout=self.slave, stderr=self.slave)
-        got, answered, end = b"", 0, time.monotonic() + 30
+        got, end = b"", time.monotonic() + 30
         while time.monotonic() < end:
             if select.select([self.master], [], [], 0.05)[0]:
                 got += os.read(self.master, 65536)
-                if got.count(b"[y/N] ") > answered:
-                    answered += 1
-                    os.write(self.master, b"\n")
             elif p.poll() is not None:
                 break
         if p.poll() is None:  # it holds the terminal: a page of its own, not the one setup left
@@ -99,13 +96,15 @@ class Mission(unittest.TestCase):
 
     def test_the_first_init_opens_the_page_once_and_stop_closes_it(self) -> None:
         rc, out = self.tz("init")
-        self.assertEqual((rc, out.count("[y/N]")), (0, 1), out)
+        self.assertEqual((rc, out.count("[y/N]"), out.count("Stop: tz prompts off")), (0, 0, 1), out)  # it asks nothing, and says that saving is on
         [url] = self.urls()
         self.assertRegex(out, rf"(?m)^fleet +mission control is open in your browser: {url} ")
         self.assertIn(b"<html", get(url))
         self.assertIsInstance(json.loads(get(url + "live.json")), dict)
         # again: setup is a repair now, so nothing pops up. tz fleet brings back the same address and gives the prompt back
-        self.assertIn("mission control, the page you steer from: tz fleet", self.tz("init")[1])
+        again = self.tz("init")[1]
+        self.assertIn("mission control, the page you steer from: tz fleet", again)
+        self.assertNotIn("tz prompts", again)
         self.assertEqual(self.urls(), [url])
         rc, out = self.tz("fleet")
         self.assertEqual((rc, url in out), (0, True), out)

@@ -9,6 +9,7 @@ Harness on the card is not that mark.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -164,13 +165,19 @@ def _here(fleet: str, home: str | None, cwd: str) -> tuple[dict[str, str], dict[
 
 
 def _stored(fleet: str, home: str | None, me: str) -> tuple[dict[str, str], bool]:
-    """This seat's card from the log, and whether another seat wrote over its key last."""
-    from ..core.log import read_log
+    """This seat's card from the log, and whether another seat wrote over its key last. It parses only the lines that name
+    the card: a claim waits for this, and Pi gives a claim 300 ms, which a long log parsed whole would use up."""
     from ..daemon.paths import fleet_log_path
 
-    path, squatted = fleet_log_path(fleet, home), set()
-    card = cards_from(read_log(path)[0], squatted).get(me, {}) if os.path.isfile(path) else {}
-    return card, me in squatted
+    key, rows, squatted = json.dumps({"key": PREFIX + me}, ensure_ascii=False, separators=(",", ":"))[1:-1].encode("utf-8"), [], set()
+    with contextlib.suppress(FileNotFoundError), open(fleet_log_path(fleet, home), "rb") as f:
+        data = f.read()
+        for line in data.split(b"\n") if key in data else ():  # a new seat has no card yet
+            if key in line:
+                with contextlib.suppress(ValueError, RecursionError):  # a damaged line is not a card
+                    if isinstance(ev := json.loads(line), dict):
+                        rows.append(ev)
+    return cards_from(rows, squatted).get(me, {}), me in squatted
 
 
 def _write(fleet: str, home: str | None, me: str, card: Mapping[str, str]) -> None:

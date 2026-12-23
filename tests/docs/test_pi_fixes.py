@@ -11,15 +11,15 @@ import tempfile
 import time
 import unittest
 
-from tests.docs import test_docs
+from tests.docs import test_pi_runtime
 
-PI_DIR = test_docs.PI_DIR
+PI_DIR = test_pi_runtime.PI_DIR
 
 
 class TestPiExtensionFixes(unittest.TestCase):
-    setUp = test_docs.TestPiExtensionRuntime.setUp
-    _node = test_docs.TestPiExtensionRuntime._node
-    _repo = test_docs.TestPiExtensionRuntime._repo
+    setUp = test_pi_runtime.TestPiExtensionRuntime.setUp
+    _node = test_pi_runtime.TestPiExtensionRuntime._node
+    _repo = test_pi_runtime.TestPiExtensionRuntime._repo
 
     def test_review_inputs_catches_changes_on_warm_claims_and_requires_full_reread(self) -> None:
         _, repo, env, tz = self._repo()
@@ -95,6 +95,90 @@ say("another extension", "tui", "extension");
         self.assertEqual(proc.returncode, 0, proc.stderr)  # node ends when the hooks it started have ended
         rows = [json.loads(line) for line in tz("dora", "prompts", "show", "--json").stdout.splitlines()]
         self.assertEqual([(r["text"], r["session"], r["harness"]) for r in rows], [("typed", "c1", "pi")])
+
+    def test_a_new_direction_reaches_a_working_pi_and_wakes_an_idle_one(self) -> None:
+        _, repo, env, tz = self._repo()
+        for name in ("c.txt", "d.txt"):
+            with open(os.path.join(repo, name), "w", encoding="utf-8") as fh:
+                fh.write("x\n")
+        self.assertEqual(tz("carol", "put", "plan", "start").returncode, 0)
+        steer = lambda text: f"""execFileSync({json.dumps(sys.executable)}, ["-m", "tz", "steer", {json.dumps(text)}], {{ env: {{ ...process.env, TZ_AGENT: "carol", TZ_SESSION: "s-carol" }}, stdio: "ignore" }});"""
+        proc = self._node(f"""
+import assert from "node:assert/strict";
+import {{ execFileSync }} from "node:child_process";
+import ext from {json.dumps("file://" + os.path.join(PI_DIR, "index.js"))};
+const hooks = new Map();
+let woke;
+const mail = new Promise((resolve) => (woke = resolve));
+ext({{ registerMcpServer() {{}}, on(e, fn) {{ hooks.set(e, fn); }}, sendMessage: (m, o) => woke([m, o]) }}, {{ agent: "dora", command: {json.dumps(sys.executable)}, args: ["-m", "tz"], timeoutMs: 10000 }});
+const ctx = {{ cwd: process.cwd(), mode: "tui" }};
+await hooks.get("before_agent_start")({{ prompt: "go" }}, ctx);
+{steer("rename the cookie")}
+const read = async (id, f) => {{ await hooks.get("tool_call")({{ toolName: "read", toolCallId: id, input: {{ path: f }} }}, ctx); return (await hooks.get("tool_result")({{ toolName: "read", toolCallId: id, content: [] }}))?.content?.map((c) => c.text).join("\\n") || ""; }};
+const said = [await read("r1", "c.txt"), await read("r2", "d.txt"), (await hooks.get("tool_result")({{ toolCallId: "b1", content: [] }}))?.content?.[0].text || ""].join("\\n");
+assert.equal(said.split("rename the cookie").length, 2, "said once: " + said);
+hooks.get("agent_settled")({{}}, ctx);
+await new Promise((resolve) => setTimeout(resolve, 3000));
+{steer("drop the cookie")}
+const [message, options] = await mail;
+assert.match(message.content, /new direction.*drop the cookie/s);
+assert.doesNotMatch(message.content, /rename the cookie/);
+assert.equal(options.triggerTurn, true);
+console.log("OK");
+process.exit(0);
+""", cwd=repo, env={**env, "TZ_AGENT": "dora", "TERM_SESSION_ID": "tab-1"})
+        self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "OK"), proc.stderr)
+
+    def test_finished_work_reaches_a_pi_that_edits_a_file_it_already_holds(self) -> None:
+        tmp, repo, env, tz = self._repo()
+        shim, calls = os.path.join(tmp, "tz_calls.py"), os.path.join(tmp, "calls.txt")
+        with open(shim, "w", encoding="utf-8") as fh:  # the real tz, and a note of each call
+            fh.write(f"import runpy, sys\nwith open({calls!r}, 'a') as f:\n    f.write(' '.join(sys.argv[1:]) + '\\n')\nsys.argv[0] = 'tz'\nrunpy.run_module('tz', run_name='__main__')\n")
+        for name in ("c.txt", "d.txt"):
+            with open(os.path.join(repo, name), "w", encoding="utf-8") as fh:
+                fh.write("x\n")
+        self.assertEqual(tz("carol", "put", "plan", "start").returncode, 0)
+        proc = self._node(f"""
+import assert from "node:assert/strict";
+import {{ execFileSync }} from "node:child_process";
+import fs from "node:fs";
+import ext from {json.dumps("file://" + os.path.join(PI_DIR, "index.js"))};
+const hooks = new Map();
+ext({{ registerMcpServer() {{}}, on(e, fn) {{ hooks.set(e, fn); }} }}, {{ agent: "dora", command: {json.dumps(sys.executable)}, args: [{json.dumps(shim)}], timeoutMs: 10000 }});
+const ctx = {{ cwd: process.cwd() }};
+const pause = () => new Promise((resolve) => setTimeout(resolve, 1100)); // tz answered less than a second ago: no check
+const run = async (toolName, toolCallId, input) => {{
+  assert.equal(await hooks.get("tool_call")({{ toolName, toolCallId, input }}, ctx), undefined);
+  await pause();
+  return (await hooks.get("tool_result")({{ toolName, toolCallId, content: [{{ type: "text", text: "done" }}] }}))?.content?.map((c) => c.text).join("\\n") || "";
+}};
+const carol = (...args) => execFileSync({json.dumps(sys.executable)}, ["-m", "tz", ...args], {{ env: {{ ...process.env, TZ_AGENT: "carol", TZ_SESSION: "s-carol", TZ_HARNESS_PID: "" }}, stdio: "ignore" }});
+await hooks.get("before_agent_start")({{ prompt: "go" }}, ctx);
+assert.equal(await run("edit", "e1", {{ path: "c.txt" }}), "");
+carol("claim", "d.txt", "tidy");
+carol("done", "d.txt", "amounts are cents now, c.txt still prints dollars");
+const log = {json.dumps(env["TZ_HOME"])};
+const size = () => fs.readdirSync(log, {{ recursive: true }}).filter((f) => f.endsWith("log.jsonl")).map((f) => fs.statSync(`${{log}}/${{f}}`).size).join();
+const before = size();
+assert.ok(before, "no log found");
+const said = await run("edit", "e2", {{ path: "c.txt" }}); // its claim is fresh, so the edit itself asks tz nothing
+assert.match(said, /^done\\ntz news: carol is done and names c\\.txt, which you hold: .*amounts are cents now/);
+assert.equal(await run("bash", "b1", {{ command: "ls" }}), "", "said once");
+carol("steer", "keep dollars");
+assert.match(await run("bash", "b2", {{ command: "ls" }}), /tz news: new direction from carol: .*keep dollars/);
+assert.equal(size() > before, true);
+const quiet = size();
+await run("bash", "b3", {{ command: "ls" }});
+assert.equal(size(), quiet, "the check wrote to the log");
+const calls = () => fs.readFileSync({json.dumps(calls)}, "utf8").split("\\n").filter((l) => l.includes("--news")).length;
+const asked = calls();
+assert.ok(asked > 0);
+await run("bash", "b4", {{ command: "ls" }});
+assert.equal(calls(), asked, "asked again though the log had not grown");
+console.log("OK");
+process.exit(0);
+""", cwd=repo, env={**env, "TZ_AGENT": "dora"})
+        self.assertEqual((proc.returncode, proc.stdout.strip()), (0, "OK"), proc.stderr)
 
     def test_an_edit_claim_does_not_wait_behind_queued_reads(self) -> None:
         tmp, repo, env, tz = self._repo()

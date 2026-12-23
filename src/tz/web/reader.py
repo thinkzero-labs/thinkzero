@@ -45,11 +45,23 @@ def _hide(text: str) -> str:
     return _TOKEN.sub("[redacted]", _LINK.sub(_link, _SECRET.sub("[redacted]", text)))
 
 
+def _head(value: str, cap: int = 12000) -> str:
+    """The start of a text, up to its first `cap` characters in words. Blank runs do not count, so padding cannot push a report's words out of reach."""
+    if len(value) <= cap:
+        return value
+    n = 0
+    for word in re.finditer(r"\S+", value):
+        if n + len(word[0]) >= cap:
+            return value[:word.start() + cap - n]
+        n += len(word[0]) + 1
+    return value
+
+
 def safe(value: object, cap: int = 1200) -> str:
     """One line of text with anything that looks like a key, a token or a signed link taken out."""
     if not isinstance(value, str):
         return ""
-    text = " ".join(value[:12000].split())
+    text = " ".join(_head(value).split())
     text = _hide(text)
     text = text.replace(str(Path.home()) + "/", "~/")
     return text[:cap].rstrip() + ("…" if len(text) > cap else "")
@@ -60,7 +72,7 @@ def clean(value: object, cap: int) -> str:
     flat = safe(value, cap)
     if not isinstance(value, str) or "[redacted]" in flat:
         return flat
-    lines = [safe(line, cap) for line in value[:12000].splitlines()]
+    lines = [safe(line, cap) for line in _head(value).splitlines() if line.strip()]
     text = "\n".join(line for line in lines if line)
     if "[redacted]" in text:
         return flat
@@ -69,7 +81,7 @@ def clean(value: object, cap: int) -> str:
 
 def secret(value: str) -> bool:
     """True when the page would hide part of this text. A request must read the same sent as shown, so such text is not sent."""
-    text = " ".join(value[:12000].split())
+    text = " ".join(_head(value).split())
     return _hide(text) != text
 
 
@@ -138,6 +150,15 @@ def connect(notes: dict[str, dict[str, Any]], records: dict[str, dict[str, Any]]
         it["links"] = [dict(seq=notes[a]["seq"], reason=reason) for a, reason in edges[k].items() if a != k][:8]
 
 
+def noted(body: str) -> str:
+    """What a fired watch saw. The relay keeps it as JSON, with the words under `note`."""
+    try:
+        got = json.loads(body)
+    except (ValueError, RecursionError):
+        return body
+    return str(got.get("note") or "") if isinstance(got, dict) else body
+
+
 class World:
     """One fleet log, folded as it grows. `me` is the person's seat name. `names` are display names, when a caller has them.
     `called` is what agents call the person in prose, when that is not their seat name."""
@@ -152,7 +173,7 @@ class World:
         """Read for the person under this name too."""
         me = self.me
         self.called = called.lower() or me.lower()
-        who = "(?:" + "|".join(sorted(re.escape(p) for p in self.people)) + ")"
+        who = "(?:" + "|".join(sorted(re.escape(p) for p in {*self.people, self.called})) + ")"
         self.direct = re.compile(
             rf"\b(?:waiting (?:on|for)|waits (?:on|for)|blocked on|awaiting|needs?|asks?|over to) (?:a decision from )?{who}\b"
             rf"|\b{who}(?:'s|’s) (?:approval|go|decision) (?:needed|required|pending)\b|\b(?:open|action|left) for {who}\b|\b{who} (?:must|needs to|please)\b", re.I)
@@ -206,8 +227,8 @@ class World:
                         if str(body.get("key", "")).startswith(("steer/", "handoff/", "propose/")):
                             self.revisions.append(ev)
                     self.history.append(dict(ev, body=b))
-            if self.state.bad or not self.state.opened or self.state.closed:
-                raise ValueError("Invalid or closed fleet")
+            if self.state.bad or not self.state.opened:  # a closed one is fine: an idle daemon closes the fleet and leaves, and the next tz call opens it
+                raise ValueError("Invalid fleet")
         except Exception:
             self.reset()
             raise
@@ -248,7 +269,10 @@ class World:
         ask_rows: list[tuple[str, str, str, int]] = []
         notes: dict[str, dict[str, Any]] = {}
         asks: dict[str, tuple[dict[str, Any], str]] = {}
-        merged = {str(r["body"]) for r in active if r["key"].startswith("watch-fired/")}  # what tz itself saw land
+        merged = {noted(str(r["body"])) for r in active if r["key"].startswith("watch-fired/")}  # what tz itself saw land
+        # And what the push log saw on GitHub: a record with no key that says which pull request became a branch's tip there
+        merged |= {f"{b['repo']}#{b['number']} is merged".lower() for r in s.claims.claims.values() if r["active"] and r["board"] is None and r["key"] is None and r["kind"] == "evidence" and isinstance(b := r["body"], dict)
+                   and b.get("observation") == "out" and b.get("what") == "merge" and isinstance(b.get("repo"), str) and isinstance(b.get("number"), int) and not isinstance(b["number"], bool)}
         for r in active:
             key, who = r["key"], r["agent"]
             prefix = key.split("/")[0]
@@ -285,7 +309,8 @@ class World:
                     actions.append(it)
                 continue
             if prefix == "handback" and (turn := self.turn.search(txt)):  # the whole text: the line is often the last one
-                asks[key] = (r, safe(turn[0].replace("**", "").lstrip(" \t-*•>"), 200))
+                after = re.sub(r"(?mi)^[ \t]*(?:title|kind|recommend|undo|waits):.*", "", re.split(r"\n\s*\n", txt[turn.end():])[0])
+                asks[key] = (r, safe(turn[0].replace("**", "").lstrip(" \t-*•>"), 400), bool(re.search(r"\w", after)))
             if key == "status/" + who:
                 status[who] = it
             if now - it["at"] > 7 * DAY:
@@ -312,11 +337,16 @@ class World:
         over = lambda r: any(r["address"] in p["cites"] and p["seq"] > r["seq"] for p in said)
         done = {r["key"] for r in active if r["key"].startswith(("ask/", "needs/", "request/", "handoff/")) and over(r)}  # the person's recorded answer cites the question
         actions = [a for a in actions if a["key"] not in done]
-        for key, (r, turn) in asks.items():  # the person's turn, unless the log shows it is over
-            prs = re.findall(r"(?:[\w.-]+/)*[\w.-]*#\d+\b", turn)  # another repo has a #12 too: a watch counts only for owner/repo#12
-            landed = prs and all(re.search(rf"(?<![\w/.-]){re.escape(pr)} (?:is )?merged\b", " ".join([r["body"], *(merged if "/" in pr else ())])) for pr in prs)
-            if not landed and not over(r):
-                actions = [a for a in actions if a["key"] != key] + [dict(notes[key], turn=turn)]
+        settled = [r for r in active if r["key"].startswith("handled/")]  # shown as handled, so a row that one of these settles never just vanishes
+        for key, (r, turn, more) in asks.items():  # the person's turn, unless the log shows it is over
+            whole = {pr for pr in re.findall(r"[\w.-]+/[\w.-]+#\d+\b", r["body"])}
+            prs = re.findall(r"(?:[\w.-]+/)*[\w.-]*#\d+\b", turn)  # another repo has a #12 too: a watch counts only for owner/repo#12, which the handback may say once and then shorten
+            long = {pr: named[0] for pr in prs if len(named := [w for w in whole if w.endswith(pr)]) == 1}
+            # Only what tz itself saw land counts. A report's own "#12 merged as a1b2c3d" does not: it may be a local merge, another repository's number or a plan, and no list of words tells them apart
+            landed = prs and all(pr in long and {f"{long[pr]} is merged", f"{long[pr]} is merged".lower()} & merged for pr in prs)
+            settles = any(r["address"] in p["cites"] and p["seq"] > r["seq"] for p in settled)
+            if not landed and not settles and not over(r):
+                actions = [a for a in actions if a["key"] != key] + [dict(notes[key], turn=turn, more=more)]
         connect(notes, {r["key"]: r for r in active})
         actions.sort(key=lambda a: -a["seq"])
         for it in actions:

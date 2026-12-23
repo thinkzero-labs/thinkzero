@@ -15,6 +15,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import unicodedata
 import weakref
 from itertools import islice
@@ -162,7 +163,16 @@ def space_of(store: Any, repo: dict[str, Any] | None) -> str | None:
                 git = git_facts(name, name) if os.path.isabs(name) and os.path.isdir(name) else {}
                 if git and same_clone(repo, {"names": [], "urls": [git["url"]] if git.get("url") else [], "roots": git.get("roots") or []}):
                     return space
-    return first
+    return guest_space(store, repo.get("roots") or [], held=True) or first
+
+
+def guest_space(store: Any, roots: list[str], *, held: bool = False) -> str | None:
+    """The space for a repo only invited machines have claimed in so far, named by its first commit, so two guests with
+    clones of one repo meet, and so does this machine's own first claim there. `held`: only when a guest holds a claim in it now.
+    A guest never teaches `seen_repos` anything: naming commits it does not have cannot join two repos of this machine."""
+    names = [str(space_name(f"commit:{r}")) for r in sorted(r for r in roots if isinstance(r, str))]
+    live = {g["space"] for g in store.active(now_ms=int(time.time() * 1000))} if names else set()
+    return next((n for n in names if n in live), None if held or not names else names[0])
 
 
 def news_of(store: Any, space: str | None, repo: dict[str, Any] | None) -> dict[str, Any] | None:
