@@ -2602,7 +2602,7 @@ def run_init(
     other_row = ("left", f"fleet_program.py is for fleet {other}, so init did not use it for {fleet}") if other else None
     if foreign:
         other_row = ("left", "tz init did not write fleet_program.py, and it is code, so init did not run it. Read it, then start the fleet from it: "
-                     f"{'' if held else 'tz stop, then '}tz up fleet_program.py -d{'. To go without it, just use tz: the first tz claim starts the fleet' if held else ''}")
+                     f"{'' if held else 'tz stop, then '}tz up fleet_program.py -d{' before any agent works here. The first tz claim starts this fleet without that file, and the fleet can not use it later' if held else ''}")
     opens = [_OPEN[r["name"]] for r in env_rows if r.get("installed") and r["name"] in _OPEN]
     agents = f"{', '.join(opens[:-1])} or {opens[-1]}" if len(opens) > 1 else (opens or ["your agent"])[0]
     first = [("next", f"open {agents} here, as many as you like"), ("steer", 'tz steer "what to build" tells them all')]  # a command starts its row, so wrapping never splits it

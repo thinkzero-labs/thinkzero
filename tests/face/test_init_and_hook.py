@@ -560,15 +560,21 @@ class TestTzInit(InitHookTestBase):
         ours, theirs = os.path.join(self.tmp, "h", "theirs"), os.path.join(work, "h", "theirs")
         os.makedirs(ours)
         os.makedirs(theirs)
-        os.makedirs(os.path.join(work, ".git"))
         with open(prog, "w", encoding="utf-8") as fh:
             fh.write("NAME = 'theirs'\n")
-        for folder in (ours, theirs):
-            _record_program(folder, prog, _sha256_of(prog))
+        _record_program(ours, prog, _sha256_of(prog))
         self.assertTrue(trusted_program(ours, "theirs", prog))
-        self.assertFalse(trusted_program(theirs, "theirs", prog))
-        with self.assertRaisesRegex(EnvError, "a clone can bring both.*tz up .* --daemon$"):
-            daemon_command("theirs", os.path.join(work, "h"))
+        with open(os.path.join(ours, "program.sha256"), encoding="utf-8") as fh:
+            made_elsewhere = fh.read()
+        for mark in (made_elsewhere, _sha256_of(prog), ""):  # the files as a download brings them, with the right path
+            for name, text in (("program", prog), ("program.sha256", mark)):
+                with open(os.path.join(theirs, name), "w", encoding="utf-8") as fh:
+                    fh.write(text)
+            self.assertFalse(trusted_program(theirs, "theirs", prog))
+            with self.assertRaisesRegex(EnvError, "tz did not run it.*tz up .* --daemon"):
+                daemon_command("theirs", os.path.join(work, "h"))
+        _record_program(theirs, prog, _sha256_of(prog))  # `tz up` here, by the person: a home inside the repo works too
+        self.assertTrue(trusted_program(theirs, "theirs", prog))
         with open(os.path.join(ours, "program"), "w", encoding="utf-8") as fh:
             fh.write("fleet_program.py\n")  # a relative path would be read against whatever folder tz runs in
         with contextlib.chdir(work):
@@ -587,7 +593,7 @@ class TestTzInit(InitHookTestBase):
             fh.write("NAME = 'team'\nFLEET = {'captains': ['lead', 'ada']}\n")
         try:
             said = self._init(work, fleet="team")
-            self.assertIn("start the fleet from it: tz up fleet_program.py -d.", said)
+            self.assertIn("start the fleet from it: tz up fleet_program.py -d before any agent works here.", said)
             up = subprocess.run([sys.executable, "-P", "-m", "tz", "up", "fleet_program.py", "-d", "--home", home], cwd=work, capture_output=True, text=True, env={**os.environ, "PYTHONPATH": SRC_DIR})
             self.assertEqual(up.returncode, 0, up.stderr)
             stand_stop("team", home=home)

@@ -27,7 +27,7 @@ from .auth import sock_path as _face_sock
 
 PID_FILE = "stand.pid"
 CODE_FILE = "stand.code"  # the tz source files this daemon has loaded, each with the mtime it had when first seen
-PROGRAM_SHA = "program.sha256"  # of that file's bytes when it was started: a later call starts it again only while they are the same
+PROGRAM_SHA = "program.sha256"  # of that file's bytes when it was started, and of this folder's inode: a later call starts it again only while they are the same
 PROGRAM_FILE = "program"  # the program file this fleet was last started from, so a later call can start it again
 BACKUPS_DIR = "backups"
 BACKUPS_KEEP = 5  # the log only grows, so an older backup is a prefix of a newer one: a few newest cover recovery
@@ -211,7 +211,7 @@ def recorded_program(folder: str) -> str:
 
 
 def _record_program(folder: str, path: str, sha256: str = "") -> None:
-    for name, text in ((PROGRAM_SHA, sha256), (PROGRAM_FILE, os.path.abspath(path))):  # the path last: it never stands beside another file's hash for long
+    for name, text in ((PROGRAM_SHA, _program_mark(folder, sha256)), (PROGRAM_FILE, os.path.abspath(path))):  # the path last: it never stands beside another file's hash for long
         tmp = os.path.join(folder, f"{name}.tmp.{os.getpid()}")
         with open(tmp, "w", encoding="utf-8") as fh:
             fh.write(text + "\n")
@@ -257,7 +257,7 @@ def _init_wrote(path: str, fleet: str) -> bool:
 
 
 def program_sha(folder: str) -> str:
-    """The hash of the program the fleet in `folder` was last started from, or `""`: tz before 2.6.5 kept none."""
+    """The mark of the program the fleet in `folder` was last started from, or `""`: tz before 2.6.5 kept none."""
     try:
         with open(os.path.join(folder, PROGRAM_SHA), encoding="utf-8") as fh:
             return fh.read(100).strip()
@@ -265,15 +265,13 @@ def program_sha(folder: str) -> str:
         return ""
 
 
-def came_with(folder: str, path: str) -> bool:
-    """Is the fleet's folder inside the program's own git checkout? Then a clone can bring both, and the record proves nothing."""
-    from .._home import user_home
-    from .autostart import git_top
-
-    top = git_top(os.path.realpath(path))
-    if not top or os.path.realpath(top) == os.path.realpath(user_home()):  # a home folder kept in git is the person's own
-        return False
-    return os.path.commonpath((os.path.realpath(top), os.path.realpath(folder))) == os.path.realpath(top)
+def _program_mark(folder: str, sha256: str) -> str:
+    """What stands in `program.sha256`: the program's hash together with this fleet folder's inode number. A folder that came
+    with a download holds the number of another disk, so the record in it proves nothing here."""
+    try:
+        return hashlib.sha256(f"{sha256} {os.stat(folder).st_ino}".encode("ascii")).hexdigest() if sha256 else ""
+    except OSError:
+        return ""
 
 
 def trusted_program(folder: str, fleet: str, path: str) -> bool:
@@ -282,10 +280,10 @@ def trusted_program(folder: str, fleet: str, path: str) -> bool:
     if _init_wrote(path, fleet):
         return True
     ran = recorded_program(folder)
-    if not os.path.isabs(ran) or os.path.realpath(ran) != os.path.realpath(path) or came_with(folder, path):
+    if not os.path.isabs(ran) or os.path.realpath(ran) != os.path.realpath(path):
         return False
     want = program_sha(folder)
-    return bool(want) and want == _sha256_of(path)
+    return bool(want) and want == _program_mark(folder, _sha256_of(path))
 
 
 def check_pinned_config(log_path: str, fleet_opts: dict[str, Any], *, allow_config_change: bool = False) -> list[str]:
