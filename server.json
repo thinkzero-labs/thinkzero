@@ -3,7 +3,7 @@
   "name": "io.github.thinkzero-labs/tz",
   "title": "Thinkzero (tz)",
   "description": "Keep your coding agents in sync. One shared world they can query, from any harness.",
-  "version": "2.6.6",
+  "version": "2.7.0",
   "websiteUrl": "https://thinkzero.ai",
   "repository": {
     "url": "https://github.com/thinkzero-labs/thinkzero",
@@ -14,7 +14,7 @@
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "thinkzero",
-      "version": "2.6.6",
+      "version": "2.7.0",
       "runtimeHint": "uvx",
       "transport": {
         "type": "stdio"

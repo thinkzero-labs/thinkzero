@@ -1,6 +1,6 @@
 """Thinkzero v2: minimal transactional coordination kernel for multi-agent fleets."""
 
-__version__ = "2.6.6"  # the one typed version. pyproject.toml reads it; tools/bump_version.py copies it into the manifests
+__version__ = "2.7.0"  # the one typed version. pyproject.toml reads it; tools/bump_version.py copies it into the manifests
 
 import os
 import sys
