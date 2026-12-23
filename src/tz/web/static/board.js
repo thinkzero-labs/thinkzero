@@ -6,24 +6,38 @@ const KIND = { answer: 'Asked you', record: 'Asked you', thread: 'Stopped', turn
 const LIFE = { active: 'Active', quiet: 'Quiet · unknown', closed: 'Closed', absent: 'Not here' };
 const RANK = { active: 0, quiet: 1, closed: 2, absent: 3 };
 // Agents have colors by harness, as the design system's agent tokens. Unknown harness: plain ink.
-const tint = a => { const m = /claude|codex|cursor|\bpi\b|shell/i.exec(a.harness || ''); return m ? 'var(--agent-' + m[0].toLowerCase() + ')' : null; };
+const tint = a => { const m = /claude|codex|cursor|grok|\bpi\b|shell/i.exec(a.harness || ''); return m ? 'var(--agent-' + m[0].toLowerCase() + ')' : null; };
 const dur = s => s < 3600 ? Math.round(s / 60) + ' min' : Math.round(s / 360) / 10 + 'h';
 const store = (k, v) => { try { return v === undefined ? localStorage.getItem(k) : localStorage.setItem(k, v); } catch { return null; } };
+// The page reads and sends only with its key. The link that tz opens or prints has a code, which gets the key once. Both end with the page.
+const CODE = /^#code=([\w-]+)$/.exec(location.hash)?.[1], SHUT = 'This page needs a new link. Run tz fleet in a terminal to get one. If it runs there already, stop it and start it again.';
+if (CODE) history.replaceState(null, '', location.pathname);
+window.addEventListener('hashchange', () => { if (location.hash.startsWith('#code=')) location.reload(); });
+let ownKey = '', shutOut = false;   // ownKey is for a browser that keeps nothing. The kept one wins, since another tab may have a newer one
+const entering = CODE ? fetch('/key', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fleet-Action': 'key' }, body: JSON.stringify({ code: CODE }) })
+  .then(r => r.ok ? r.json() : null).then(got => { if (got) store('tz.fleet.key', ownKey = got.key); }).catch(() => {}) : null;
+const reach = async (path, o) => { await entering; return fetch(path, { ...o, headers: { ...o.headers, 'X-Fleet-Key': store('tz.fleet.key') || ownKey } }); };
 let sel = null, held = null, lost = [], drawn = null, flying = [], queue = Promise.resolve(), offer = null, byHand = true, drafts = {}, got = [], undone = new Set(), seen = {}, mayHold = {}, all = store('tz-view-all') === '1', shown = false, back = null;   // shown: a sheet was opened on the chosen line. back: where the page was before it
 // Beside the list there is room for the panel. Under this width it is a sheet over the page, and only what the person did opens it.
 const small = matchMedia('(max-width:1199px)'), phone = matchMedia('(max-width:860px)');   // phone: the sidebar is a menu
 small.addEventListener('change', () => { if (W && BOARD.includes(route.view)) draw(); });
 
 // The Loom shows who is in play: active, quiet within the window, or holding files. The rest folds behind A.
-const inPlay = a => a.state === 'active' || a.files.length > 0 || (a.state === 'quiet' && W.time - a.acted < W.span_s);
+const inPlay = a => atWork(a) || prompted(a) || a.files.length > 0 || (a.state === 'quiet' && W.time - a.acted < W.span_s);
 const sorted = () => W.agents.map((a, i) => [a, i]).sort((p, q) => (RANK[p[0].state] ?? 9) - (RANK[q[0].state] ?? 9) || p[1] - q[1]).map(x => x[0]);
 const lanes = () => all ? sorted() : sorted().filter(inPlay);
-const working = () => sorted().filter(a => a.state === 'active');
+const atWork = a => a.state === 'active' || a.host?.state === 'working';   // tz host sees a long turn in which the agent writes nothing to the log
+const working = () => sorted().filter(atWork);
 // A nudge to an agent is not a decision. It folds away, and only decisions are counted as needing the person.
 const isNudge = r => r.kind === 'handoff' || r.kind === 'sync';
 const decides = r => !isNudge(r) && !r.unclear;   // what an agent wrote without saying plainly what it needs is folded away, and not counted either
 const decisions = () => W.needs.filter(decides);
-const waits = a => decisions().some(r => r.seats.includes(a.seat)) ? 'Waits on you' : a.drive ? 'Waiting for you to drive' : a.after?.length ? 'After ' + a.after[0][1] : a.apart.length ? 'Same file, other checkout' : '';   // one file, and tz settled who goes first. A page server from before this sends no after
+// What tz host says of a session it keeps: only what adds to the log's own word. Nobody but the person can answer a prompt. Idle, closed and can't tell are in Details.
+const prompted = a => a.host?.state === 'prompt', stuck = a => !!a.host?.stuck;
+const satFor = a => a.host.sure && W.time - a.host.since >= 60 ? ' for ' + dur(W.time - a.host.since) : '';   // no time when nobody saw it begin
+const hostSays = a => [prompted(a) ? h('p', { class: 'note', text: 'Waiting at a prompt in its terminal' + satFor(a) + '. Open it to answer.' }) : null, a.host?.note ? h('p', { class: 'note', text: 'Needs a look: ' + a.host.note }) : null];
+const driven = a => a.drive && !prompted(a) && a.host?.state !== 'working' ? a.drive : '';   // tz host knows more than the log's guess
+const waits = a => prompted(a) ? 'Waiting at a prompt' : decisions().some(r => r.seats.includes(a.seat)) ? 'Waits on you' : driven(a) ? 'Waiting for you to drive' : a.after?.length ? 'After ' + a.after[0][1] : a.apart.length ? 'Same file, other checkout' : a.state !== 'active' && atWork(a) ? 'Working' : '';   // one file, and tz settled who goes first. A page server from before this sends no after
 const inFlight = () => W.tracker.filter(t => t.people.some(p => !p.acted));
 
 // Handled rows the daemon wrote one per seat ("Closed ada: closed by _tz: quiet 1h ...") read as one line per reason.
@@ -132,7 +146,7 @@ const flat = s => s.trim().replace(/\s+/g, ' ');   // it goes out as one line, s
 const typed = row => [...new Set(row.refs.map(r => drafts[r]).filter(Boolean))].join('\n');
 const box = () => $('peek').querySelector('textarea');
 const wait = () => toast('Still sending' + (held.who ? ' to ' + held.who : '') + '. That press did nothing.');
-const ERR = { moved: 'It changed, so look again.', read: 'Already seen. Send a correction instead.', stands: 'An answer can’t be taken back. Send a correction instead.', empty: 'Write an answer first.', long: 'It is over 2,000 characters.', secret: 'It looks like a password or a key.', rights: 'Your seat may not set this on this fleet.', invalid: 'The server refused it.' };
+const ERR = { shut: SHUT, moved: 'It changed, so look again.', read: 'Already seen. Send a correction instead.', stands: 'An answer can’t be taken back. Send a correction instead.', empty: 'Write an answer first.', long: 'It is over 2,000 characters.', secret: 'It looks like a password or a key.', rights: 'Your seat may not set this on this fleet.', invalid: 'The server refused it.' };
 const UNSURE = 'Not confirmed. Check Activity before trying again.';
 const lock = (row, o, note) => ({ state: note ? 'refused' : 'open', row, o, note, why: ' Nobody is waiting for this now.', text: o?.write ? flat(typed(row)) : '', who: o ? o.messages.map(m => m.to.seat).join(' and ') : '' });
 function take(row, o) {
@@ -282,15 +296,17 @@ function sayWho() {
   if (g.sig !== sig) { g.sig = sig; g.replaceChildren(...now); }
 }
 const kids = x => [x].flat(Infinity).filter(y => y != null && y !== false && y !== '');
-// The agents offered while a tag is typed: those whose name holds what is typed so far, a name that starts with it first.
+// The agents offered while a tag is typed: those whose name, tool or model holds what is typed so far. A name that starts with it comes first, then who is at work, then who acted last. An agent whose connection ended comes last.
 function offerFor(b, typing) {   // a name that stands there in full is offered only while it is typed at the end, and no other name for an agent that has closed
   const end = b.selectionStart ?? b.value.length, upto = b.value.slice(0, end), behind = /^[\w.\-]*/.exec(b.value.slice(end))[0], m = held?.row?.kind === 'agent' && held.o?.write && here() ? TAGGING.exec(upto) : null, part = m?.[1].toLowerCase();
   const by = m && taggable().find(a => a.seat.toLowerCase() === (part + behind).replace(/[.\-]+$/, '').toLowerCase()), whole = by && !(typing && end === b.value.length && writeOf(by.row));
-  const list = m && !whole ? taggable().filter(a => writeOf(a.row) && a.seat.toLowerCase().includes(part)).map(a => a.seat).sort((x, y) => y.toLowerCase().startsWith(part) - x.toLowerCase().startsWith(part) || x.localeCompare(y)).slice(0, 6) : [];
+  const list = m && !whole ? taggable().filter(a => writeOf(a.row) && (a.seat + ' ' + a.kind).toLowerCase().includes(part)).sort((x, y) => (part && begins(y, part) - begins(x, part)) || x.ended - y.ended || atWork(y) - atWork(x) || y.acted - x.acted || x.seat.localeCompare(y.seat)).slice(0, 6).map(a => a.seat) : [];
   offer = list.length ? { from: upto.length - part.length, end, list, at: 0, box: held.row.refs[0] } : null;
   drawOffer();
 }
-const offered = () => offer ? offer.list.map((s, i) => h('li', { id: 'tag' + i, role: 'option', 'aria-selected': String(i === offer.at), class: i === offer.at ? 'at' : null, onmousedown: e => e.preventDefault(), onclick: () => pickTag(i) }, '@' + s)) : [];
+const begins = (a, part) => a.seat.toLowerCase().startsWith(part);
+const offered = () => offer ? offer.list.map((s, i) => h('li', { id: 'tag' + i, role: 'option', 'aria-selected': String(i === offer.at), class: i === offer.at ? 'at' : null, onmousedown: e => e.preventDefault(), onclick: () => pickTag(i) }, offeredAs(s))) : [];
+const offeredAs = s => { const a = W.agents.find(x => x.seat === s) || {}; return [a.kind ? h('b', { text: a.kind }) : null, ' ', h('span', { text: '@' + s }), ' ', h('small', { text: a.ended ? 'disconnected' : atWork(a) ? 'working' : a.acted ? ago(a.acted) : '' })]; };
 function drawOffer() {
   const ul = $('tags'), b = box();
   if (!ul || !b) return;
@@ -464,24 +480,26 @@ function switches() {
   return h('div', { class: 'switches', role: 'group', 'aria-label': 'Switches' }, z.may ? h('button', { type: 'button', ...zp, onclick: () => pick(z.row, z.row.options[0]) }, ...zk) : h('div', zp, ...zk),
     z.may ? h('a', { ...dp, href: '#/a/' + HUB + '/autopilot' }, ...dk) : h('div', dp, ...dk));
 }
-// One square for each agent. Orange waits on the person, and is shown also when its group is folded.
+// One square for each agent. Orange waits on the person, with a question or for two minutes at a prompt, and is shown also when its group is folded.
 function fleetTile() {
-  const as = sorted(), asks = a => decisions().filter(r => r.seats.includes(a.seat)).length, work = as.filter(a => a.state === 'active' && !program(a.seat)), quiet = as.filter(a => a.state === 'quiet' && !program(a.seat)), idle = as.filter(a => !work.includes(a) && !quiet.includes(a));
-  const cell = word => a => { const n = asks(a), says = a.seat + ', ' + word + (n ? ', ' + n + ' waiting on you' : ''); return h('a', { class: 'cell ' + word + (n ? ' wait' : ''), href: '#/a/' + encodeURIComponent(a.seat), 'aria-label': says, title: says + (a.plan ? '\n' + a.plan : ''), 'data-fid': 'cell' + a.seat }); };
+  const as = sorted(), asks = a => decisions().filter(r => r.seats.includes(a.seat)).length, hot = a => asks(a) || stuck(a), work = as.filter(a => atWork(a) && !program(a.seat)), quiet = as.filter(a => a.state === 'quiet' && !atWork(a) && !program(a.seat)), idle = as.filter(a => !work.includes(a) && !quiet.includes(a));
+  const cell = word => a => { const n = asks(a), says = a.seat + ', ' + word + (n ? ', ' + n + ' waiting on you' : '') + (prompted(a) ? ', waiting at a prompt' + satFor(a) : ''); return h('a', { class: 'cell ' + word + (hot(a) ? ' wait' : ''), href: '#/a/' + encodeURIComponent(a.seat), 'aria-label': says, title: says + (a.plan ? '\n' + a.plan : ''), 'data-fid': 'cell' + a.seat }); };
   const group = (word, list, head, show = list) => h('div', { class: 'pg' }, head || h('div', { class: 'pl' }, h('b', { text: list.length }), ' ' + word), show.length ? h('div', { class: 'cells' }, show.map(cell(word))) : null);
-  const on = !!ui.open.idlers, waiting = as.filter(asks).length, { top, total } = W.owes;
+  const on = !!ui.open.idlers, waiting = as.filter(asks).length, at = as.filter(a => stuck(a) && !asks(a)).length, { top, total } = W.owes;
   const bar = ([seat, n]) => { const i = h('i'); i.style.width = Math.round(100 * n / top[0][1]) + '%'; return h('a', { class: 'owe', href: '#/a/' + encodeURIComponent(seat), title: seat + ' owes other agents ' + plural(n, 'answer'), 'data-fid': 'owe' + seat }, h('span', { class: 'nm', text: seat }), h('span', { class: 'meter', 'aria-hidden': 'true' }, i), h('span', { text: 'owes ' + n })); };
   return h('section', { class: 'pulse', 'aria-label': 'The fleet' }, h('div', { class: 'pgroups' }, group('working', work), group('quiet', quiet),
-    idle.length ? group('idle', idle, idle.every(asks) ? null : h('button', { type: 'button', class: 'pl', 'aria-expanded': String(on), 'data-fid': 'idlers', onclick: () => { ui.open.idlers = !on; render(); } }, h('b', { text: idle.length }), ' idle'), on ? idle : idle.filter(asks)) : null,
-    waiting ? h('div', { class: 'pl key' }, h('span', { class: 'cell wait', 'aria-hidden': 'true' }), plural(waiting, 'agent') + (waiting === 1 ? ' waits on you' : ' wait on you')) : null),
+    idle.length ? group('idle', idle, idle.every(hot) ? null : h('button', { type: 'button', class: 'pl', 'aria-expanded': String(on), 'data-fid': 'idlers', onclick: () => { ui.open.idlers = !on; render(); } }, h('b', { text: idle.length }), ' idle'), on ? idle : idle.filter(hot)) : null,
+    waiting + at ? h('div', { class: 'pl key' }, h('span', { class: 'cell wait', 'aria-hidden': 'true' }), [waiting ? plural(waiting, 'agent') + (waiting === 1 ? ' waits on you' : ' wait on you') : '',
+      at ? (waiting ? at : plural(at, 'agent')) + (at === 1 ? ' waits at a prompt' : ' wait at a prompt') : ''].filter(Boolean).join(', ')) : null),
     top.length ? h('div', { class: 'owes' }, h('div', { class: 'pl' }, h('b', { text: total }), total === 1 ? ' ask with no answer' : ' asks with no answer'), top.map(bar)) : null);
 }
 // Which messages went out from the home: every one to the coordinator, and those with tags that this browser sent from there. What went to several agents at one press shares an id, so it is one line.
 let wentOut = null;
-const sentHome = () => { if (wentOut?.fleet !== W.fleet) { let ids = {}; try { ids = JSON.parse(store('tz-home-' + W.fleet)) || {}; } catch { } wentOut = { fleet: W.fleet, ids: bare(ids) }; } return wentOut.ids; };
+const sentHome = () => { if (wentOut?.fleet !== W.fleet) { let ids = {}; try { ids = JSON.parse(store('tz-home-' + W.fleet)) || {}; } catch { } wentOut = { fleet: W.fleet, ids: bare({ ...W.local.home, ...ids }) }; } return wentOut.ids; };
 function keepSent(c) {   // read again first: another tab may have sent since
   const had = sentHome(); wentOut = null; const ids = Object.assign(sentHome(), { ...had, ...sentHome() }); for (const m of c.mids) ids[m] = c.gid;
   store('tz-home-' + W.fleet, JSON.stringify(Object.fromEntries(Object.entries(ids).slice(-300))));
+  post('/local', 'local', { op: 'home', mids: c.mids, id: c.gid });   // the browser forgets it when the page stops, since the next one has a new address
 }
 const RECENT = 6;
 function chat() {   // what the person sent from here, the answers to it and all that the coordinator wrote to them, oldest first
@@ -524,7 +542,7 @@ function dialNote() {   // on Needs you: that it is on, with the way to stop it,
 // The dial and the away list, at the top of the coordinator's page.
 function dialPart() {
   const d = W.dial, shown = awayShown(), more = W.away.length - shown.length, cut = W.away_n - W.away.length, called = W.local.also, row = d.row;
-  const line = a => { const inside = [icon(a.undone ? 'closed' : 'done'), h('div', { class: 'txt' }, h('div', { class: 'title' }, a.title, h('span', { class: 'kind', text: a.undone ? 'You undid it' : a.kind })), h('div', { class: 'sub', text: a.seat + ' asked: ' + a.question }), h('div', { class: 'sub', text: 'To undo: ' + a.undo }), h('div', { class: 'sub', text: since(a.at) }),
+  const line = a => { const inside = [icon(a.undone ? 'closed' : 'done'), h('div', { class: 'txt' }, h('div', { class: 'title' }, a.title, ' ', h('span', { class: 'kind', text: a.undone ? 'You undid it' : a.kind })), h('div', { class: 'sub', text: a.seat + ' asked: ' + a.question }), h('div', { class: 'sub', text: 'To undo: ' + a.undo }), h('div', { class: 'sub', text: since(a.at) }),
     a.covered ? null : h('div', { class: 'sub heed', text: 'No setting of yours allowed this one.' }), a.row ? opts(a.row, 'l') : null)]; return a.row ? pickable(keyOf(a.row), 'need full auto', ...inside) : h('li', {}, h('div', { class: 'line full auto' }, inside)); };
   return h('section', { id: 'autopilot', 'aria-label': 'Autopilot' }, h('div', { class: 'sec' }, h('h2', { class: 'label', text: 'Autopilot' })),
     h('ol', { class: 'lines' }, pickable(DIAL, 'need full dial', icon(dialOn() ? 'active' : 'quiet'), h('div', { class: 'txt' }, h('div', { class: 'title', text: dialSays() }),
@@ -600,9 +618,9 @@ function opts(row, where) {   // the main action always shows. Set aside comes w
       onclick: e => { e.stopPropagation(); pick(row, o); } }, h('kbd', { text: o.key && !here() ? o.key.toUpperCase() : String(numbered(row).indexOf(o) + 1) }), o.label)));
 }
 const needLine = r => pickable(keyOf(r), 'need', icon(r.kind === 'reply' ? 'done' : 'ring'),
-  txt(r.title, h('span', { class: 'kind ' + r.kind, text: kindOf(r) }), [r.project, r.mins, r.what ? r.waits || r.sub.split('. ')[0] : r.sub, ago(r.at)].filter(Boolean).join(' · ')), opts(r, 'l'));
+  txt(r.title, h('span', { class: 'kind ' + r.kind, text: kindOf(r) }), ' ', [r.project, r.mins, r.what ? r.waits || r.sub.split('. ')[0] : r.sub, ago(r.at)].filter(Boolean).join(' · ')), opts(r, 'l'));
 const doing = a => a.plan || (a.files.length ? 'Holds ' + a.files[0] + (a.files.length > 1 ? ' and ' + (a.files.length - 1) + ' more' : '') : 'No plan said');
-const who = a => txt([a.seat, waits(a) ? h('span', { class: 'kind', text: waits(a) }) : null], doing(a));
+const who = a => txt([a.kind ? [a.kind, ' '] : null, h('span', { class: a.kind ? 'seat' : null, text: a.seat })], waits(a) ? h('span', { class: 'kind stands', text: waits(a) }) : null, doing(a));
 const workLine = a => pickable({ list: 'agent', id: a.seat }, 'work', icon(a.state),
   who(a), h('span', { class: 'when', text: ago(a.acted) }));
 function handledLine() {
@@ -701,7 +719,7 @@ function heldPanel({ state, row, o, note, why }) {
       ['If not running', to.some(m => m.ask) ? 'The question stays open until answered. A configured driver may start a closed seat for it' : 'It reads this on its next tz call'],
       ['Also hears it', 'Nobody else'], ['Cost', 'No wake · $0']]) : null, latest(row))];
 }
-const reads = seat => { const a = W.agents.find(x => x.seat === seat); return !a ? '' : a.drive ? 'It is quiet and may need you to open its window.' : a.state === 'active' ? 'It reads this on its next tz call.' : 'It is quiet, and reads this when it next runs.'; };
+const reads = seat => { const a = W.agents.find(x => x.seat === seat); return !a ? '' : driven(a) ? 'It is quiet and may need you to open its window.' : atWork(a) ? 'It reads this on its next tz call.' : 'It is quiet, and reads this when it next runs.'; };
 const chooseFrom = row => [opts(row, 'p'), h('p', { class: 'note', text: row.options.some(o => o.messages.length) ? 'Pick one to see what tz will send. Nothing goes out before that.' : 'Nothing to send from here. Open it, or set it aside.' }), mute(row) ? null : openBtn(row), details(row, latest(row))];
 function linePanel() {
   if (!sel) return h('p', { class: 'note', text: order().length ? 'Choose a line, or press J.' : 'Nothing to look at. tz handles the rest.' });
@@ -717,11 +735,11 @@ function linePanel() {
   const row = rowOf(sel);
   if (sel.list === 'need') return [headOf(row), chooseFrom(row)];
   const a = W.agents.find(x => x.seat === sel.id), ts = a.ticks.filter(t => t.at >= W.time - W.span_s), checks = ts.filter(t => t.mark === 'check').length;
-  return [label((a.harness ? a.harness + ' · ' : '') + (LIFE[a.state] || a.state)), h('h3', {}, h('a', { href: '#/a/' + a.seat, title: 'Its threads and reports', text: a.seat })), h('p', { class: 'about', text: a.plan || 'No plan said.' }),
+  return [label((a.kind ? a.kind + ' · ' : '') + (atWork(a) ? LIFE.active : LIFE[a.state] || a.state)), h('h3', {}, h('a', { href: '#/a/' + a.seat, title: 'Its threads and reports', text: a.seat })), h('p', { class: 'about', text: a.plan || 'No plan said.' }),
     pairs([['Last acted', since(a.acted)], ['Last ' + dur(W.span_s), ts.length ? plural(ts.length, 'act') + (checks ? ', ' + plural(checks, 'test') + ' passed' : '') : 'No acts'],
       ['Holds', a.files.length ? a.files.join('\n') : 'No files', 'files'], ...(a.after || []).map(([f, s]) => ['Goes after', s + ' on ' + f]), ...(a.before || []).map(([f, s]) => ['Goes first', 'on ' + f + ', then ' + s]), a.apart.length ? ['Also edited by', a.apart.join(', ') + ', in another checkout. It meets at the merge.'] : null].filter(Boolean)),
-    a.drive ? h('p', { class: 'note', text: 'Waiting for you to drive. ' + a.drive }) : null,
-    h('p', { class: 'note', text: (a.state === 'quiet' ? 'Quiet means unknown: it may sit in tz wait. It keeps its work until it answers or closes. ' : '') + 'The plan is what the agent last said. tz does not check it.' }), chooseFrom(row)];
+    driven(a) ? h('p', { class: 'note', text: 'Waiting for you to drive. ' + a.drive }) : null, hostSays(a),
+    h('p', { class: 'note', text: (a.state === 'quiet' && !atWork(a) ? 'Quiet means unknown: it may sit in tz wait. It keeps its work until it answers or closes. ' : '') + 'The plan is what the agent last said. tz does not check it.' }), chooseFrom(row)];
 }
 function renderPeek(y) {   // y: where the page is. Returns where it belongs, which is not there once a sheet has closed
   const p = $('peek'), on = BOARD.includes(route.view) && !(W.start && !W.needs.length), over = on && sheety() && !!(held?.row || shown && sel);
@@ -740,7 +758,7 @@ function fill(p) {
 // ---------- keys
 function theme() {
   const root = document.documentElement, now = root.dataset.theme || (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
-  root.dataset.theme = now === 'dark' ? 'light' : 'dark'; store('tz-theme', root.dataset.theme);
+  root.dataset.theme = now === 'dark' ? 'light' : 'dark'; store('tz-theme', root.dataset.theme); post('/local', 'local', { op: 'theme', name: root.dataset.theme });
 }
 if (['dark', 'light'].includes(store('tz-theme'))) document.documentElement.dataset.theme = store('tz-theme');
 function keys() { const k = $('keys'); k.hidden = !k.hidden; $('keysBtn').setAttribute('aria-expanded', String(!k.hidden)); }

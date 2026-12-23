@@ -19,10 +19,10 @@ from tz.cli import handoff
 from tz.cli.asks import with_fields
 from tz.core.fleet import State
 from tz.core.log import encode_line
-from tz.daemon.autostart import os_user
+from tz.daemon.autostart import os_user, person_seats
 from tz.daemon.paths import fleet_log_path
-from tz.web import needs
-from tz.web.page import Demo, Local, Refused, World, make, wire_say
+from tz.web import needs, tools
+from tz.web.page import Demo, Local, Refused, World, be, make, person_of, wire_say
 from tz.web.reader import clean, safe, secret
 
 SRC = str(Path(__file__).resolve().parents[2] / "src")
@@ -294,6 +294,30 @@ class View(unittest.TestCase):
         self.assertEqual(plan("reed"), "Fix the export header")
         self.d.note("reed", "status/reed", "Export header fixed.", 0)
         self.assertEqual(plan("reed"), "Export header fixed")
+
+    def test_an_agent_is_called_by_its_tool_and_model_and_nothing_is_guessed(self) -> None:
+        for raw, says in {"claude-opus-5-6[1m]": "Opus 5.6", "claude-haiku-4-5-20251001": "Haiku 4.5", "claude-3-5-sonnet-20241022": "Sonnet 3.5", "claude-opus-4-7-thinking-max": "Opus 4.7 Thinking Max",
+                          "openai-codex/gpt-5.4": "GPT-5.4", "gpt-5.4-codex": "GPT-5.4 Codex", "grok-4.7": "Grok 4.7", "gemini-4-pro-high": "Gemini 4 Pro High", "claude-fable-5-2": "Fable 5.2",
+                          "Opus 5.6": "Opus 5.6", "haiku": "Haiku", "": "", None: "", "5": "5"}.items():
+            self.assertEqual(tools.model(raw), says, raw)
+        self.assertEqual([tools.kind(h, m) for h, m in (("claude", "claude-opus-5-6"), ("codex", None), (None, "grok-4.7"), ("unknown", ""), ("goose", None))],
+                         ["Claude Code · Opus 5.6", "Codex", "Grok 4.7", "", "goose"])
+        kind = lambda seat: next(a["kind"] for a in self.f().seats() if a["seat"] == seat)
+        self.assertEqual(kind("reed"), "Claude Code")
+        self.d.note("reed", "seat/reed", "model: claude-opus-5-6", 0)
+        self.assertEqual(kind("reed"), "Claude Code · Opus 5.6")
+        self.assertEqual(next(s["harness"] for s in self.w.view()["seats"] if s["seat"] == "reed"), "Claude Code · Opus 5.6")
+        self.d.note("nova", "seat/reed", "model: gpt-5.4", 0)  # another seat wrote it: not reed's word
+        self.assertEqual(kind("reed"), "Claude Code")
+
+    def test_the_end_of_a_session_is_not_something_the_agent_did(self) -> None:
+        at = lambda: next((a["ended"], a["acted"], a["state"]) for a in self.f().seats() if a["seat"] == "kai")
+        was = at()
+        self.assertFalse(was[0])
+        self.d.ev("seat.gone", dict(seat=self.d.seat["kai"], agent="kai", why="exit"), "kai", 0)
+        self.assertEqual(at(), (True, was[1], was[2]))
+        self.d.note("kai", "status/kai", "Back on it.", 0)
+        self.assertEqual((at()[0], at()[2]), (False, "active"))
 
     def test_it_does_not_matter_sets_the_row_aside_here_only(self) -> None:
         sync = self.row("sync")
@@ -1145,7 +1169,7 @@ class View(unittest.TestCase):
 
     def test_only_the_computer_s_own_user_can_name_others(self) -> None:
         self.w.local.apply(dict(op="also", name="boss"), self.w)
-        self.world(login="someone")  # the page runs with --me ada
+        self.world(persons=("someone",))  # the page runs with --me ada
         self.d.note(Demo.ME, "rule/autonomy", "level: autopilot\nnames: boss", 0)
         self.d.settle("nova", "Drop it?", "choice", "drop it", "restore it", to="boss")
         v = self.f().view()
@@ -1236,7 +1260,7 @@ class Http(unittest.TestCase):
                 def call(path: str, headers: dict = {}, verb: str = "GET", body: str | None = None) -> tuple[int, bytes]:
                     c = HTTPConnection("127.0.0.1", s.server_port, timeout=5)
                     try:
-                        c.request(verb, path, body=body, headers=headers)
+                        c.request(verb, path, body=body, headers={"X-Fleet-Key": s.door.key} | headers)
                         r = c.getresponse()
                         return r.status, r.read()
                     finally:
@@ -1367,6 +1391,36 @@ class RealDaemon(unittest.TestCase):
             self.assertTrue(v["away"][0]["undone"])
             needs.act(dict(op="send", id=v["dial"]["row"]["id"], option="ask"), w.fleet_read, say, lambda _: None)
             self.assertNotIn("ok auto", self.tz("bob", "ask", "boss", "Name it sum?", *said).stdout)  # a stop holds from the next ask on
+
+    def test_a_dial_set_under_the_name_the_person_gave_the_page_answers_for_the_name_agents_use(self) -> None:
+        home = os.path.join(self.tmp, "home")
+        said = ("--kind", "choice", "--recommend", "ship it", "--undo", "unship it")
+        self.assertIn("ok put ask/boss", self.tz("bob", "ask", "boss", "Ship the flag?", *said).stdout)
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            self.assertTrue(be("vw", home, "kim"))  # what `tz fleet --me kim` does
+            page = make(0, fleet="vw", home=home, me=person_of("vw", home))
+            try:
+                w = page.world
+                w.local.save(w.local.load() | dict(also="boss"))
+                v = w.fleet_read().view()
+                self.assertEqual((w.me, v["dial"]["fix"]), ("kim", True))
+                needs.act(dict(op="send", id=v["dial"]["row"]["id"], option="auto4"), w.fleet_read, page.say, lambda _: None)
+                got = self.tz("bob", "ask", "boss", "Name it total?", *said)
+                self.assertIn("ok auto", got.stdout, got.stderr)
+                self.assertEqual([(a["question"], a["covered"]) for a in w.fleet_read().view()["away"]], [("Name it total?", True)])
+            finally:
+                page.server_close()
+
+    def test_an_agents_seat_is_not_kept_as_the_persons_name(self) -> None:
+        home = os.path.join(self.tmp, "home")
+        self.assertEqual(self.tz("bob", "me", "model=m-1").returncode, 0)
+        self.assertEqual(self.tz("sal", "put", "note/s", "read for sal").returncode, 0)  # an agent wrote under the person's name, with no card
+        with mock.patch.dict(os.environ, self.env, clear=True):
+            for name in ("bob", "lead", "Lead", "coordinator"):
+                self.assertFalse(be("vw", home, name), name)
+            self.assertNotIn("bob", person_seats("vw", home))
+            self.assertTrue(be("vw", home, "sal"))
+            self.assertEqual(person_seats("vw", home)[0], "sal")
 
     def test_the_page_of_a_real_fleet_looks_for_the_coordinators_driver_and_seldom_again_after_a_no(self) -> None:
         import fcntl

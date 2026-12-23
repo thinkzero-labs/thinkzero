@@ -108,7 +108,7 @@ tz wait rep/17/ --for a,b,c --value clean  # a team barrier: until rep/17/a, b a
 - `review` covers `local`. `autopilot` covers `local` and `choice`. `push`, `merge`, `deploy`, `release` and `spend` are sent to the person at every level.
 - When the level covers an ask's kind, `tz ask` does not send the ask. It records the recommended option as `proposal/auto-<asker>-<n>`, citing the dial, mails nobody, prints `ok auto proposal/auto-<asker>-<n> <address>`, then `answered by rule/autonomy (<level>), not sent to <seat>: <recommend>`, and exits `0`. The record's text is `auto: <level> for <seat>`, a blank line, then the ask as typed.
 - An ask is answered only when the seat it is addressed to wrote the dial itself, the asker is another seat, and the ask carries all three of `--kind`, `--recommend` and `--undo`. An ask over about 30,000 characters is always sent.
-- A person is often asked by a short name while their own seat is their login name. The dial can list those names on one line, `names: dana`. It counts only when the login-name seat wrote the dial, so an agent seat cannot answer for another seat.
+- A person is often asked by a short name while their own seat is their login name, or the name they gave `tz fleet --me`. The dial can list those names on one line, `names: dana`. It counts only when one of those two seats wrote the dial, so an agent seat cannot answer for another seat.
 - A program reads a proposal back with `tz.cli.asks.auto_read(text)` and the level in force with `tz.cli.asks.level(text, now)`.
 - The dial is advice to seats, not a lock: tz stops no shell command, so it covers only steps that are safe when taken wrongly.
 
@@ -348,12 +348,12 @@ The verbs used most. `tz --help` lists the daily ones and `tz help --all` lists 
 ```sh
 tz                        # terminal: banner + fleet screen; piped: <150-token JSON snapshot
 tz live                   # real-time fleet monitor: seat tree, 60m trends, holds, asks, filterable log
-tz fleet                  # the fleet as a browser page on this computer: what needs you, projects, threads, agents. --demo to look around. With no terminal it starts the page in the background, prints the address and returns. --stop: close that page
+tz fleet                  # the fleet as a browser page on this computer: what needs you, projects, threads, agents. --demo to look around. With no terminal it starts the page in the background, prints a link that works once and returns. --stop: close that page
 tz history [path]         # git-log-style lane view of landed work, claims, and commits
 tz agents --tree          # active seats, lag, unread mail, owed asks, and parent/worktree/model cards
 tz alive <seat>           # before a takeover: exit 1 only if it is closed, gone or absent; quiet means ask it first
 tz thread add <name> k=v  # register a cloud thread tz cannot see, so seats see its work (tz thread done <name>)
-tz me model=<id> plan="…" # publish or update your seat card
+tz me plan="…"            # publish or update your seat card. The model fills itself in where the harness tells its hooks (Claude Code 2.1.345, Codex, Cursor, Pi). Else add model=<id>
 tz brief                  # ready offers, unread mail, news, overlaps, lapsed leases and what other seats plan
 tz take --wait 3600       # stand ready when you are free: block until there is a task to take, exit 1 when none came
 tz claim <path> "intent"  # take a TTL lease (--mode exclusive | quota --capacity N | --depends-on P=ETAG)

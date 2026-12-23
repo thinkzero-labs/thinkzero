@@ -111,7 +111,8 @@ def assigned_name(raw: str, home: str | None = None) -> str:
     return f"{first}{int(owner[:6], 16) % 1000}"  # every name tried is another id's: a longer one, still the same for this id
 
 
-_HARNESS_ENV = ("TZ_SESSION", "TZ_HARNESS", "TZ_HARNESS_PID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CURSOR_AGENT", "CURSOR_CONVERSATION_ID", "CODEX_SHELL", "PI_CODING_AGENT")
+_HARNESS_ENV = ("TZ_SESSION", "TZ_HARNESS", "TZ_HARNESS_PID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CURSOR_AGENT", "CURSOR_CONVERSATION_ID", "CODEX_SHELL", "PI_CODING_AGENT",
+                "HERMES_SESSION_ID", "OPENCODE_SESSION_ID", "QWEN_CODE_SESSION_ID", "CRUSH_SESSION_ID")
 
 
 def os_user() -> str | None:
@@ -124,6 +125,20 @@ def os_user() -> str | None:
         raw = os.environ.get("USER") or os.environ.get("LOGNAME") or ""
     name = _agent_name(raw) if raw.strip() else None
     return None if name in SYSTEM_NAMES else name  # `coach` and the program's own name are refused as a seat: fall back to an ordinary one
+
+
+def person_seats(fleet: str, home: str | None = None) -> tuple[str, ...]:
+    """The seats the person at this computer writes as on this fleet, the one the Fleet page uses first: the name they last gave
+    `tz fleet --me` (kept in the page's own file), then the OS user name."""
+    from .paths import fleet_log_path
+
+    try:
+        with open(os.path.join(os.path.dirname(fleet_log_path(fleet, home)), "page.json"), encoding="utf-8") as f:
+            kept = json.load(f)["me"]
+        kept = kept if isinstance(kept, str) and valid_name(kept) and kept.lower() not in {"human", *SYSTEM_NAMES} else None
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        kept = None
+    return tuple(dict.fromkeys(name for name in (kept, os_user()) if name))
 
 
 def person_name() -> str | None:

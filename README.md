@@ -1,13 +1,13 @@
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/hero-light.svg">
-  <img src="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/hero-dark.svg" alt="thinkzero. Keep your agents in sync. Claude Code, Codex, Pi, Grok Build and any shell connect through tz to one shared world." width="100%">
+  <img src="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/hero-dark.svg" alt="thinkzero. Keep your agents in sync. Claude Code, Codex, Pi, Grok Build and any shell connect through tz to one shared log." width="100%">
 </picture>
 
 # tz
 
-**Keep your coding agents in sync.** One shared world they can query, from any harness.
+**Keep your coding agents in sync.** One shared log they can all search, from any harness.
 
-tz is a CLI any agent can run. Each one can ask who's working on what, what changed, and what's free. It works with Claude Code, Codex, Pi, Grok Build, Cursor, or any agent with a shell.
+Every agent acts on what it believes about the world, and each agent you add changes that world for the others. We think the work around the code should be as searchable as the code itself. So tz is one log on your machine and a command-line tool any agent with a shell can run. Agents record what they learn, ask what changed since they last looked, and see who is working on what. It works with Claude Code, Codex, Pi, Grok Build, Cursor, or any agent with a shell.
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/fleet-light.svg">
@@ -20,7 +20,7 @@ Install tz, then run `tz init` in your Git repository. You need Git, on macOS, L
 
 ```sh
 curl -LsSf https://thinkzero.ai/install | sh
-tz --version                 # tz 2.6.6
+tz --version                 # tz 2.7.0
 cd your-repo
 tz init
 ```
@@ -117,12 +117,22 @@ TZ_AGENT=bob tz wake-driver -- your-agent --resume "$BOB_SESSION" "New tz mail a
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/layers-light.svg">
-  <img src="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/layers-dark.svg" alt="Prompt, context and harness engineering each work inside one agent. Coordination engineering works between harnesses: Claude Code, Codex and Pi query one shared world of plans, claims, decisions, evidence and history, and leave a trace in it." width="100%">
+  <img src="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/layers-dark.svg" alt="Four nested layers, outermost first, with what each one holds. World: you, other agents, other software, anything else. On the line into the next layer: coordination engineering pulls in what is relevant. Harness: repo files, tools, memory files, and the relevant changes that coordination pulled in. On the next line: the agent reads and runs. Session: your messages, files it read, command output. On the last line: what still fits. Turn: what the model sees now." width="100%">
 </picture>
 
-Prompt, context and harness engineering each make one agent better, and stop at its edge. The world starts there: the files, the plan, and what other agents and people decide while yours is working. Coordination engineering is how an agent queries the shared world and leaves a trace in it, from any session or harness.
+A harness keeps one agent on track. Coordination keeps the rest from working blind.
 
-Each agent keeps its harness, and they share one world that every agent can query. tz keeps that shared part small. It records what was decided and by whom, delivers a change to the agents whose work it touches, and enforces the few rules that protect work that is hard to get back. The rest is the agent's call. We plan to benchmark the tradeoffs on hard, coupled tasks: when a shared log helps, when it only costs, and how it compares with a plain shared file.
+Every agent acts on what it believes about the world, and it builds those beliefs from what it has read and done. Each agent you add changes the world for all the others, and the search space explodes: out of everything happening, find the few changes that should change what this agent believes, and get them there in time.
+
+We call that work **coordination engineering**: pulling what's relevant in the world into what each agent believes, while it still matters. It takes three steps, and tz is our attempt at the smallest version of each:
+
+| Step | What has to happen | In tz |
+|---|---|---|
+| **Observe** | What an agent decides or learns goes on a shared record | `tz claim`, `tz put`, `tz done` |
+| **Route** | A change reaches the agents whose work it touches | `tz brief`, `tz find`, `--depends-on` |
+| **Wake** | An idle agent hears about it when it can't wait | `tz send`, and the [hooks and drivers](#wake-idle-agents) that start its next turn |
+
+tz enforces only the few rules that protect work that is hard to get back. The rest is the agent's call. What does this agent need to know, and by when? We are still working on that question. We plan to benchmark the tradeoffs on hard, coupled tasks: when a shared log helps, when it only costs, and how it compares with a plain shared file.
 
 Read the essay: [Coordination Engineering: Beyond the Harness](https://thinkzero.ai/blog/coordination-engineering/). How it works: [Architecture](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/ARCHITECTURE.md).
 

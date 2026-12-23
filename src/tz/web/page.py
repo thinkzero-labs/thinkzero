@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shlex
 import socketserver
 import subprocess
@@ -27,12 +28,12 @@ from tz.core.log import encode_line, stamp
 from tz.core.types import SYSTEM_NAMES, valid_name
 from tz.ui.top import _ts
 
-from . import needs, reader
+from . import door, hosts, needs, reader, tools
 from .reader import DAY, clean, safe
 
-HOST, PORT, DEMO_PORT = "127.0.0.1", 8830, 8831
+HOST, DEMO_PORT = "127.0.0.1", 8831
+PORTS = range(20000, 60000)  # where a page with no fixed port picks one
 STATIC = Path(__file__).resolve().parent / "static"
-HARNESS = {"claude": "Claude Code", "codex": "Codex", "cursor": "Cursor", "pi": "Pi"}
 PROJECT = r"[A-Za-z][A-Za-z0-9_-]{0,23}"
 KEY = re.compile(rf"brief:({PROJECT}):([0-9a-f]{{16}}):([0-9a-f]{{16}})")
 TITLE = re.compile(r"[\w .,?!()&+'-]{1,68}")
@@ -439,7 +440,7 @@ def summaries(state: Any, changes: list[dict[str, Any]], names: list[str], label
 
 class Local:
     """What the person decided on this page. Kept in one local file, never on the fleet."""
-    BLANK: dict[str, Any] = dict(verified={}, goals={}, coordinators={}, aside=[], caught=0, caught_at=0, reviewed={}, also="")
+    BLANK: dict[str, Any] = dict(verified={}, goals={}, coordinators={}, aside=[], caught=0, caught_at=0, reviewed={}, also="", theme="", home={}, me="")
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path)
@@ -506,6 +507,11 @@ class Local:
             local["reviewed"][data["task"]] = data["rev"]
         elif op == "also" and set(data) == {"op", "name"} and type(data["name"]) is str and named_seat(data["name"]):
             local["also"] = data["name"].lower()  # the person's own word for who they are. Nothing here guesses it
+        elif op == "theme" and set(data) == {"op", "name"} and data["name"] in ("dark", "light"):
+            local["theme"] = data["name"]  # the browser forgets it: the page has a new address after each start
+        elif op == "home" and set(data) == {"op", "mids", "id"} and type(data["id"]) is str and re.fullmatch(r"[\w-]{1,40}", data["id"]) and type(data["mids"]) is list \
+                and 1 <= len(data["mids"]) <= 20 and all(type(m) is str and MID.fullmatch(m) for m in data["mids"]):  # sent from the home, under one id
+            local["home"] = dict([*local["home"].items(), *((m, data["id"]) for m in data["mids"])][-300:])
         elif op == "caught" and set(data) == {"op", "seq"} and type(data["seq"]) is int and 0 <= data["seq"] <= world.state.seq:
             local.update(caught=data["seq"], caught_at=now if data["seq"] else 0)
         else:
@@ -518,11 +524,12 @@ class World(reader.World):
     """The reader plus threads. `only` narrows who can be asked from the page. An empty set means every open seat."""
 
     def __init__(self, path: str | Path, local: Local, fleet: str = "tz", me: str = "human", names: dict[str, str] | None = None,
-                 only: set[str] | None = None, mode: str = "live", hint: str = "", login: str = "") -> None:
-        self.local, self.mode, self.only, self.hint, self.login = local, mode, set(only or ()), hint, login or me
+                 only: set[str] | None = None, mode: str = "live", hint: str = "", persons: tuple[str, ...] = ()) -> None:
+        self.local, self.mode, self.only, self.hint, self.persons = local, mode, set(only or ()), hint, persons or (me,)
         self.ears: Callable[[], set[str] | None] = lambda: None  # who something on this computer waits for mail as
         self.driven: Callable[[], bool] = lambda: False  # is a driver on this computer running that starts the coordinator when it is asked
         self.drove = False  # what driven() said for the read that is kept
+        self.hosts, self.hosted = hosts.Hosts(), 0  # what tz host says of its sessions, and the revision of it in the read that is kept
         self.role = "local"  # what the page's seat joins as with its first write. Not known for a fleet on another computer
         super().__init__(path, fleet, me, names, local.load()["also"])
 
@@ -617,7 +624,7 @@ class World(reader.World):
         return threads
 
     def snapshot(self) -> dict[str, Any]:
-        if self.cached and self.driven() != self.drove:  # a driver that started or died is not in the log, so the kept read would not show it
+        if self.cached and (self.driven() != self.drove or self.hosts.read()[1] != self.hosted):  # neither a driver that started or died nor a hosted session is in the log, so the kept read would not show it
             self.cached = None
         return super().snapshot()
 
@@ -638,7 +645,7 @@ class World(reader.World):
             rec = s.seats.agents.get(name) or {}
             a = known.get(name) or dict(seat=name, at=int(_ts(rec.get("last_t"), 0)) if rec.get("last_t") else 0,
                                         state="closed" if rec.get("closed") else "quiet", holds=0, report=None)
-            seats.append(dict(a, name=self.label(name), harness=HARNESS.get(harness.get(name) or "", ""),
+            seats.append(dict(a, name=self.label(name), harness=tools.kind(harness.get(name), tools.card(s, name).get("model")),
                               closed=safe(rec.get("closed") or "", 140), joined=bool(rec), sends=name in voices, asks=name in targets))
         names = self.topics()
         decisions = []
@@ -659,12 +666,13 @@ class World(reader.World):
         owners[""] = next((p["coordinator"] for p in projects if p["threads"]), first)
         crew = any(n not in SYSTEM_NAMES and n != self.me for n in s.seats.agents)
         self.drove = self.driven()
-        self.reading = needs.Fleet(s, self.pulse, self.me, now, frozenset(local["aside"]), threads, base["needs"], local["caught"], self.label, self.called, self.ears(), "" if local["also"] else self.hint, self.login, self.drove, self.role)
-        return dict(self.reading.view(), mode=self.mode, fleet=self.fleet, seq=base["seq"], size=self.used, time=now, threads=threads, changes=base["changes"],
+        sessions, self.hosted = self.hosts.read()
+        self.reading = needs.Fleet(s, self.pulse, self.me, now, frozenset(local["aside"]), threads, base["needs"], local["caught"], self.label, self.called, self.ears(), "" if local["also"] else self.hint, self.persons, self.drove, self.role, sessions)
+        return dict(self.reading.view(), mode=self.mode, fleet=self.fleet, seq=base["seq"], size=self.used, hosts=self.hosted, time=now, threads=threads, changes=base["changes"],
                     summaries=summaries(s, base["changes"], [p["name"] for p in projects], self.label, owners),
                     decisions=decisions, seats=seats, projects=projects, senders=voices, targets=targets, human=self.me,
                     requests=requests(s, self.me, self.label, self.task_log, local["reviewed"], now),
-                    start=None if crew else start(self.path.parent), local=dict(caught=local["caught"], caught_at=local["caught_at"], also=local["also"], hint=self.hint if self.hint != self.me else ""),
+                    start=None if crew else start(self.path.parent), local=dict(caught=local["caught"], caught_at=local["caught_at"], also=local["also"], theme=local["theme"], home=local["home"], hint=self.hint if self.hint != self.me else ""),
                     suffix=suffix("{sender}").strip(), stale_after=STALE)
 
 
@@ -763,6 +771,8 @@ class Demo:
         for agent, harness in [("nova", "codex"), ("claude", "claude"), ("iris", "unknown"), ("reed", "claude")]:
             self.join(agent, harness)
         A, C, Q, H = "nova", "claude", "iris", 3600
+        self.note(A, "seat/nova", "model: gpt-5.4", 9.6 * H)
+        self.note(C, "seat/claude", "model: claude-opus-5-6", 9.6 * H)
         self.note(A, "page/coordinator/nova", "yes", 9.5 * H)
         self.note(C, "page/coordinator/claude", "yes", 9.4 * H)
         self.note(A, "proposal/ada-ledger-pilot-demo", "Ada in chat, demo: \"You have my approval for the Ledger pilot once checks pass.\"", 9 * H)
@@ -873,6 +883,16 @@ class Demo:
                 out.append(dict(ok=f"tz://{self.FLEET}/msg/{mid}"))
         return out
 
+    def sessions(self) -> hosts.Hosts:
+        """What tz host would say, one agent for each state. Reed came to its prompt six minutes ago."""
+        held = "wake held: cannot tell whether the session is busy. Open it and look. If it is gone, run stop kai, then start it again"
+        rows = [dict(seat=seat, state=state, note=note, attach=f"tz host open {seat} --fleet {self.FLEET}")
+                for seat, state, note in (("nova", "working", ""), ("claude", "idle", ""), ("reed", "prompt", ""), ("kai", "unknown", held), ("iris", "closed", ""))]
+        h, now = hosts.Hosts(lambda: rows), time.time()
+        for ago in range(420, -1, -60):
+            h.take(rows if ago < 420 else [], now - ago)
+        return h
+
     def requests(self, H: float) -> None:
         """Request threads: one task each, handed between harnesses, with a question for Ada in one."""
         A, C, me = "nova", "claude", self.ME
@@ -965,7 +985,7 @@ class Demo:
 
 FILES = {"/": ("fleet.html", "text/html"), "/fleet.js": ("fleet.js", "text/javascript"), "/board.js": ("board.js", "text/javascript"),
          "/fleet.css": ("fleet.css", "text/css"), "/favicon.svg": ("favicon.svg", "image/svg+xml")}
-ACTIONS = {"/threads": "send", "/local": "local", "/demo": "demo", "/tasks": "task", "/needs": "needs"}
+ACTIONS = {"/threads": "send", "/local": "local", "/demo": "demo", "/tasks": "task", "/needs": "needs", "/key": "key", "/code": "code"}
 CSP = "default-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; style-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'"
 
 
@@ -976,9 +996,31 @@ class Server(ThreadingHTTPServer):
         self.server_name, self.server_port = self.server_address[:2]
 
 
+def bound(port: int) -> Server:
+    """A server on this port, or on one picked at random when it is 0. The system hands out free ports nearly in order, so
+    the next one could be guessed. A picked port is taken without address reuse: with it, macOS lets us bind over another
+    program. Linux never does, and without it nothing could use the port for a minute after the page stops."""
+    for want in [port] if port else [*(secrets.choice(PORTS) for _ in range(20)), 0]:
+        server = Server((HOST, want), Web, bind_and_activate=False)
+        server.allow_reuse_address = bool(port) or sys.platform == "linux"
+        try:
+            server.server_bind()
+            server.server_activate()
+            return server
+        except OSError:
+            server.server_close()
+            if want == port:
+                raise
+    raise AssertionError("the last try returns or raises")
+
+
 class Web(BaseHTTPRequestHandler):
-    """Loopback only. A request from another site, or with another Host, is refused before anything is read."""
+    """Loopback only. A request from another site, or with another Host, is refused before anything is read. So is one without
+    the page's key, except for the page's own files and for trading a code for the key."""
     server: Any
+
+    def keyed(self) -> bool:
+        return self.server.door.opens(self.headers.get("X-Fleet-Key"))
 
     def log_message(self, *args: object) -> None:
         pass
@@ -1016,7 +1058,15 @@ class Web(BaseHTTPRequestHandler):
             if not 1 <= size <= 8192:
                 raise Refused("invalid")
             self.connection.settimeout(20)
-            data = json.loads(self.rfile.read(size))
+            body = self.rfile.read(size)  # before any answer: closing on unread words can lose the answer
+            if action != "key" and not self.keyed():
+                return self.out(401, {"error": "shut"})
+            data = json.loads(body)
+            if action == "key":
+                key = srv.door.trade(data.get("code") if isinstance(data, dict) else None)
+                return self.out(200, {"key": key}) if key else self.out(401, {"error": "shut"})
+            if action == "code":  # tz asks for one, to open the page in a browser
+                return self.out(200, {"code": srv.door.code()})
             with srv.lock:
                 try:
                     if action == "send":
@@ -1050,9 +1100,11 @@ class Web(BaseHTTPRequestHandler):
             return self.out(200, (STATIC / name).read_bytes(), mime)
         if path == "/view":  # an old link. The browser carries its #now, #agents or #activity over to the one page
             return self.out(302, b"", "text/html", Location="/")
-        if path == "/size":  # has the log grown? Asked every second, so it reads nothing. live.json says the size it covers
+        if path in ("/size", "/live.json") and not self.keyed():
+            return self.out(401, {"error": "shut"})
+        if path == "/size":  # has the log grown, or a hosted session moved? Asked every second, so it reads nothing. live.json says what it covers
             try:
-                return self.out(200, {"size": self.server.world.path.stat().st_size})
+                return self.out(200, {"size": self.server.world.path.stat().st_size, "hosts": self.server.world.hosts.read()[1]})
             except OSError:
                 return self.out(503, {"error": "Fleet unavailable"})
         if path != "/live.json":
@@ -1065,33 +1117,64 @@ class Web(BaseHTTPRequestHandler):
         self.out(200, payload)
 
 
-def make(port: int = PORT, *, demo: bool = False, fleet: str = "tz", home: str | None = None, me: str = "human", only: set[str] | None = None,
+def make(port: int = 0, *, demo: bool = False, fleet: str = "tz", home: str | None = None, me: str = "human", only: set[str] | None = None,
          state: str | Path | None = None) -> Any:
-    """A server bound to loopback, not yet serving. Port 0 picks a free one."""
+    """A server bound to loopback, not yet serving. Port 0 picks a free one at random."""
     from tz.cli.wake import driven, waiting
-    from tz.daemon.autostart import os_user
+    from tz.daemon.autostart import person_seats
     from tz.daemon.paths import fleet_log_path
     from tz.daemon.remote import link_of
 
-    server: Any = Server((HOST, port), Web)
+    server: Any = bound(port)
     server.lock = Lock()
     server.addr = f"{HOST}:{server.server_port}"
+    server.door = door.Door()
     if demo:
         server.demo = Demo(tempfile.mkdtemp(prefix="tz-fleet-demo-"))
         server.world = World(server.demo.path, Local(server.demo.folder / "local.json"), Demo.FLEET, Demo.ME, Demo.NAMES, mode="demo")
         server.world.ears = set  # nothing listens for a made-up agent
+        server.world.hosts = server.demo.sessions()
         server.send, server.run, server.say = server.demo.send, server.demo.run, server.demo.say
     else:
         log = Path(fleet_log_path(fleet, home))
         server.demo = None
-        server.world = World(log, Local(state or log.parent / "page.json"), fleet, me, only=only, hint=first_name(), login=os_user() or "")
+        server.world = World(log, Local(state or log.parent / "page.json"), fleet, me, only=only, hint=first_name(), persons=person_seats(fleet, home))
         if link_of(str(log.parent)) is None:  # a copy of another computer's log: its seats wait over there
             server.world.ears = lambda: waiting(fleet, home)
             server.world.driven = seldom(lambda: driven(fleet, home, needs.COORDINATOR))
+            server.world.hosts = hosts.Hosts(hosts.looker(fleet, home))
         else:
             server.world.role = ""
         server.send, server.run, server.say = wire(fleet, home), wire_tasks(fleet, home, me), wire_say(fleet, home, me)
     return server
+
+
+def person_of(fleet: str, home: str | None) -> str:
+    """The seat the person sends as on this fleet: the name they last gave `tz fleet --me`, else their login name."""
+    from tz.daemon.autostart import person_seats
+
+    return next(iter(person_seats(fleet, home)), "human")
+
+
+def agents_seat(fleet: str, home: str | None, name: str) -> bool:
+    """Is this name an agent's: `lead`, the coordinator, or a seat whose own card names a harness, a model or a parent. A harness at its
+    join alone does not count, since an agent that reads the person's mail for them joins under the person's name."""
+    from tz.cli.cards import _stored
+
+    return name.lower() in {"lead", needs.COORDINATOR} or not {"harness", "model", "parent"}.isdisjoint(_stored(fleet, home, name)[0])
+
+
+def be(fleet: str, home: str | None, me: str) -> bool:
+    """Keep `me` as the seat the person sends as. False when that name can't be one or is an agent's, or there is no fleet yet.
+    The kept name has the person's say (see `person_seats`), so an agent's name would give that agent the same."""
+    from tz.daemon.paths import fleet_log_path
+
+    log = Path(fleet_log_path(fleet, home))
+    if not named_seat(me) or not log.is_file() or agents_seat(fleet, home, me):
+        return False
+    local = Local(log.parent / "page.json")
+    local.save(local.load() | dict(me=me))
+    return True
 
 
 def first_name() -> str:
@@ -1105,19 +1188,18 @@ def first_name() -> str:
 
 
 def run(fleet: str | None, home: str | None, *, demo: bool = False, port: int | None = None, me: str | None = None, only: list[str] | None = None, show: bool = True) -> int:
-    from tz.core.types import valid_name
     from tz.daemon.autostart import os_user, resolve_repo_fleet
     from tz.daemon.paths import fleet_log_path
 
     name = fleet or resolve_repo_fleet()[0]
-    person = me or os_user() or "human"
+    person = me or (os_user() or "human" if demo else person_of(name, home))
     if not valid_name(person) or any(not valid_name(n) for n in only or ()):
         print("tz fleet: --me and --ask take seat names, like ada or claude-2", file=sys.stderr)
         return 2
     if not demo and not os.path.isfile(fleet_log_path(name, home)):
         print(f"tz fleet: fleet {name} has no log yet. Start: tz claim <path> \"what you will change\". Or look around first: tz fleet --demo", file=sys.stderr)
         return 1
-    want = port if port is not None else DEMO_PORT if demo else PORT
+    want = port if port is not None else DEMO_PORT if demo else 0  # a new address each time: see `mission.serve`
     try:
         server = make(want, demo=demo, fleet=name, home=home, me=person, only=set(only or ()))
     except OSError:
@@ -1129,13 +1211,10 @@ def run(fleet: str | None, home: str | None, *, demo: bool = False, port: int | 
         server.world.read()  # the first read of a long log is slow. Do it before the browser is sent here
     except (OSError, ValueError):
         pass  # the page says the fleet cannot be read
-    url = f"http://{server.addr}/"
     what = "a made-up demo fleet. Nothing here reaches a real agent" if demo else f"fleet {name}, as {person}. It sends only on a reviewed click"
-    print(f"tz fleet: {url}  {what}. Ctrl-C stops it.", flush=True)
+    print(f"tz fleet: {door.link(server.addr, server.door.code())}  {what}. Ctrl-C stops it.", flush=True)
     if show and sys.stdout.isatty() and not os.environ.get("TZ_NO_OPEN", "").strip():
-        import webbrowser
-
-        webbrowser.open(url)
+        door.show(server.world.path.parent, door.link(server.addr, server.door.code()))
     try:
         with server:
             server.serve_forever()

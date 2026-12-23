@@ -124,7 +124,8 @@ function timeline(name, needs) {
     needs.map(a => li('need', a.title, 'Needs you · ' + a.sub, () => openRow(a))),
     (s ? s.next : []).map(x => li('next', x.text, ['Next', x.who].filter(Boolean).join(' · '), x.cite ? () => openKey(x.cite) : null)));
 }
-// The coordinator in the middle, one dot per thread. Ember means it needs the person.
+// The coordinator in the middle, one square per thread. Ember means it needs the person.
+const sq = (x, y, r, name) => sv('rect', { x: x - r, y: y - r, width: 2 * r, height: 2 * r, rx: 2, class: name });
 function fleetMap(project) {
   const c = coordinatorOf(project.name), mine = workOf(project.name);
   const tone = t => pressing(q => q.href === '#/t/' + t.id).length ? 'need' : { verified: 'done', replied: 'ok', undelivered: 'off', unmatched: 'off', cancelled: 'off' }[t.state] || 'wait';
@@ -135,16 +136,16 @@ function fleetMap(project) {
     const k = tone(t);
     const say = nameOf(t.seat) + ', ' + t.title + ', ' + (k === 'need' ? 'needs you, ' : '') + STATE[t.state];
     lines.push(sv('line', { x1: cx, y1: cy, x2: x, y2: y, class: 'ln ' + k }));
-    if (k === 'need') lines.push(sv('circle', { cx: x, cy: y, r: 9, class: 'halo' }));
-    nodes.push(sv('a', { href: '#/t/' + t.id, class: 'nd ' + k, 'aria-label': say }, sv('title', { text: say }), sv('circle', { cx: x, cy: y, r: 8, class: 'pt' }),
+    if (k === 'need') lines.push(sq(x, y, 9, 'halo'));
+    nodes.push(sv('a', { href: '#/t/' + t.id, class: 'nd ' + k, 'aria-label': say }, sv('title', { text: say }), sq(x, y, 8, 'pt'),
       sv('text', { x, y: y + 26, 'text-anchor': 'middle', class: 'lb', text: cut(nameOf(t.seat), 16) }),
       n <= 3 ? sv('text', { x, y: y + 41, 'text-anchor': 'middle', class: 'sub', text: cut(t.title, 20) }) : null));
   });
-  const hub = [sv('circle', { cx, cy, r: 17 }), sv('text', { x: cx, y: cy + 4.5, 'text-anchor': 'middle', class: 'in', text: nameOf(c)[0].toUpperCase() }),
+  const hub = [sq(cx, cy, 17), sv('text', { x: cx, y: cy + 4.5, 'text-anchor': 'middle', class: 'in', text: nameOf(c)[0].toUpperCase() }),
     sv('text', { x: cx + 27, y: cy - 1, class: 'lb', text: cut(nameOf(c), 16) }), sv('text', { x: cx + 27, y: cy + 14, class: 'sub', text: 'Coordinator' })];
   return sv('svg', { class: 'map', viewBox: (me ? '0 64 360 ' : '0 0 360 ') + ((n ? 240 : 140) - (me ? 64 : 0)), role: 'group', 'aria-label': project.name + ': ' + (me ? 'you coordinate ' : nameOf(c) + ' coordinates ') + plural(mine.length, 'thread') },
     me ? null : sv('line', { x1: cx, y1: 30, x2: cx, y2: cy, class: 'ln' + (line ? ' ' + tone(line) : '') }), lines,
-    me ? null : sv('a', { href: lineHref(project.name), class: 'me' + (line ? ' ' + tone(line) : ''), 'aria-label': you }, sv('title', { text: you }), sv('circle', { cx, cy: 24, r: 12, class: 'hit' }), sv('circle', { cx, cy: 24, r: 6, class: 'you' }), sv('text', { x: cx + 14, y: 28, class: 'sub', text: 'You' })),
+    me ? null : sv('a', { href: lineHref(project.name), class: 'me' + (line ? ' ' + tone(line) : ''), 'aria-label': you }, sv('title', { text: you }), sq(cx, 24, 12, 'hit'), sq(cx, 24, 6, 'you'), sv('text', { x: cx + 14, y: 28, class: 'sub', text: 'You' })),
     me ? sv('g', { class: 'hub' }, hub) : sv('a', { href: '#/a/' + c, class: 'hub', 'aria-label': nameOf(c) + ', coordinator' }, hub),
     nodes, mine.length > 6 ? sv('text', { x: cx, y: 236, 'text-anchor': 'middle', class: 'sub', text: '+' + (mine.length - 6) + ' more' }) : null);
 }
@@ -171,7 +172,7 @@ async function copy(text, button) {
 }
 async function post(path, action, data) {
   try {
-    const r = await fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fleet-Action': action }, body: JSON.stringify(data), signal: AbortSignal.timeout(20000) });
+    const r = await reach(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fleet-Action': action }, body: JSON.stringify(data), signal: AbortSignal.timeout(20000) });
     const body = await r.json().catch(() => { if (r.ok) throw 0; });   // taken, but by whom and how is not known
     return { ok: r.ok, status: r.status, ...body };
   } catch { return { ok: false, status: 0, error: 'unconfirmed' }; }
@@ -286,14 +287,14 @@ function renderSide() {
   const n = decisions().length, q = find.value.trim().toLowerCase(), said = a => W.changes.find(c => c.seat === a.seat);
   const link = (href, label, on, trail) => h('a', { class: 'nav', href, 'aria-current': on ? 'page' : null, 'data-fid': 'nav' + href }, h('span', { class: 'grow', text: label }), trail);
   const row = a => {
-    const mine = decisions().filter(r => r.seats.includes(a.seat)).length, last = said(a)?.title, doing = a.seat === HUB && dialOn() ? 'Autopilot: ' + dialSays().toLowerCase() : a.drive ? 'Waiting for you to drive' : a.plan || last || (a.files.length ? 'Holds ' + a.files[0] : LIFE[a.state]);
-    const e = h('a', { class: 'nav agent', href: '#/a/' + a.seat, 'aria-current': route.view === 'agent' && route.seat === a.seat ? 'page' : null, 'data-fid': 'side' + a.seat, title: [a.seat, a.plan].filter(Boolean).join(': ') }, icon(a.state),
+    const mine = decisions().filter(r => r.seats.includes(a.seat)).length, last = said(a)?.title, doing = a.seat === HUB && dialOn() ? 'Autopilot: ' + dialSays().toLowerCase() : prompted(a) ? 'Waiting at a prompt' + satFor(a) : driven(a) ? 'Waiting for you to drive' : a.plan || last || (a.files.length ? 'Holds ' + a.files[0] : LIFE[a.state]);
+    const e = h('a', { class: 'nav agent', href: '#/a/' + a.seat, 'aria-current': route.view === 'agent' && route.seat === a.seat ? 'page' : null, 'data-fid': 'side' + a.seat, title: [a.seat, a.kind, a.plan].filter(Boolean).join(': ') }, icon(a.state),
       h('span', { class: 'grow' }, h('span', { class: 'what', text: a.seat }), h('small', { text: doing })),
       mine ? h('span', { class: 'count', text: mine, title: mine + ' waiting on you' }) : h('small', { text: ago(a.acted) }));
     if (tint(a)) e.style.setProperty('--a', tint(a));
     return e;
   };
-  const hit = q ? sorted().filter(a => [a.seat, a.plan, said(a)?.title].join(' ').toLowerCase().includes(q)) : [];
+  const hit = q ? sorted().filter(a => [a.seat, a.kind, a.plan, said(a)?.title].join(' ').toLowerCase().includes(q)) : [];
   $('nav').replaceChildren(...[
     link('#/', 'Home', route.view === 'home', n ? h('span', { class: 'count', text: n, title: plural(n, 'thing') + (n === 1 ? ' needs your call' : ' need your call') }) : null),
     link('#/activity', 'Activity', route.view === 'activity'),
@@ -629,6 +630,7 @@ function review() {
   keep(); render();
 }
 const REFUSED = {
+  shut: 'Nothing was sent. ' + SHUT,
   stale: 'This thread changed while you wrote. Nothing was sent. Read the new message, then review again.',
   closed: 'The seat closed. Nothing was sent.',
   limit: 'The fleet’s wake limit is reached for this hour. Nothing was sent. Try later.',
@@ -793,6 +795,7 @@ function viewHandoff() {
 }
 
 // ---------- agents
+const SESSION = { idle: 'Idle', working: 'Working', prompt: 'Waiting at a prompt', closed: 'Closed', unknown: 'Can’t tell' };
 const factOf = r => { const b = btn('', 'fact', () => openRecord(r)); b.append(h('b', { text: r.title }), h('small', { text: r.key + ' · ' + ago(r.at) })); return b; };
 function viewAgent() {
   const s = seatOf(route.seat), a = W.agents.find(x => x.seat === s.seat), threads = W.threads.filter(t => t.seat === s.seat || t.sender === s.seat);
@@ -800,16 +803,18 @@ function viewAgent() {
   const more = a ? a.row.options.filter(o => !o.write) : [];
   return [
     h('div', { class: 'whois' }, avatar(s.seat, 'lg'), h('div', { class: 'grow' }, h('h1', { text: s.name }),
-      h('p', { class: 'quiet', text: [s.harness || 'Coding tool unknown', s.closed ? 'closed' : a?.state === 'active' ? 'working' : 'quiet', s.at || a ? 'last seen ' + since(a?.acted || s.at) : ''].filter(Boolean).join(' · ') })),
+      h('p', { class: 'quiet', text: [s.harness || 'Coding tool unknown', a && atWork(a) ? 'working' : s.closed ? 'closed' : 'quiet', s.at || a ? 'last seen ' + since(a?.acted || s.at) : ''].filter(Boolean).join(' · ') })),
       more.length ? h('div', { class: 'opts' }, more.map(o => h('button', { type: 'button', class: 'opt', 'data-fid': 'more' + o.id, onclick: () => pick(a.row, o), text: o.label }))) : null),
     h('p', { class: 'doing', text: a?.plan || s.report?.title || 'It has not said what it is doing.' }),
-    a?.drive ? h('p', { class: 'note', text: 'Waiting for you to drive. ' + a.drive }) : null,
+    a && driven(a) ? h('p', { class: 'note', text: 'Waiting for you to drive. ' + a.drive }) : null, a ? hostSays(a) : null,
     hub() ? dialPart() : null,
     fold('seat' + s.seat, 'Details', [a?.files.length ? 'holds ' + plural(a.files.length, 'file') : 'no files held', threads.length ? plural(threads.length, 'thread') : ''].filter(Boolean).join(', '), () => [
       a ? [h('p', { class: 'note', text: 'The last ' + dur(W.span_s) + '. A thick line is work.' }), h('div', { class: 'agent ' + a.state }, lane(a))] : null,
       h('dl', { class: 'brief' },
         h('dt', { text: 'Holds' }), h('dd', { text: a?.files.join(', ') || 'No files' }),
         h('dt', { text: 'Seat' }), h('dd', {}, h('b', { text: s.seat }), h('small', { text: (s.closed ? s.closed + '. ' : '') + 'All of this comes from what it wrote to the fleet. A quiet agent may still be working.' })),
+        a?.host ? [h('dt', { text: 'Session' }), h('dd', {}, h('b', { text: SESSION[a.host.state] }), h('small', { text: 'From tz host. The page only looks. To open it, run this in a terminal:' }), h('code', { class: 'cmd', text: a.host.attach }),
+          btn('Copy', 'link', e => copy(a.host.attach, e.currentTarget), { 'data-fid': 'attach' + s.seat, 'aria-label': 'Copy the command that opens ' + s.seat }))] : null,
         h('dt', { text: 'Says' }), h('dd', {}, s.report ? factOf(s.report) : h('span', { class: 'quiet', text: 'No status posted this week.' })),
         h('dt', { text: 'Threads' }), h('dd', {}, threads.length ? h('ul', { class: 'rows' }, threads.map(t => h('li', {}, h('a', { class: 'row', href: '#/t/' + t.id }, h('span', { class: 'grow' }, h('b', { text: t.title }), h('small', { text: [t.project, t.sender === s.seat ? 'asked ' + nameOf(t.seat) : 'asked by ' + nameOf(t.sender), ago(t.items.at(-1).at)].join(' · ') })), chip(t.state))))) : h('span', { class: 'quiet', text: 'None. ' }),
           s.asks && !s.closed && first ? btn('New thread', 'link', () => startDraft({ kind: 'new', project: first.name, seat: s.seat }), { disabled: stale }) : null))]),
@@ -842,7 +847,7 @@ function theirLine(x) {
 function askLine(r) {
   const key = 'all' + r.id, all = !r.what || ui.open[key], says = full(r);
   return pickable(keyOf(r), 'need full', icon(r.kind === 'reply' ? 'done' : 'ring'),
-    h('div', { class: 'txt' }, h('div', { class: 'title' }, r.title, h('span', { class: 'kind ' + r.kind, text: kindOf(r) })), h('div', { class: 'body', text: all && says && says !== r.title ? cut(says, 1200) : short(r) }),
+    h('div', { class: 'txt' }, h('div', { class: 'title' }, r.title, ' ', h('span', { class: 'kind ' + r.kind, text: kindOf(r) })), h('div', { class: 'body', text: all && says && says !== r.title ? cut(says, 1200) : short(r) }),
       all || !says || says === short(r) ? null : btn('Show all it says', 'link more', e => { e.stopPropagation(); ui.open[key] = true; render(); }, { 'data-fid': key }),
       r.asks?.recommend ? h('div', { class: 'sub', text: 'Suggests: ' + r.asks.recommend + (r.asks.undo ? '. To undo: ' + r.asks.undo : '') }) : null, h('div', { class: 'sub', text: [r.mins, ago(r.at)].filter(Boolean).join(' · ') }), opts(r, 'l')));
 }
@@ -883,8 +888,9 @@ function conn() {
   $('connText').textContent = stale ? 'Offline' : (W.mode === 'demo' ? 'Demo' : 'Live') + ' · ' + clock(W.time);
   $('connText').title = W ? 'Fleet ' + W.fleet + ', world log #' + W.seq.toLocaleString() : '';
   const n = $('notice');
-  n.hidden = !stale;
-  if (stale) n.textContent = W ? 'Cannot reach the local server. Showing the ' + clock(W.time) + ' snapshot. Sending is off until it is back.' : 'Cannot read the fleet. Check that the local server is running.';
+  if (shutOut && !W) $('main').replaceChildren(h('p', { class: 'quiet', text: SHUT }));
+  n.hidden = !stale || shutOut && !W;
+  if (stale) n.textContent = shutOut ? SHUT + ' Showing the ' + clock(W?.time) + ' snapshot.' : W ? 'Cannot reach the page on this computer. If it stopped, run tz fleet in a terminal. Showing the ' + clock(W.time) + ' snapshot.' : 'Cannot read the fleet. Run tz fleet in a terminal to open it again.';
 }
 function offline() { const was = stale; stale = true; conn(); if (!was) render(); }
 function refresh(force) {   // one read at a time. Who asks during one waits for the next
@@ -894,14 +900,16 @@ function refresh(force) {   // one read at a time. Who asks during one waits for
 }
 async function read(force) {
   try {
-    const r = await fetch('/live.json', { cache: 'no-store', signal: AbortSignal.timeout(W ? 10000 : 60000) });   // the first read of a long log is slow
+    const r = await reach('/live.json', { cache: 'no-store', signal: AbortSignal.timeout(W ? 10000 : 60000) });   // the first read of a long log is slow
+    shutOut = r.status === 401;
     if (!r.ok) throw 0;
     const next = await r.json();
     took = Date.now() - lastTry;
     if (!next.seq || !next.projects || Math.abs(Date.now() / 1000 - next.time) > 60) throw 0;
-    const changed = force || !W || stale || next.seq !== W.seq || Date.now() - lastRender > 60000;
+    const changed = force || !W || stale || next.seq !== W.seq || next.hosts !== W.hosts || Date.now() - lastRender > 60000;
     W = next; W.asked = lastTry; stale = false; lastOk = Date.now();   // asked: when this read set out. What landed before that is in it
     for (const k of ['summaries', 'senders', 'targets', 'talk']) W[k] = bare(W[k]);
+    if (W.local.theme && !store('tz-theme')) { document.documentElement.dataset.theme = W.local.theme; store('tz-theme', W.local.theme); }
     W.me = W.human; W.crew = W.seats.filter(s => s.seat !== W.me);
     const at = 'tz:\\/\\/' + esc(W.fleet) + '\\/msg\\/';
     RX = { regarding: new RegExp('^Regarding ' + at + 'm\\d+(?: —|\\.) '), forked: new RegExp('^Forked from ' + at + 'm\\d+[^\\n]*\\n?'), follows: new RegExp('^Regarding ' + at + '(m\\d+)'),
@@ -933,10 +941,10 @@ async function tick() {
   asking = true;
   try {
     if (!stale && rest < 60000) {
-      const r = await fetch('/size', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
-      if (r.ok && (await r.json()).size === W.size) { lastOk = Date.now(); return; }
+      const r = await reach('/size', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+      if (r.ok) { const is = await r.json(); if (is.size === W.size && is.hosts === W.hosts) { lastOk = Date.now(); return; } }
     }
-    await refresh();   // the log grew, or the server did not answer, which refresh() says
+    await refresh();   // the log grew, a hosted session moved, or the server did not answer, which refresh() says
   } catch { await refresh(); } finally { asking = false; }
 }
 setInterval(tick, 1000);

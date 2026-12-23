@@ -385,9 +385,9 @@ def _print_mission(fleet: str, home: str | None, open_it: bool = True, width: in
 def _cmd_fleet(args: argparse.Namespace) -> int:
     from .cli import mission
     from .cli.output import fail
-    from .daemon.autostart import resolve_repo_fleet
+    from .daemon.autostart import person_name, resolve_repo_fleet
     from .daemon.paths import fleet_log_path
-    from .web.page import PORT, run
+    from .web.page import agents_seat, be, named_seat, run
 
     if args.dry_run or args.json:  # without merge these would serve the page, and a caller that waits for an answer hangs
         return fail("fleet", f"{'--dry-run' if args.dry_run else '--json'} goes with merge", "tz fleet merge OTHER --dry-run")
@@ -396,18 +396,24 @@ def _cmd_fleet(args: argparse.Namespace) -> int:
         up = mission.stop_page(args.fleet, args.home)
         print("tz fleet: closed the page setup opened. tz fleet brings it back" if up else "tz fleet: no page is running in the background", file=sys.stderr)
         return 0 if up else 1
+    typed = args.me and not args.demo and person_name() and not os.environ.get("TZ_AGENT", "").strip()  # by the person, so it holds from now on. An agent's --me is for its own page only
+    if typed and be(args.fleet, args.home, args.me):
+        print(f"tz fleet: you are {args.me} on this fleet. Plain tz fleet opens as {args.me} from now on", file=sys.stderr)
+        args.me = None
+    elif typed and named_seat(args.me) and agents_seat(args.fleet, args.home, args.me):
+        print(f"tz fleet: {args.me} is an agent's seat, so it is not kept as your name. This page alone sends as {args.me}", file=sys.stderr)
     plain = not (args.demo or args.port is not None or args.me or args.ask)
     up, tty = plain and mission.answers(mission.saved(args.fleet, args.home)), sys.stdout.isatty()
     # nobody at a terminal to press Ctrl-C: an agent that ran the page here would wait on it until its own timeout
     alone = plain and not tty and os.path.isfile(fleet_log_path(args.fleet, args.home))
     if (up or alone) and (url := mission.start_page(args.fleet, args.home)):
-        # one address, not a second page on another port. After an upgrade it starts again on the new tz
-        print(f"tz fleet: {url}  fleet {args.fleet}, {'already up' if up else 'running in the background'}. Stop it: tz fleet --stop", flush=True)
+        # the page that runs, not a second one. After an upgrade it starts again on the new tz
+        print(f"tz fleet: {mission.way_in(args.fleet, args.home) or url}  fleet {args.fleet}, {'already up' if up else 'running in the background'}. Stop it: tz fleet --stop", flush=True)
         if args.show and tty and not os.environ.get("TZ_NO_OPEN", "").strip():
-            mission.show(url)
+            mission.show(args.fleet, args.home)
         return 0
     if alone:
-        return fail("fleet", "the page did not start in the background", f"tz fleet --port {PORT}, which serves it until you stop it")
+        return fail("fleet", "the page did not start in the background", "tz fleet --port 0, which serves it until you stop it")
     return run(args.fleet, args.home, demo=args.demo, port=args.port, me=args.me, only=args.ask, show=args.show)
 
 
@@ -2033,7 +2039,7 @@ def build_parser() -> argparse.ArgumentParser:
     fl = sub.add_parser("fleet", help="The fleet as a page in your browser, on this computer only: what changed, what needs you, each project with its coordinator and threads. It sends nothing until you review a request and click send. --demo: a made-up fleet to look around in")
     _world_flags(fl)
     fl.add_argument("--demo", action="store_true", help="Open a made-up fleet. Nothing in it reaches a real agent")
-    fl.add_argument("--port", type=int, default=None, metavar="N", help="Loopback port (default 8830, or 8831 with --demo; a free one if that is taken). With it the page runs until you stop it, also with no terminal")
+    fl.add_argument("--port", type=int, default=None, metavar="N", help="Loopback port (default: a new one at each start, or 8831 with --demo). With it the page runs until you stop it, also with no terminal")
     fl.add_argument("--me", default=None, metavar="NAME", help="The seat name you send as and get replies under (default: your login name)")
     fl.add_argument("--ask", action="append", default=[], metavar="SEAT", help="Only these seats can be asked from the page. Repeat for more (default: every agent)")
     fl.add_argument("--no-open", dest="show", action="store_false", help="Print the address and do not open a browser")

@@ -20,14 +20,12 @@ LOOK = 4_000_000  # bytes of the log read at one call, about 15 ms: Pi waits 300
 _QUOTES = dict.fromkeys(map(ord, '"\u201c\u201d\u201e\u201f\u00ab\u00bb\uff02\u301d\u301e\u301f'), "'")
 
 
-def _line(row: dict[str, Any], body: str, fleet: str) -> str:
-    from ..daemon.autostart import os_user
-
+def _line(row: dict[str, Any], body: str, fleet: str, persons: tuple[str, ...] = ()) -> str:
     text = clean_line(body).translate(_QUOTES)  # one line, and nothing in it can end the quotes: this is another agent's text
     sender = clean_line(row["from"], 120)  # whole: the answer goes to this name
     more = f" Read it whole: tz read tz://{fleet}/msg/{row['id']}" if len(text) > CAP else ""
     reply = f' It is a question. Answer: tz send {sender} "..." --re {row["id"]}' if row["ask"] else ""
-    label = "" if row["from"] == os_user() else " (another agent)"  # a terminal and the Fleet page send as the person whose machine this is
+    label = "" if row["from"] in persons else " (another agent)"  # a terminal and the Fleet page send as the person whose machine this is
     return f'message from {sender}{label}: "{text[:CAP]}{"…" if len(text) > CAP else ""}"{more}{reply}'
 
 
@@ -35,6 +33,7 @@ def new_mail(fleet: str, home: str | None, seat: str, *, read: bool = True) -> l
     """The lines to print, or none. It reads only what the log gained since the last look, so with nothing new it is quick. Of a
     long log, at a first look or after a long gap, it reads the end. Mail from before that waits in `tz recv` and the brief. A
     seat whose place in the log cannot be saved hears nothing here: it would hear the same message at every call."""
+    from ..daemon.autostart import person_seats
     from ..daemon.paths import fleet_log_path
     from .inbox import load_seen, save_seen
     from .wake import Mail, _mark_read
@@ -56,7 +55,8 @@ def new_mail(fleet: str, home: str | None, seat: str, *, read: bool = True) -> l
     shown = rows[:MOST]
     if read and (ids := [r["id"] for r in shown if not r["ask"]]):
         _mark_read(fleet, home, seat, ids)
-    return [_line(r, mail.bodies.get(r["id"], r["head"]), fleet) for r in shown] + ([f"{len(rows) - MOST} more: tz recv --all"] if len(rows) > MOST else [])
+    persons = person_seats(fleet, home)
+    return [_line(r, mail.bodies.get(r["id"], r["head"]), fleet, persons) for r in shown] + ([f"{len(rows) - MOST} more: tz recv --all"] if len(rows) > MOST else [])
 
 
 def after_verb(fleet: str | None, home: str | None, words: list[str], *, read: bool = True) -> str:

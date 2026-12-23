@@ -127,17 +127,17 @@ def names(dial: object) -> tuple[str, ...]:
     return tuple(name for name in (_dial(dial) or {}).get("names", "").replace(",", " ").split() if name)
 
 
-def covered(text: object, target: str, asker: str, dial: object, writer: object, now: float, person: str | None = None) -> str | None:
+def covered(text: object, target: str, asker: str, dial: object, writer: object, now: float, persons: tuple[str, ...] = ()) -> str | None:
     """The level that answers this ask, or None when it waits for its person.
 
     An ask is answered only when all of this holds. The seat it is addressed to wrote the dial itself, or the
-    person's own seat (`person`, the name a bare terminal and the Fleet page write as) wrote it and names the
+    person's own seat (`persons`, the names a bare terminal and the Fleet page write as) wrote it and names the
     asked seat in `names:`. So no agent seat can make tz answer for another seat. The asker is neither of the two.
     The ask states its kind, the option it recommends and how to undo it, and the dial's level covers that kind.
     An ask too long to be kept whole in the log (LONG) is sent: the away list could not show it.
     """
-    mine = writer == target or (bool(person) and writer == person and target in names(dial))
-    if not target or not writer or asker in (target, writer) or not mine:
+    mine = writer == target or (writer in persons and target in names(dial))
+    if not target or not writer or asker in (target, writer) or (writer in persons and asker in persons) or not mine:
         return None
     got = fields(text)[1]
     if any(name not in got for name in NEEDED):

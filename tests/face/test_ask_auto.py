@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -12,6 +13,7 @@ import unittest
 from tz.cli.asks import KINDS, LEVELS, auto_body, auto_key, auto_read, covered, level, names, with_fields
 from tz.daemon.autostart import os_user
 from tz.daemon.lifecycle import stand_stop
+from tz.daemon.paths import fleet_log_path
 
 SRC = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 NOW = 1_800_000_000.0  # 15 Jan 2027, 08:00 UTC
@@ -60,14 +62,16 @@ class DialTest(unittest.TestCase):
         dial = "level: autopilot\nnames: dana, boss"
         self.assertEqual(names(dial), ("dana", "boss"))
         self.assertEqual(names("level: autopilot"), ())
-        self.assertEqual(covered(ask(), "dana", "ann", dial, "danaf", NOW, "danaf"), "autopilot")  # the page writes as danaf, agents ask dana
-        self.assertEqual(covered(ask(), "boss", "ann", dial, "danaf", NOW, "danaf"), "autopilot")
-        self.assertEqual(covered(ask(), "danaf", "ann", dial, "danaf", NOW, "danaf"), "autopilot")  # and its own name still counts
-        self.assertIsNone(covered(ask(), "dana", "ann", dial, "lead", NOW, "danaf"))  # an agent seat names dana: no
+        self.assertEqual(covered(ask(), "dana", "ann", dial, "danaf", NOW, ("danaf",)), "autopilot")  # the page writes as danaf, agents ask dana
+        self.assertEqual(covered(ask(), "boss", "ann", dial, "danaf", NOW, ("danaf",)), "autopilot")
+        self.assertEqual(covered(ask(), "danaf", "ann", dial, "danaf", NOW, ("danaf",)), "autopilot")  # and its own name still counts
+        self.assertIsNone(covered(ask(), "dana", "ann", dial, "lead", NOW, ("danaf",)))  # an agent seat names dana: no
         self.assertIsNone(covered(ask(), "dana", "ann", dial, "danaf", NOW))  # tz cannot tell who the person is here
-        self.assertIsNone(covered(ask(), "bob", "ann", dial, "danaf", NOW, "danaf"))  # a name the dial does not list
-        self.assertIsNone(covered(ask(), "dana", "danaf", dial, "danaf", NOW, "danaf"))  # the person's own ask
-        self.assertIsNone(covered(ask(), "dana", "ann", dial + "\nnames: bob", "danaf", NOW, "danaf"))  # a line twice is no dial
+        self.assertIsNone(covered(ask(), "bob", "ann", dial, "danaf", NOW, ("danaf",)))  # a name the dial does not list
+        self.assertIsNone(covered(ask(), "dana", "danaf", dial, "danaf", NOW, ("danaf",)))  # the person's own ask
+        self.assertEqual(covered(ask(), "boss", "ann", dial, "dana", NOW, ("dana", "danaf")), "autopilot")  # the person's page sends as dana, their terminal as danaf
+        self.assertIsNone(covered(ask(), "boss", "danaf", dial, "dana", NOW, ("dana", "danaf")))
+        self.assertIsNone(covered(ask(), "dana", "ann", dial + "\nnames: bob", "danaf", NOW, ("danaf",)))  # a line twice is no dial
         self.assertEqual(level(dial + "\nnames: bob", NOW), "ask")
 
     def test_the_record_reads_back(self) -> None:
@@ -159,6 +163,10 @@ class AutoCli(unittest.TestCase):
         self.assertIn("not sent to dana: Rebuild it", auto.stdout)
         self.assertEqual((auto_read(self.tz("dana", "get", "proposal/auto-ann-1", "--raw").stdout) or {}).get("for"), "dana")
         self.assertIn("ok put ask/bob/ann-1", self.tz("ann", "ask", "bob", "Rebuild yours?", "--kind", "local", *ASK).stdout)  # bob is not named
+        with open(os.path.join(os.path.dirname(fleet_log_path("askf", self.home)), "page.json"), "w") as f:  # what `tz fleet --me kim` keeps
+            json.dump({"me": "kim"}, f)
+        self.assertEqual(self.tz("kim", "put", "rule/autonomy", "level: autopilot\nnames: bob").returncode, 0)
+        self.assertIn("ok auto proposal/auto-ann-2 ", self.tz("ann", "ask", "bob", "Rebuild yours now?", "--kind", "local", *ASK).stdout)
 
 
 if __name__ == "__main__":

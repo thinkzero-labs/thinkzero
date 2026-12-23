@@ -8,13 +8,13 @@ import tempfile
 import unittest
 from unittest import mock
 
-from tz.daemon.autostart import auto_session_name, ensure_local_seat, os_user, session_seat
+from tz.daemon.autostart import auto_session_name, ensure_local_seat, os_user, person_name, person_seats, session_seat
 from tz.daemon.lifecycle import load_program
 import json
 
 from tz.hooks.install import run_init, run_init_remove
 
-_ENV = ("TZ_AGENT", "TZ_SESSION", "TZ_HARNESS", "TZ_HARNESS_PID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CURSOR_AGENT", "CURSOR_CONVERSATION_ID", "TERM_SESSION_ID")
+_ENV = ("TZ_AGENT", "TZ_SESSION", "TZ_HARNESS", "TZ_HARNESS_PID", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID", "CODEX_SESSION_ID", "CURSOR_AGENT", "CURSOR_CONVERSATION_ID", "CODEX_SHELL", "PI_CODING_AGENT", "HERMES_SESSION_ID", "OPENCODE_SESSION_ID", "QWEN_CODE_SESSION_ID", "CRUSH_SESSION_ID", "TERM_SESSION_ID")
 
 
 class PersonSeat(unittest.TestCase):
@@ -47,6 +47,23 @@ class PersonSeat(unittest.TestCase):
         self.assertNotEqual(auto_session_name(home="/nonexistent"), "Ada.Byron")
         self.env(TERM_SESSION_ID="tab-1", TZ_AGENT="ann")
         self.assertEqual(session_seat("f", None, "/nonexistent"), "ann")
+
+    def test_a_harness_with_a_terminal_is_not_the_person(self) -> None:
+        self.env()
+        self.assertEqual(person_name(), "Ada.Byron")
+        for var in ("HERMES_SESSION_ID", "OPENCODE_SESSION_ID", "QWEN_CODE_SESSION_ID", "CRUSH_SESSION_ID", "PI_CODING_AGENT"):
+            with self.subTest(var), mock.patch.dict("os.environ", {var: "s-1"}):
+                self.assertIsNone(person_name())
+
+    def test_the_name_the_person_gave_comes_first_and_a_bad_file_gives_none(self) -> None:
+        self.env()
+        with tempfile.TemporaryDirectory() as home:
+            os.makedirs(os.path.join(home, "f"))
+            for text, want in (('{"me": "dana"}', ("dana", "Ada.Byron")), ('{"me": "human"}', ("Ada.Byron",)), ('{"me": 5}', ("Ada.Byron",)), ("[1]", ("Ada.Byron",)), ("[" * 200_000, ("Ada.Byron",))):
+                with self.subTest(text[:20]):
+                    with open(os.path.join(home, "f", "page.json"), "w", encoding="utf-8") as f:
+                        f.write(text)
+                    self.assertEqual(person_seats("f", home), want)
 
     def test_a_tab_seat_is_not_handed_between_person_and_harness(self) -> None:
         with tempfile.TemporaryDirectory() as work, mock.patch.dict("os.environ", {"HOME": work, "XDG_STATE_HOME": work, "XDG_CACHE_HOME": work, "TZ_HOME": work}):

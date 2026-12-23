@@ -83,8 +83,8 @@ def hero(t: dict[str, str]) -> str:
     out = [mark(t, 30, 24, 1.33), '<text x="70" y="48" font-size="20" letter-spacing="-.4">thinkzero</text>',
            '<text x="36" y="164" font-size="52" font-weight="300" letter-spacing="-2.2">Keep your</text>',
            f'<text x="36" y="220" font-size="52" font-weight="300" letter-spacing="-2.2">agents in sync<tspan class="hot">.</tspan></text>',
-           '<text class="mid" x="38" y="262" font-size="16.5">Connect agents across harnesses through</text>',
-           '<text class="mid" x="38" y="286" font-size="16.5">one shared world they can query.</text>']
+           '<text class="mid" x="38" y="262" font-size="16.5">One shared log they can all search,</text>',
+           '<text class="mid" x="38" y="286" font-size="16.5">from any harness.</text>']
     sides = ("#23211f", "#171615", "#262422", "#6d6a63") if dark else ("#ecece7", "#dfdfd9", "#ffffff", "#b9b9b2")
     for n in (2, 1, 0):  # three stacked plates, the top one a grid where each harness leaves its record
         dy = n * (plate + 5)
@@ -108,7 +108,7 @@ def hero(t: dict[str, str]) -> str:
         out.append(cube(t[agent], x, 74, 10))
         out += [f'<text class="{agent}" x="{x}" y="{y}" font-size="14" text-anchor="middle">{word}</text>' for word, y in ((above, 38), (below, 55)) if word]
     out.append(mark(t, cx - 12 * k, meet - 12 * k, k))
-    label = "thinkzero. Keep your agents in sync. Claude Code, Codex, Pi, Grok Build and any shell connect through tz to one shared world."
+    label = "thinkzero. Keep your agents in sync. Claude Code, Codex, Pi, Grok Build and any shell connect through tz to one shared log."
     return svg(880, 340, label, sheet(t), "\n".join(out))
 
 
@@ -151,28 +151,29 @@ def moments(t: dict[str, str]) -> str:
 
 
 def layers(t: dict[str, str]) -> str:
+    """The essay's first figure: what each layer around a model holds, and what gets pulled into it."""
+    rows = (("World", (("You", 58), ("Other agents", 126), ("Other software", 142), ("Anything else", 134)), "", 0),
+            ("Harness", (("Repo files", 106), ("Tools", 72), ("Memory files", 126), ("Relevant changes", 160)), "↓ coordination engineering pulls in what’s relevant", 404),
+            ("Session", (("Your messages", 138), ("Files it read", 118), ("Command output", 154)), "↓ the agent reads and runs", 226), ("Turn", (), "↓ what still fits", 146))
     out = []
-    for n, (agent, name) in enumerate((("claude", "Claude Code"), ("codex", "Codex"), ("pi", "Pi"))):
-        x = 28 + n * 192
-        out.append(f'<rect class="{agent}-box" x="{x}" y="28" width="180" height="226" rx="8"/><text class="{agent}" x="{x + 14}" y="54" font-size="16" font-weight="500">{name}</text>')
-        for inset, y in ((12, 66), (24, 104)):
-            out.append(f'<rect x="{x + inset}" y="{y}" width="{180 - 2 * inset}" height="{254 - inset - y}" rx="7" fill="{t["bg"]}" fill-opacity=".7" stroke="{t["edge2"]}"/>')
-        out.append(f'<text class="{agent}" x="{x + 24}" y="90" font-size="14">its own plans</text><rect class="{agent}-box" x="{x + 36}" y="148" width="108" height="70" rx="6"/>'
-                   f'<text class="{agent}" x="{x + 90}" y="188" font-size="15" text-anchor="middle">model</text>')
-        out.append(f'<path d="M{x + 64} 254v24m26-24v24m26-24v24M{x + 64} 312v24m26-24v24m26-24v24" stroke="{t[agent]}" stroke-opacity=".8"/>')
-    out.append('<rect class="band" x="28" y="278" width="564" height="34" rx="8"/><text class="hot2" x="310" y="300" font-size="15.5" text-anchor="middle">query  ·  leave a trace</text>')
-    out.append('<rect class="surface" x="28" y="336" width="564" height="76" rx="8"/>')
-    for n, word in enumerate(("Shared plan", "Claims", "Decisions", "Evidence", "History")):
-        x = 84 + n * 113
-        out.append(f'<rect x="{x - 4}" y="356" width="8" height="8" rx="2" fill="{t["fg"]}"/><text x="{x}" y="392" font-size="15" text-anchor="middle">{word}</text>')
-    notes = ((44, "Harness engineering", ("one agent’s loop, plans,", "tasks and subagents"), 42), (126, "Context engineering", ("what one model sees",), 124),
-             (190, "Prompt engineering", ("what you say to one model",), 188), (272, "Coordination engineering", ("what each agent queries,", "and the trace it leaves"), 294), (362, "The world", ("the state every", "harness shares"), 374))
-    for y, name, lines, wire in notes:
-        start = 582 if y in (126,) else 556 if y == 190 else 594
-        out.append(f'<path class="wire" d="M{start} {wire}H624"/><text class="{"hot2" if name.startswith("Coord") else ""}" x="636" y="{y + 4}" font-size="16.5" font-weight="500">{name}</text>')
-        out += [f'<text class="mid" x="636" y="{y + 25 + i * 20}" font-size="15">{line}</text>' for i, line in enumerate(lines)]
-    label = "Prompt, context and harness engineering each work inside one agent. Coordination engineering works between harnesses: Claude Code, Codex and Pi query one shared world of plans, claims, decisions, evidence and history, and leave a trace in it."
-    return svg(880, 440, label, sheet(t), "\n".join(out))
+    for n, (name, holds, pulled, gap) in enumerate(rows):
+        x, y, hot = 28 + n * 20, 28 + n * 88, n == 1
+        w, h = 880 - 2 * x, (388, 280, 172, 64)[n]
+        out.append(f'<rect x="{x}" y="{y}" width="{w}" height="{h}" rx="{10 - n}" fill="{t["bg"]}" stroke="{t["hot"] if hot else t["edge2"]}" stroke-width="{1.6 if hot else 1}"/>')
+        if pulled:
+            out.append(f'<rect x="{440 - gap / 2:g}" y="{y - 10}" width="{gap}" height="20" fill="{t["bg"]}"/><text class="{"hot2" if hot else "mid"}" x="440" y="{y + 5}" font-size="16" text-anchor="middle">{pulled}</text>')
+        out.append(f'<text x="{x + 20}" y="{y + 45}" font-size="17" font-weight="500">{name}</text>')
+        at = x + w - 20
+        for word, wide in reversed(holds):
+            at -= wide
+            last, new = word == "Anything else", word == "Relevant changes"
+            out.append(f'<rect class="{"dash" if last else "card"}" x="{at}" y="{y + 22}" width="{wide}" height="34" rx="7"{f" style={chr(34)}stroke:{t["hot"]}{chr(34)}" if new else ""}/>'
+                       f'<text class="{"mid" if last else "hot2" if new else ""}" x="{at + wide / 2:g}" y="{y + 45}" font-size="16" text-anchor="middle">{word}</text>')
+            at -= 8
+        if not holds:
+            out.append(f'<text class="mid" x="{at}" y="{y + 45}" font-size="16" text-anchor="end">what the model sees now</text>')
+    label = "Four nested layers, outermost first, with what each one holds. World: you, other agents, other software, anything else. On the line into the next layer: coordination engineering pulls in what is relevant. Harness: repo files, tools, memory files, and the relevant changes that coordination pulled in. On the next line: the agent reads and runs. Session: your messages, files it read, command output. On the last line: what still fits. Turn: what the model sees now."
+    return svg(880, 444, label, sheet(t), "\n".join(out))
 
 
 def query(t: dict[str, str]) -> str:

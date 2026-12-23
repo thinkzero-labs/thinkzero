@@ -16,16 +16,15 @@ import json
 import re
 from functools import cached_property
 from itertools import combinations
-from typing import Any, Callable, Collection, Iterable, Sequence
+from typing import Any, Callable, Collection, Iterable, Mapping, Sequence
 
-from tz.cli import cards
 from tz.cli.asks import AUTO, DIAL, LEVELS, auto_read, ends, fields, level, names
 from tz.cli.handoff import _SWITCH
 from tz.cli.wake import seat_state
 from tz.core.types import SYSTEM_NAMES
 from tz.ui.top import _ts
 
-from . import plain
+from . import plain, tools
 from .reader import DAY, KEY, KINDS as REPORTS, clean, safe, secret
 
 QUIET_S = 15 * 60  # a seat's state is wake.seat_state's. This only says when a quiet seat holding work becomes a row for the person
@@ -59,6 +58,7 @@ class Pulse:
 
     def __init__(self) -> None:
         self.last: dict[str, int] = {}
+        self.at: dict[str, float] = {}
         self.checks: dict[str, list[tuple[int, bool, float]]] = {}
         self.ticks: dict[str, list[tuple[float, str]]] = {}
 
@@ -67,7 +67,7 @@ class Pulse:
         if not isinstance(who, str) or who in SYSTEM_NAMES or kind in ("msg.read", "seat.gone", "worker.lost", "worker.offer"):
             return
         self.last[who] = ev["seq"]
-        at = _ts(ev["t"], 0)
+        at = self.at[who] = _ts(ev["t"], 0)
         if kind == "check.run" and isinstance(ev.get("body"), dict):
             log = self.checks.setdefault(who, [])
             log.append((ev["seq"], bool(ev["body"].get("ok")), at))
@@ -113,11 +113,12 @@ class Fleet:
 
     def __init__(self, state: Any, pulse: Pulse, me: str, now: float, aside: frozenset[str] = frozenset(), threads: Iterable[dict[str, Any]] = (),
                  records: Iterable[dict[str, Any]] = (), caught: int = 0, label: Callable[[str], str] = str, called: str = "", ears: Collection[str] | None = None,
-                 hint: str = "", login: str = "", driven: bool = False, role: str = "") -> None:
+                 hint: str = "", persons: Collection[str] = (), driven: bool = False, role: str = "", hosts: Mapping[str, dict[str, Any]] | None = None) -> None:
         self.s, self.p, self.me, self.now, self.aside, self.called = state, pulse, me, now, aside, called or me.lower()
-        self.login = login or me  # the computer's own user: the one seat whose dial may name others
+        self.persons = persons or (me,)  # the seats the person at this computer writes as: only their dial may name others
         self.mine = {me, self.called, *([hint] if hint else ())}  # `hint` is a name that may be the person's, until they said
         self.ears = ears  # the seats something on this computer waits for mail as. None: nobody looked
+        self.hosts = hosts or {}  # what tz host on this computer says of its sessions, by seat
         self.driven = driven  # a driver on this computer is running that starts the coordinator when a question waits for it
         self.threads, self.records, self.caught, self.label = list(threads), list(records), caught, label
         self.owed = re.compile(rf"\b(?:{re.escape(me)}|{re.escape(self.called)})(?:'s|’s)?\b|\bwaits? (?:for|on)\b|\byour (?:go|word|call|approval|merge)\b", re.I)
@@ -161,8 +162,15 @@ class Fleet:
     # who is who
 
     def heard(self, seat: str) -> float:
+        if self.ended(seat):  # the end of its session is not something it did
+            return self.p.at.get(seat, 0)
         t = self.s.heard.get(seat)
         return _ts(t, 0) if t else 0
+
+    def ended(self, seat: str) -> bool:
+        """Its session is over and it has done nothing since, but nobody closed its seat, so it may come back."""
+        a = self.agents.get(seat, {})
+        return a.get("phase") == "gone" and not a.get("closed") and self.p.last.get(seat, 0) <= self.s.seats.seats.get(a.get("seat") or "", {}).get("last_seq", 0)
 
     def closed(self, seat: str) -> bool:
         return bool(self.agents.get(seat, {}).get("closed"))
@@ -185,8 +193,7 @@ class Fleet:
     def plan_of(self, seat: str) -> str:
         if seat in self.status:
             return self.status[seat].rstrip(".")
-        c = self.s.claims.claims.get(self.s.claims.by_board_key.get((None, cards.PREFIX + seat)) or "") or {}
-        if c.get("agent") == seat and (plan := cards.parse(c["body"]).get("plan")):  # what tz me plan="..." wrote
+        if plan := tools.card(self.s, seat).get("plan"):  # what tz me plan="..." wrote
             return safe(str(plan), 160).rstrip(".")
         for tid in self.s.tasks.open_held.get(seat, ()):
             t = self.s.tasks.tasks.get(tid) or {}
@@ -631,7 +638,8 @@ class Fleet:
         return out[:30]
 
     def seats(self, rows: Sequence[dict[str, Any]] = ()) -> list[dict[str, Any]]:
-        """Agents that acted within a day, that hold something, that `rows` asks the person about, or that they wrote to from here. One that waits for the person to drive it stays a week."""
+        """Agents that acted within a day, that hold something, that `rows` asks the person about, or that they wrote to from here. One that waits for the person to drive it stays a week, and
+        one whose session tz host keeps open stays as long as that is."""
         out, asked = [], {s for r in rows for s in r["seats"]} | {m["target"] for ms in self.sent().values() for m in ms}
         order, apart = self.order(), self.apart()
         went: dict[str, int] = {}
@@ -644,11 +652,12 @@ class Fleet:
             heard = self.heard(seat)
             state, task = self.state(seat), bool(self.s.tasks.open_held.get(seat))
             drive, old = self.drive(seat, state), self.now - heard
-            if old > DAY and not (self.grants.get(seat) or task or seat in asked or drive and old <= 7 * DAY):
+            if old > DAY and not (self.grants.get(seat) or task or seat in asked or drive and old <= 7 * DAY or self.hosts.get(seat, {}).get("open")):
                 continue
             ticks = [dict(at=int(t), mark=k) for t, k in self.p.ticks.get(seat, ()) if self.now - t <= SPAN_S]
-            out.append(dict(seat=seat, state=state, acted=int(heard), plan=self.plan_of(seat),
-                            files=self.grants.get(seat, [])[:8], after=order.get(seat, {}).get("after", [])[:8], before=order.get(seat, {}).get("before", [])[:8], apart=sorted(apart.get(seat, ())), harness=self.s.seats.seats.get(info.get("seat") or "", {}).get("harness") or "", ticks=ticks, drive=drive, task=task,
+            harness = self.s.seats.seats.get(info.get("seat") or "", {}).get("harness") or ""
+            out.append(dict(seat=seat, kind=tools.kind(harness, tools.card(self.s, seat).get("model")), ended=self.ended(seat), state=state, acted=int(heard), plan=self.plan_of(seat),
+                            files=self.grants.get(seat, [])[:8], after=order.get(seat, {}).get("after", [])[:8], before=order.get(seat, {}).get("before", [])[:8], apart=sorted(apart.get(seat, ())), harness=harness, ticks=ticks, drive=drive, task=task, host=self.hosts.get(seat),
                             row=self.agent_row(seat, state, went.get(seat, 0))))
         out.sort(key=lambda a: (a["state"] != "active", a["state"] == "closed", -a["acted"]))
         return out
@@ -684,8 +693,8 @@ class Fleet:
     # the dial: what agents may settle without the person, and what they settled
 
     def reach(self, r: dict[str, Any]) -> set[str]:
-        """The names whose questions this dial answers, as asks.covered decides it: its writer's, and the ones it names when the computer's own user wrote it."""
-        return {r["agent"], *(names(r["body"]) if r["agent"] == self.login else ())}
+        """The names whose questions this dial answers, as asks.covered decides it: its writer's, and the ones it names when the person at this computer wrote it."""
+        return {r["agent"], *(names(r["body"]) if r["agent"] in self.persons else ())}
 
     @cached_property
     def dial(self) -> dict[str, Any]:
@@ -698,7 +707,7 @@ class Fleet:
         holds = level(body, self.now) if reach & self.mine else "ask"
         until = (ends(body) or 0) if holds != "ask" else 0
         gap = next((n for n in (self.called, self.me) if n not in reach and n.lower() not in {m.lower() for m in reach}), "") if holds != "ask" else ""
-        fix = self.me == self.login
+        fix = self.me in self.persons
         also = [self.called] if self.called != self.me and fix else []
         # every setting is always there, in one order, so a key on the page never means another one. `same`: it is set to this now, and setting it again would change nothing
         options = [dict(id=i, label=label, messages=[], about=f"{about} {STILL} {RULE}", done=done, same=not (to != holds or gap and fix or to == "autopilot" and bool(hours or until)),

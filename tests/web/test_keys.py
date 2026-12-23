@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import threading
+import time
 import unittest
 from pathlib import Path
 
 from tz.cli.asks import with_fields
+from tz.web.hosts import Hosts
 from tz.web.page import STATIC, Demo, make
 
 
@@ -145,7 +148,28 @@ SCENES: dict[str, dict[str, object]] = {
     "U on an answer that nobody has seen": dict(sends=1, landed=1, seen=False, toast="An answer can\u2019t be taken back. Send a correction instead.", panel=True, left=1),
     "another window sends half of another answer": dict(sends=2, landed=1, note="Not sent to reed and iris" + CHANGED, text="Yes.", toast="Answered iris.", other=[]),
     "who goes first on a file is shown on the agents, and asks nothing": dict(
-        sends=0, landed=0, work=["coordinator"], asks=False, tag=["Waits on you", "After reed", ""], claude=["reed on src/ledger/export.py"], reed=["on src/ledger/export.py, then claude"]),
+        sends=0, landed=0, work=["coordinator", "nova"], asks=False, tag=["Waits on you", "After reed", "Waiting at a prompt"], claude=["reed on src/ledger/export.py"], reed=["on src/ledger/export.py, then claude"]),
+    "what tz host says of each session": dict(
+        sends=0, landed=0, squares=['nova, working, 3 waiting on you | orange', 'reed, quiet, waiting at a prompt for 6 min | orange'], key='3 agents wait on you, 1 waits at a prompt', side='Waiting at a prompt for 6 min', needs=0, copy='tz host open reed --fleet demo',
+        nova=['working', [], 'Working | tz host open nova --fleet demo'],
+        claude=['quiet', [], 'Idle | tz host open claude --fleet demo'],
+        reed=['quiet', ['Waiting at a prompt in its terminal for 6 min. Open it to answer.'], 'Waiting at a prompt | tz host open reed --fleet demo'],
+        kai=['quiet', ['Waiting for you to drive.', 'Needs a look: wake held: cannot tell whether the session is busy. Open it and look. If it is gone, run stop kai, then start it again'], 'Can’t tell | tz host open kai --fleet demo'],
+        iris=['closed', [], 'Closed | tz host open iris --fleet demo'],
+        coordinator=['working', [], '']),
+    "the page says one thing of an agent whose session works": dict(
+        sends=0, landed=0, page=["working", [], "Working | tz host open iris --fleet demo"], square="iris, working, 2 waiting on you | orange", drive=["Waiting for you to drive", "", ""], play=[True, True, False]),
+    "a note of tz host is shown as text": dict(
+        sends=0, landed=0, notes=['Waiting for you to drive.', 'Needs a look: <img src=x onerror=alert(1)><b>look</b>'], made=0, bold=0),
+    "a prompt is orange after two minutes, and the page sees it with no change in the log": dict(
+        sends=0, landed=0, same=True,
+        new=['reed, quiet, waiting at a prompt', '3 agents wait on you'],
+        long=['reed, quiet, waiting at a prompt for 3 min | orange', '3 agents wait on you, 1 waits at a prompt'],
+        unseen=['reed, quiet, waiting at a prompt | orange', '3 agents wait on you, 1 waits at a prompt'],
+        answered=['reed, working', '3 agents wait on you'],
+        closed=['reed, quiet', '3 agents wait on you'],
+        unsure=['reed, quiet', '3 agents wait on you'],
+        gone=['reed, quiet', '3 agents wait on you']),
     "an agent behind a file you hold is a row that opens the agent, and sends nothing": dict(
         sends=0, landed=1, rows=[["kai waits for a file you hold", "You hold src/mine.py. kai goes on when you run tz done.", "#/a/kai", "skip"]], count=1, tag="Waits on you", me=0, label="You hold it",
         btns=["↵Open", "1Set aside"], left=0, after=0),
@@ -254,10 +278,10 @@ SCENES: dict[str, dict[str, object]] = {
     "an undo fails, and the press again lands once": dict(sends=2, landed=1, note=UNSURE, toast="Told reed to undo it.", left=["claude"]),
     "autopilot on a small window": dict(sends=0, landed=2, on="autopilot", ends="auto", sheet=True, off="ask", after=False),
     "before the first agent": dict(sends=0, landed=0, says="Open your first agent in shop", copy=1, panel=False),
-    "typing @ offers agents by name, and Enter picks one without sending": dict(sends=1, landed=1, all=['@claude*', '@coordinator', '@kai', '@nova', '@reed'], one=['@nova*'], picked=['@nova ', None, 'Goes to nova only, not to kai. It is quiet, and reads this when it next runs.', 0], flies=[['sending', '@nova look at this', 'Sending to nova…']], sent=['nova'], got=[[], ['@nova look at this']]),
-    "the arrows move in the list of agents, Escape closes only the list, and a program’s seat is not offered": dict(sends=0, landed=0, all=['@claude*', '@coordinator', '@kai', '@nova', '@reed'], down=['@claude', '@coordinator*', '@kai', '@nova', '@reed'], up=['@claude', '@coordinator', '@kai', '@nova', '@reed*'], shut=[None, 'see @', True, 'agent kai'], tab=['see @reed ', 'Goes to reed only, not to kai. It is quiet, and reads this when it next runs.']),
+    "typing @ offers agents by name, and Enter picks one without sending": dict(sends=1, landed=1, all=['@coordinator*', '@nova', '@claude', '@reed', '@kai'], one=['@nova*'], tool=['@nova', '@kai'], said=['Codex · GPT-5.4 @nova working', 'Codex @kai 52m'], last='@nova', picked=['@nova ', None, 'Goes to nova only, not to kai. It reads this on its next tz call.', 0], flies=[['sending', '@nova look at this', 'Sending to nova…']], sent=['nova'], got=[[], ['@nova look at this']]),
+    "the arrows move in the list of agents, Escape closes only the list, and a program’s seat is not offered": dict(sends=0, landed=0, all=['@coordinator*', '@nova', '@claude', '@reed', '@kai'], down=['@coordinator', '@nova*', '@claude', '@reed', '@kai'], up=['@coordinator', '@nova', '@claude', '@reed', '@kai*'], shut=[None, 'see @', True, 'agent kai'], tab=['see @reed ', 'Goes to reed only, not to kai. It is quiet, and reads this when it next runs.']),
     "several tags are all named over the box, and each agent gets the same words": dict(sends=2, landed=[['sent', '@nova and @reed: sync up', 'Sent to nova', 'Sent to reed']], line='Goes to nova and reed only, not to kai. ', shown=['nova', 'reed'], flies=[['sending', '@nova and @reed: sync up', 'Sending to nova…', 'Sending to reed…']], got=[[], ['@nova and @reed: sync up'], ['@nova and @reed: sync up']], box=''),
-    "the page’s own agent gets a tagged message only when it is tagged too": dict(sends=2, landed=2, only='Goes to nova only, not to kai. It is quiet, and reads this when it next runs.', both='Goes to kai and nova. ', got=[['@kai @nova fyi'], ['@kai @nova fyi']]),
+    "the page’s own agent gets a tagged message only when it is tagged too": dict(sends=2, landed=2, only='Goes to nova only, not to kai. It reads this on its next tz call.', both='Goes to kai and nova. ', got=[['@kai @nova fyi'], ['@kai @nova fyi']]),
     "a name that matches nobody is never sent as a tag": dict(sends=1, landed=1, line='Goes to kai. @dataclass is no agent here, so it goes as plain words. It is quiet and may need you to open its window.', list=None, first=['@dataclass is no agent here. Nothing was sent. Send it again to send those words to kai.', 0, 'use @dataclass and mail a@example.com'], sent=['kai'], got=[['use @dataclass and mail a@example.com']]),
     "when one of several does not go, the others are not sent it a second time": dict(sends=3, landed=2, fails=[[['failed', '@nova @reed go', 'Sent to nova', 'Not confirmed. Check Activity before trying again.']], '@nova @reed go', 'Goes to reed only, not to kai. nova already has it. It is quiet, and reads this when it next runs.', 2], toast='', sent=['reed'], got=[[], ['@nova @reed go'], ['@nova @reed go']], box='', lines=[['sent', '@nova @reed go', 'Sent to nova'], ['sent', '@nova @reed go', 'Sent to reed']]),
     "a name inside an address or after a second @ is not a tag": dict(sends=1, landed=1, plain=['Goes to kai. It is quiet and may need you to open its window.', None], tagged='Goes to reed only, not to kai. It is quiet, and reads this when it next runs.', none=None, list=['@nova*'], sent=['reed'], got=[[], ['mail pat@nova, then see:@reed'], []]),
@@ -267,15 +291,15 @@ SCENES: dict[str, dict[str, object]] = {
     "an agent joins while the page cannot redraw, and the line catches up at the Enter": dict(sends=1, landed=1, stale='Goes to kai. @foo is no agent here, so it goes as plain words. It is quiet and may need you to open its window.', first=['Who gets this has changed: it now goes to foo. Nothing was sent. Send it again if you mean it.', 'Goes to foo only, not to kai. It reads this on its next tz call.', 0], got=[[], ['@foo hi there']]),
     "a tagged agent closes while the message is typed": dict(sends=1, landed=1, now='nova has closed and reads nothing sent from here. Take the tag out to send.', shut=['Nothing was sent. nova has closed and reads nothing sent from here. Take the tag out to send.', 0], got=[[], [], ['@reed hi']]),
     "a tagged agent leaves the list while the message is typed": dict(sends=1, landed=1, now='Goes to kai. @nova is no agent here, so it goes as plain words. It is quiet and may need you to open its window.', first=['Who gets this has changed: @nova is no agent here, and it now goes to kai. Nothing was sent. Send it again if you mean it.', 0], sent=['kai']),
-    "a tagged agent comes back under another name while the message is typed": dict(sends=1, landed=1, was='Goes to nova only, not to kai. @nova2 is no agent here, so it goes as plain words. It is quiet, and reads this when it next runs.', now='nova has closed and reads nothing sent from here. Take the tag out to send.', shut=0, got=[[], [], ['@nova2 hi']]),
+    "a tagged agent comes back under another name while the message is typed": dict(sends=1, landed=1, was='Goes to nova only, not to kai. @nova2 is no agent here, so it goes as plain words. It reads this on its next tz call.', now='nova has closed and reads nothing sent from here. Take the tag out to send.', shut=0, got=[[], [], ['@nova2 hi']]),
     "a read that changes nobody holds up no Enter, and the caret stays": dict(sends=1, landed=1, same=[True, 3, True], got=[[], ['@nova hi']]),
     "one of several was not confirmed and then turns up in the log": dict(sends=2, landed=1, was=[[['failed', '@nova @reed go', 'Not confirmed. Check Activity before trying again.', 'Not sent to reed either.']], 'Goes to nova and reed only, not to kai. '], now=['Goes to reed only, not to kai. nova already has it. It is quiet, and reads this when it next runs.', 'Your message to nova did go out.'], first=['Who gets this has changed: it now goes to reed. Nothing was sent. Send it again if you mean it.', 1], got=[[], ['@nova @reed go']]),
     "more is typed after one of several did not go": dict(sends=4, landed=3, line='Goes to nova and reed only, not to kai, as one line. nova already has the words that came back. ', first=['nova already has the words that came back. Nothing was sent. Send it again if you mean it.', 2], got=[['@nova @reed go', '@nova @reed go also this'], ['@nova @reed go also this']]),
-    "a tag is picked with the caret inside a name": dict(sends=0, landed=0, r=[['@nova hi', 6], ['@nova .', 6], ['see @reed -x, ok', 10], ['@nova fix this bug', 6], ['@claude fix this bug', 8]]),
+    "a tag is picked with the caret inside a name": dict(sends=0, landed=0, r=[['@nova hi', 6], ['@nova .', 6], ['see @reed -x, ok', 10], ['@nova fix this bug', 6], ['@coordinator fix this bug', 13]]),
     "a name inside a path or a word is not a tag": dict(sends=0, landed=0, r={'see lib/@nova': 'kai', 'x_@nova': 'kai', 'a.@nova': 'kai', 'a-@nova': 'kai', 'é@nova': 'kai', '(@nova)': 'nova', '"@nova"': 'nova', 'ok,@nova': 'nova', "@nova's": 'nova', '@nova.': 'nova', '@nova/ui': 'kai', '@nova@host': 'kai', '@novaé': 'kai', 'x?u=@nova': 'kai', '@nova-x/y': 'kai'}),
     "a tag in an answer is plain words to who asked": dict(sends=1, landed=1, list=None, sent=['nova'], got=[[]]),
     "the home shows every agent once, and the sidebar only those that match the finder": dict(sends=0, landed=0, once=True, side=['#/ Home6', '#/activity Activity'], found=['#/a/nova']),
-    "the home in one look": dict(sends=0, landed=0, head=['6 things need your call\xa0›', '#/needs'], tiles=['BUTTON Code freezeOffNothing is frozen by rule.', 'A AutonomousOffEvery question comes to you.'], groups=['1 working', '4 quiet', '1 idle', '3 agents wait on you', '2 asks with no answer'], wait=3, owes=True, over='Goes to coordinator, as one line. It reads this on its next tz call.', focus=True, title='(6) ThinkZero', bar='Home', count=['2 asks with no answer']),
+    "the home in one look": dict(sends=0, landed=0, head=['6 things need your call\xa0›', '#/needs'], tiles=['BUTTON Code freezeOffNothing is frozen by rule.', 'A AutonomousOffEvery question comes to you.'], groups=['2 working', '3 quiet', '1 idle', '3 agents wait on you, 1 waits at a prompt', '2 asks with no answer'], wait=4, owes=True, over='Goes to coordinator, as one line. It reads this on its next tz call.', focus=True, title='(6) ThinkZero', bar='Home', count=['2 asks with no answer']),
     "what an agent wrote shows its formatting, and never as HTML": dict(sends=0, landed=0, same=True, home=[
         "B Result", "\n", "B Numbers", " and ", "CODE run/x", ":\n• ", "B first", ": 2**3\n• second <b onclick=\"x\">no</b>\n• src/**/a.js and **/b.js\n", "CODE - **as is**", "\nDone, **not closed"]),
     "text that comes as one line is no heading, and a fence loses no words": dict(sends=0, landed=0, report=["# Export tests Done: ", "B three", " files. ", "CODE sh make test "], seen=[
@@ -284,7 +308,7 @@ SCENES: dict[str, dict[str, object]] = {
         sends=0, landed=0, list=None, says=HUB_GETS + "@nov" + PLAIN + READS, toast="@nov is no agent here. Nothing was sent. Send it again to send those words to coordinator."),
     "a name still being typed is not called no agent while agents are offered for it": dict(
         sends=0, landed=0, typing=[["@nova*"], HUB_GETS + READS], shut=HUB_GETS + "@nov" + PLAIN + READS, none=[None, HUB_GETS + "@novx" + PLAIN + READS], other=HUB_GETS + "@zed" + PLAIN + READS,
-        picked="Goes to nova only, not to coordinator, as one line. @zed" + PLAIN + "It is quiet, and reads this when it next runs."),
+        picked="Goes to nova only, not to coordinator, as one line. @zed" + PLAIN + "It reads this on its next tz call."),
     "the notice that nothing was sent leaves when the words do go": dict(
         sends=1, landed=1, first=["@nobody is no agent here. Nothing was sent. Send it again to send those words to coordinator.", True, 0], then=False, left=""),
     "code freeze goes on and off from its tile, and Enter alone sets nothing": dict(sends=0, landed=2, on={'heads': ['Code freeze', 'Turn it on'], 'cards': [['Filed as rule/code-freeze', 'on: Push, merge, release and deploy nothing until this rule is off.']], 'text': 'Set it', 'alone': 0, 'says': 'Click Set it, or press Tab to get to it. Enter here does not change this.', 'on': True, 'toast': 'Code freeze is on. Agents read it at their next tz call.', 'tile': 'Code freezeOnPush, merge, release and deploy nothing until this rule is off.', 'back': 'Goes to coordinator, as one line. It reads this on its next tz call.'}, off={'heads': ['Code freeze', 'Turn it off'], 'cards': [['Filed as rule/code-freeze', 'off']], 'text': 'Set it', 'alone': 1, 'says': 'Click Set it, or press Tab to get to it. Enter here does not change this.', 'on': False, 'toast': 'Code freeze is off. Agents read it at their next tz call.', 'tile': 'Code freezeOffNothing is frozen by rule.', 'back': 'Goes to coordinator, as one line. It reads this on its next tz call.'}),
@@ -306,7 +330,7 @@ SCENES: dict[str, dict[str, object]] = {
     "the page’s own agent is the one that does not go, twice": dict(sends=4, landed=2, one='Goes to kai. nova already has it. It is quiet and may need you to open its window.', two='Goes to kai. nova already has it. It is quiet and may need you to open its window.', got=[['@nova @kai go'], ['@nova @kai go']]),
     "a word is typed on the same line after one of several did not go": dict(sends=4, landed=3, says='Goes to nova and reed only, not to kai. nova already has the words that came back. ', first=['nova already has the words that came back. Nothing was sent. Send it again if you mean it.', 2], got=[['@nova @reed go', '@nova @reed go now'], ['@nova @reed go now']]),
     "a copy turns up in the log after a word was added to what came back": dict(sends=3, landed=3, toast='Your message to nova did go out.', says='Goes to nova and reed only, not to kai. nova already has the words that came back. ', first=['nova already has the words that came back. Nothing was sent. Send it again if you mean it.', 1], got=[['@nova @reed go', '@nova @reed go now'], ['@nova @reed go now']]),
-    "a box that was emptied forgets who had what": dict(sends=3, landed=2, says='Goes to nova only, not to kai. It is quiet, and reads this when it next runs.', first=['', 3]),
+    "a box that was emptied forgets who had what": dict(sends=3, landed=2, says='Goes to nova only, not to kai. It reads this on its next tz call.', first=['', 3]),
     "a picked tag leaves the caret where the next Enter sends": dict(sends=2, landed=2, r=['@nova look at this', 6, None, 0], list=None, got=[['@nova look at this', '@nova look again']]),
     "the caret leaves a name, and the list goes with it": dict(sends=0, landed=0, was=['@nova*'], now=None, box='hi @no', toast='@no is no agent here. Nothing was sent. Send it again to send those words to kai.'),
     "an agent joins under a tagged name while the box is closed and opened": dict(sends=1, landed=1, says='Goes to foo only, not to kai. It reads this on its next tz call.', first=['Who gets this has changed: it now goes to foo. Nothing was sent. Send it again if you mean it.', 0], got=[[], ['@foo hi there']]),
@@ -317,7 +341,7 @@ SCENES: dict[str, dict[str, object]] = {
     "eight tags are the most": dict(sends=0, landed=0, eight=8, nine=0),
     "an answer to a question on the same page does not forget who already has a message": dict(sends=4, landed=3, says='Goes to claude only, not to nova. reed already has it. It is quiet, and reads this when it next runs.', got=[['@reed @claude go'], ['@reed @claude go']]),
     "words that are cut and pasted back still know who has them": dict(sends=3, landed=2, says='Goes to reed only, not to kai. nova already has it. It is quiet, and reads this when it next runs.', first=['', 3], got=[['@nova @reed go'], ['@nova @reed go']]),
-    "part of a message is back, and the box of its agent is opened on Agents": dict(sends=2, landed=2, box='@kai @nova go', says='kai already has this message. It is for nova. Send it from kai’s own page. Nothing was sent.', back='Goes to nova. kai already has it. It is quiet, and reads this when it next runs.', got=[['@kai @nova go'], ['@kai @nova go']]),
+    "part of a message is back, and the box of its agent is opened on Agents": dict(sends=2, landed=2, box='@kai @nova go', says='kai already has this message. It is for nova. Send it from kai’s own page. Nothing was sent.', back='Goes to nova. kai already has it. It reads this on its next tz call.', got=[['@kai @nova go'], ['@kai @nova go']]),
     "a message fails while the box of its agent is open on Agents": dict(sends=1, landed=0, box='Hello.\nals', unread='What did not go is back in the box, in front of what you wrote since.'),
     "Undo of the part that went puts that agent back on the line": dict(sends=4, landed=3, was='Goes to reed. kai already has it. It is quiet, and reads this when it next runs.', toast='Taken back from kai. Nobody had seen it.', now='Goes to kai and reed. ', got=[['@kai @reed go'], ['@kai @reed go']]),
     "an unconfirmed copy lands late, although another send failed since": dict(sends=2, landed=0, toast='Your message to nova did go out.', box='', got=[['@nova go'], []]),
@@ -361,6 +385,7 @@ class Keys(unittest.TestCase):
             (d.folder / "local.json").unlink(missing_ok=True)
             self.asked.clear()
             self.server.world.driven = lambda: False
+            self.server.world.hosts, self.server.world.cached = d.sessions(), None
             self.server.say = d.say
         elif op == "kai":
             d.note("kai", "handback/demo-export-tests", "Export tests are done. Demo record.", 0)
@@ -389,6 +414,14 @@ class Keys(unittest.TestCase):
             d.join(arg, "claude")
         elif op == "driver":  # the server saw a driver on this computer that starts the coordinator
             self.server.world.driven, self.server.world.cached = (lambda: True), None
+        elif op == "host":  # what tz host says now: one session. A prompt began so many seconds ago, and with 0 nobody saw it begin
+            ago, seat, state, note = [*arg.split(" ", 3), "", "", ""][:4]
+            rows = [dict(seat=seat, state=state, note=note, attach=f"tz host open {seat} --fleet {d.FLEET}")] if seat else []
+            h, now, rev = Hosts(lambda: rows), time.time(), self.server.world.hosts.rev
+            for back in range(int(ago) + 60 if int(ago) else 0, -1, -30):
+                h.take(rows if back <= int(ago) else [], now - back)
+            h.rev += rev + 1
+            self.server.world.hosts = h
         elif op == "plan":  # a quiet seat's words changed, so what the page asks about it did too
             d.note("kai", "status/kai", "Writing import tests now. Demo record.", 1500)
         elif op == "ask":
@@ -439,7 +472,7 @@ class Keys(unittest.TestCase):
             t = threading.Thread(target=s.serve_forever, daemon=True)
             t.start()
             p = subprocess.Popen([node, str(Path(__file__).with_name("keys.mjs")), "http://" + s.addr, str(self.static), *self.seeds],
-                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+                                 env=os.environ | {"FLEET_KEY": s.door.key}, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
             stop = threading.Timer(120 + 40 * len(self.seeds), p.kill)
             stop.start()
             try:

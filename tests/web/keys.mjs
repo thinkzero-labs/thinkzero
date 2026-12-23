@@ -108,7 +108,7 @@ async function open(small = false, at = '#/needs') {   // small: a window where 
         if (o.method && p.slow) { p.held++; try { await p.slow; } finally { p.held--; } }
         if (url === '/live.json' && p.late) await p.late;
         if (p.cut || data.op && (typeof p.down === 'function' ? p.down(data) : p.down)) throw Error('no answer');
-        const r = await fetch(base + url, { ...o, headers: { ...o.headers, ...(o.method ? { Origin: base } : {}) } }), text = await r.text();   // all of it, so that idle() does not find the page between two steps
+        const r = await fetch(base + url, { ...o, headers: { ...o.headers, 'X-Fleet-Key': process.env.FLEET_KEY, ...(o.method ? { Origin: base } : {}) } }), text = await r.text();   // all of it, so that idle() does not find the page between two steps
         if (data.op === 'send' && r.ok) { p.landed++; p.took.add(data.text); }
         else if (data.op === 'send' && JSON.parse(text).error === 'moved') p.unsent?.();   // refused before anything went, so the page may send it once more
         if (data.text && r.ok) for (const [k, v] of p.typed) if (v.replace(/\s+/g, ' ').trim() === data.text || p.rows.get(data.id).refs.includes(k) && data.text.includes(v.replace(/\s+/g, ' ').trim())) p.typed.delete(k);   // two drafts may go as one
@@ -188,7 +188,7 @@ async function open(small = false, at = '#/needs') {   // small: a window where 
   p.go = hash => p.does('go', () => p.run(`go('${hash}')`));
   p.poll = () => p.does('poll', () => p.run('refresh()'));
   p.select = e => { doc.picked = e; doc.fire('selectionchange'); };
-  p.line = re => doc.getElementById('main').querySelectorAll('div.line').find(e => re.test(e.textContent));
+  p.line = re => doc.getElementById('main').querySelectorAll('div.line').find(e => re.test(e.textContent) || re.test(e.textContent.slice(Math.max(0, e.textContent.indexOf(e.querySelector('.seat')?.textContent)))));   // an agent's line starts with its tool and model, then its name
   p.box = () => doc.getElementById('peek').querySelector('textarea');
   for (const f of ['board.js', 'fleet.js']) vm.runInContext(fs.readFileSync(path.join(folder, f), 'utf8'), ctx, { filename: f });
   await p.idle();
@@ -643,6 +643,37 @@ await scene('who goes first on a file is shown on the agents, and asks nothing',
   await p.go('#/agents'); const tag = p.run("[waits(W.agents.find(a => a.seat === 'claude')), waits({ ...W.agents.find(a => a.seat === 'claude'), seat: 'bob' }), waits(W.agents.find(a => a.seat === 'reed'))]"), says = async re => { await p.click(p.line(re)); return peek(p).querySelectorAll('dl')[0].querySelectorAll('dd').map(e => e.textContent).filter(t => / on |^on /.test(t)); };
   return { work, asks, tag, claude: await says(/^claude/), reed: await says(/^reed/) };
 });
+// What tz host says of a session is not in the log. The page asks for it with the log's size, once a second.
+const page = async (p, seat) => {
+  await p.go('#/a/' + seat); const main = p.doc.getElementById('main'), line = main.querySelector('.whois').querySelector('.quiet').textContent.split(' · ').at(-2), notes = main.querySelectorAll('p.note').map(e => e.textContent).filter(t => /^(Waiting|Needs a look)/.test(t)).map(t => t.replace(/(to drive\.) .*/, '$1'));
+  p.run(`ui.open['seat${seat}'] = true; render()`); const dts = main.querySelectorAll('dt').map(e => e.textContent), dd = main.querySelectorAll('dd')[dts.indexOf('Session')];
+  return [line, notes, dts.includes('Session') ? dd.querySelector('b').textContent + ' | ' + dd.querySelector('code').textContent : ''];
+};
+const square = (p, seat) => { const e = p.doc.getElementById('main').querySelectorAll('a.cell').find(e => e.getAttribute('href') === '#/a/' + seat); return e ? e.getAttribute('aria-label') + (/wait/.test(e.className) ? ' | orange' : '') : 'folded'; };
+const key$ = p => p.doc.getElementById('main').querySelectorAll('.key').map(e => e.textContent).join();
+const side = async (p, seat) => { const find = p.doc.getElementById('find'); await p.does('find', () => { find.value = seat; find.fire('input'); }); return p.doc.getElementById('nav').querySelectorAll('a.agent').find(e => e.getAttribute('href') === '#/a/' + seat).querySelectorAll('small')[0].textContent; };
+await scene('what tz host says of each session', async p => {
+  await p.go('#/'); const out = { squares: ['nova', 'reed'].map(s => square(p, s)), key: key$(p), side: await side(p, 'reed'), needs: p.run('decisions().filter(r => r.seats.includes("reed")).length') };
+  for (const s of ['nova', 'claude', 'reed', 'kai', 'iris', 'coordinator']) out[s] = await page(p, s);
+  await page(p, 'reed'); p.run('navigator.clipboard = { writeText: async t => { globalThis.copied = t; } }'); await p.click(p.doc.getElementById('main').querySelectorAll('button').find(b => b.getAttribute('data-fid') === 'attachreed')); out.copy = p.run('copied');
+  return out;
+});
+await scene('the page says one thing of an agent whose session works', async p => {   // the log has iris as closed, and kai as waiting for the person to drive it
+  const drive = () => p.run("driven(W.agents.find(a => a.seat === 'kai')) && 'Waiting for you to drive'"), play = [], out = { drive: [] };
+  await change('host 0 iris working'); await p.poll(); out.drive.push(drive()); out.page = await page(p, 'iris'); await p.go('#/'); out.square = square(p, 'iris');
+  for (const s of ['working', 'prompt', 'closed']) { await change('host 0 iris ' + s); await p.poll(); play.push(p.run("inPlay(W.agents.find(a => a.seat === 'iris'))")); }
+  for (const s of ['working', 'prompt']) { await change('host 0 kai ' + s); await p.poll(); out.drive.push(drive()); }
+  return { ...out, play };
+});
+await scene('a note of tz host is shown as text', async p => {
+  await change('host 0 kai unknown <img src=x onerror=alert(1)><b>look</b>'); await p.poll(); const [, notes] = await page(p, 'kai'), main = p.doc.getElementById('main');
+  return { notes, made: main.querySelectorAll('img').length, bold: main.querySelectorAll('b').filter(e => e.textContent === 'look').length };
+});
+await scene('a prompt is orange after two minutes, and the page sees it with no change in the log', async p => {
+  const tick = () => { p.run('lastTry -= 13000'); return p.does('tick', () => p.second()); }, look = async () => { await p.go('#/'); return [square(p, 'reed'), key$(p)]; }, size = p.run('W.size'), out = {};
+  for (const [name, what] of [['new', '30 reed prompt'], ['long', '180 reed prompt'], ['unseen', '0 reed prompt'], ['answered', '0 reed working'], ['closed', '0 reed closed'], ['unsure', '0 reed unknown'], ['gone', '0']]) { await change('host ' + what); await tick(); out[name] = await look(); }
+  return { ...out, same: p.run('W.size') === size };
+});
 await scene('an agent behind a file you hold is a row that opens the agent, and sends nothing', async p => {
   const before = p.run('decisions().length'); await change('mine'); await p.poll();
   const rows = p.run("W.needs.filter(r => r.kind === 'yours').map(r => [r.title, r.sub, r.href, r.options.map(o => o.id).join()])"), count = p.run('decisions().length') - before, tag = p.run("waits(W.agents.find(a => a.seat === 'kai'))"), me = p.run('W.agents.filter(a => a.seat === W.human).length');
@@ -658,7 +689,7 @@ await scene('a coordinator that a driver starts is not called gone', async p => 
 });
 await scene('a quiet agent is not counted as working', async p => {
   const work = p.doc.getElementById('main').querySelectorAll('section').find(s => s.getAttribute('aria-label') === 'Working now'), rows = work.querySelectorAll('div.line').map(e => e.s.id), quiet = p.run("W.agents.filter(a => a.state !== 'active' && a.files.length).length > 0");
-  return { quiet, idle: rows.filter(s => p.run(`W.agents.find(a => a.seat === '${s}').state`) !== 'active'), same: p.doc.getElementById('statusSub').textContent.startsWith(rows.length + ' agent') };
+  return { quiet, idle: rows.filter(s => !p.run(`atWork(W.agents.find(a => a.seat === '${s}'))`)), same: p.doc.getElementById('statusSub').textContent.startsWith(rows.length + ' agent') };
 });
 await scene('the home shows every agent once, and the sidebar only those that match the finder', async p => {
   await p.go('#/'); const main = p.doc.getElementById('main'), cells = () => main.querySelectorAll('a.cell').map(e => e.getAttribute('href').slice(4)), nav = p.doc.getElementById('nav'), links = () => nav.querySelectorAll('a').map(a => a.getAttribute('href') + ' ' + a.textContent);
@@ -863,12 +894,12 @@ await scene('a message lands after its person left the page, and is there on the
   return { back, then: [flies(p), mine(p)], toast: p.toast() };
 });
 // @ tags in an agent's own box: who the line over the box names is who gets it, and a name of no agent never is.
-const tags = p => { const ul = p.doc.getElementById('tags'); return ul && !ul.hidden ? ul.querySelectorAll('li').map(e => e.textContent + (e.className === 'at' ? '*' : '')) : null; };
+const tags = p => { const ul = p.doc.getElementById('tags'); return ul && !ul.hidden ? ul.querySelectorAll('li').map(e => e.querySelector('span').textContent + (e.className === 'at' ? '*' : '')) : null; };
 const over = p => p.doc.getElementById('peek').querySelector('.goes').childNodes.filter(n => !n.hidden).map(n => n.textContent).join(''), got = (p, ...seats) => seats.map(s => p.run(`(W.talk[${JSON.stringify(s)}] || []).filter(m => m.mine).map(m => m.body)`));
 const states = p => p.doc.getElementById('main').querySelectorAll('li.fly').map(e => [e.className.slice(4), e.querySelector('.title').textContent, ...e.querySelectorAll('.state').map(x => x.textContent)]);
 await scene('typing @ offers agents by name, and Enter picks one without sending', async p => {
-  await p.go('#/a/kai'); await p.write('@'); const all = tags(p); await p.write('no'); const one = tags(p); await p.key('Enter'); const picked = [p.box().value, tags(p), over(p), p.sends];
-  await p.write('look at this'); await under(p, 'Enter'); const flies = states(p); await p.land(); return { all, one, picked, flies, sent: p.sent, got: got(p, 'kai', 'nova') };
+  await p.go('#/a/kai'); await p.write('@'); const all = tags(p); await p.write('no'); const one = tags(p); await p.type('@codex'); const tool = tags(p).map(t => t.replace(/\*$/, '')), said = p.doc.getElementById('tags').querySelectorAll('li').map(e => e.textContent); p.run("W.agents.find(a => a.seat === 'nova').ended = true"); await p.type('@'); const last = tags(p).at(-1); await p.type('@no'); await p.key('Enter'); const picked = [p.box().value, tags(p), over(p), p.sends];
+  await p.write('look at this'); await under(p, 'Enter'); const flies = states(p); await p.land(); return { all, one, tool, said, last, picked, flies, sent: p.sent, got: got(p, 'kai', 'nova') };
 });
 await scene('the arrows move in the list of agents, Escape closes only the list, and a program’s seat is not offered', async p => {
   await p.go('#/a/kai'); p.run("W.agents.push({ ...W.agents.find(a => a.seat === 'nova'), seat: 'coordinator-driver' }, { ...W.agents.find(a => a.seat === 'nova'), seat: W.human })");
@@ -972,7 +1003,7 @@ await scene('a message fails while the box of its agent is open on Agents', asyn
 await scene('Undo of the part that went puts that agent back on the line', async p => {
   await p.go('#/a/kai'); await half(p, '@kai @reed go', 'reed'); const was = over(p); await p.poll(); await p.click(p.line(/@kai @reed go/)); await p.key('u'); const toast = p.toast(), now = over(p); await p.key('w'); await p.key('Enter'); await p.key('Enter'); await p.key('Enter'); return { was, toast, now, got: got(p, 'kai', 'reed') };
 });
-const late = async (p, seat, c = p.run(`flying.find(x => x.state === 'failed' && x.to === ${JSON.stringify(seat)})`)) => { const r = await fetch(base + '/needs', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fleet-Action': 'needs', Origin: base }, body: JSON.stringify({ op: 'send', id: c.row.id, option: c.o.id, text: c.text }) }); if (!r.ok) throw Error(await r.text()); await p.poll(); };   // the copy the page called unconfirmed lands after all
+const late = async (p, seat, c = p.run(`flying.find(x => x.state === 'failed' && x.to === ${JSON.stringify(seat)})`)) => { const r = await fetch(base + '/needs', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fleet-Action': 'needs', 'X-Fleet-Key': process.env.FLEET_KEY, Origin: base }, body: JSON.stringify({ op: 'send', id: c.row.id, option: c.o.id, text: c.text }) }); if (!r.ok) throw Error(await r.text()); await p.poll(); };   // the copy the page called unconfirmed lands after all
 await scene('an unconfirmed copy lands late, although another send failed since', async p => {
   await p.go('#/a/kai'); await half(p, '@nova go', 'nova'); await p.go('#/a/claude'); await half(p, 'Hi.', 'claude'); await late(p, 'nova'); const toast = p.toast(); await p.go('#/a/kai'); return { toast, box: p.box().value, sends: p.sends, got: got(p, 'nova', 'claude') };
 });
