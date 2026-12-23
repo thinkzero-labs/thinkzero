@@ -3219,6 +3219,10 @@ def run_init(
     program = named and not other and not foreign and os.path.exists(prog_path)
     fdir = resolve_fleet_dir(fleet, home=abs_home)
     invite = make_invite(fdir, fleet, "lead")
+    if not named:
+        from ..daemon.autostart import mark_fleet
+
+        mark_fleet(common or os.path.realpath(abs_dir), fleet, abs_home)  # so the folder keeps this fleet when `git init` comes next
     if not no_daemon:
         health_ok, health_ms = check_socket_health(_face_sock(fdir), timeout=HEALTH_TIMEOUT)
 

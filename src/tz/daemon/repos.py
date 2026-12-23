@@ -94,8 +94,9 @@ def same_clone(repo: dict[str, Any], seen: dict[str, list[str]]) -> bool:
     Same folder, or same origin, or same first commit. Two clones with the same first commit and origins that end in
     different names are apart: many projects start as a copy of one template. The same name on another host is one repo
     seen through an SSH alias, a mirror or a fork."""
-    url, urls = repo.get("url"), seen.get("urls") or []
-    if repo.get("name") in (seen.get("names") or ()) or (url and url in urls):
+    url, urls, names = repo.get("url"), seen.get("urls") or [], seen.get("names") or ()
+    top, leaf = os.path.split(repo.get("name") or "")
+    if repo.get("name") in names or (leaf == ".git" and top in names) or (url and url in urls):  # a folder claimed before `git init` is the same clone after it
         return True
     return bool(set(repo.get("roots") or ()) & set(seen.get("roots") or ())) and (not url or not urls or any(url.rpartition("/")[2] == u.rpartition("/")[2] for u in urls))
 
