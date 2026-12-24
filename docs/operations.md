@@ -214,6 +214,25 @@ Opened means `tz recv` handed the seat the whole message, or the seat answered i
 - `tz send`, `tz ask` and `tz put --notify` also warn when the seat has 25 or more unopened messages and keeps working: nothing reads that mailbox.
 - `tz agents` ends with `in sync: 4 of 5 agents active in the last 30m were shown the current direction, 1 cited it. Not shown: ben`. Shown means the seat ran `tz brief` on this computer after that direction was written, or a reply from tz carried it. Cited means it named the direction on a record, as `tz done --cites` does. `tz agents --json` has the counts as `sync` and `direction` (`cited`, `shown` or `unseen`) on each agent.
 
+### After you change the direction
+
+`tz steer` says the new plan. `tz heard` says where each agent at work stands on it:
+
+```text
+$ tz heard
+direction seq=1692 from ann 40s ago: "use signed tokens"
+behind     1  at work and not told: bob (src/auth.py, 6m)
+told       2  no claim or done since: cat (src/api.py, 3m), dan
+moved      9  claimed or finished something since they were told
+idle       1  not told, and hold no file. They are told at their next turn
+open from before they were told: cat (src/api.py, 3m)
+```
+
+- An agent is told when its edit hook, its shell hook, a tz command, a wait or `tz brief` says the direction. Each writes the seat's own record `seat/<seat>/heard` once for each direction, so the answer is the same on every machine of the fleet. `tz agents` counts the same records in its `in sync` line.
+- Told is not agreed. `moved` means the agent claimed or finished something after it was told, not that the work fits.
+- `tz heard` exits `0` when no agent holds a file without having been told, and `1` otherwise or when the fleet has no direction. `--wait 60` looks until then, for at most 60 seconds. `--settled` also asks that every file claimed before its holder was told was finished, or claimed again with `tz claim`. So `tz steer "..." && tz heard --wait 120 --settled && ./merge.sh` merges only once the work of the old plan is over.
+- An agent that never runs tz and has no tz hooks cannot be told, and shows as `behind` while it holds a file. `--json` has `seats` (`state`, `told_s`, `files` with `old`), `counts`, `told` and `settled`.
+
 ## What left this machine
 
 A push is the moment work leaves the machine, so tz writes it to the log itself. No seat has to remember. `tz init` writes a git pre-push hook, and git runs it for whatever pushes: a harness, a script, a person at a shell. The hook records and never refuses a push, prints nothing, and gives up after 5 seconds. It runs before git sends anything, so its record says `pushing`: the remote may still refuse the push, and `git push --dry-run` writes one too. If the daemon is down the hook starts it and records. If tz is gone, the push goes through with no record.
@@ -321,9 +340,9 @@ In every harness, mail wakes one session at most 8 times in 10 minutes. After th
 
 `tz hook --claim` reads the edit tools of Claude Code, Codex, Cursor, Hermes, Qwen Code, Gemini CLI, Grok Build and Goose, so it works as a `PreToolUse` or `BeforeTool` hook command in any of them. It claims every file a patch names, or none of them when another seat holds one. With the edit it also prints `unmerged:` and `uses:` lines for up to five of the files it claimed, so an agent that never runs `tz` hears them. When a turn that committed ends, the Stop hook writes the `branch/` record that `tz done` would have written.
 
-In Claude Code, Codex and Grok Build it also says a new `tz steer` direction once, with the first edit after it lands. A session with no edit left hears it at its next `tz done`, `tz claim`, `tz renew`, `tz send`, `tz ask`, `tz put` or `tz me`, as one line on stderr: `tz news: new direction from alice: "rename the cookie". Read it: tz brief`. If none of those ran either, the `Stop` hook says the same line once before the session stops, and the session decides whether its work already fits. The three share one marker for each session, so a direction is said once. `tz brief` shows the direction itself and moves the marker. A command run with `--json` or `--jsonl`, a shell with no harness session, and a direction the seat wrote itself print nothing.
+In Claude Code, Codex and Grok Build it also says a new `tz steer` direction once, with the first edit or shell command after it lands. A session that makes neither hears it at its next `tz done`, `tz claim`, `tz renew`, `tz send`, `tz ask`, `tz put` or `tz me`, as one line on stderr: `tz news: new direction from alice: "rename the cookie". Read it: tz brief`. If none of those ran either, the `Stop` hook says the same line once before the session stops, and the session decides whether its work already fits. The three share one marker for each session, so a direction is said once. `tz brief` shows the direction itself and moves the marker. A command run with `--json` or `--jsonl`, a shell with no harness session, and a direction the seat wrote itself print nothing.
 
-In Claude Code and Codex the same edit also says new mail, as `message from alice (another agent): "..."`. Your own message, from a terminal or the Fleet page, comes without `(another agent)`. `tz claim` and `tz done` say it too, after their own lines, in any shell. Each place says a message once. After an edit it is read. After a shell `tz claim` or `tz done`, whose output may be cut, it stays unread, so `tz recv` or the brief can show it once more. At most three are said at a time, 600 characters of each, and `tz recv --all` gives the rest. Mail that is older than the last 4 MB of the log is not said here, so a claim stays quick in a long-lived fleet: the brief and `tz recv` still have it. A question said this way still counts as unanswered. With no new mail nothing is added.
+In Claude Code and Codex the same edit or shell command also says new mail, as `message from alice (another agent): "..."`. Your own message, from a terminal or the Fleet page, comes without `(another agent)`. `tz claim` and `tz done` say it too, after their own lines, in any shell. Each place says a message once. After an edit or a shell command it is read. After a shell `tz claim` or `tz done`, whose output may be cut, it stays unread, so `tz recv` or the brief can show it once more. At most three are said at a time, 600 characters of each, and `tz recv --all` gives the rest. Mail that is older than the last 4 MB of the log is not said here, so a claim stays quick in a long-lived fleet: the brief and `tz recv` still have it. A question said this way still counts as unanswered. With no new mail nothing is added.
 
 The same line tells a seat when another one finishes and its `tz done` text names the seat or a file it holds: `tz news: ann is done and names src/b.py, which you hold: "load now takes a path, b.py still passes a file"`. A text over 300 characters is cut and ends with the `tz query` that shows it whole. `tz done` prints `names: bob (holds src/b.py)` to the one who finishes. So name the files your change breaks: seats the text does not name hear nothing.
 
@@ -366,7 +385,8 @@ tz query "select ..."     # ask the log anything in SQL: one read-only table, lo
 tz send <seat> "reply"    # direct message (answers and closes an owed ask)
 tz send ana,ben "text"    # one copy each, ending "(also sent to ben)"; a malformed name exits 2 before any copy goes out, an unknown one is stored with a warning
 tz send <seat> "…" --ask --wake  # ask, and resume the seat's session if a wake driver runs for it
-tz broadcast "notice"     # send a non-answering notice to all active seats
+tz broadcast "notice"     # send a non-answering notice to all active seats, and to those whose harness session ended in the last day: it waits for them
+tz heard [--wait SECS] [--settled]  # who was told the current direction, who moved on it, who still works without it. Exit 0 when nobody holds a file untold
 tz renew --ttl 900        # extend live leases before a long test run
 tz optimize [--apply]     # fold log friction into dead-seat cleanup, stale-note hygiene, and TTL tuning
 tz stats                  # what the log holds. `Acts` counts claims, puts and dones made while the log had something for that seat tz had not told it

@@ -158,7 +158,7 @@ assert.equal(await run("edit", "e1", {{ path: "c.txt" }}), "");
 carol("claim", "d.txt", "tidy");
 carol("done", "d.txt", "amounts are cents now, c.txt still prints dollars");
 const log = {json.dumps(env["TZ_HOME"])};
-const size = () => fs.readdirSync(log, {{ recursive: true }}).filter((f) => f.endsWith("log.jsonl")).map((f) => fs.statSync(`${{log}}/${{f}}`).size).join();
+const size = () => fs.readdirSync(log, {{ recursive: true }}).filter((f) => f.endsWith("log.jsonl")).reduce((sum, f) => sum + fs.statSync(`${{log}}/${{f}}`).size, 0); // a number: as text, "10012" is less than "9988"
 const before = size();
 assert.ok(before, "no log found");
 const said = await run("edit", "e2", {{ path: "c.txt" }}); // its claim is fresh, so the edit itself asks tz nothing

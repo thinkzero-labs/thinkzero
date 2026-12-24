@@ -299,6 +299,7 @@ class _Gate:
     def __init__(self, fdir: str, fleet: str, session: str, me: str | None, agent_id: str | None = None, steer: bool = False, start: bool = False,
                  wait: bool = False, told: Mapping[str, Any] | None = None, dones: bool = False) -> None:
         self.news: str | None = None
+        self.direction: dict[str, Any] | None = None  # the direction `news` says, when it says one
         self.relevant = True
         self._valid, self._old, self._size, self._ino, self._news_seq = False, {}, 0, 0, 0
         self._since = ""
@@ -361,6 +362,10 @@ class _Gate:
         if events:
             try:
                 self.news = _done_news(events, me, fdir) if dones else _news(events, me, fdir)
+                if self.news and not dones:
+                    from ..cli.handoff import _loader, fold
+
+                    self.direction = fold(events, _loader(fdir))["direction"]
             except Exception:
                 self.news = None
             self._news_seq = max([self._news_seq, *(e["seq"] for e in events)])
@@ -769,7 +774,7 @@ def _direction_wakes(fdir: str) -> bool:
     return said[-1:] != ["off"]
 
 
-def direction_news(fleet, home, session, me, agent_id=None, start: bool = False, wait: bool = False) -> str | None:
+def direction_news(fleet, home, session, me, agent_id=None, start: bool = False, wait: bool = False, brief: bool = False) -> str | None:
     """The line for a direction that landed since this session last heard one, or None. Asking counts as hearing it: the
     marker moves, so the edit hook, a tz command, a wait and the stop say one direction once between them. It reads only
     what the log gained since the last call, and never the daemon. A session with no marker yet, or one that cannot be
@@ -778,7 +783,10 @@ def direction_news(fleet, home, session, me, agent_id=None, start: bool = False,
 
     With `wait` the caller is a mail wait, and the line starts a turn. Its shell may have no session id, or another one
     than the hooks are given, so it goes by the seat, and what it said is noted for the seat's hooks. It says nothing where
-    it could not leave that note. "" means that only `rule/wake` holds a new direction back: the marker stays."""
+    it could not leave that note. "" means that only `rule/wake` holds a new direction back: the marker stays.
+
+    What it says is recorded as the seat's `heard` (cli/heard.py), so the one who steers sees who has it. With `brief` the
+    caller has just printed a brief, which records that itself."""
     fdir = find_fleet_dir(fleet, home=home, prefer=("sock", "joins"))
     note = _heard_path(fdir, hashlib.sha256(json.dumps([fleet, "seat", me]).encode()).hexdigest()[:40])
     if wait and note is None:
@@ -803,7 +811,11 @@ def direction_news(fleet, home, session, me, agent_id=None, start: bool = False,
             dones = _Gate(fdir, fleet, session or f"seat/{me}", me, agent_id, steer=True, start=start, dones=True)
             dones.commit()
             news = "\n".join(filter(None, (news, dones.news if dones._committed else None))) or None
-        return news
+    if me and not agent_id and not brief:  # a helper is not the seat. Outside the lock: this asks the daemon, once for each direction
+        from ..cli.heard import note as heard
+
+        heard(fleet, home, me, gate.direction if news else None)
+    return news
 
 
 def _branch_news(sock, root, path, reply, me, seen_path, fleet, space, **who) -> str | None:

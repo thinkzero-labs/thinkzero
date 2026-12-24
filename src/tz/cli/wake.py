@@ -241,7 +241,7 @@ def _show(seat: str, rows: list[dict[str, Any]], marked: bool, out: TextIO) -> N
         print(line, file=out)
 
 
-def _calls(fleet: str, home: str | None, seat: str, calls: list[tuple[str, dict[str, Any]]]) -> list[Any] | None:
+def _calls(fleet: str, home: str | None, seat: str, calls: list[tuple[str, dict[str, Any]]], *, timeout: float = 30.0) -> list[Any] | None:
     """What the daemon answers `seat` to `calls`. A hook has no TZ_AGENT, and the seat file it falls back on holds whoever
     called last. None when the daemon cannot be reached or would answer as another seat."""
     from .client import held_ticket, is_joined
@@ -252,7 +252,7 @@ def _calls(fleet: str, home: str | None, seat: str, calls: list[tuple[str, dict[
     try:
         if is_joined(held := held_ticket(fleet)) and held.get("agent") != seat:
             return None  # a joined seat file speaks for its own seat, whatever TZ_AGENT says: read the log, mark nothing
-        return [r.get("ok") for r in _rpc(fleet, home, calls)]
+        return [r.get("ok") for r in _rpc(fleet, home, calls, timeout=timeout)]
     except Exception:
         return None
     finally:

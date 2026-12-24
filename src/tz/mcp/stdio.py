@@ -144,7 +144,7 @@ def with_news(name: str, args: dict, result: dict, fleet_name: str, home: str | 
         with contextlib.suppress(Exception):  # a fault here does not cost the session its direction
             if skipped := codex_skips(home, always=name == "brief"):
                 result["content"][0]["text"] += "\n" + skipped
-        if (session := session_id()) and (news := direction_news(fleet_name, home, session, os.environ.get("TZ_AGENT") or _held_agent(fleet_name, home))) and name != "brief":
+        if (session := session_id()) and (news := direction_news(fleet_name, home, session, os.environ.get("TZ_AGENT") or _held_agent(fleet_name, home), brief=name == "brief")) and name != "brief":
             result["content"][0]["text"] += "\n" + news
     return result
 
