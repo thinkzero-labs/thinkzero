@@ -1135,6 +1135,7 @@ def _cmd_recv(args: argparse.Namespace) -> int:
     want_answered = bool(getattr(args, "answered", False))
     wait_budget = max(0.0, float(args.wait or 0))
     deadline = _time.monotonic() + wait_budget if wait_budget > 0 else None
+    took = False
 
     def _pull(limit: int, *, all_flag: bool = False) -> dict[str, object]:
         rem_wait = max(0.0, deadline - _time.monotonic()) if deadline is not None else 0.0
@@ -1145,12 +1146,9 @@ def _cmd_recv(args: argparse.Namespace) -> int:
             rargs["all"] = True
         elif limit != 1:
             rargs["limit"] = limit
+        nonlocal took
         out = _cli_call_helper(args, [("recv", rargs)], timeout=max(30.0, rem_wait + 10.0))[0]  # the socket must outlive the wait
-        if out.get("ok"):
-            try:  # the daemon marks mail read on the seat's next call, so a one-shot recv makes that call itself; peek and the hook then count it read
-                _cli_call_helper(args, [("agents", {})])
-            except Exception:
-                pass
+        took = took or bool(out.get("ok"))
         return out
 
     if args.all:
@@ -1209,6 +1207,12 @@ def _cmd_recv(args: argparse.Namespace) -> int:
             from .cli.output import next_step
 
             next_step(f"{cmd} (one tz mail when it merges)")
+    if took:
+        sys.stdout.flush()  # shown first: a harness that stops this command in the call below has the mail
+        try:  # the daemon marks mail read on the seat's next call, so a one-shot recv makes that call itself; peek and the hook then count it read
+            _cli_call_helper(args, [("agents", {})])
+        except Exception:
+            pass
     if args.wait and "ok" in res and not got:  # a wait that ends empty is a miss, like tz wait
         print(f"no mail in {args.wait:g}s", file=sys.stderr)
         return 1

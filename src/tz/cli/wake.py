@@ -262,13 +262,18 @@ def _calls(fleet: str, home: str | None, seat: str, calls: list[tuple[str, dict[
             os.environ["TZ_AGENT"] = before
 
 
-def _receive(fleet: str, home: str | None, seat: str) -> list[dict[str, Any]] | None:
-    """Receive everything and mark it read, through the daemon. None when that did not work."""
+def _receive(fleet: str, home: str | None, seat: str, owe: list[Callable[[], Any]] | None = None) -> list[dict[str, Any]] | None:
+    """Receive everything and mark it read, through the daemon. None when that did not work. Given a list as `owe`, the call
+    that marks it read is put there, for a caller to make once it has shown the mail: on a busy machine that call can take
+    longer than a harness lets a command run, and a wait stopped in it had marked mail read that nobody saw."""
     out = _calls(fleet, home, seat, [("recv", {"all": True})])
     if not out or not isinstance(got := out[0], list):
         return None
     if got:
-        _calls(fleet, home, seat, [("agents", {})])  # the daemon marks mail read on the seat's next call, as tz recv does
+        def settle() -> None:
+            _calls(fleet, home, seat, [("agents", {})])  # the daemon marks mail read on the seat's next call, as tz recv does
+
+        settle() if owe is None else owe.append(settle)
     return [{"id": m.get("id"), "from": m.get("from"), "ask": m.get("ask") and not m.get("answered_by"), "body": _text(m.get("body"))} for m in got if isinstance(m, dict)]
 
 
@@ -307,7 +312,7 @@ def everyone_left(names: list[str]) -> str:
 def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = False, timeout: float = HOURS * 3600.0, poll: float = POLL_S,
               stop: Callable[[], bool] | None = None, alone: list[str] | None = None, since: float | None = None,
               closed: list[str] | None = None, take: bool = True, skip: Collection[str] = (), due: Callable[[], str | None] | None = None,
-              news: list[str] | None = None) -> tuple[list[dict[str, Any]], bool] | None:
+              news: list[str] | None = None, owe: list[Callable[[], Any]] | None = None) -> tuple[list[dict[str, Any]], bool] | None:
     """Block until `seat` has mail worth waking for: (rows, marked read). None on timeout or once `stop()` says so.
 
     Given a list as `alone`, it also ends once every other seat has left, with their names put in that list. The wake
@@ -321,7 +326,9 @@ def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = Fals
     first. `skip` names messages that were delivered already.
 
     With `due` it also ends, with no rows and its line put in `news`, once `due()` returns a line: a new direction for the
-    fleet, which is no mail and would otherwise wait for the seat's next turn. Mail goes first when both are there."""
+    fleet, which is no mail and would otherwise wait for the seat's next turn. Mail goes first when both are there.
+
+    A caller that prints the mail gives a list as `owe`, and makes the calls it finds there after it printed (`_receive`)."""
     from ..daemon.paths import fleet_log_path
 
     since = time.time() if since is None else since
@@ -344,7 +351,7 @@ def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = Fals
             rows = waiting  # a broadcast wakes nobody, but it goes along once something does
             return _quotes(name, home, [{**r, "body": mail.bodies.get(r["id"], r["head"])} for r in rows]), False
         if rows:
-            got = _receive(name, home, seat) if up else None
+            got = _receive(name, home, seat, owe) if up else None
             if got is None:  # not received: show only mail newer than this wait, or each arm prints the old mail again
                 rows = [r for r in rows if r["seq"] > start]
             told = _shown_unread(name, home, seat)
@@ -486,9 +493,10 @@ def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = Fal
     alone: list[str] = []
     closed: list[str] = []
     news: list[str] = []
+    owe: list[Callable[[], Any]] = []
     with _marked(name, home, seat):
         got = wait_rows(name, home, seat, everything=everything, timeout=timeout, poll=poll, alone=alone, closed=closed, stop=None if parent is None else lambda: not _alive(parent),
-                        due=direction_waiter(name, home, session_id(), seat), news=news)
+                        due=direction_waiter(name, home, session_id(), seat), news=news, owe=owe)
     if got is None:
         if parent is not None and not _alive(parent):
             return fail("wait", f"process {parent} is gone, so the mail for {seat} stays unread", "tz wait --mail", code=EXIT_MISS)
@@ -505,6 +513,9 @@ def run_wait_mail(fleet: str | None, home: str | None, *, everything: bool = Fal
         return 0
     _show(seat, got[0], got[1], out)
     next_step(f"act on it{again}")
+    out.flush()
+    for settle in owe:
+        settle()
     return 0
 
 
