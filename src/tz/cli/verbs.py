@@ -1357,6 +1357,13 @@ def agent_dirty(work: str) -> list[str]:
             try:
                 cur_dir = os.path.join(top, ".cursor")
                 items = set(os.listdir(cur_dir))
+def _done_about(dirty: list[str], held: list[str]) -> list[str]:
+    """The changed files a done record is about: the ones this seat claimed first, since in a shared checkout the rest are other
+    seats' work. A record takes 64, and one refused for a longer list would leave the claims in place."""
+    mine = [d for d in dirty if any(overlap_scope(d, h, tails=False) for h in held)] if len(dirty) > 64 else []
+    return [p for p in dict.fromkeys(mine + dirty) if len(p) <= 512][:64]
+
+
                 if not items or not items <= {"mcp.json", "rules"}:
                     return False
                 if "rules" in items:
@@ -2008,7 +2015,7 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
             home,
             f"done/{agent}",
             body,
-            about=dirty or None,
+            about=_done_about(dirty, live + lapsed) or None,
             kind="evidence",
             priority="low",
             cwd=work,
