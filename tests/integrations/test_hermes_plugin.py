@@ -210,7 +210,7 @@ class HermesPluginTest(unittest.TestCase):
         self.assertEqual(self.tz("ask", self.seat(ctx, "one"), "which port?", TZ_AGENT="alice").returncode, 0)
         self.until(lambda: ctx.sent)
         self.assertEqual(ctx.sent[0][0], "one")
-        self.assertRegex(ctx.sent[0][1], r"^Agent alice, .* not your user, .* which port\?\n.* the terminal tool with the command: tz send alice \"<your answer>\"$")
+        self.assertRegex(ctx.sent[0][1], r"^Agent alice, .* not your user, .* which port\?\n.* the terminal tool with the command: tz send alice \"<your answer>\" --re m\d+$")
         self.assertIsNone(ctx.hooks["pre_llm_call"](session_id="one"))  # the mail is that turn's task
 
     def test_refused_wake_keeps_the_mail_for_the_next_turn(self) -> None:

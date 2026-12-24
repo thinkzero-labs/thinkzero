@@ -1063,7 +1063,7 @@ def _cmd_send(args: argparse.Namespace) -> int:
     from .cli.asks import fields
     from .cli.client import emit_output
     from .cli.output import fail
-    from .cli.verbs import asks_from
+    from .cli.verbs import asks_from, misses_ask
     from .core.types import valid_name
 
     try:
@@ -1075,7 +1075,10 @@ def _cmd_send(args: argparse.Namespace) -> int:
             args = argparse.Namespace(**{**vars(args), "re": _asked_in(args, _msg_address(args.fleet, args.re))})
         except ValueError as err:
             return fail("send", err, f"tz send {args.to} \"...\"")
-    if "," in args.to and "/" not in args.to:  # one text for several agents: each gets its own copy, which names the others, so nobody passes it on
+    several = "," in args.to and "/" not in args.to
+    if not (args.ask or args.socket or args.ticket_file or getattr(args, "checked", False)) and (why := misses_ask(args.fleet, args.home, [n.strip() for n in args.to.split(",") if n.strip()] if several else [args.to], args.re)):
+        return fail("send", why, "tz send <asker> \"<your answer>\" --re <id>")
+    if several:  # one text for several agents: each gets its own copy, which names the others, so nobody passes it on
         names = list(dict.fromkeys(n.strip() for n in args.to.split(",") if n.strip()))
         if bad := [n for n in names if not valid_name(n.removeprefix("#"))]:  # before any copy goes out, or a retry sends the others a second one
             return fail("send", f"invalid agent name {', '.join(map(repr, bad))}, so nothing was sent", "tz agents")
@@ -1084,7 +1087,7 @@ def _cmd_send(args: argparse.Namespace) -> int:
         for name in names:
             others = ", ".join(n for n in names if n != name)
             note = f"\n(also sent to {others})" if others else ""  # above an ask's closing `kind:` block, which counts only as the last thing in the text
-            one = {**vars(args), "to": name, "file": None, "body": head + note + text[len(head):], "key": f"{args.key}:{name}" if args.key else args.key}
+            one = {**vars(args), "to": name, "file": None, "body": head + note + text[len(head):], "key": f"{args.key}:{name}" if args.key else args.key, "checked": True}
             codes.append(_cmd_send(argparse.Namespace(**one)))
         return max(codes, default=2) if names else fail("send", "name at least one agent", "tz agents")
     sargs: dict[str, object] = {"to": args.to, "body": text, "ask": args.ask, "wake": args.wake}
@@ -1190,13 +1193,13 @@ def _cmd_recv(args: argparse.Namespace) -> int:
     elif args.jsonl or res.get("ok") or "ok" not in res or not args.wait:  # an empty wait prints one line on stderr, not a null
         emit_output(res, jsonl=args.jsonl)
     got = res.get("ok")
-    askers = sorted({str(m.get("from")) for m in (got if isinstance(got, list) else [got]) if isinstance(m, dict) and m.get("ask") and not m.get("answered_by") and m.get("from")})
+    asks = [m for m in (got if isinstance(got, list) else [got]) if isinstance(m, dict) and m.get("ask") and not m.get("answered_by") and m.get("from")]
     left = 0 if args.all or args.jsonl or args.board else int(res.get("inbox_unread") or 0)
     more = f"tz recv --all ({left} more unread)" if got and left else ""  # agents took a full mailbox one message at a time, and answered mail a later one had settled
-    if askers:  # an ask stays owed until its target answers the asker
+    if asks:  # each by its id: a bare reply closes the oldest one from that seat, which may be another. An ask stays owed until its target answers the asker
         from .cli.output import next_step
 
-        next_step((f"{more}, then " if more else "") + "; ".join(f'tz send {who} "<your answer>"' for who in askers) + " (the reply closes the ask)")
+        next_step((f"{more}, then " if more else "") + "; ".join(f'tz send {m["from"]} "<your answer>" --re {m.get("id")}' for m in asks[:5]) + (f"; and {len(asks) - 5} more" if len(asks) > 5 else "") + " (the reply closes the ask)")
     elif more:
         from .cli.output import next_step
 
