@@ -347,7 +347,7 @@ class TestDamagedLog(WorldTest):
     """A damaged line in the middle of the log must not silently hide the records after it."""
 
     def test_damaged_middle_line_is_refused_and_a_backup_restores(self) -> None:
-        home = os.path.join(self.tmp, "my state")
+        home = os.path.join(self.tmp, "my state in a folder with a long name, so the message is longer than most")
         os.makedirs(home)
         self._track("dl", home)
         at = ("-f", "dl", "--home", home)

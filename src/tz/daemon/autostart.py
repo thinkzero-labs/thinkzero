@@ -710,7 +710,8 @@ def ensure_daemon(fleet: str, *, home: str | None = None, timeout: float = 15.0)
         try:
             with open(log_out, "rb") as logf:
                 logf.seek(log_from)  # only what this start wrote, not an older stand's lines
-                tail = logf.read().decode("utf-8", "replace")[-400:]
+                tail = logf.read().decode("utf-8", "replace").strip()
+                tail = tail[min(max(0, len(tail) - 400), tail.rfind("\n") + 1):]  # the last line whole, however long its paths: it names the fault and the fix
         except OSError:
             pass
         raise TimeoutError(f"stand for {fleet!r} did not become ready ({tail.strip()})")
