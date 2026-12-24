@@ -557,7 +557,7 @@ tz get merged/                    # both heads, counts, and where the copy is
 
 ## Telemetry
 
-tz sends anonymous usage counts once a day. What is sent and how to turn it off: [TELEMETRY.md](TELEMETRY.md).
+tz sends no usage data unless you run `tz telemetry on`. What it sends then: [TELEMETRY.md](TELEMETRY.md).
 
 ## Verification
 

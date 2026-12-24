@@ -1716,7 +1716,7 @@ def build_parser() -> argparse.ArgumentParser:
     ini.add_argument("--no-open", dest="show", action="store_false", help="Do not open mission control in a browser. Only the first init a person runs in a terminal opens it")
     ini.set_defaults(fn=_cmd_init)
 
-    tl = sub.add_parser("telemetry", help="Anonymous daily usage counts: status (what is sent), on, or off. TZ_TELEMETRY=0 always wins")
+    tl = sub.add_parser("telemetry", help="Anonymous daily usage counts, off unless you turn them on: status (what would be sent), on, or off. TZ_TELEMETRY=0 always wins")
     tl.add_argument("action", nargs="?", choices=("on", "off", "status"), default="status", help="Default: status")
     tl.set_defaults(fn=_cmd_telemetry)
 

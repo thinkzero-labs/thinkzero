@@ -50,6 +50,7 @@ class TelemetryTests(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.tdir = T.folder()
+        T.set_on(self.tdir, True)  # what `tz telemetry on` saves
 
     def run_tz(self, *argv: str) -> tuple[int, str]:
         out = io.StringIO()
@@ -86,7 +87,7 @@ class TelemetryTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {var: val}):
                 self.assertEqual(T.record("claim"), "off")
         self.assertFalse(os.path.exists(os.path.join(self.tdir, "usage.json")))
-        self.assertEqual(T.record("claim"), "counted")  # on by default
+        self.assertEqual(T.record("claim"), "counted")
         self.assertEqual(self.run_tz("telemetry", "off")[0], 0)
         self.assertEqual(T.load(self.tdir), {"on": False})  # the ID and counts are gone
         self.assertFalse(os.path.exists(os.path.join(self.tdir, "usage.json")))
@@ -95,6 +96,26 @@ class TelemetryTests(unittest.TestCase):
         with mock.patch.dict(os.environ, {"CI": "true"}):  # CI stays on and says so
             self.assertEqual(T.record("claim"), "counted")
         self.assertIs(self.day()["ci"], True)
+
+    def test_nothing_is_counted_or_sent_until_someone_turns_it_on(self) -> None:
+        shutil.rmtree(self.tdir)
+        with mock.patch.object(T, "_spawn", side_effect=AssertionError("sent")):
+            self.assertEqual([T.record("claim", now=now) for now in (DAY1, DAY2)], ["off", "off"])
+        self.assertFalse(os.path.exists(self.tdir))  # not even an ID
+        self.assertIn("telemetry: off (the default)", self.run_tz("telemetry")[1])
+        self.assertIn("telemetry: on (you turned it on)", self.run_tz("telemetry", "on")[1])
+        self.assertEqual(T.record("claim"), "counted")
+
+    def test_an_install_the_old_default_had_on_is_off_and_forgotten(self) -> None:
+        T._write(os.path.join(self.tdir, "config.json"), {"id": "a" * 32})  # what 2.7.0 left when nobody chose
+        for name in ("usage.json", "pending.json"):
+            T._write(os.path.join(self.tdir, name), {"day": T.today(DAY1), "verbs": {"claim": 3}})
+        with mock.patch.object(T, "_spawn", side_effect=AssertionError("sent")):
+            self.assertEqual(T.record("claim", now=DAY2), "off")
+        self.assertEqual([n for n in os.listdir(self.tdir) if n.endswith(".json")], [])
+        T._write(os.path.join(self.tdir, "config.json"), {"on": True, "id": "a" * 32})  # someone ran tz telemetry on
+        self.assertEqual(T.record("claim", now=DAY1), "counted")
+        self.assertEqual(T.load(self.tdir)["id"], "a" * 32)
 
     def test_one_send_a_day_from_the_first_call_after_the_day_turns(self) -> None:
         sent: list[dict] = []

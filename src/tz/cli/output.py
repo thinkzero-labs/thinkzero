@@ -526,7 +526,7 @@ _SHORT = {  # the verb list and -h
     "world": "Same as a bare tz: one calm screen on a terminal (--all: the long view), JSON when piped. --screen: plain fleet screen, --agent: JSON snapshot",
     "init": "Wire this repo's hook, MCP and plugin to its fleet. --remove undoes it",
     "prompts": "Save what you type to agents here, on this machine only: on, off, show, clear",
-    "telemetry": "Anonymous daily usage counts: status to see what is sent, on, or off",
+    "telemetry": "Anonymous daily usage counts, off unless you turn them on: status to see what would be sent, on, or off",
     "scratch": "A throwaway fleet home: own HOME, TMPDIR, TZ_HOME. eval its exports, or tz scratch [DIR] -- CMD",
     "up": "Start a fleet daemon by hand (claim starts one for you)",
     "stop": "Stop the fleet daemon",

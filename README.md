@@ -150,7 +150,7 @@ Read the essay: [Coordination Engineering: Beyond the Harness](https://thinkzero
 | [Design](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/DESIGN.md) | What tz does in each harness, the open questions and the roadmap |
 | [Protocol](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/PROTOCOL.md) | The wire format, the Python SDK and the [MCP server](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/PROTOCOL.md#mcp-profiles--integrations) |
 | [Task sets](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/rl-task-set.md) | Mine a task set with many agents, one shard each |
-| [Telemetry](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/TELEMETRY.md) | The anonymous daily counts, and how to turn them off |
+| [Telemetry](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/TELEMETRY.md) | The anonymous daily counts, off unless you turn them on |
 | [Agent skill](https://github.com/thinkzero-labs/thinkzero/blob/main/skills/tz/SKILL.md) | The file that teaches an agent to use `tz` |
 | [Environments](https://github.com/thinkzero-labs/envs) | Tasks that check whether agents stay in sync when the plan changes |
 
