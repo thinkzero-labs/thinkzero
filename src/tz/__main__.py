@@ -92,6 +92,10 @@ def _cmd_stop(args: argparse.Namespace) -> int:
         print(f"tz stop: stopped the daemon of fleet {name} (pid {info['pid']}). The log is kept. Views like tz brief, tz agents, tz doctor and a bare tz do not start it again. tz claim, put, get, send and the other verbs that ask it do, or start it now: tz up", file=sys.stderr)
         return 0
     print(f"tz stop: fleet {name} has no running daemon. Check it: tz doctor", file=sys.stderr)
+    from .daemon.lifecycle import running_elsewhere
+
+    if up := running_elsewhere(args.home):  # each repo has its own, so this folder may just be the wrong one
+        print(f"running: {', '.join(n + (f' ({where})' if where else '') for n, where in up[:5])}{f' and {len(up) - 5} more' if len(up) > 5 else ''}. Stop one from anywhere: tz stop -f {up[0][0]}", file=sys.stderr)
     return 1
 
 
@@ -1356,8 +1360,8 @@ def _cmd_steer(args: argparse.Namespace) -> int:
     from .cli.output import fail
 
     if args.accept:
-        if args.text:
-            return fail("steer", "--accept takes a seat, not text", "tz steer --accept SEAT")
+        if args.text or args.about:
+            return fail("steer", f"--accept takes a seat, not {'text' if args.text else '--about'}", "tz steer --accept SEAT")
         return run_accept(args.fleet, args.home, args.accept)
     if not args.text:
         args.steer_parser.error("the following arguments are required: text")
@@ -1365,7 +1369,7 @@ def _cmd_steer(args: argparse.Namespace) -> int:
         text = _body_arg(args.text, None, "steer")
     except (OSError, ValueError) as err:
         return fail("steer", err, "tz steer -h")
-    return run_steer(args.fleet, args.home, text, answer=args.answer)
+    return run_steer(args.fleet, args.home, text, answer=args.answer, about=args.about)
 
 
 def _cmd_handoff(args: argparse.Namespace) -> int:
@@ -1991,7 +1995,7 @@ def build_parser() -> argparse.ArgumentParser:
     cl.add_argument("--mode", choices=("advisory", "exclusive", "quota"), default=None, help="advisory warns on overlap, exclusive refuses it, quota admits up to the scope's capacity (default: the fleet's policy for the scope, else advisory)")
     cl.add_argument("--capacity", type=int, default=None, help="With --mode quota and no fleet policy: how many agents may hold the scope at once (default 1). A later caller can only ask for less")
     cl.add_argument("--request-id", default=None, help="A key for safe retries: the same id returns the same live grant")
-    cl.add_argument("--depends-on", action="append", default=[], metavar="PATH=ETAG", help="A version this work was built on; the claim warns when that input has moved. Repeatable")
+    cl.add_argument("--depends-on", action="append", default=[], metavar="PATH[=ETAG]", help="A file this work is built on, at the version it has now. PATH=ETAG names another version. The claim warns when that input has moved, and a later tz done on it mails you. Repeatable")
     cl.set_defaults(fn=_cmd_claim)
 
     pu = sub.add_parser("put", help="Upsert a keyed claim; kind and priority follow the key prefix")
@@ -2081,6 +2085,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     st = sub.add_parser("steer", help="Change direction. Every seat reads it first in tz brief and in .tz/brief.md")
     st.add_argument("text", nargs="*", help="The direction, or - for stdin")
+    st.add_argument("--about", action="append", metavar="PATH", help="A file or folder the direction is about. When one changes, tz brief says so under the direction. A file named in the text counts without this (repeatable)")
     st.add_argument("--accept", metavar="SEAT", help="Steer with the proposal that seat stored when it could not steer (captains only)")
     st.add_argument("--answer", metavar="HANDOFF", help="This settles the decision that handoff asked for, e.g. handoff/claude-a")
     _world_flags(st)

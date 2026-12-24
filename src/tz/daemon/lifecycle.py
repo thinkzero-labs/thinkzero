@@ -864,6 +864,19 @@ def daemon_stop(fleet_name: str, home: str | None = None, wait: float = DEFAULT_
     raise TimeoutError(f"stand for {fleet_name!r} (pid {pid}) did not stop within {wait:g}s")
 
 
+def running_elsewhere(home: str | None = None) -> list[tuple[str, str]]:
+    """Each fleet under this home whose daemon runs, with one folder that uses it ("" when it has none on record)."""
+    from ..cli.handoff import roots_of
+    from .paths import default_home, valid_name
+
+    base = os.path.abspath(home if home is not None else default_home())
+    try:
+        names = sorted(n for n in os.listdir(base) if valid_name(n) and os.path.isfile(os.path.join(base, n, "log.jsonl")))
+    except OSError:
+        return []
+    return [(n, next(iter(sorted(roots_of(os.path.join(base, n)))), "")) for n in names if lock_holder_pid(os.path.join(base, n)) is not None]
+
+
 def start_daemon(
     program_path: str,
     *,

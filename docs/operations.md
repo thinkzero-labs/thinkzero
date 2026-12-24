@@ -37,6 +37,8 @@ tz claim src/auth/jwt.py "refresh rotation"
 tz put contract/jwt "Use EdDSA" --about src/auth/jwt.py
 ```
 
+To take a whole folder, claim `src/auth/`, `src/auth/*` or `src/auth/**`: all three cover every file under it. Any other pattern, like `src/*.py`, exits `2` and takes nothing.
+
 When a second agent in the same folder claims the same file, it receives the shared lease, stored contracts on that file, and exit code `3`:
 
 ```text
@@ -163,6 +165,8 @@ Run `tz launch` for a read-only check before starting another worker. It shows r
 If a response is lost, inspect the queue before repeating an offer. [Handoff rules](PROTOCOL.md#task-handoffs).
 
 ## Change direction without restarting a session
+
+When a `tz done` changes a file the direction is about, `tz brief` says so under it: `Changed since this was set: api/amount.py (alice, 2m ago). Read it first: the direction may be out of date there.` A direction is about the files its text names, by path or by file name, and those you give it: `tz steer "API amounts stay in dollars" --about api/amount.py`. A folder counts only with `--about`. A new direction starts clean. In `tz brief` a seat with a made-up name shows its harness too, as in `vekik (cursor)`.
 
 In the API session, run `tz sub --key intent/api/`. In your terminal, run `tz put intent/api/goal "Keep v1 working until the client ships"`. Update that same key when the plan changes.
 
@@ -356,7 +360,7 @@ tz thread add <name> k=v  # register a cloud thread tz cannot see, so seats see 
 tz me plan="…"            # publish or update your seat card. The model fills itself in where the harness tells its hooks (Claude Code 2.1.345, Codex, Cursor, Pi). Else add model=<id>
 tz brief                  # ready offers, unread mail, news, overlaps, lapsed leases and what other seats plan
 tz take --wait 3600       # stand ready when you are free: block until there is a task to take, exit 1 when none came
-tz claim <path> "intent"  # take a TTL lease (--mode exclusive | quota --capacity N | --depends-on P=ETAG)
+tz claim <path> "intent"  # take a TTL lease (--mode exclusive | quota --capacity N | --depends-on P)
 tz done <path> "summary"  # release a grant after verifying your change. An input that moved prints `stale input: ...`, still exit 0
 tz done "summary" --cites tz://fleet/claim/<id>  # also keep the revision this work acted on (repeatable). With a key, or a tz:// address nobody knows, it exits 2 and releases nothing
 tz put <key> "fact"       # store a singleton fact (--about <path> pins file SHA-256; --if-seq CAS)

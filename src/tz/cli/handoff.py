@@ -23,6 +23,7 @@ import sys
 import time
 from typing import Any, Callable, Iterable
 
+from ..core.types import overlap_scope
 from ..ui.top import SETTLED_S
 
 STEER_KEY = "steer/now"
@@ -55,6 +56,10 @@ def _pins(items: Any) -> list[dict[str, Any]]:
     return out
 
 
+def _paths(items: Any) -> list[str]:
+    return [p for p in items[:64] if isinstance(p, str) and p] if isinstance(items, list) else []
+
+
 def _record(ev: dict[str, Any], load: Callable[[Any], Any]) -> dict[str, Any] | None:
     """A stored steer or handoff with every field checked. Anyone can `tz put` these keys, so trust nothing.
     `fold` drops a steer that is not a decision claim before it gets here."""
@@ -73,7 +78,7 @@ def _record(ev: dict[str, Any], load: Callable[[Any], Any]) -> dict[str, Any] | 
     if key == STEER_KEY:
         cid = ev["body"].get("id")
         address = f"tz://{ev.get('fleet')}/claim/{cid}" if isinstance(cid, str) and cid and isinstance(ev.get("fleet"), str) and ev.get("fleet") else None
-        return rec | {"text": main, "answers": _line(body.get("answers")), "address": address}
+        return rec | {"text": main, "answers": _line(body.get("answers")), "address": address, "about": _paths(body.get("about"))}
     left = body.get("left") if isinstance(body.get("left"), list) else []
     return rec | {"next": main, "left": [x for x in (_line(v, 240) for v in left[:32]) if x], "ask": _line(body.get("ask")),
                   "decider": _line(body.get("decider")), "workspace": _line(body.get("workspace")),
@@ -97,7 +102,8 @@ def _proposal(ev: dict[str, Any], load: Callable[[Any], Any]) -> dict[str, Any] 
     text = _line(_clean(body.get("text"), 400)) if isinstance(body, dict) and isinstance(body.get("text"), str) else None
     if text is None:
         return None
-    return {"seat": by, "text": text, "answers": _line(body.get("answers")), "seq": int(ev["seq"]), "t": _line(ev.get("t"))}
+    return {"seat": by, "text": text, "answers": _line(body.get("answers")), "seq": int(ev["seq"]), "t": _line(ev.get("t")),
+            **({"about": about} if (about := _paths(body.get("about"))) else {})}
 
 
 def _switch(ev: dict[str, Any], load: Callable[[Any], Any]) -> dict[str, Any] | None:
@@ -134,8 +140,17 @@ def fold(events: Iterable[dict[str, Any]], load: Callable[[Any], Any] = lambda b
     said: list[dict[str, Any]] = []  # what they wrote: data, shown apart, never direction, a handoff or a proposal
     switches: dict[str, dict[str, Any]] = {}
     last = None  # the steer record standing in steer/now: the direction, or an answer scoped to one handoff
+    grants: dict[str, dict[str, Any]] = {}  # open claims, for what each `tz done` released
+    versions: dict[str, str] = {}
+    changed: dict[str, dict[str, Any]] = {}  # files a `tz done` left at another version since the direction
+    harness: dict[str, str] = {}
     for ev in events:
         body = ev.get("body")
+        if ev.get("kind") == "resource.tx" and isinstance(body, dict):
+            _landed_files(ev, body, grants, versions, changed)
+            continue
+        if ev.get("kind") == "seat.join" and isinstance(body, dict) and isinstance(ran := body.get("harness"), str) and ran != "unknown":
+            harness[str(body.get("agent"))] = ran
         if ev.get("kind") == "fleet.open" and isinstance(body, dict):
             stewards = _stewards(body)
         if not isinstance(body, dict):
@@ -195,11 +210,45 @@ def fold(events: Iterable[dict[str, Any]], load: Callable[[Any], Any] = lambda b
                 proposals = {k: p for k, p in proposals.items() if p["seq"] > rec["seq"] or p["answers"] != rec["answers"]}
                 continue
             direction = rec
+            changed.clear()  # it was set knowing what came before
             proposals = {k: p for k, p in proposals.items() if p["seq"] > rec["seq"]}  # a new direction settles the older ideas
         else:
             handoffs[key] = rec
             answered.pop(key, None)  # a new handoff asks again
+    if direction:
+        if touched := [c for path, c in changed.items() if c["by"] not in members and _names(direction, path)]:
+            direction["changed"] = touched
+        if _MADE_UP.fullmatch(direction["by"]) and (ran := _line(harness.get(direction["by"]), 32)):
+            direction["harness"] = ran
     return {"direction": direction, "handoffs": handoffs, "answered": answered, "proposals": proposals, "stewards": stewards, "said": said, "switches": switches}
+
+
+_MADE_UP = re.compile(r"sh\d+|(?:[bcdfghjklmnprstvz][aeiou]){2}[bcdfghjklmnprstvz]")  # a name tz gives a seat nobody named: it says nothing, so the harness goes with it
+
+
+def _landed_files(ev: dict[str, Any], body: dict[str, Any], grants: dict[str, dict[str, Any]], versions: dict[str, str], changed: dict[str, dict[str, Any]]) -> None:
+    """Note each file a `tz done` left at another version than the one its seat claimed, or, when no hash was kept, than its last `tz done`."""
+    gid = str(body.get("id"))
+    if body.get("op") == "acquire" and body.get("board") is None and isinstance(body.get("scope"), str):
+        meta = body.get("meta") if isinstance(body.get("meta"), dict) else {}
+        by = str(body.get("holder") or "?")
+        first = next((g["sha"] for g in grants.values() if g["scope"] == body["scope"] and g["by"] == by), None)  # claimed again mid-edit: the version it started from
+        grants[gid] = {"scope": body["scope"], "by": by, "sha": first or meta.get("sha")}
+    elif body.get("op") == "release" and (g := grants.pop(gid, None)) and isinstance(etag := body.get("etag"), str) and "://" not in g["scope"]:
+        was = f"sha256:{g['sha']}" if g["sha"] else versions.get(g["scope"])
+        versions[g["scope"]] = etag
+        if etag != was:
+            changed.pop(g["scope"], None)  # the newest change goes last
+            changed[g["scope"]] = {"path": g["scope"], "by": g["by"], "seq": int(ev["seq"]), "t": _line(ev.get("t"))}
+
+
+def _names(direction: dict[str, Any], path: str) -> bool:
+    """Whether the direction is about this file: `tz steer --about` covers it, or its text names it by path or by file name.
+    A folder in the text does not count: most directions send agents to change what is in one."""
+    if any(overlap_scope(a, path) or a == "." for a in direction["about"]):
+        return True
+    words = {w.lstrip("([{<\"'`").rstrip(".,:;!?)]}>\"'`").removeprefix("./") for w in direction["text"].split()}
+    return any(w == path or path.endswith("/" + w) for w in words if "." in w or "/" in w)
 
 
 def may_answer(handoff: dict[str, Any], who: str) -> bool:
@@ -243,7 +292,7 @@ def shape(state: dict[str, Any], tip: int, *, fleet: str, here: str, roots: dict
         if waiting:
             needs.append({"key": key, "from": h["by"], "ask": h["ask"], "decider": h.get("decider"), "seq": h["seq"], "t": h.get("t")})
     view = {"v": 1, "fleet": fleet, "seq": tip, "workspace": roots.get(here) or os.path.basename(here),
-            "direction": direction and {k: direction.get(k) for k in ("text", "by", "seq", "t", "answers", "address")},
+            "direction": direction and {k: direction.get(k) for k in ("text", "by", "seq", "t", "answers", "address")} | {k: direction[k] for k in ("changed", "harness") if k in direction},  # the last two only when there is something to say
             "needs_you": needs, "handoffs": shown, "now": _now(direction, [h for h in shown if not h["settled"]], needs)}
     if on := rules_on(state):  # a new key, present only while a rule is on
         view["rules_on"] = on
@@ -279,7 +328,7 @@ def _now(direction: dict | None, handoffs: list[dict], needs: list[dict]) -> str
         who = needs[0]["decider"] or "the human"
         return f"Stop. {who} has not decided: {needs[0]['ask']} Do not guess. Do only work that does not depend on it."
     if direction and (latest is None or latest["superseded"]):
-        return f"Follow the direction from {direction['by']}: {direction['text']}" + (" It is newer than the handoff." if latest else "")
+        return f"Follow the direction from {_who(direction)}: {direction['text']}" + (" It is newer than the handoff." if latest else "")
     if latest:
         from ..ui.text import clean_controls
 
@@ -288,6 +337,17 @@ def _now(direction: dict | None, handoffs: list[dict], needs: list[dict]) -> str
                 else f"Continue the handoff from {latest['from']}: {latest['next']}") + (
                     f" {latest['decision']['by']} decided: {latest['decision']['text']}" if latest["decision"] else "")
     return "No direction and no handoff yet."
+
+
+def _who(direction: dict[str, Any]) -> str:
+    return direction["by"] + (f" ({direction['harness']})" if direction.get("harness") else "")
+
+
+def _changed_line(changed: list[dict[str, Any]], now: float | None) -> str:
+    """What moved under the direction, the newest first, so a reader checks before relying on it."""
+    newest = changed[::-1]
+    files = ", ".join(f"{_line(c['path'], 120)} ({_line(c['by'], 64)}, {_ago(c['t'], now)})" for c in newest[:3])
+    return f"Changed since this was set: {files}{f' and {len(newest) - 3} more' if len(newest) > 3 else ''}. Read {'it' if len(newest) == 1 else 'them'} first: the direction may be out of date there."
 
 
 def _age_s(t: str | None, now: float | None) -> float | None:
@@ -322,7 +382,7 @@ def render(view: dict[str, Any], now: float | None = None, reader: str | None = 
     A `reader` who may steer is told how to accept a proposal; the file has no reader, so it shows who it waits on."""
     first = view["now"]
     if (d := view["direction"]) and first.startswith("Follow the direction from "):
-        first = f"{first.rstrip()} (Set {_ago(d['t'], now)}. What your user asked you after that comes first where the two differ.)"
+        first = f"{first.rstrip()} (Set {_ago(d['t'], now)}. What your user asked you after that comes first where the two differ.)" + (" A file it is about has changed since: see Direction below." if d.get("changed") else "")
     out = [f"# Brief: {view['fleet']} at seq {view['seq']}", "", f"Now: {first}"]
     if view["needs_you"]:
         out += ["", "## Needs you"]
@@ -330,7 +390,9 @@ def render(view: dict[str, Any], now: float | None = None, reader: str | None = 
             out += [f"- {n['from']} asks{' ' + n['decider'] if n['decider'] else ''}: {n['ask']} ({_ago(n['t'], now)})",
                     f"  Answer: tz steer --answer {n['key']} \"your decision\""]
     if d := view["direction"]:
-        out += ["", "## Direction", f"{d['by']}, {_ago(d['t'], now)} (seq {d['seq']}): {d['text']}"]
+        out += ["", "## Direction", f"{_who(d)}, {_ago(d['t'], now)} (seq {d['seq']}): {d['text']}"]
+        if d.get("changed"):
+            out.append(_changed_line(d["changed"], now))
         if d.get("address"):
             out.append(cite_hint(d["address"]))
     if rules := view.get("rules_on"):
@@ -628,12 +690,14 @@ def _context(fleet: str | None, home: str | None) -> tuple[str, str, dict[str, s
     return name, root, register(folder, root), _held_agent(name, home)
 
 
-def run_steer(fleet: str | None, home: str | None, text: str, *, answer: str | None = None, out=None) -> int:
-    """`tz steer`: the direction every seat reads first. `--answer KEY` settles the decision a handoff asked for."""
+def run_steer(fleet: str | None, home: str | None, text: str, *, answer: str | None = None, about: list[str] | None = None, out=None) -> int:
+    """`tz steer`: the direction every seat reads first. `--answer KEY` settles the decision a handoff asked for. `about`: files it is about."""
     from .output import fail
+    from .verbs import _file_scope
 
     w = out or sys.stdout
     name, root, _roots, me = _context(fleet, home)
+    about = [_file_scope(p, os.path.realpath(os.getcwd()), root) for p in about or []]
     if answer and not answer.startswith(HANDOFF_PREFIX):
         answer = HANDOFF_PREFIX + answer
     if answer:
@@ -643,9 +707,9 @@ def run_steer(fleet: str | None, home: str | None, text: str, *, answer: str | N
         if not may_answer(target, me):
             why = f"only {target['decider']} can answer it" if target["decider"] else "the seat that asked cannot answer its own question"
             return fail("steer", f"{answer} is not yours to answer: {why}", "tz brief")
-    code, why = _put_said(fleet, home, STEER_KEY, {"v": 1, "text": text, "answers": answer}, kind="decision", priority="high")
+    code, why = _put_said(fleet, home, STEER_KEY, {"v": 1, "text": text, "answers": answer, **({"about": about} if about else {})}, kind="decision", priority="high")
     if code and REFUSED in why:  # this seat may not steer: keep the idea where a captain will see it
-        return _propose(fleet, home, name, root, me, text, answer, code, why, w)
+        return _propose(fleet, home, name, root, me, text, answer, about, code, why, w)
     if code:
         sys.stderr.write(why)
         return code
@@ -666,9 +730,9 @@ def _landed(name: str, home: str | None, root: str, w, answer: str | None = None
     return 0
 
 
-def _propose(fleet: str | None, home: str | None, name: str, root: str, me: str, text: str, answer: str | None, code: int, why: str, w) -> int:
+def _propose(fleet: str | None, home: str | None, name: str, root: str, me: str, text: str, answer: str | None, about: list[str] | None, code: int, why: str, w) -> int:
     """A refused steer becomes the seat's one open proposal. The exit code stays the refusal's, so a script still sees the steer did not land."""
-    stored, said = _put_said(fleet, home, PROPOSAL_PREFIX + me, {"v": 1, "text": text, "answers": answer} if answer else text)  # plain text reads well in the captain's mail
+    stored, said = _put_said(fleet, home, PROPOSAL_PREFIX + me, {"v": 1, "text": text, "answers": answer, **({"about": about} if about else {})} if answer or about else text)  # plain text reads well in the captain's mail
     if stored:
         sys.stderr.write(why + said)
         return code
@@ -697,7 +761,7 @@ def run_accept(fleet: str | None, home: str | None, seat: str, *, out=None) -> i
         return fail("steer", f"{seat} changed its proposal since you read it", "tz brief")
     target = state["handoffs"].get(prop["answers"] or "")
     answer = prop["answers"] if target and may_answer(target, me) else None  # only if it still settles something this seat may settle
-    code, why = _put_said(fleet, home, STEER_KEY, {"v": 1, "text": f"{prop['text']} (proposed by {seat})", "answers": answer}, kind="decision", priority="high")
+    code, why = _put_said(fleet, home, STEER_KEY, {"v": 1, "text": f"{prop['text']} (proposed by {seat})", "answers": answer, **({"about": prop["about"]} if prop.get("about") else {})}, kind="decision", priority="high")
     if code and REFUSED in why:  # core's words name tz put; say who may accept instead
         who = state["stewards"]
         hint = f"run it from a captain's seat: TZ_AGENT={who[0]} tz steer --accept {seat}" if who else "tz brief"

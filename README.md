@@ -71,7 +71,7 @@ tz done "sessions moved"            # release your files and record HEAD
 Two agents can edit different files, both claims succeed and the merge is clean, yet the client sends dollars to an API that now takes cents. If the client's agent names the API as an input, tz mails it when the API change ships:
 
 ```sh
-tz claim web/client.py "build the client" --depends-on api/amount.py=sha256:8170720d…
+tz claim web/client.py "build the client" --depends-on api/amount.py
 ```
 
 Before a result lands, an agent can also check that the plan it read is still current. [How that check works](https://github.com/thinkzero-labs/thinkzero/blob/main/docs/ARCHITECTURE.md#the-room-changed)

@@ -15,7 +15,7 @@ from datetime import datetime
 from typing import Any, TextIO
 
 from ..core.log import read_log
-from ..core.types import NOT_YOURS, SYSTEM_NAMES, overlap_scope, valid_name
+from ..core.types import NOT_YOURS, SYSTEM_NAMES, overlap_scope, valid_name, whole_folder
 from ..core.values import is_ref
 from ..daemon.paths import fleet_dir, fleet_log_path
 from ..daemon.process import git_dirty_or_none, git_dirty_paths, git_text
@@ -785,17 +785,33 @@ def run_claim(fleet: str | None, home: str | None, target: str | list[str], inte
     if ttl is not None and not float(ttl) > 0:
         return fail("claim", f"--ttl must be above 0, got {ttl:g}", f"tz claim {typed[0]} --ttl 600", out)
     mode = "exclusive" if exclusive else mode
+    literal = [os.path.lexists(os.path.join(work, t)) for t in typed]  # a file may have `*` in its name
+    typed = [t if there else whole_folder(t) for t, there in zip(typed, literal)]
+    if odd := next((t for t, there in zip(typed, literal) if not there and not solo and _is_pattern(t)), None):  # --solo is an edit hook, and its path is a file's name
+        folder = odd.partition("*")[0].rpartition("/")[0]
+        return fail("claim", f"{odd} is a pattern, and a claim takes files or a whole folder, so nothing was claimed", f"tz claim {shlex.quote(folder + '/') if folder else '<path> <path>'}, or name each file", out)
     deps: dict[str, str] = {}
+    bare: list[str] = []  # inputs named without a version: tz reads it
+    read: dict[str, str] = {}
     for dep in depends_on or []:  # the version of an input this work was built on
         dep_scope, eq, dep_etag = dep.partition("=")
-        if not (eq and dep_scope.strip() and dep_etag.strip()):
-            return fail("claim", f"--depends-on wants <path>=<etag>, got {dep!r}", f"tz claim {typed[0]} --depends-on src/api.py=sha256:...", out)
-        deps[dep_scope.strip()] = dep_etag.strip()
+        if dep.strip() and (not eq or os.path.isfile(os.path.join(work, dep.strip()))):
+            bare.append(dep.strip())
+        elif not (dep_scope.strip() and dep_etag.strip()):
+            return fail("claim", f"--depends-on wants a path, or <path>=<version>, got {dep!r}", f"tz claim {typed[0]} --depends-on src/api.py", out)
+        else:
+            deps[dep_scope.strip()] = dep_etag.strip()
     named = [t for t in typed if "://" in t]  # gpu://host/0, branch://main: a resource that is not a file
     if named and len(named) != len(typed):
         return fail("claim", "files and scheme:// resources go on separate claims", f"tz claim {named[0]}", out)
     if named:
-        return _claim_held(fleet, home, cwd, w, out, list(dict.fromkeys(typed)), {}, intent, work, ttl, mode, deps, files=False, capacity=capacity, request_id=request_id, solo=solo)
+        if bare:
+            here = os.path.realpath(work)
+            try:
+                deps |= (read := _input_versions(bare, here, git_top(here) or worktree_root(here), fleet, home, cwd))
+            except ValueError as err:
+                return fail("claim", err, f"tz claim {typed[0]} --depends-on <path>=<version>", out)
+        return _claim_held(fleet, home, cwd, w, out, list(dict.fromkeys(typed)), {}, intent, work, ttl, mode, deps, files=False, capacity=capacity, request_id=request_id, solo=solo, read=read)
     real_work = os.path.realpath(work)
     spots = [os.path.normpath(os.path.join(real_work, raw)) for raw in typed]
     tops = {git_top(spot) or worktree_root(work) for spot in spots}
@@ -809,6 +825,11 @@ def run_claim(fleet: str | None, home: str | None, target: str | list[str], inte
         except Exception:
             known = set()
         deps = {_file_scope(dep, real_work, root, known): tag for dep, tag in deps.items()}
+    if bare:
+        try:
+            deps |= (read := _input_versions(bare, real_work, root, fleet, home, cwd))
+        except ValueError as err:
+            return fail("claim", err, f"tz claim {typed[0]} --depends-on <path>=<version>", out)
     targets: list[str] = []
     labels: dict[str, str] = {}
     for raw, typed_spot in zip(typed, spots):
@@ -834,7 +855,42 @@ def run_claim(fleet: str | None, home: str | None, target: str | list[str], inte
             else:
                 repo_name = os.path.basename(root.rstrip(os.sep))
                 labels[rel] = f"{repo_name}/" if rel == "." else f"{repo_name}/{rel}"
-    return _claim_held(fleet, home, cwd, w, out, list(dict.fromkeys(targets)), labels, intent, root, ttl, mode, deps, files=True, capacity=capacity, request_id=request_id, solo=solo)
+    return _claim_held(fleet, home, cwd, w, out, list(dict.fromkeys(targets)), labels, intent, root, ttl, mode, deps, files=True, capacity=capacity, request_id=request_id, solo=solo, read=read)
+
+
+def _is_pattern(scope: str) -> bool:
+    """`src/*.py` would be held as a file of that name and meet no other claim. `*` is only for a whole folder: `src/*`, or `*` for the repo."""
+    path = scope.partition("://")[2] or scope
+    path = path.partition("#")[0]
+    return "*" in path.removesuffix("/*") and not (path == "*" and "://" not in scope)
+
+
+def _input_versions(bare: list[str], work: str, root: str, fleet: str | None, home: str | None, cwd: str | None) -> dict[str, str]:
+    """`--depends-on PATH` with no version: the file's sha256 as it stands here, the same version `tz done` records.
+
+    Where the last `tz done` of that file ran in this same checkout and the file has changed since, someone is at work on
+    it: its last finished version is the input, so the claim is not told it is behind, and the next `tz done` mails it. A
+    name that is no file here, like `artifact://x`, takes the version its last `tz done` recorded. ValueError when there is none.
+    """
+    from ..daemon.autostart import _file_sha
+
+    try:
+        known = LeaseStore(resolve_repo_fleet(cwd, fleet=fleet)[0], home=home).versions()
+    except Exception:
+        known = {}
+    out: dict[str, str] = {}
+    for raw in bare:
+        scope = _file_scope(raw, work, root, set(known))
+        spot = os.path.normpath(os.path.join(work, raw))
+        sha = None if "://" in raw else _file_sha(os.path.dirname(spot), os.path.basename(spot))
+        etag, by_root = known.get(scope, (None, None))
+        if sha and not (etag and by_root and os.path.realpath(by_root) == (git_top(spot) or root)):
+            etag = f"sha256:{sha}"
+        if not etag:
+            why = "is a folder" if os.path.isdir(spot) else "is too big for tz to hash" if os.path.isfile(spot) else "is no file here, and no tz done recorded a version of it"
+            raise ValueError(f"--depends-on {raw} {why}, so it needs a version")
+        out[scope] = etag
+    return out
 
 
 def _file_scope(raw: str, work: str, root: str, known: set[str] | frozenset[str] = frozenset()) -> str:
@@ -886,8 +942,8 @@ def _about(target: str, label: str, root: str) -> list[str]:
 
 
 def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO, out: TextIO | None, targets: list[str], labels: dict[str, str],
-                intent: str, work: str, ttl: float | None, mode: str | None, deps: dict[str, str], *, files: bool, capacity: int | None = None, request_id: str | None = None, solo: bool = False) -> int:
-    """Take the grants, say who else is there, and leave a findable claim record."""
+                intent: str, work: str, ttl: float | None, mode: str | None, deps: dict[str, str], *, files: bool, capacity: int | None = None, request_id: str | None = None, solo: bool = False, read: Collection[str] = ()) -> int:
+    """Take the grants, say who else is there, and leave a findable claim record. `read`: the inputs whose version tz read itself."""
     shown = " ".join(labels.get(t, t) for t in targets)
     try:
         name = auto_join(fleet, home, cwd)
@@ -945,6 +1001,8 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
     if "." in targets:  # a worktree's top folder is the whole repo, so the claim covers every worktree and the main checkout
         print(f"note: {labels.get('.', '.')} is the whole repo, so this claim covers every worktree of it. Claim the files you will edit instead.", file=w)
     print(f"not exclusive: {', '.join(others)} hold{'s' if len(others) == 1 else ''} {', '.join(theirs[:4]) or shown}{' (+' + str(len(theirs) - 4) + ')' if len(theirs) > 4 else ''}, which meets your claim. It is shared ({held}). Do not edit those until they are done or say yes" if others and not in_quota else f"ok claim {shown} {held}" + (f". Also holding a place: {', '.join(others)}" if others else ""), file=w)
+    for dep in read:
+        print(f"built on {dep} {deps[dep][:19]}{'…' if len(deps[dep]) > 19 else ''}", file=w)
     try:  # a log entry too, so `tz find --about` and other repos' readers see the claim; `tz done` withdraws it
         calls = [("publish", {"claim": {"kind": "evidence", "priority": "low", "body": intent or "claim"},
                               "key": f"claim/{agent}/{labels.get(t, t)}", "about": _about(t, labels.get(t, t), work) if files else [t]}) for t in targets]
@@ -1697,6 +1755,7 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
     Returns None when `token` is neither, so the caller treats it as a summary. A released path is added to `freed`.
     With `cites` a key is refused and stays open: closing a record is not work, so there is no done record to cite on.
     """
+    token = token if os.path.lexists(os.path.join(cwd or os.getcwd(), token)) else whole_folder(token)  # as tz claim spelled it
     try:
         name = auto_join(fleet, home, cwd)
         agent = _held_agent(name, home)

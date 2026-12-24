@@ -69,6 +69,8 @@ tz done exp://l2 --etag run-v2 --produces artifact://ckpt      # name the versio
 tz claim artifact://eval "eval" --depends-on artifact://ckpt=run-v2   # say what you built on
 ```
 
+For a file, `--depends-on api/amount.py` is enough: tz reads its version. A folder is `src/`, `src/*` or `src/**`. Any other pattern, like `src/*.py`, exits `2` and takes nothing.
+
 Use `--mode exclusive` for what git cannot merge: a deploy, a port, a database, a generated file. `tz done` records a file's `sha256` as its version. While you hold a claim with `--depends-on`, a later `tz done` on that input mails you the new version.
 
 ## Questions and answers
