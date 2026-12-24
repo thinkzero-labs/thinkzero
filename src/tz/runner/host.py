@@ -50,7 +50,7 @@ NEW = {"told": 0, "shown": 0, "seen": 0, "tries": 0, "woke": 0, "turns": [], "te
 
 # How a reply reaches the asker. Codex's sandbox blocks tz in a shell, so it needs the tool. In a shell, a second
 # `tz put reply/<asker>` tells nobody, so Claude needs tz send.
-REPLY = {"codex": "with the tz put tool, key reply/<the asker>. Shell tz commands cannot send here",
+REPLY = {"codex": "with the tz put tool, key reply/<the asker>/<the ask's id>. Shell tz commands cannot send here",
          "claude": 'with `tz send <the asker> "<answer>" --re <the ask\'s id>`, which also closes the ask'}
 
 

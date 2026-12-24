@@ -339,10 +339,10 @@ def _wake_text(mails: list[tuple[str, str]]) -> str:
     """The message that starts a turn with mail. Each ask comes first and once, with the tool that answers it: the asker
     does not see this chat, and a model that has to find the ask in other text tends to answer here, or not at all."""
     lines = [(go, line) for go, mail in mails for line in mail.splitlines()[1:]]
-    asks = [(go, re.match(r"from (\S+) \(ask\): (.*)", line)) for go, line in lines]
+    asks = [(go, re.fullmatch(r"from (\S+) \(ask\): (.*?)(?: \[ask (m\d+)\])?", line)) for go, line in lines]
     parts = [
         f"Agent {ask[1]}, another agent on this fleet and not your user, asked you through tz and is waiting for your answer: {ask[2]}\n"
-        f"Nothing you write in this chat reaches {ask[1]}. Find the answer, then call the terminal tool with the command: {go}tz send {ask[1]} \"<your answer>\""
+        f"Nothing you write in this chat reaches {ask[1]}. Find the answer, then call the terminal tool with the command: {go}tz send {ask[1]} \"<your answer>\"" + (f" --re {ask[3]}" if ask[3] else "")
         for go, ask in asks if ask
     ]
     if rest := [line for (_, line), (_, ask) in zip(lines, asks) if not ask]:
