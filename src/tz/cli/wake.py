@@ -272,6 +272,19 @@ def _receive(fleet: str, home: str | None, seat: str) -> list[dict[str, Any]] | 
     return [{"id": m.get("id"), "from": m.get("from"), "ask": m.get("ask") and not m.get("answered_by"), "body": _text(m.get("body"))} for m in got if isinstance(m, dict)]
 
 
+def _shown_unread(fleet: str, home: str | None, seat: str, add: Collection[str] = ()) -> set[str]:
+    """Ids of the mail a wait printed while the daemon was out of reach, so it is still unread there: a link to another
+    machine that stalls for half a second, or a sandbox. With `add` they are kept, the newest 200."""
+    from .inbox import load_seen, save_seen
+
+    note = f"shown.{seat}"
+    had = load_seen(fleet, home, note).get("ids")
+    ids = [i for i in had if isinstance(i, str)] if isinstance(had, list) else []
+    if add:
+        save_seen(fleet, home, note, ids=[*ids, *add][-200:])
+    return {*ids, *add}
+
+
 def _mark_read(fleet: str, home: str | None, seat: str, ids: list[str]) -> None:
     """Mark these messages read, and no other: a `read` of one counts as having it once the seat's next call comes."""
     _calls(fleet, home, seat, [*(("read", {"address": make_address(fleet, "msg", i)}) for i in ids), ("agents", {})])
@@ -334,6 +347,11 @@ def wait_rows(name: str, home: str | None, seat: str, *, everything: bool = Fals
             got = _receive(name, home, seat) if up else None
             if got is None:  # not received: show only mail newer than this wait, or each arm prints the old mail again
                 rows = [r for r in rows if r["seq"] > start]
+            told = _shown_unread(name, home, seat)
+            if got is None and rows:
+                _shown_unread(name, home, seat, [r["id"] for r in rows])
+            elif got and told:  # shown by a wait that could not reach the daemon, and only now marked read: say each once
+                got = [r for r in got if r["id"] not in told]
             if got != [] and (got is not None or rows):  # [] means another call of this seat read it first
                 return (_quotes(name, home, got), True) if got is not None else (_quotes(name, home, [{**r, "body": mail.bodies.get(r["id"], r["head"])} for r in rows]), False)
         if due is not None and (line := due()):

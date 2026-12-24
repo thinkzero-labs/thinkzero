@@ -13,6 +13,7 @@ import time
 from typing import Any
 
 MARK = "(to every seat) "
+SESSION_ENDED = "left: session ended"  # how the SessionEnd hook closes a seat (hooks/install.py)
 WINDOW_S = 600  # the same text again within ten minutes is a retry, not a new message
 
 
@@ -22,6 +23,15 @@ def recipients(rows: list[dict[str, Any]], me: str | None, *, every: bool = Fals
 
     shown = rows if every else pick(rows)
     return sorted(r["seat"] for r in shown if not r.get("closed") and r.get("joined", True) and r["seat"] != me)
+
+
+def resting(rows: list[dict[str, Any]], me: str | None) -> list[str]:
+    """Seats whose harness session ended in the last day. The agent did not say it was done, as `tz leave` does: a loop of
+    `claude -p --resume` ends a session after each turn. The message waits in the mail of the session that comes back."""
+    from .agents import OLD_S
+
+    return sorted(r["seat"] for r in rows if str(r.get("closed") or "").startswith(SESSION_ENDED) and r.get("joined", True)
+                  and r["acted_s"] is not None and r["acted_s"] <= OLD_S and r["seat"] != me)
 
 
 def key_for(text: str, now: float, seat: str) -> str:
@@ -72,7 +82,9 @@ def run_broadcast(args: Any, text: str, *, every: bool = False) -> int:
     except (KeyError, TypeError, ValueError, AttributeError):
         return fail("broadcast", "the log has a damaged entry, so the seats cannot be listed", "tz doctor")
     me = _held_agent(args.fleet, args.home)  # the seat the daemon will send as
-    to = recipients(seat_rows(snap, core, now, cards_from(events)), me, every=every)
+    rows = seat_rows(snap, core, now, cards_from(events))
+    asleep = resting(rows, me)
+    to = recipients(rows, me, every=every) + asleep
     if not to:
         hint = "tz agents --all" if every else f'tz broadcast --all "{text[:40]}"'
         print(f"tz broadcast: no other {'open' if every else 'active'} seat on fleet {args.fleet}, so nothing was sent. Try: {hint}", file=sys.stderr)
@@ -100,7 +112,9 @@ def run_broadcast(args: Any, text: str, *, every: bool = False) -> int:
         print(json.dumps({"sent": sent, "already": done_before, "refused": refused}))
         return 2 if refused else 0
     if sent:
-        print(f"ok sent to {len(sent)} seat{'s' * (len(sent) != 1)} as {me}: {', '.join(sent)}" + (f" ({len(done_before)} already had it)" if done_before else "") + ". Replies come to you: tz recv")
+        later = [seat for seat in sent if seat in asleep]
+        print(f"ok sent to {len(sent)} seat{'s' * (len(sent) != 1)} as {me}: {', '.join(sent)}" + (f" ({len(done_before)} already had it)" if done_before else "") + ". Replies come to you: tz recv"
+              + (f"\nsession ended: {', '.join(later)}. The message waits for {'it' if len(later) == 1 else 'them'} to come back" if later else ""))
     if refused:
         print(f"tz broadcast: {len(refused)} refused: {'; '.join(refused)}. Check them: tz agents --all", file=sys.stderr)
         return 2
