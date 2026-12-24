@@ -180,6 +180,7 @@ class Server:
         self._live: dict[str, _LiveSeat] = {}
         self._side: dict[socket.socket, _LiveSeat] = {}  # a seat's earlier connections that are still being served
         self._reattached: set[str] = set()
+        self._handing: dict[str, threading.Lock] = {}  # seat -> held from a reply being written until its read mark is kept
         self._seen: dict[str, float] = {}
         self._born = time.monotonic()
         self.last_activity = self._born  # any hello or call; the stand's idle exit reads it
@@ -851,6 +852,23 @@ class Server:
             entry["cursor"] = dict(cursor)
             _save_seats_atomic(self.seats_path, self._kept)
 
+    def _hand_lock(self, seat_id: str) -> threading.Lock:
+        with self._lock:
+            return self._handing.setdefault(seat_id, threading.Lock())
+
+    @contextlib.contextmanager
+    def _handed(self, seat_id: str) -> Iterator[None]:
+        """Wait until the seat's last reply and its read mark are both out. A seat's next command is a new connection, and it
+        can come between the two: it then starts from the old mark, and the mail that reply carried is handed over again.
+        A reply a slow reader has not taken holds the next command back for two seconds at most."""
+        lock = self._hand_lock(seat_id)
+        held = lock.acquire(timeout=2.0)
+        try:
+            yield
+        finally:
+            if held:
+                lock.release()
+
     def _run_mcp_connection(self, conn: socket.socket, hello: dict, rest: bytes) -> None:
         # What this connection writes names the harness session that opened it. It is not `session`, which picks the seat
         trace = clean_trace(hello.get("trace"))
@@ -895,7 +913,10 @@ class Server:
         trace = clean_trace(hello.get("trace"))
 
         if isinstance(req_seat, str) and req_seat:
-            return self._attach_reconnect(conn, ticket, req_seat, session, transcript)
+            if req_seat not in self._kept:  # refused there, and an unknown name leaves no lock behind
+                return self._attach_reconnect(conn, ticket, req_seat, session, transcript)
+            with self._handed(req_seat):
+                return self._attach_reconnect(conn, ticket, req_seat, session, transcript)
         try:
             payload = verify_ticket(self.key, ticket, self.fleet.name, check_exp=True)
         except TicketError as err:
@@ -1041,7 +1062,7 @@ class Server:
                 conn.sendall(raw)
 
         on_cursor = (lambda cur: self._persist_cursor(seat_id, cur)) if kept else None
-        session = McpSession(self.fleet, self.fleet_dir, agent, token, cursor=saved_cursor, on_cursor=on_cursor)
+        session = McpSession(self.fleet, self.fleet_dir, agent, token, cursor=saved_cursor, on_cursor=on_cursor, handing=self._hand_lock(seat_id) if kept else None)
         tool_q: queue.Queue[dict | None] = queue.Queue()
 
         def worker() -> None:
