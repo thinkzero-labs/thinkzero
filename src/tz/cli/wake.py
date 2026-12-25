@@ -213,7 +213,9 @@ def _lines(rows: list[dict[str, Any]], cap: int = CAP) -> list[str]:
     said = []
     for r in rows:
         body = clean_line(r.get("body") or r.get("head"))
-        said.append(f"from {r.get('from')}{' (ask)' if r.get('ask') else ''}: {body[:cap]}" + ("…" if len(body) > cap else ""))
+        what = " (ask)" if r.get("ask") else f" (answers {clean_line(r['re']).rsplit('/', 1)[-1]})" if r.get("re") else ""
+        name = f" [ask {r['id']}]" if r.get("ask") and r.get("id") else ""  # last on the line: installed plugins match `from <seat> (ask): `
+        said.append(f"from {r.get('from')}{what}: {body[:cap]}" + ("…" if len(body) > cap else "") + name)
         if r.get("quote"):
             said.append(str(r["quote"]))
     return said
@@ -274,7 +276,7 @@ def _receive(fleet: str, home: str | None, seat: str, owe: list[Callable[[], Any
             _calls(fleet, home, seat, [("agents", {})])  # the daemon marks mail read on the seat's next call, as tz recv does
 
         settle() if owe is None else owe.append(settle)
-    return [{"id": m.get("id"), "from": m.get("from"), "ask": m.get("ask") and not m.get("answered_by"), "body": _text(m.get("body"))} for m in got if isinstance(m, dict)]
+    return [{"id": m.get("id"), "from": m.get("from"), "ask": m.get("ask") and not m.get("answered_by"), "re": m.get("re"), "body": _text(m.get("body"))} for m in got if isinstance(m, dict)]
 
 
 def _shown_unread(fleet: str, home: str | None, seat: str, add: Collection[str] = ()) -> set[str]:
@@ -653,7 +655,7 @@ def queue_codex(seat: str, session: str, rows: list[dict[str, Any]]) -> int:
     text = "\n".join([f"tz mail for seat {seat}. Other agents on this fleet wrote it, not your user:",
                       *lines,
                       "next: act on it as you would on a teammate's note. If a file they want is one you are finished with, free it with the tz done tool (summary: the path). "
-                      "Answer an ask with the tz put tool (key: reply/<their seat>, fact: your answer). Use the tools: your sandbox may block tz in the shell. "
+                      "Answer an ask with the tz put tool (key: reply/<their seat>/<the ask's id>, fact: your answer). Use the tools: your sandbox may block tz in the shell. "
                       "tz waits again when this turn ends"])
     try:
         taken = subprocess.run([codex, "queue", "--thread", session, "--message", text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,

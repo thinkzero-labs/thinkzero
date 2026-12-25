@@ -95,7 +95,7 @@ test("mail starts a turn in an idle session, and the next turn has the news", as
   await hooks.agent_end({}, context("one"))
   tz("other", "ask", seat("openclaw-agent:main:one"), "is a.py free?")
   await until(() => sent.length)
-  assert.match(sent[0].text, /^Agent (\S+), .* not your user, .* is a\.py free\?\n.* the exec tool with the command: cd \S+ && tz send \1 "<your answer>"$/)
+  assert.match(sent[0].text, /^Agent (\S+), .* not your user, .* is a\.py free\?\n.* the exec tool with the command: cd \S+ && tz send \1 "<your answer>" --re m\d+$/)
   assert.ok(sent[0].text.includes(`command: cd ${repo} && tz`)) // its shell starts in the workspace, which is another fleet
   assert.equal(sent[0].sessionKey, "agent:main:one")
   assert.equal(sent[0].expectedTarget, target)

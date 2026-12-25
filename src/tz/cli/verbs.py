@@ -1384,7 +1384,7 @@ def run_get(
         hint = ("tz get " + suggestions[0] + (" (also: " + ", ".join(suggestions[1:]) + ")" if len(suggestions) > 1 else "")) if suggestions else "tz world --screen" if on_disk else "tz get" if target else "tz"  # a file nobody holds or wrote about: the live view is next
         return fail("get", f"nothing matches {target}" if target else "nothing stored yet", hint, out, EXIT_MISS)
     if not jsonl and str(target or "").startswith("ask"):  # a plain read needs no next step
-        next_step('tz send <asker> "<answer>" answers an ask')
+        next_step('tz send <asker> "<answer>" --re <key> answers an ask')
     return 0
 
 
@@ -1731,6 +1731,46 @@ def asks_from(fleet: str | None, home: str | None, to: str, *, cwd: str | None =
         return [str(row.get("key")) for row in _find(name, home, {"key": f"ask/{me}/{to}-*", "limit": 100}) if row.get("key") and row.get("status") != "withdrawn"]
     except Exception:
         return None
+
+
+def misses_ask(fleet: str | None, home: str | None, to: Iterable[str], ref: str | None = None, name_it: str = "--re {}") -> str | None:
+    """Why this reply would close the wrong question, or None. Checked before anything is sent.
+
+    With no `ref` the daemon closes the oldest question owed to that seat, so an answer to a later one closes the wrong
+    one. With a `ref` it closes that question whoever the reply goes to, so its asker could wait for good. `name_it` is how
+    this door names a question. It fails open: a log or daemon that cannot be read refuses nothing."""
+    from ..core.types import SYSTEM, SYSTEM_NAMES
+    from ..daemon.paths import fleet_log_path
+    from ..ui.text import clean_line
+    from .wake import Mail
+
+    seats = [SYSTEM if t in SYSTEM_NAMES else t for t in to]
+    if not seats or any(t.startswith("#") or "/" in t for t in seats):  # a board or a task: not one reader
+        return None
+    try:
+        name, _root = resolve_repo_fleet(None, fleet=fleet)
+        me = _held_agent(name, home)
+        if ref:
+            msg = _rpc(name, home, [("read", {"address": ref})])[0].get("ok")
+            if not isinstance(msg, dict) or not msg.get("ask") or msg.get("answered_by") or msg.get("target") != me or msg.get("from") in (me, *seats):
+                return None
+            asker = clean_line(msg["from"])
+            return f"{msg['id']} is a question from {asker}, who would not get this answer, so nothing was sent. Send it to {asker}"
+        rows = _rpc(name, home, [("agents", {})])[0].get("ok") or []
+        owes = next((r.get("owes") for r in rows if isinstance(r, dict) and r.get("name") == me), None)
+        if isinstance(owes, int) and owes < 2:
+            return None  # the usual case: the log is not read. A seat without the view right is not told the count
+        mail = Mail(me, fleet_log_path(name, home))
+        mail.refresh()
+        for seat in seats:
+            owed = [mid for mid, asker in mail.asks.items() if asker == seat and mid not in mail.answered]
+            if len(owed) > 1:
+                shown = ", ".join(f'{name_it.format(mid)} ("{clean_line(mail.bodies.get(mid), 60, ellipsis="…")}")' for mid in owed[:5])
+                more = f" (+{len(owed) - 5} more: tz get ask/{me}/)" if len(owed) > 5 else ""
+                return f"you owe {seat} {len(owed)} answers, so nothing was sent. Say which one this is: {shown}{more}. News that answers none: tz put status/{me} \"...\" --notify {seat}"
+    except Exception:
+        return None
+    return None
 
 
 def _own_claim(leases: Iterable[dict[str, Any]], agent: str, token: str, spot: str, work: str, root: str) -> tuple[str, str | None, str] | None:

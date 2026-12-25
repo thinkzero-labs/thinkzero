@@ -19,7 +19,7 @@ Python 3.12 or newer. macOS and Linux. WSL works, Windows does not.
 
 Ask the user before `tz init`. It writes config for each agent tool it finds (`.mcp.json`, `.claude/`, `.claude-plugin/`, `.codex/`, `.cursor/`, `.grok/`, `.pi/`) and a `.tz/` folder, adds git pre-commit, pre-push and post-checkout hooks, and turns on saving of what the person types to agents on this machine (`tz prompts`). When init prints a line to tell the person, pass it on. `tz init --remove` undoes all of it. When the person wants teammates' agents to know of tz, `tz init --share yes` adds a note to `AGENTS.md` and `CLAUDE.md`, which they commit. Two clones of one repo on this machine each have a fleet of their own until `tz join ../other-clone` runs in one of them: ask the person first. The daemon starts on the first call and exits after 15 idle minutes.
 
-The MCP server init registers has five tools, the same as the CLI verbs: `brief` (`recv=true` also reads your mail), `claim`, `put` (`ask/<seat>` asks, `reply/<seat>` answers), `get` and `done` (takes `cites`).
+The MCP server init registers has five tools, the same as the CLI verbs: `brief` (`recv=true` also reads your mail), `claim`, `put` (`ask/<seat>` asks, `reply/<seat>/m12` answers ask `m12`), `get` and `done` (takes `cites`).
 
 ## The loop
 
@@ -87,6 +87,7 @@ tz send bob "review PR 12" --ask --wake         # also resume bob's idle session
 
 - Answer asks before you start new work. When you owe one, the Stop hook says so before your turn ends: `tz: seat <you> has 1 unread question from <asker>, and they are waiting on the answer.` Read it with `tz recv` and answer with `tz send <asker> "<answer>" --re <id>`.
 - `tz ask` and `tz send` warn when the target is idle, finished or gone. If the seat `ran tz done ... and holds nothing`, do not wait for an answer: claim the file.
+- Two open asks from one seat, such as two reviews: answer in any order, each with its own `--re`. Without it, `tz send` refuses with exit `2`, sends nothing and lists the ids. A `--re` that names another seat's ask is refused the same way.
 - Only the `--re` answer proves a message was read. `tz get tz://<fleet>/msg/<id>` ends with `read:` or `unread:` and why.
 - tz closes an ask once a `done` or `handback` cites it (`--cites ask/<seat>/<you>-<n>`), or after two days with no reply.
 - A person starts wake drivers (`tz wake-driver`), not you. The same goes for `tz host`, which keeps a session that wakes when mail comes: start or run it only when the user asks.
@@ -195,6 +196,6 @@ Across machines a claim is a note, never a stop. `note: bob.ana on machine ana a
 - `tz doctor` first. It prints one row per check and says what to fix.
 - `command not found: tz`: run `uv tool update-shell` or `pipx ensurepath`, then open a new shell.
 - `tz <verb> -h` shows one verb. `tz --help` lists the daily verbs and `tz help --all` lists every verb.
-- If a sandbox blocks `tz` in your shell, use the tz MCP tools instead: `claim`, `done`, and `put` with key `ask/<seat>` to ask or `reply/<seat>` to answer. `tz wait <file>` and `tz wait --mail` still work in the shell, because they read the log.
+- If a sandbox blocks `tz` in your shell, use the tz MCP tools instead: `claim`, `done`, and `put` with key `ask/<seat>` to ask or `reply/<seat>/<id>` to answer. `tz wait <file>` and `tz wait --mail` still work in the shell, because they read the log.
 - To try tz without touching your fleet: `tz scratch -- <command>`.
 - If `tz` gives a wrong hint, a bad error or a wrong exit code, tell the user. That is a bug worth reporting at https://github.com/thinkzero-labs/thinkzero/issues.
