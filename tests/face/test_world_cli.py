@@ -507,11 +507,12 @@ class TestReplyClosesOneAsk(WorldTest):
         at = ("-f", "pf", "--home", home)
         for q in ("which port?", "which db?"):
             self.assertEqual(self._tz(home, "ask", "bob", q, *at, agent="alice").returncode, 0)
-        sent = self._tz(home, "send", "alice", "brb, lunch", *at, agent="bob")
+        self.assertEqual(self._tz(home, "send", "alice", "5432", *at, agent="bob").returncode, 2)  # to which one?
+        sent = self._tz(home, "send", "alice", "5432", "--re", "ask/bob/alice-2", *at, agent="bob")
         self.assertEqual(sent.returncode, 0, sent.stderr)
-        self.assertEqual([ln for ln in sent.stderr.splitlines() if ln.startswith("closed ")], ["closed ask/bob/alice-1"])
+        self.assertEqual([ln for ln in sent.stderr.splitlines() if ln.startswith("closed ")], ["closed ask/bob/alice-2"])
         left = [json.loads(ln) for ln in self._tz(home, "find", "--key", "ask/bob/", "--jsonl", *at, agent="alice").stdout.splitlines()]
-        self.assertEqual([r["key"] for r in left if r["status"] == "active"], ["ask/bob/alice-2"])
+        self.assertEqual([r["key"] for r in left if r["status"] == "active"], ["ask/bob/alice-1"])
         self._tz(home, "stop", *at)
 
 
