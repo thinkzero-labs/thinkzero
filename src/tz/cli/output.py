@@ -485,7 +485,7 @@ _GROUPS = (
 )
 _MORE = (  # `tz help --all`
     ("Setup", ("init", "up", "stop", "join", "invite", "thread", "board", "stats", "narrate", "prompts", "telemetry", "scratch", "host")),
-    ("Tasks", ("offer", "take", "note", "finish", "tasks", "cancel", "publish", "alive", "bug", "bugs")),
+    ("Tasks", ("offer", "take", "note", "finish", "tasks", "cancel", "publish", "heard", "alive", "bug", "bugs")),
     ("Plumbing", ("hook", "peek", "head", "verify", "relay", "git-hook", "link", "wake-driver")),
     ("Bench", ("gym", "bench")),
 )
@@ -511,6 +511,7 @@ _SHORT = {  # the verb list and -h
     "claim": "Take a file before you edit it. Others see it",
     "brief": "The direction, the last handoff, what waits on you, then offers, mail and changes",
     "steer": "Change direction. Every seat reads it first",
+    "heard": "Who was told the direction, who moved on it, who still works without it. --wait SECS",
     "handoff": "Stop here so another seat, on any harness, can start",
     "renew": "Keep your claims alive through a long run",
     "sub": "Pick the paths and keys you want news about",

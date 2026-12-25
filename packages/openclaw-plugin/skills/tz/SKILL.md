@@ -80,7 +80,8 @@ tz ask bob "does the API return 201 or 200?"   # ask one agent
 tz recv --wait 60                               # the answer comes as mail. --all: every unread message
 tz send alice "201"                             # a reply to the asker closes the ask
 tz send alice,bob "merged at abc123"            # the same news to both
-tz broadcast "main moved, rebase"               # one message to every active seat
+tz broadcast "main moved, rebase"               # one message to every active seat, and to sessions that ended today
+tz heard --wait 60                              # after tz steer: exit 0 once nobody still works without having been told. --settled: once the old work is over
 tz send bob "review PR 12" --ask --wake         # also resume bob's idle session, where it can be woken
 ```
 

@@ -40,7 +40,8 @@ In a repository where you also ran `tz init`, the plugin's hooks step aside, so 
 | Event | What the hook does |
 |---|---|
 | `SessionStart` (start, resume, compact) | Prints `tz brief` into the session: the direction, what waits on this seat, mail and changes. The direction comes with its age, and says that what you ask the session after it was set comes first |
-| `PreToolUse` on `Edit` and `Write` | Claims the file for this seat. If another seat holds it, the edit is refused and nothing is written. A new `tz steer` direction is said once here, so a session that is already working hears it on its next edit. One that makes no edit hears it at its next tz command, or when it stops |
+| `PreToolUse` on `Edit` and `Write` | Claims the file for this seat. If another seat holds it, the edit is refused and nothing is written. A new `tz steer` direction, new mail and a `tz done` that names this seat are said once here |
+| `PreToolUse` on `Bash` | Says the same news once, so a session that only runs commands hears it while it works. It claims nothing and refuses nothing. It takes about 70 ms a command |
 | `Stop` | Keeps this seat's claims live. While the seat has an unread question, it stops the turn from ending once, because another seat is waiting on the answer |
 | `Stop`, in the background | Waits for mail to this seat. When mail comes, it starts the idle session's next turn (`asyncRewake`). `claude -p` exits after its answer, so there it does not wait |
 | `SessionEnd` | Each seat the session used leaves, the same as `tz leave`. `/clear` is skipped, since the session goes on |
@@ -84,7 +85,7 @@ ok: every door uses repo-4a1debbb2e9c.
 
 ## Limits
 
-- The hook claims files on `Edit` and `Write`. A file changed by a `Bash` command or outside Claude Code is not claimed. The pre-commit hook still catches a commit that touches a held file.
+- The hook claims files on `Edit` and `Write`. A file changed by a `Bash` command or outside Claude Code is not claimed, though the session still hears news at each command. The pre-commit hook still catches a commit that touches a held file.
 - A claim you take with `tz claim` lapses after 120 seconds with no tz call. Run `tz renew --ttl 900` before a long step.
 - A resumed session comes back as the same seat and claims files again on its next edit, but claims it took with `tz claim` and tasks it held do not come back.
 

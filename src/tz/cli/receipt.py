@@ -10,6 +10,7 @@ Opened means `tz recv` handed it over in full, or the seat answered it. The one-
 """
 from __future__ import annotations
 
+import json
 from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Any
@@ -133,24 +134,48 @@ def waiting(events: list[dict[str, Any]], me: str, now: float, hooked: Collectio
     return out
 
 
+def told_seats(events: list[dict[str, Any]], address: str, since: int, briefed: Mapping[str, int] | None = None) -> dict[str, tuple[int, float]]:
+    """{seat: (seq, time)} of the first sign that each seat was told the direction at `address`, written at seq `since`: its own
+    `seat/<seat>/heard` record (cli/heard.py), which may name the seq it was told `at`, a tz reply that carried it, or a record
+    that cites it. A seat known only by `briefed`, the log seq its last brief on this computer read to, counts as told when the
+    direction was written."""
+    out: dict[str, tuple[int, float]] = {}
+    at = 0.0
+    for ev in events:
+        seq = int(ev.get("seq") or 0)
+        if seq < since:
+            continue
+        at = at or _t(ev.get("t"))
+        body, who, kind = ev.get("body") if isinstance(ev.get("body"), dict) else {}, str(ev.get("agent") or ""), ev.get("kind")
+        if who in out or kind not in ("call", "claim"):
+            continue
+        if kind == "claim" and body.get("key") == f"seat/{who}/heard":
+            try:
+                told = json.loads(body.get("body") or "")
+                if told["direction"] == address:
+                    out[who] = (min(seq, max(since, int(told.get("at") or seq))), _t(ev.get("t")))
+            except (ValueError, TypeError, KeyError, RecursionError):
+                pass  # not one tz wrote
+        elif (any(isinstance(told, list) and told and told[0] == address for told in body.get("told_state") or []) if kind == "call" else address in (body.get("cites") or [])):
+            out[who] = (seq, _t(ev.get("t")))
+    for seat, seq in (briefed or {}).items():
+        if seq >= since > 0:
+            out.setdefault(seat, (since, at))
+    return out
+
+
 def in_sync(events: list[dict[str, Any]], direction: dict[str, Any] | None, rows: list[dict[str, Any]], briefed: Mapping[str, int] | None = None) -> dict[str, Any] | None:
     """How many of the agents at work were shown the current direction, and how many cited it. Sets `direction` on each
     row of `rows` (tz agents) to cited, shown or unseen. None when there is no direction.
-    Shown: the seat ran `tz brief` after that revision was written (`briefed`: the log seq its last brief read to), or a
-    reply from tz carried it. Cited: the seat named it on a record it wrote, as `tz done --cites` does."""
+    Shown: the seat ran `tz brief` after that revision was written (`briefed`: the log seq its last brief read to), or its
+    hook, a tz command, a wait or a reply from tz said it. Cited: the seat named it on a record it wrote, as `tz done --cites` does."""
     address = (direction or {}).get("address")
     if not isinstance(address, str) or not address:
         return None
     since = int((direction or {}).get("seq") or 0)
-    shown, cited = {str((direction or {}).get("by") or "")} | {s for s, seq in (briefed or {}).items() if seq >= since > 0}, set()
-    for ev in events:
-        if int(ev.get("seq") or 0) < since:
-            continue
-        body = ev.get("body") if isinstance(ev.get("body"), dict) else {}
-        if ev.get("kind") == "call" and any(isinstance(told, list) and told and told[0] == address for told in body.get("told_state") or []):
-            shown.add(str(ev.get("agent")))
-        elif ev.get("kind") == "claim" and address in (body.get("cites") or []):
-            cited.add(str(ev.get("agent")))
+    shown = {str((direction or {}).get("by") or "")} | set(told_seats(events, address, since, briefed))
+    cited = {str(ev.get("agent")) for ev in events if int(ev.get("seq") or 0) >= since and ev.get("kind") == "claim"
+             and isinstance(ev.get("body"), dict) and address in (ev["body"].get("cites") or [])}
     live = []
     for r in rows:
         r["direction"] = "cited" if r["seat"] in cited else "shown" if r["seat"] in shown else "unseen"

@@ -173,7 +173,7 @@ class Hooks(Seats):
 
 
 class InitHooks(Seats):
-    """The Claude Code hooks `tz init` writes: SessionStart, PreToolUse on Edit|Write with --claim, Stop, SessionEnd, and a git pre-commit check."""
+    """The Claude Code hooks `tz init` writes: SessionStart, PreToolUse on Edit|Write|Bash with --claim, Stop, SessionEnd, and a git pre-commit check."""
 
     def _event(self, seat: str, payload: dict, *flags: str):
         return self.tz(seat, "hook", "--fleet", FLEET, *flags, stdin=json.dumps({"session_id": f"s-{seat}", "cwd": self.repo, **payload}))
@@ -442,7 +442,7 @@ class Init(Scratch):
             hooks = json.load(fh)["hooks"]
         wired = {event: [(h.get("matcher"), [c["command"] for c in h["hooks"]]) for h in rows] for event, rows in hooks.items()}
         self.assertEqual(wired, {"SessionStart": [("startup|resume|compact", [f"{tz_cmd} hook --fleet {FLEET}"])],
-                                 "PreToolUse": [("Edit|Write", [f"{tz_cmd} hook --fleet {FLEET} --claim"])],
+                                 "PreToolUse": [("Edit|Write|Bash", [f"{tz_cmd} hook --fleet {FLEET} --claim"])],
                                  "UserPromptSubmit": [(None, [f"{tz_cmd} hook --fleet {FLEET}"])],  # tz prompts is on from init
                                  "Stop": [(None, [f"{tz_cmd} hook --fleet {FLEET}"]), (None, [f"{tz_cmd} hook --fleet {FLEET} --wake"])],
                                  "SessionEnd": [(None, [f"{tz_cmd} hook --fleet {FLEET}"])]})  # the seat leaves when the session ends; the hook skips /clear

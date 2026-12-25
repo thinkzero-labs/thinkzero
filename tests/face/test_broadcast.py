@@ -4,7 +4,7 @@ import subprocess
 import sys
 import unittest
 
-from tz.cli.broadcast import WINDOW_S, already, key_for, recipients
+from tz.cli.broadcast import WINDOW_S, already, key_for, recipients, resting
 from tz.core.fleet import State
 from tz.core.log import stamp
 from tz.daemon.autostart import resolve_repo_fleet
@@ -24,6 +24,11 @@ class BroadcastTests(unittest.TestCase):
         rows = [seat("sam"), seat("bob"), seat("alice"), seat("old", acted_s=90_000), seat("gone", closed="left"), seat("ghost", joined=False)]
         self.assertEqual(recipients(rows, "sam"), ["alice", "bob"])
         self.assertEqual(recipients(rows, "sam", every=True), ["alice", "bob", "old"])
+
+    def test_a_session_that_ended_is_not_an_agent_that_left(self) -> None:
+        ended = "left: session ended (other)"
+        rows = [seat("sam", closed=ended), seat("bob", closed=ended), seat("cat"), seat("done", closed="left: the task is done"), seat("old", closed=ended, acted_s=90_000)]
+        self.assertEqual(resting(rows, "sam"), ["bob"])
 
     def test_a_retry_is_known_per_seat_inside_the_window_only(self) -> None:
         def msg(to: str, text: str, at: float, agent: str = "sam") -> dict:

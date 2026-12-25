@@ -1142,6 +1142,7 @@ def _cmd_recv(args: argparse.Namespace) -> int:
     want_answered = bool(getattr(args, "answered", False))
     wait_budget = max(0.0, float(args.wait or 0))
     deadline = _time.monotonic() + wait_budget if wait_budget > 0 else None
+    took = False
 
     def _pull(limit: int, *, all_flag: bool = False) -> dict[str, object]:
         rem_wait = max(0.0, deadline - _time.monotonic()) if deadline is not None else 0.0
@@ -1152,12 +1153,9 @@ def _cmd_recv(args: argparse.Namespace) -> int:
             rargs["all"] = True
         elif limit != 1:
             rargs["limit"] = limit
+        nonlocal took
         out = _cli_call_helper(args, [("recv", rargs)], timeout=max(30.0, rem_wait + 10.0))[0]  # the socket must outlive the wait
-        if out.get("ok"):
-            try:  # the daemon marks mail read on the seat's next call, so a one-shot recv makes that call itself; peek and the hook then count it read
-                _cli_call_helper(args, [("agents", {})])
-            except Exception:
-                pass
+        took = took or bool(out.get("ok"))
         return out
 
     if args.all:
@@ -1216,6 +1214,12 @@ def _cmd_recv(args: argparse.Namespace) -> int:
             from .cli.output import next_step
 
             next_step(f"{cmd} (one tz mail when it merges)")
+    if took:
+        sys.stdout.flush()  # shown first: a harness that stops this command in the call below has the mail
+        try:  # the daemon marks mail read on the seat's next call, so a one-shot recv makes that call itself; peek and the hook then count it read
+            _cli_call_helper(args, [("agents", {})])
+        except Exception:
+            pass
     if args.wait and "ok" in res and not got:  # a wait that ends empty is a miss, like tz wait
         print(f"no mail in {args.wait:g}s", file=sys.stderr)
         return 1
@@ -1520,7 +1524,7 @@ _RESOLVE_FLEET = {
 
 # One-shot views that fold the whole log and exit. Cyclic GC walking that heap was about a fifth of their time, and the
 # process ends before garbage matters. Anything that loops or serves (up, relay, wait, watch, live, narrate) keeps it.
-_NO_GC = {"world", "agents", "brief", "bugs", "fleet", "history", "me", "get", "find", "query", "read", "tasks", "doctor", "stats", "report", "head", "verify", "peek", "status"}
+_NO_GC = {"world", "agents", "heard", "brief", "bugs", "fleet", "history", "me", "get", "find", "query", "read", "tasks", "doctor", "stats", "report", "head", "verify", "peek", "status"}
 _STAMPED = {"find", "read", "tasks", "get", "brief"}  # verbs that show shared state end with an `at:` line on stderr
 
 
@@ -2020,6 +2024,12 @@ def build_parser() -> argparse.ArgumentParser:
     ag.add_argument("--tree", action="store_true", help="Who started whom, with each seat's harness, model, worktree, branch and plan from its card")
     ag.add_argument("--json", action="store_true")
     ag.set_defaults(fn=lambda a: __import__("tz.cli.agents", fromlist=["run_agents"]).run_agents(a.fleet, a.home, every=a.every, json_out=a.json, as_tree=a.tree))
+    hd = sub.add_parser("heard", help="Who has been told the current direction, who has claimed or finished something since, and who still works without it. Exit 0 when no agent holds a file without having been told, else 1")
+    _world_flags(hd)
+    hd.add_argument("--wait", type=float, metavar="SECS", help="Look until exit 0 would be true, at most this long")
+    hd.add_argument("--settled", action="store_true", help="Also ask that no file is still held from before its holder was told: the work of the old direction is over")
+    hd.add_argument("--json", action="store_true")
+    hd.set_defaults(fn=lambda a: __import__("tz.cli.heard", fromlist=["run_heard"]).run_heard(a.fleet, a.home, wait=a.wait, settled=a.settled, json_out=a.json))
     al = sub.add_parser("alive", help="Before you take over a seat's work: may it still be running? Exit 0 if a named seat is active, quiet or a cloud thread (do not take over: tz ask it), 1 if every one is closed, gone (its window's process has ended) or not in the fleet")
     _world_flags(al)
     al.add_argument("names", nargs="+", metavar="SEAT", help="Seats to check")
@@ -2317,7 +2327,7 @@ def _say_direction(args: argparse.Namespace) -> None:
             if skipped := codex_skips(home, always=args.cmd == "brief"):
                 sys.stdout.flush()
                 print(skipped, file=sys.stderr, flush=True)
-        news = direction_news(fleet, home, session, os.environ.get("TZ_AGENT") or _held_agent(fleet, home))
+        news = direction_news(fleet, home, session, os.environ.get("TZ_AGENT") or _held_agent(fleet, home), brief=args.cmd == "brief")
         if news and args.cmd != "brief":
             sys.stdout.flush()
             print(news, file=sys.stderr, flush=True)

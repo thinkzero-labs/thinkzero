@@ -295,7 +295,7 @@ class TestTzInit(InitHookTestBase):
             self.assertEqual(len(pre), 2)
             self.assertEqual(pre[0]["hooks"][0]["command"], "echo other")
             self.assertEqual(pre[1]["matcher"], HOOK_MATCHER)
-            self.assertEqual(HOOK_MATCHER, "Edit|Write")
+            self.assertEqual(HOOK_MATCHER, "Edit|Write|Bash")
             self.assertTrue(pre[1]["hooks"][0]["command"].endswith(f"hook --fleet {fleet_name} --home {home} --claim"))
             start = settings["hooks"]["SessionStart"]
             self.assertEqual(start[0]["matcher"], "startup|resume|compact")

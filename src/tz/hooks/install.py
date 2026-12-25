@@ -42,7 +42,7 @@ MAX_TAIL = 4 * 1024 * 1024  # more new log than this since the last hook call: a
 MAX_STEER_TAIL = 64 * 1024 * 1024  # the edit hook has no daemon to ask about a direction, so it reads much further
 HEARD_KEEP_S = 30 * 86400  # how long tz remembers which direction a session heard last
 
-HOOK_MATCHER = "Edit|Write"  # `tz init` gates edits only: a claim before each write, nothing on reads or shell calls
+HOOK_MATCHER = "Edit|Write|Bash"  # a claim before each edit, and news at each edit and shell command: an agent may run commands for an hour. Nothing on reads
 CODEX_MATCHER = "Edit|Write|apply_patch|Bash"
 WAKE_TIMEOUT = 12 * 3600  # seconds Claude Code lets the Stop wake hook wait; it ends itself two minutes sooner
 END_TIMEOUT = 1.0  # seconds each SessionEnd socket step may take: Claude Code gives all its SessionEnd hooks 1.5 s
@@ -299,6 +299,7 @@ class _Gate:
     def __init__(self, fdir: str, fleet: str, session: str, me: str | None, agent_id: str | None = None, steer: bool = False, start: bool = False,
                  wait: bool = False, told: Mapping[str, Any] | None = None, dones: bool = False) -> None:
         self.news: str | None = None
+        self.direction: dict[str, Any] | None = None  # the direction `news` says, when it says one
         self.relevant = True
         self._valid, self._old, self._size, self._ino, self._news_seq = False, {}, 0, 0, 0
         self._since = ""
@@ -361,6 +362,10 @@ class _Gate:
         if events:
             try:
                 self.news = _done_news(events, me, fdir) if dones else _news(events, me, fdir)
+                if self.news and not dones:
+                    from ..cli.handoff import _loader, fold
+
+                    self.direction = fold(events, _loader(fdir))["direction"]
             except Exception:
                 self.news = None
             self._news_seq = max([self._news_seq, *(e["seq"] for e in events)])
@@ -769,7 +774,7 @@ def _direction_wakes(fdir: str) -> bool:
     return said[-1:] != ["off"]
 
 
-def direction_news(fleet, home, session, me, agent_id=None, start: bool = False, wait: bool = False) -> str | None:
+def direction_news(fleet, home, session, me, agent_id=None, start: bool = False, wait: bool = False, brief: bool = False) -> str | None:
     """The line for a direction that landed since this session last heard one, or None. Asking counts as hearing it: the
     marker moves, so the edit hook, a tz command, a wait and the stop say one direction once between them. It reads only
     what the log gained since the last call, and never the daemon. A session with no marker yet, or one that cannot be
@@ -778,7 +783,10 @@ def direction_news(fleet, home, session, me, agent_id=None, start: bool = False,
 
     With `wait` the caller is a mail wait, and the line starts a turn. Its shell may have no session id, or another one
     than the hooks are given, so it goes by the seat, and what it said is noted for the seat's hooks. It says nothing where
-    it could not leave that note. "" means that only `rule/wake` holds a new direction back: the marker stays."""
+    it could not leave that note. "" means that only `rule/wake` holds a new direction back: the marker stays.
+
+    What it says is recorded as the seat's `heard` (cli/heard.py), so the one who steers sees who has it. With `brief` the
+    caller has just printed a brief, which records that itself."""
     fdir = find_fleet_dir(fleet, home=home, prefer=("sock", "joins"))
     note = _heard_path(fdir, hashlib.sha256(json.dumps([fleet, "seat", me]).encode()).hexdigest()[:40])
     if wait and note is None:
@@ -803,7 +811,11 @@ def direction_news(fleet, home, session, me, agent_id=None, start: bool = False,
             dones = _Gate(fdir, fleet, session or f"seat/{me}", me, agent_id, steer=True, start=start, dones=True)
             dones.commit()
             news = "\n".join(filter(None, (news, dones.news if dones._committed else None))) or None
-        return news
+    if me and not agent_id and not brief:  # a helper is not the seat. Outside the lock: this asks the daemon, once for each direction
+        from ..cli.heard import note as heard
+
+        heard(fleet, home, me, gate.direction if news else None)
+    return news
 
 
 def _branch_news(sock, root, path, reply, me, seen_path, fleet, space, **who) -> str | None:
@@ -1655,7 +1667,8 @@ def run_hook(
             if tool_low in _PATCH_TOOLS and not files:
                 lease_root = _file_top(".", hook_cwd)
                 files = _patch_scopes(tool_input, lease_root or hook_cwd, hook_cwd)
-            if tool_low in _SHELL_TOOLS and isinstance(tool_input.get("command"), str):
+            claude = "claude" if session_id and session_id == os.environ.get("CLAUDE_CODE_SESSION_ID") else None  # it names itself here too
+            if tool_low in _SHELL_TOOLS and (label or claude) != "claude" and isinstance(tool_input.get("command"), str):  # Claude Code writes with its own tools: around its shell it only hears news
                 lease_root = _file_top(".", hook_cwd)
                 base = tool_input.get("workdir") if isinstance(tool_input.get("workdir"), str) else None
                 named = _shell_writes(tool_input["command"], os.path.join(hook_cwd or os.getcwd(), base or "")) if lease_root else []
@@ -1672,7 +1685,6 @@ def run_hook(
                 from ..daemon.autostart import session_seat
 
                 h = os.fspath(home) if home is not None else None
-                claude = "claude" if session_id == os.environ.get("CLAUDE_CODE_SESSION_ID") else None  # it names itself here too
                 with contextlib.suppress(Exception):  # the edit goes on whatever happens here
                     _claimed_news(fleet_name, h, session_id, who or session_seat(fleet_name, session_id, h), files, lease_root,
                                   raw_agent if isinstance(raw_agent, str) and raw_agent else None, stream if stream is not None else sys.stdout,
@@ -2357,7 +2369,7 @@ def _merge_hook_list(hooks: dict[str, Any], event: str, matcher: str | None, hoo
 
 def claude_hooks(hooks: dict[str, Any], hook_cmd: str, *, codex: bool = False, prompts: bool = False) -> dict[str, Any]:
     """The hooks `tz init` wires into Claude Code, merged into `hooks` in place: the brief at SessionStart, a claim
-    before each Edit or Write, a question check at Stop, at Stop a background wait that wakes the idle session
+    before each Edit or Write, news at those and at each shell command, a question check at Stop, at Stop a background wait that wakes the idle session
     when mail comes (asyncRewake), so no seat runs `tz wait --mail` by hand, and a leave at SessionEnd, so a seat
     waiting on this one learns it is gone. tz's old PostToolUse radar entry is taken out.
 

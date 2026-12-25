@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -240,14 +241,14 @@ def format_snapshot(snap: dict[str, Any], budget: int = 150) -> str:
 _BLOCKED: list[Any] = [float("-inf"), OSError()]  # when a read here last found no daemon to ask, and why
 
 
-def _rpc(fleet: str, home: str | None, calls: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+def _rpc(fleet: str, home: str | None, calls: list[tuple[str, dict[str, Any]]], *, timeout: float = 30.0) -> list[dict[str, Any]]:
     from .client import call_cli
     from .logview import blocked, can_serve, serve
 
     try:
         if can_serve(calls) and time.monotonic() - _BLOCKED[0] < 10:
             raise _BLOCKED[1]  # this command already waited once: its other reads do not wait again
-        out = call_cli(auto_join(fleet, home), calls, home=home)
+        out = call_cli(auto_join(fleet, home), calls, home=home, timeout=timeout)
     except Exception as err:
         if not (can_serve(calls) and blocked(err)):
             raise
@@ -694,6 +695,12 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
     w.flush()
     if not keep:
         save_seen(name, home, me, seq=tip, **({"told": told[0]["t"]} if told else {}), **({"late": [*(seen.get("late") or []), *(i for row in late for i in row["ids"])][-200:]} if late else {}))
+        from .handoff import _loader, fold
+        from .heard import note
+
+        with contextlib.suppress(Exception):
+            note(name, home, me, fold(events, _loader(fleet_dir(name, home)))["direction"], at=tip,
+                 joined=any(ev.get("kind") == "seat.join" and (ev.get("body") or {}).get("agent") == me for ev in events))
     if mail:
         next_step("tz recv")
     return 0 if (offers or mail or fresh or shared or lapsed or leases_status != "ok" or not since) else EXIT_MISS
@@ -968,6 +975,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
             labels=labels or None, depends_on=deps, observe_files=files, capacity=capacity, request_id=request_id, solo=solo,
         )
         __import__("tz.cli.cards", fromlist=["touch"]).touch(name, home, agent, work)  # keep the seat card's worktree and branch current
+        __import__("tz.cli.heard", fromlist=["note"]).note(name, home, agent)  # a direction its brief showed before it had a seat
     except OldDaemonError as err:
         for item in err.overlaps:  # the claim is not recorded, but who holds the file is still known
             print(overlap_line(item), file=w)
@@ -1288,6 +1296,8 @@ def run_get(
         else:
             if not target:
                 rows = _find(name, home, {"about": about, "limit": 50}) if about else _find(name, home, {"kind": "claim", "limit": 30})
+                if any(str(r.get("key")).endswith("/heard") for r in rows):  # one for each seat after a new direction (cli/heard.py), and nobody's facts
+                    rows = [r for r in _find(name, home, {"kind": "claim", "limit": 256}) if not str(r.get("key")).endswith("/heard")][:30]
             elif "/" in target:
                 prefix = target.rstrip("/") or target
                 rows = _find(name, home, {"key": prefix, "limit": 20})
@@ -1404,6 +1414,13 @@ def run_get_raw(fleet: str | None, home: str | None, key: str | None, *, cwd: st
 
 
 TZ_WIRING = (".mcp.json", ".claude/", ".claude-plugin/", ".cursor/mcp.json", ".cursor/rules/tz.mdc", ".codex/hooks.json", ".codex/config.toml", ".grok/hooks/tz.json", ".pi/extensions/tz.js")
+
+
+def _done_about(dirty: list[str], held: list[str]) -> list[str]:
+    """The changed files a done record is about: the ones this seat claimed first, since in a shared checkout the rest are other
+    seats' work. A record takes 64, and one refused for a longer list would leave the claims in place."""
+    mine = [d for d in dirty if any(overlap_scope(d, h, tails=False) for h in held)] if len(dirty) > 64 else []
+    return [p for p in dict.fromkeys(mine + dirty) if len(p) <= 512][:64]
 
 
 def agent_dirty(work: str) -> list[str]:
@@ -2107,7 +2124,7 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
             home,
             f"done/{agent}",
             body,
-            about=dirty or None,
+            about=_done_about(dirty, live + lapsed) or None,
             kind="evidence",
             priority="low",
             cwd=work,
