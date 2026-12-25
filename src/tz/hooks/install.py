@@ -3284,6 +3284,11 @@ def run_init(
     auth_row = None
     if not any(r["status"] == "ready" for r in env_rows) and (need := next((r for r in env_rows if r["status"] == "auth_needed"), None)):
         auth_row = ("auth", f"{need['name']}: {need['hint']}")
+    from .. import telemetry
+
+    counts_env = os.environ if environ is None else environ
+    counts_row = ("counts", "you share anonymous daily usage counts. Stop: tz telemetry off" if telemetry.enabled(telemetry.folder(counts_env), counts_env)
+                  else "tz sends no usage data. To share anonymous daily counts: tz telemetry on")
     check_rows = [(f"{glyph[mark]} {name}", detail) for mark, name, detail in checks]
     them, they = ("them", "They") if len(tracked) > 1 else ("it", "It")
     tracked_row = ("tracked", f"init also wrote {', '.join(tracked)}. This repo's git tracks {them}, so init cannot keep {them} out. {they} can hold paths on this computer: leave tz's lines out of your commits") if tracked else None
@@ -3292,14 +3297,14 @@ def run_init(
         rows = [("dir", abs_dir), ("daemon", daemon_line), ("wrote", wrote + (f" ({git_note}{', but for the tracked ones below' if tracked else ''})" if git_note else "")), ("harnesses", "  ".join(f"{r['name']}:{r['status']}" for r in env_rows))]
         if getattr(out, "isatty", lambda: False)():  # a join code goes to a terminal only, never into a log or a pipe
             rows.append(("invite", f"captain agent -> {invite['code']}{f' --home {abs_home}' if abs_home else ''}"))
-        rows += check_rows + [r for r in (tracked_row, auth_row, left_row, other_row, cursor_row) if r] + [("undo", "tz init --remove"), ("watch", "tz agents"), ("claim", 'TZ_AGENT=<your name> tz claim <path> "what you will change"')]
+        rows += check_rows + [r for r in (tracked_row, auth_row, left_row, other_row, cursor_row) if r] + [("undo", "tz init --remove"), counts_row, ("watch", "tz agents"), ("claim", 'TZ_AGENT=<your name> tz claim <path> "what you will change"')]
         rows += [*first, ("world", "tz world")]
     else:  # what a first-time person must read: that it is on, what it wired and what is left, what to type. A second machine joins with `tz invite`
         kept = ["fleet_program.py"] if program else []
         names = [*kept, ".mcp.json", ".claude/", *(["git pre-commit hook"] if pre_commit == "wrote" else []), *([".claude-plugin/"] if plugin_written else []), *([".cursor/"] if cursor_path else []), *(rel.split(os.sep)[0] + "/" for rel in extra)]
         names = [n for n in dict.fromkeys(names) if not (own := {r for r in wrote_rels if r.startswith(n)}) or own - set(tracked)]  # one that git tracks has a row of its own
         up = daemon_line if no_daemon else "daemon up" if health_ok else f"daemon starting (pid {pid}, socket pending)"
-        rows = [("ready", f"{fleet}, {up}" if named else f"{os.path.basename(abs_dir) or abs_dir}, {up} (fleet {fleet})"), *check_rows, *([("wrote", (f"{git_note}: " if git_note else "") + ", ".join(names))] if names else []), *([tracked_row] if tracked_row else []), ("undo", "tz init --remove")]
+        rows = [("ready", f"{fleet}, {up}" if named else f"{os.path.basename(abs_dir) or abs_dir}, {up} (fleet {fleet})"), *check_rows, *([("wrote", (f"{git_note}: " if git_note else "") + ", ".join(names))] if names else []), *([tracked_row] if tracked_row else []), ("undo", "tz init --remove"), counts_row]
         rows += [r for r in (auth_row, left_row, other_row, cursor_row) if r] + first
     cols = shutil.get_terminal_size((100, 30)).columns - 1
     width = max(10, *(len(label) + 2 for label, _ in rows))

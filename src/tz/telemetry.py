@@ -1,4 +1,4 @@
-"""Anonymous usage counts, on by default. Docs: docs/TELEMETRY.md.
+"""Anonymous usage counts, off until someone runs `tz telemetry on`. Docs: docs/TELEMETRY.md.
 
 Each command adds one to its verb in a small file in tz's state folder. The first command after the UTC day
 turns moves the finished day aside and hands it to a detached child, which posts it to our own collector at
@@ -7,7 +7,8 @@ So an install sends at most one event a day, and no command waits on the network
 
 The event is the fields `payload` builds and nothing else: a random install ID, versions, OS, arch, a CI flag,
 a harness label, verb counts, two size buckets and two yes/no flags. Never a name, path, key, host or text.
-Off with `TZ_TELEMETRY=0`, `DO_NOT_TRACK=1` or `tz telemetry off`.
+`TZ_TELEMETRY=0` and `DO_NOT_TRACK=1` keep it off whatever was saved. Up to 2.7.0 it was on by default: an install that
+never chose is now off, and its first call deletes the ID and the counts that default had made.
 """
 
 from __future__ import annotations
@@ -87,13 +88,16 @@ def _drop(tdir: str, *names: str) -> None:
             pass
 
 
+_COUNTS = ("usage.json", "pending.json", "spool.jsonl", "sending.jsonl", "send.json")  # the last three: the old opt-in spool
+
+
 def load(tdir: str) -> dict:
-    """The saved choice: `on` (missing means on) and the install `id`."""
+    """The saved choice: `on` (missing means off) and the install `id`."""
     return _read(os.path.join(tdir, "config.json"))
 
 
 def enabled(tdir: str, env: Mapping[str, str] | None = None) -> bool:
-    return env_off(env) is None and load(tdir).get("on") is not False
+    return env_off(env) is None and load(tdir).get("on") is True
 
 
 def install_id(tdir: str, cfg: dict | None = None) -> str:
@@ -111,9 +115,9 @@ def install_id(tdir: str, cfg: dict | None = None) -> str:
 def set_on(tdir: str, on: bool) -> dict:
     """Save the choice. Off forgets the ID and drops the counts not yet sent."""
     cfg = {"on": bool(on)}
-    if on and isinstance(old := load(tdir).get("id"), str) and _ID.fullmatch(old):
+    if on and (before := load(tdir)).get("on") is True and isinstance(old := before.get("id"), str) and _ID.fullmatch(old):
         cfg["id"] = old
-    _drop(tdir, "usage.json", "pending.json", "spool.jsonl", "sending.jsonl", "send.json")  # the last three: the old opt-in spool
+    _drop(tdir, *_COUNTS)
     _write(os.path.join(tdir, "config.json"), cfg)
     return cfg
 
@@ -234,7 +238,10 @@ def record(cmd: str, *, agent: str | None = None, fleet: str | None = None, wake
     try:
         env = os.environ if env is None else env
         tdir = folder(env)
-        if env_off(env) or (cfg := load(tdir)).get("on") is False:
+        cfg = load(tdir)
+        if cfg and "on" not in cfg:  # an ID the old default made, and nobody chose: forget it and its counts
+            _drop(tdir, "config.json", *_COUNTS)
+        if env_off(env) or cfg.get("on") is not True:
             return "off"
         os.makedirs(tdir, mode=0o700, exist_ok=True)
         install, date = install_id(tdir, cfg), today(time.time() if now is None else now)
@@ -311,7 +318,7 @@ def status(tdir: str | None = None, *, env: Mapping[str, str] | None = None) -> 
     tdir = folder(env) if tdir is None else tdir
     cfg, forced = load(tdir), env_off(env)
     on = enabled(tdir, env)
-    why = f"{forced} is set" if forced else "you turned it off" if cfg.get("on") is False else "the default"
+    why = f"{forced} is set" if forced else "you turned it off" if cfg.get("on") is False else "you turned it on" if cfg.get("on") is True else "the default"
     out = [f"telemetry: {'on' if on else 'off'} ({why})"]
     day, pending = _read(os.path.join(tdir, "usage.json")), _read(os.path.join(tdir, "pending.json"))
     calls = sum(_count(v) for v in (day.get("verbs") or {}).values())
@@ -320,7 +327,7 @@ def status(tdir: str | None = None, *, env: Mapping[str, str] | None = None) -> 
     shown = payload(sample, cfg["id"] if isinstance(cfg.get("id"), str) else "<random id>")
     out.append("event as sent: " + json.dumps(shown, separators=(",", ":")))
     out.append(f"sent to: {HOST}{PATH}, at most once a day, by the first tz call after the UTC day turns")
-    out.append(f"unset {forced.split('=')[0]} to turn it back on" if forced else "turn off: tz telemetry off, or TZ_TELEMETRY=0" if on else "turn on: tz telemetry on")
+    out.append(f"unset {forced.split('=')[0]}, then: tz telemetry on" if forced and cfg.get("on") is not True else f"unset {forced.split('=')[0]} to turn it back on" if forced else "turn off: tz telemetry off, or TZ_TELEMETRY=0" if on else "turn on: tz telemetry on")
     return out
 
 

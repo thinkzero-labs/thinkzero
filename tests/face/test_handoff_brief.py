@@ -67,6 +67,44 @@ class ViewTest(unittest.TestCase):
         handoff = put(2, "claude", "handoff/claude", {"next": "add tests"})
         self.assertNotIn(said, render(view([steer, handoff]), now=two_hours_on))  # the handoff leads, not the direction
 
+    def test_a_direction_says_which_of_its_files_changed_since(self) -> None:
+        def tx(seq: int, op: str, path: str = "", **body: object) -> dict:
+            return {"seq": seq, "t": "2026-12-16T12:00:00.000Z", "kind": "resource.tx", "agent": "bob", "body": {"id": path, "op": op, "scope": path, "board": None, "holder": "bob", **body}}
+
+        def ship(seq: int, path: str, was: str, now: str) -> list[dict]:
+            return [tx(seq, "acquire", path, meta={"sha": was}), tx(seq + 1, "release", path, etag=f"sha256:{now}")]
+
+        def changed(steer: dict, *evs: dict) -> list[str]:
+            return [c["path"] for c in (view([put(3, "sam", "steer/now", steer), *evs])["direction"].get("changed") or [])]
+
+        cents = ship(4, "api/amount.py", "a", "b")
+        for text in ("Keep api/amount.py in dollars.", "Keep `amount.py` in dollars", "Dollars (see ./api/amount.py)!"):
+            self.assertEqual(changed({"text": text}, *cents), ["api/amount.py"], text)
+        for steer, evs in (({"text": "Amounts stay in dollars"}, cents), ({"text": "Rework api/ today"}, cents), ({"text": "Keep api/amount.py"}, ship(4, "api/amount.py", "a", "a")),
+                           ({"text": "Keep api/amount.py"}, ship(4, "web/client.py", "a", "b")), ({"text": "Keep amount.py"}, ship(4, "api/old_amount.py", "a", "b"))):
+            self.assertEqual(changed(steer, *evs), [], steer)
+        for about in ("api/amount.py", "api/", "."):  # said with tz steer --about
+            self.assertEqual(changed({"text": "Amounts stay in dollars", "about": [about]}, *cents), ["api/amount.py"], about)
+        again = [tx(4, "acquire", "api/amount.py", meta={"sha": "a"}), {**tx(5, "acquire", "api/amount.py", meta={"sha": "b"}), "body": {**tx(5, "acquire", "api/amount.py", meta={"sha": "b"})["body"], "id": "g2"}},
+                 tx(6, "release", "api/amount.py", etag=None), {**tx(7, "release"), "body": {"id": "g2", "op": "release", "etag": "sha256:b"}}]
+        self.assertEqual(changed({"text": "Keep api/amount.py"}, *again), ["api/amount.py"])  # claimed again mid-edit with a new intent
+        steer = put(3, "sam", "steer/now", {"text": "Keep api/amount.py in dollars"})
+        text = render(view([steer, *cents]))
+        self.assertIn("A file it is about has changed since: see Direction below.\n", text)
+        self.assertIn("\nChanged since this was set: api/amount.py (bob, 2026-12-16 12:00 UTC). Read it first: the direction may be out of date there.\n", text)
+        before = render(view([*ship(1, "api/amount.py", "a", "b"), steer]))  # it was set after the change, so it stands
+        self.assertNotIn("Changed since", before)
+        self.assertNotIn("changed", view([steer])["direction"])
+
+    def test_a_made_up_seat_name_comes_with_its_harness(self) -> None:
+        def join(agent: str, harness: str) -> dict:
+            return {"seq": 1, "t": "2026-12-16T12:00:00.000Z", "kind": "seat.join", "agent": agent, "body": {"seat": "s", "agent": agent, "harness": harness}}
+
+        for who, ran, want in (("vekik", "cursor", "vekik (cursor)"), ("sh812", "codex", "sh812 (codex)"), ("vekik", "unknown", "vekik"), ("lead", "claude", "lead")):
+            text = render(view([join(who, ran), put(2, who, "steer/now", {"text": "ship"})]))
+            self.assertIn(f"\nNow: Follow the direction from {want}: ship", text)
+            self.assertIn(f"\n{want}, ", text)
+
     def test_a_settled_handoff_two_days_old_folds_into_the_older_line(self) -> None:
         from datetime import datetime, timezone
 

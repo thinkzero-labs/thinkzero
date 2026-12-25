@@ -694,14 +694,21 @@ class LeaseStore:
 
     def etags(self) -> dict[str, str]:
         """The version each scope was left at by its last `done`."""
+        return {scope: etag for scope, (etag, _root) in self.versions().items()}
+
+    def versions(self) -> dict[str, tuple[str, str | None]]:
+        """The version each scope was left at by its last `done`, and the checkout that `done` ran in."""
+        def rows(store: ResourceStore) -> dict[str, tuple[str, str | None]]:
+            return {scope: (row["etag"], store.grants[row["grant_id"]]["meta"].get("root")) for (board, scope), row in store.etags.items() if board is None}
+
         if self.live is not None:
             with self.live._lock:
-                return {scope: row["etag"] for (board, scope), row in self.live.state.resources.etags.items() if board is None}
+                return rows(self.live.state.resources)
         store = ResourceStore(self.fleet)
         for ev in read_log(self.path)[0] if os.path.isfile(self.path) else ():
             if ev.get("kind") in _KINDS:
                 store.fold(ev)
-        return {scope: row["etag"] for (board, scope), row in store.etags.items() if board is None}
+        return rows(store)
 
     def reap(self, events: list[dict[str, Any]] | None = None) -> dict[str, Any]:
         """Every open lease, live or stale. Reads only. A running daemon answers from memory, so `tz done`

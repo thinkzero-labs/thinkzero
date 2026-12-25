@@ -1,28 +1,27 @@
 # Telemetry
 
-tz sends anonymous usage counts once a day. We use them to learn how many installs run tz, which agent tools drive it, and whether people keep using it. Nothing in them says who you are.
+tz sends nothing about its use unless you turn it on. If you do, it sends anonymous usage counts once a day. We use them to learn how many installs run tz, which agent tools drive it, and whether people keep using it. Nothing in them says who you are.
 
-## Turn off
-
-Any one of these turns it off:
+## Turn on or off
 
 ```sh
-export TZ_TELEMETRY=0     # or false, no, off
-export DO_NOT_TRACK=1
-tz telemetry off          # saved for this install. tz telemetry on turns it back on
+tz telemetry on           # share anonymous daily counts from this install
+tz telemetry off          # stop, and delete the install ID and the counts not yet sent
 ```
 
-`tz telemetry off` also deletes the install ID and the counts not yet sent. The env vars win over `tz telemetry on`.
+`TZ_TELEMETRY=0` (or `false`, `no`, `off`) and `DO_NOT_TRACK=1` keep it off even after `tz telemetry on`. `tz init` prints one row, `counts`, that says which it is.
+
+**Up to tz 2.7.0 the counts were on by default.** An install that never ran `tz telemetry on` is now off, and its next tz command deletes the ID and the unsent counts the old default made. If you ran `tz telemetry on` yourself, it stays on.
 
 The Hermes, OpenCode and OpenClaw plugins set `TZ_TELEMETRY=0` for the tz commands they run themselves, unless you set it. The commands the agent runs in its own shell follow your settings, like any other.
 
-## How it works
+## How it works when it is on
 
 1. Each tz command adds one to its verb in a small file in tz's state folder. This takes well under a millisecond and never touches the network.
 2. The first command after midnight UTC hands the finished day to a separate process and goes on at once. That process sends one event and exits. It waits at most 5 seconds and prints nothing.
 3. If the send fails, it is not tried again that day, and the next finished day replaces it.
 
-No command waits on the network, prints anything about it, or changes its exit code. CI runs send too, with `ci` set to true.
+No command waits on the network, prints anything about it, or changes its exit code. A CI run that turned it on sends too, with `ci` set to true.
 
 The state folder is `$TZ_HOME/.telemetry` when `TZ_HOME` or `TZ_FLEET_HOME` is set, else `~/.local/state/thinkzero/telemetry`.
 
