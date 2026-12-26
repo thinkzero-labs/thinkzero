@@ -92,6 +92,10 @@ def _cmd_stop(args: argparse.Namespace) -> int:
         print(f"tz stop: stopped the daemon of fleet {name} (pid {info['pid']}). The log is kept. Views like tz brief, tz agents, tz doctor and a bare tz do not start it again. tz claim, put, get, send and the other verbs that ask it do, or start it now: tz up", file=sys.stderr)
         return 0
     print(f"tz stop: fleet {name} has no running daemon. Check it: tz doctor", file=sys.stderr)
+    from .daemon.lifecycle import running_elsewhere
+
+    if up := running_elsewhere(args.home):  # each repo has its own, so this folder may just be the wrong one
+        print(f"running: {', '.join(n + (f' ({where})' if where else '') for n, where in up[:5])}{f' and {len(up) - 5} more' if len(up) > 5 else ''}. Stop one from anywhere: tz stop -f {up[0][0]}", file=sys.stderr)
     return 1
 
 
@@ -1063,7 +1067,7 @@ def _cmd_send(args: argparse.Namespace) -> int:
     from .cli.asks import fields
     from .cli.client import emit_output
     from .cli.output import fail
-    from .cli.verbs import asks_from
+    from .cli.verbs import asks_from, misses_ask
     from .core.types import valid_name
 
     try:
@@ -1075,7 +1079,10 @@ def _cmd_send(args: argparse.Namespace) -> int:
             args = argparse.Namespace(**{**vars(args), "re": _asked_in(args, _msg_address(args.fleet, args.re))})
         except ValueError as err:
             return fail("send", err, f"tz send {args.to} \"...\"")
-    if "," in args.to and "/" not in args.to:  # one text for several agents: each gets its own copy, which names the others, so nobody passes it on
+    several = "," in args.to and "/" not in args.to
+    if not (args.ask or args.socket or args.ticket_file or getattr(args, "checked", False)) and (why := misses_ask(args.fleet, args.home, [n.strip() for n in args.to.split(",") if n.strip()] if several else [args.to], args.re)):
+        return fail("send", why, "tz send <asker> \"<your answer>\" --re <id>")
+    if several:  # one text for several agents: each gets its own copy, which names the others, so nobody passes it on
         names = list(dict.fromkeys(n.strip() for n in args.to.split(",") if n.strip()))
         if bad := [n for n in names if not valid_name(n.removeprefix("#"))]:  # before any copy goes out, or a retry sends the others a second one
             return fail("send", f"invalid agent name {', '.join(map(repr, bad))}, so nothing was sent", "tz agents")
@@ -1084,7 +1091,7 @@ def _cmd_send(args: argparse.Namespace) -> int:
         for name in names:
             others = ", ".join(n for n in names if n != name)
             note = f"\n(also sent to {others})" if others else ""  # above an ask's closing `kind:` block, which counts only as the last thing in the text
-            one = {**vars(args), "to": name, "file": None, "body": head + note + text[len(head):], "key": f"{args.key}:{name}" if args.key else args.key}
+            one = {**vars(args), "to": name, "file": None, "body": head + note + text[len(head):], "key": f"{args.key}:{name}" if args.key else args.key, "checked": True}
             codes.append(_cmd_send(argparse.Namespace(**one)))
         return max(codes, default=2) if names else fail("send", "name at least one agent", "tz agents")
     sargs: dict[str, object] = {"to": args.to, "body": text, "ask": args.ask, "wake": args.wake}
@@ -1135,6 +1142,7 @@ def _cmd_recv(args: argparse.Namespace) -> int:
     want_answered = bool(getattr(args, "answered", False))
     wait_budget = max(0.0, float(args.wait or 0))
     deadline = _time.monotonic() + wait_budget if wait_budget > 0 else None
+    took = False
 
     def _pull(limit: int, *, all_flag: bool = False) -> dict[str, object]:
         rem_wait = max(0.0, deadline - _time.monotonic()) if deadline is not None else 0.0
@@ -1145,12 +1153,9 @@ def _cmd_recv(args: argparse.Namespace) -> int:
             rargs["all"] = True
         elif limit != 1:
             rargs["limit"] = limit
+        nonlocal took
         out = _cli_call_helper(args, [("recv", rargs)], timeout=max(30.0, rem_wait + 10.0))[0]  # the socket must outlive the wait
-        if out.get("ok"):
-            try:  # the daemon marks mail read on the seat's next call, so a one-shot recv makes that call itself; peek and the hook then count it read
-                _cli_call_helper(args, [("agents", {})])
-            except Exception:
-                pass
+        took = took or bool(out.get("ok"))
         return out
 
     if args.all:
@@ -1190,13 +1195,13 @@ def _cmd_recv(args: argparse.Namespace) -> int:
     elif args.jsonl or res.get("ok") or "ok" not in res or not args.wait:  # an empty wait prints one line on stderr, not a null
         emit_output(res, jsonl=args.jsonl)
     got = res.get("ok")
-    askers = sorted({str(m.get("from")) for m in (got if isinstance(got, list) else [got]) if isinstance(m, dict) and m.get("ask") and not m.get("answered_by") and m.get("from")})
+    asks = [m for m in (got if isinstance(got, list) else [got]) if isinstance(m, dict) and m.get("ask") and not m.get("answered_by") and m.get("from")]
     left = 0 if args.all or args.jsonl or args.board else int(res.get("inbox_unread") or 0)
     more = f"tz recv --all ({left} more unread)" if got and left else ""  # agents took a full mailbox one message at a time, and answered mail a later one had settled
-    if askers:  # an ask stays owed until its target answers the asker
+    if asks:  # each by its id: a bare reply closes the oldest one from that seat, which may be another. An ask stays owed until its target answers the asker
         from .cli.output import next_step
 
-        next_step((f"{more}, then " if more else "") + "; ".join(f'tz send {who} "<your answer>"' for who in askers) + " (the reply closes the ask)")
+        next_step((f"{more}, then " if more else "") + "; ".join(f'tz send {m["from"]} "<your answer>" --re {m.get("id")}' for m in asks[:5]) + (f"; and {len(asks) - 5} more" if len(asks) > 5 else "") + " (the reply closes the ask)")
     elif more:
         from .cli.output import next_step
 
@@ -1209,6 +1214,12 @@ def _cmd_recv(args: argparse.Namespace) -> int:
             from .cli.output import next_step
 
             next_step(f"{cmd} (one tz mail when it merges)")
+    if took:
+        sys.stdout.flush()  # shown first: a harness that stops this command in the call below has the mail
+        try:  # the daemon marks mail read on the seat's next call, so a one-shot recv makes that call itself; peek and the hook then count it read
+            _cli_call_helper(args, [("agents", {})])
+        except Exception:
+            pass
     if args.wait and "ok" in res and not got:  # a wait that ends empty is a miss, like tz wait
         print(f"no mail in {args.wait:g}s", file=sys.stderr)
         return 1
@@ -1356,8 +1367,8 @@ def _cmd_steer(args: argparse.Namespace) -> int:
     from .cli.output import fail
 
     if args.accept:
-        if args.text:
-            return fail("steer", "--accept takes a seat, not text", "tz steer --accept SEAT")
+        if args.text or args.about:
+            return fail("steer", f"--accept takes a seat, not {'text' if args.text else '--about'}", "tz steer --accept SEAT")
         return run_accept(args.fleet, args.home, args.accept)
     if not args.text:
         args.steer_parser.error("the following arguments are required: text")
@@ -1365,7 +1376,7 @@ def _cmd_steer(args: argparse.Namespace) -> int:
         text = _body_arg(args.text, None, "steer")
     except (OSError, ValueError) as err:
         return fail("steer", err, "tz steer -h")
-    return run_steer(args.fleet, args.home, text, answer=args.answer)
+    return run_steer(args.fleet, args.home, text, answer=args.answer, about=args.about)
 
 
 def _cmd_handoff(args: argparse.Namespace) -> int:
@@ -1513,7 +1524,7 @@ _RESOLVE_FLEET = {
 
 # One-shot views that fold the whole log and exit. Cyclic GC walking that heap was about a fifth of their time, and the
 # process ends before garbage matters. Anything that loops or serves (up, relay, wait, watch, live, narrate) keeps it.
-_NO_GC = {"world", "agents", "brief", "bugs", "fleet", "history", "me", "get", "find", "query", "read", "tasks", "doctor", "stats", "report", "head", "verify", "peek", "status"}
+_NO_GC = {"world", "agents", "heard", "brief", "bugs", "fleet", "history", "me", "get", "find", "query", "read", "tasks", "doctor", "stats", "report", "head", "verify", "peek", "status"}
 _STAMPED = {"find", "read", "tasks", "get", "brief"}  # verbs that show shared state end with an `at:` line on stderr
 
 
@@ -1712,7 +1723,7 @@ def build_parser() -> argparse.ArgumentParser:
     ini.add_argument("--no-open", dest="show", action="store_false", help="Do not open mission control in a browser. Only the first init a person runs in a terminal opens it")
     ini.set_defaults(fn=_cmd_init)
 
-    tl = sub.add_parser("telemetry", help="Anonymous daily usage counts: status (what is sent), on, or off. TZ_TELEMETRY=0 always wins")
+    tl = sub.add_parser("telemetry", help="Anonymous daily usage counts, off unless you turn them on: status (what would be sent), on, or off. TZ_TELEMETRY=0 always wins")
     tl.add_argument("action", nargs="?", choices=("on", "off", "status"), default="status", help="Default: status")
     tl.set_defaults(fn=_cmd_telemetry)
 
@@ -1991,7 +2002,7 @@ def build_parser() -> argparse.ArgumentParser:
     cl.add_argument("--mode", choices=("advisory", "exclusive", "quota"), default=None, help="advisory warns on overlap, exclusive refuses it, quota admits up to the scope's capacity (default: the fleet's policy for the scope, else advisory)")
     cl.add_argument("--capacity", type=int, default=None, help="With --mode quota and no fleet policy: how many agents may hold the scope at once (default 1). A later caller can only ask for less")
     cl.add_argument("--request-id", default=None, help="A key for safe retries: the same id returns the same live grant")
-    cl.add_argument("--depends-on", action="append", default=[], metavar="PATH=ETAG", help="A version this work was built on; the claim warns when that input has moved. Repeatable")
+    cl.add_argument("--depends-on", action="append", default=[], metavar="PATH[=ETAG]", help="A file this work is built on, at the version it has now. PATH=ETAG names another version. The claim warns when that input has moved, and a later tz done on it mails you. Repeatable")
     cl.set_defaults(fn=_cmd_claim)
 
     pu = sub.add_parser("put", help="Upsert a keyed claim; kind and priority follow the key prefix")
@@ -2013,6 +2024,12 @@ def build_parser() -> argparse.ArgumentParser:
     ag.add_argument("--tree", action="store_true", help="Who started whom, with each seat's harness, model, worktree, branch and plan from its card")
     ag.add_argument("--json", action="store_true")
     ag.set_defaults(fn=lambda a: __import__("tz.cli.agents", fromlist=["run_agents"]).run_agents(a.fleet, a.home, every=a.every, json_out=a.json, as_tree=a.tree))
+    hd = sub.add_parser("heard", help="Who has been told the current direction, who has claimed or finished something since, and who still works without it. Exit 0 when no agent holds a file without having been told, else 1")
+    _world_flags(hd)
+    hd.add_argument("--wait", type=float, metavar="SECS", help="Look until exit 0 would be true, at most this long")
+    hd.add_argument("--settled", action="store_true", help="Also ask that no file is still held from before its holder was told: the work of the old direction is over")
+    hd.add_argument("--json", action="store_true")
+    hd.set_defaults(fn=lambda a: __import__("tz.cli.heard", fromlist=["run_heard"]).run_heard(a.fleet, a.home, wait=a.wait, settled=a.settled, json_out=a.json))
     al = sub.add_parser("alive", help="Before you take over a seat's work: may it still be running? Exit 0 if a named seat is active, quiet or a cloud thread (do not take over: tz ask it), 1 if every one is closed, gone (its window's process has ended) or not in the fleet")
     _world_flags(al)
     al.add_argument("names", nargs="+", metavar="SEAT", help="Seats to check")
@@ -2081,6 +2098,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     st = sub.add_parser("steer", help="Change direction. Every seat reads it first in tz brief and in .tz/brief.md")
     st.add_argument("text", nargs="*", help="The direction, or - for stdin")
+    st.add_argument("--about", action="append", metavar="PATH", help="A file or folder the direction is about. When one changes, tz brief says so under the direction. A file named in the text counts without this (repeatable)")
     st.add_argument("--accept", metavar="SEAT", help="Steer with the proposal that seat stored when it could not steer (captains only)")
     st.add_argument("--answer", metavar="HANDOFF", help="This settles the decision that handoff asked for, e.g. handoff/claude-a")
     _world_flags(st)
@@ -2309,7 +2327,7 @@ def _say_direction(args: argparse.Namespace) -> None:
             if skipped := codex_skips(home, always=args.cmd == "brief"):
                 sys.stdout.flush()
                 print(skipped, file=sys.stderr, flush=True)
-        news = direction_news(fleet, home, session, os.environ.get("TZ_AGENT") or _held_agent(fleet, home))
+        news = direction_news(fleet, home, session, os.environ.get("TZ_AGENT") or _held_agent(fleet, home), brief=args.cmd == "brief")
         if news and args.cmd != "brief":
             sys.stdout.flush()
             print(news, file=sys.stderr, flush=True)

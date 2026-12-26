@@ -10,18 +10,37 @@ from ..daemon.autostart import git_top
 
 
 def blob(root: Path, name: str) -> str | None:
-    path = root / name
-    try:
-        if path.resolve(strict=False) != path or not path.is_relative_to(root) or ".git" in Path(name).parts:
-            return None
-        mode = path.stat().st_mode
-    except FileNotFoundError:
-        return "missing" if git_text(str(root), ["rev-parse", "--git-dir"]) else None
-    except (OSError, RuntimeError):
-        return None
-    if not stat.S_ISREG(mode) or not git_text(str(root), ["--literal-pathspecs", "ls-files", "--error-unmatch", "--", name]):
-        return None
-    return git_text(str(root), ["hash-object", "--no-filters", "--", name], timeout=10).strip() or None
+    return blobs(root, [name]).get(name)
+
+
+def blobs(root: Path, names: list[str]) -> dict[str, str]:
+    """The blob of each tracked regular file, or "missing" for one that is gone. A name git cannot speak for is left out.
+    Two git calls for any number of names: `tz done` pins every changed file, and at two calls a file it took 3 s for 60."""
+    found: dict[str, str] = {}
+    files: list[str] = []
+    for name in dict.fromkeys(names):
+        path = root / name
+        try:
+            if path.resolve(strict=False) != path or not path.is_relative_to(root) or ".git" in Path(name).parts:
+                continue
+            if stat.S_ISREG(path.stat().st_mode):
+                files.append(name)
+        except FileNotFoundError:
+            found[name] = "missing"
+        except (OSError, RuntimeError):
+            continue
+    if len(found) and not git_text(str(root), ["rev-parse", "--git-dir"]):
+        found = {}
+    tracked = set(git_text(str(root), ["--literal-pathspecs", "ls-files", "-z", "--", *files]).split("\0")) if files else set()
+    files = [name for name in files if name in tracked]
+    if files:
+        hashes = git_text(str(root), ["hash-object", "--no-filters", "--", *files], timeout=10).split()
+        if len(hashes) == len(files):
+            found.update(zip(files, hashes))
+        elif len(files) > 1:  # git stops at the first file it cannot read, so one deleted just now must not cost the others their pin
+            for name in files:
+                found.update(blobs(root, [name]))
+    return found
 
 
 def repo_scope(scope: str, cwd: str) -> str:
@@ -37,20 +56,15 @@ def repo_scope(scope: str, cwd: str) -> str:
 def pin_scopes(claim, scopes, cwd):
     top = git_top(cwd)
     root = Path(top) if top else None
-    pins, normalized = {}, []
+    spots: list[tuple[str, str | None]] = []
     for typed in scopes:
         scope = repo_scope(typed, cwd)  # `tz find --about` reads a full path the same way, so the two meet
         path = Path(os.path.abspath(os.path.join(str(root) if root and scope != typed else os.path.realpath(cwd), scope)))
-        if root and path.is_relative_to(root):
-            name = path.relative_to(root).as_posix()
-            value = blob(root, name)
-            if value and value != "missing":
-                pins[name] = value
-                scope = name
-        normalized.append(scope)
-    if pins:
+        spots.append((scope, path.relative_to(root).as_posix() if root and path.is_relative_to(root) else None))
+    found = blobs(root, [name for _, name in spots if name]) if root else {}
+    if pins := {name: value for name, value in found.items() if value != "missing"}:
         claim["pins"] = pins
-    return normalized
+    return [name if name in pins else scope for scope, name in spots]
 
 
 def freshness(row, cwd):

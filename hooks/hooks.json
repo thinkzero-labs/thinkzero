@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "[ -z \"$CLAUDE_CODE_SESSION_ID\" ] || exit 0; command -v tz >/dev/null 2>&1 || exit 0; exec tz hook --claim"
+            "command": "command -v tz >/dev/null 2>&1 || exit 0; exec tz hook --claim"
           }
         ]
       },

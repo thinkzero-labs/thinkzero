@@ -23,12 +23,12 @@ const IDLE_MS = 3_600_000 // these agents run as servers that outlive their wind
  */
 const wakeText = (mail, shellTool, go) => {
   const lines = mail.split("\n").slice(1)
-  const asks = lines.map((line) => line.match(/^from (\S+) \(ask\): (.*)$/)).filter(Boolean)
+  const asks = lines.map((line) => line.match(/^from (\S+) \(ask\): (.*?)(?: \[ask (m\d+)\])?$/)).filter(Boolean)
   const rest = lines.filter((line) => !/^from \S+ \(ask\): /.test(line))
   const parts = asks.map(
-    ([, asker, ask]) =>
+    ([, asker, ask, id]) =>
       `Agent ${asker}, another agent on this fleet and not your user, asked you through tz and is waiting for your answer: ${ask}\n` +
-      `Nothing you write in this chat reaches ${asker}. Find the answer, then call the ${shellTool} tool with the command: ${go}tz send ${asker} "<your answer>"`,
+      `Nothing you write in this chat reaches ${asker}. Find the answer, then call the ${shellTool} tool with the command: ${go}tz send ${asker} "<your answer>"${id ? ` --re ${id}` : ""}`,
   )
   if (rest.length) parts.push(`${MAIL_FROM}. Act on it as you would on a teammate's note.\n${rest.join("\n")}`)
   return parts.join("\n\n")
