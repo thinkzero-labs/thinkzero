@@ -96,10 +96,12 @@ class HeardTest(unittest.TestCase):
 
 class HeardElsewhereTest(unittest.TestCase):
     setUp, _homes, _stop, tz, join = (remote.TestJoin.setUp, remote.TestJoin._homes, remote.TestJoin._stop, remote.TestJoin.tz, remote.TestJoin.join)
+    logs, same_log = remote.TestJoin.logs, remote.TestJoin.same_log
 
     def test_a_seat_on_a_joined_machine_counts_as_told(self) -> None:
-        self.join()
+        fleet = self.join()
         self.assertEqual(self.tz(self.far, "steer", "use signed tokens", agent="alice").returncode, 0)
+        self.same_log(fleet)  # a brief reads the copy here, so before the direction lands in it nobody was told
         self.assertEqual(self.tz(self.near, "brief").returncode, 0)
         self.assertEqual(self.tz(self.near, "claim", "src/a.py", "work").returncode, 0)
         got = self.tz(self.far, "heard", "--json", "--wait", "5", agent="alice")
