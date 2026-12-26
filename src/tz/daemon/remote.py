@@ -497,7 +497,7 @@ def serve_link(fleet: str, *, home: str | None = None) -> None:
             up, why = line.run()
             if line.done:
                 return
-            if not (up or was_up):
+            if line.barred or not (up or was_up):
                 raise LinkError(why)
             was_up, delay = True, 0.5 if up else min(delay * 2, 30.0)
             print(f"link: lost {link['host']}, trying again. {why}", file=sys.stderr, flush=True)
@@ -588,6 +588,7 @@ class SshLine(Line):
         self.proc: subprocess.Popen[bytes] | None = None
         self.said: list[bytes] = []
         self.ears: threading.Thread | None = None
+        self.barred = False  # ssh logged in, and the far sshd will not carry a socket: no later try can work
 
     def dial(self, have: dict[str, Any]) -> Callable[[], bytes]:
         ssh = shlex.split(os.environ.get("TZ_SSH") or "ssh")
@@ -597,7 +598,15 @@ class SshLine(Line):
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         assert proc.stdin and proc.stdout and proc.stderr
         said, err, fd = [], proc.stderr, proc.stdout.fileno()  # type: list[bytes], Any, int
-        self.said, self.ears = said, threading.Thread(target=lambda: said.extend(err), daemon=True)
+
+        def hear() -> None:
+            for line in err:
+                said.append(line)
+                if b"open failed: administratively prohibited" in line:  # said at the first call through the socket, and the log copy goes on as if all were well
+                    self.barred = True
+                    proc.terminate()
+
+        self.said, self.ears = said, threading.Thread(target=hear, daemon=True)
         self.ears.start()
         proc.stdin.write(json.dumps(have).encode() + b"\n")
         proc.stdin.flush()
@@ -616,4 +625,7 @@ class SshLine(Line):
         code = self.proc.wait() if self.proc is not None else 0
         if self.ears is not None:
             self.ears.join(1.0)
+        if self.barred:
+            return (f"the SSH server on {self.link['host']} refused to forward a socket. There, set AllowStreamLocalForwarding yes in sshd_config, "
+                    "or take no-port-forwarding or restrict off this key in ~/.ssh/authorized_keys")
         return _why(self.link["host"], code, b"".join([*self.said, said.encode()]).decode("utf-8", "replace"))

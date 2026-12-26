@@ -122,6 +122,7 @@ class McpSession:
         *,
         cursor: dict | None = None,
         on_cursor: Callable[[dict], None] | None = None,
+        handing: threading.Lock | None = None,
     ) -> None:
         self.fleet = fleet
         self.fleet_dir = fleet_dir
@@ -129,6 +130,7 @@ class McpSession:
         self.token = token
         self.cursor: dict | None = dict(cursor) if isinstance(cursor, dict) else None
         self._on_cursor = on_cursor
+        self._handing = handing if handing is not None else threading.Lock()  # the seat's next connection waits on it (Server._handed)
         self._lock = threading.Lock()
         self._active: set[object] = set()
         self._cancelled: set[object] = set()
@@ -209,22 +211,23 @@ class McpSession:
                 return
 
         reply, next_cur = self._dispatch_tool(req_id, msg.get("params"))
-        with self._lock:
-            if req_id in self._cancelled:
-                self._cancelled.discard(req_id)
-                self._active.discard(req_id)
-                return
-            try:
-                write_reply(reply)
-            finally:
-                self._active.discard(req_id)
-            if next_cur is not None:
-                self.cursor = next_cur
-                cb = self._on_cursor
-            else:
-                cb = None
-        if cb is not None and next_cur is not None:
-            cb(next_cur)
+        with self._handing:
+            with self._lock:
+                if req_id in self._cancelled:
+                    self._cancelled.discard(req_id)
+                    self._active.discard(req_id)
+                    return
+                try:
+                    write_reply(reply)
+                finally:
+                    self._active.discard(req_id)
+                if next_cur is not None:
+                    self.cursor = next_cur
+                    cb = self._on_cursor
+                else:
+                    cb = None
+            if cb is not None and next_cur is not None:
+                cb(next_cur)
 
     def _dispatch_tool(self, req_id: object, params: object) -> tuple[dict, dict | None]:
         if not isinstance(params, dict) or not isinstance(params.get("name"), str):

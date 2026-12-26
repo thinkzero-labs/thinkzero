@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -15,7 +16,7 @@ from datetime import datetime
 from typing import Any, TextIO
 
 from ..core.log import read_log
-from ..core.types import NOT_YOURS, SYSTEM_NAMES, overlap_scope, valid_name
+from ..core.types import NOT_YOURS, SYSTEM_NAMES, overlap_scope, valid_name, whole_folder
 from ..core.values import is_ref
 from ..daemon.paths import fleet_dir, fleet_log_path
 from ..daemon.process import git_dirty_or_none, git_dirty_paths, git_text
@@ -240,14 +241,14 @@ def format_snapshot(snap: dict[str, Any], budget: int = 150) -> str:
 _BLOCKED: list[Any] = [float("-inf"), OSError()]  # when a read here last found no daemon to ask, and why
 
 
-def _rpc(fleet: str, home: str | None, calls: list[tuple[str, dict[str, Any]]]) -> list[dict[str, Any]]:
+def _rpc(fleet: str, home: str | None, calls: list[tuple[str, dict[str, Any]]], *, timeout: float = 30.0) -> list[dict[str, Any]]:
     from .client import call_cli
     from .logview import blocked, can_serve, serve
 
     try:
         if can_serve(calls) and time.monotonic() - _BLOCKED[0] < 10:
             raise _BLOCKED[1]  # this command already waited once: its other reads do not wait again
-        out = call_cli(auto_join(fleet, home), calls, home=home)
+        out = call_cli(auto_join(fleet, home), calls, home=home, timeout=timeout)
     except Exception as err:
         if not (can_serve(calls) and blocked(err)):
             raise
@@ -694,6 +695,12 @@ def run_brief(fleet: str | None, home: str | None, *, keep: bool = False, json_o
     w.flush()
     if not keep:
         save_seen(name, home, me, seq=tip, **({"told": told[0]["t"]} if told else {}), **({"late": [*(seen.get("late") or []), *(i for row in late for i in row["ids"])][-200:]} if late else {}))
+        from .handoff import _loader, fold
+        from .heard import note
+
+        with contextlib.suppress(Exception):
+            note(name, home, me, fold(events, _loader(fleet_dir(name, home)))["direction"], at=tip,
+                 joined=any(ev.get("kind") == "seat.join" and (ev.get("body") or {}).get("agent") == me for ev in events))
     if mail:
         next_step("tz recv")
     return 0 if (offers or mail or fresh or shared or lapsed or leases_status != "ok" or not since) else EXIT_MISS
@@ -785,17 +792,33 @@ def run_claim(fleet: str | None, home: str | None, target: str | list[str], inte
     if ttl is not None and not float(ttl) > 0:
         return fail("claim", f"--ttl must be above 0, got {ttl:g}", f"tz claim {shlex.quote(typed[0])} --ttl 600", out)
     mode = "exclusive" if exclusive else mode
+    literal = [os.path.lexists(os.path.join(work, t)) for t in typed]  # a file may have `*` in its name
+    typed = [t if there else whole_folder(t) for t, there in zip(typed, literal)]
+    if odd := next((t for t, there in zip(typed, literal) if not there and not solo and _is_pattern(t)), None):  # --solo is an edit hook, and its path is a file's name
+        folder = odd.partition("*")[0].rpartition("/")[0]
+        return fail("claim", f"{odd} is a pattern, and a claim takes files or a whole folder, so nothing was claimed", f"tz claim {shlex.quote(folder + '/') if folder else '<path> <path>'}, or name each file", out)
     deps: dict[str, str] = {}
+    bare: list[str] = []  # inputs named without a version: tz reads it
+    read: dict[str, str] = {}
     for dep in depends_on or []:  # the version of an input this work was built on
         dep_scope, eq, dep_etag = dep.partition("=")
-        if not (eq and dep_scope.strip() and dep_etag.strip()):
-            return fail("claim", f"--depends-on wants <path>=<etag>, got {dep!r}", f"tz claim {shlex.quote(typed[0])} --depends-on src/api.py=sha256:...", out)
-        deps[dep_scope.strip()] = dep_etag.strip()
+        if dep.strip() and (not eq or os.path.isfile(os.path.join(work, dep.strip()))):
+            bare.append(dep.strip())
+        elif not (dep_scope.strip() and dep_etag.strip()):
+            return fail("claim", f"--depends-on wants a path, or <path>=<version>, got {dep!r}", f"tz claim {shlex.quote(typed[0])} --depends-on src/api.py", out)
+        else:
+            deps[dep_scope.strip()] = dep_etag.strip()
     named = [t for t in typed if "://" in t]  # gpu://host/0, branch://main: a resource that is not a file
     if named and len(named) != len(typed):
         return fail("claim", "files and scheme:// resources go on separate claims", f"tz claim {shlex.quote(named[0])}", out)
     if named:
-        return _claim_held(fleet, home, cwd, w, out, list(dict.fromkeys(typed)), {}, intent, work, ttl, mode, deps, files=False, capacity=capacity, request_id=request_id, solo=solo)
+        if bare:
+            here = os.path.realpath(work)
+            try:
+                deps |= (read := _input_versions(bare, here, git_top(here) or worktree_root(here), fleet, home, cwd))
+            except ValueError as err:
+                return fail("claim", err, f"tz claim {shlex.quote(typed[0])} --depends-on '<path>=<version>'", out)
+        return _claim_held(fleet, home, cwd, w, out, list(dict.fromkeys(typed)), {}, intent, work, ttl, mode, deps, files=False, capacity=capacity, request_id=request_id, solo=solo, read=read)
     real_work = os.path.realpath(work)
     spots = [os.path.normpath(os.path.join(real_work, raw)) for raw in typed]
     tops = {git_top(spot) or worktree_root(work) for spot in spots}
@@ -809,6 +832,11 @@ def run_claim(fleet: str | None, home: str | None, target: str | list[str], inte
         except Exception:
             known = set()
         deps = {_file_scope(dep, real_work, root, known): tag for dep, tag in deps.items()}
+    if bare:
+        try:
+            deps |= (read := _input_versions(bare, real_work, root, fleet, home, cwd))
+        except ValueError as err:
+            return fail("claim", err, f"tz claim {shlex.quote(typed[0])} --depends-on '<path>=<version>'", out)
     targets: list[str] = []
     labels: dict[str, str] = {}
     for raw, typed_spot in zip(typed, spots):
@@ -834,7 +862,42 @@ def run_claim(fleet: str | None, home: str | None, target: str | list[str], inte
             else:
                 repo_name = os.path.basename(root.rstrip(os.sep))
                 labels[rel] = f"{repo_name}/" if rel == "." else f"{repo_name}/{rel}"
-    return _claim_held(fleet, home, cwd, w, out, list(dict.fromkeys(targets)), labels, intent, root, ttl, mode, deps, files=True, capacity=capacity, request_id=request_id, solo=solo)
+    return _claim_held(fleet, home, cwd, w, out, list(dict.fromkeys(targets)), labels, intent, root, ttl, mode, deps, files=True, capacity=capacity, request_id=request_id, solo=solo, read=read)
+
+
+def _is_pattern(scope: str) -> bool:
+    """`src/*.py` would be held as a file of that name and meet no other claim. `*` is only for a whole folder: `src/*`, or `*` for the repo."""
+    path = scope.partition("://")[2] or scope
+    path = path.partition("#")[0]
+    return "*" in path.removesuffix("/*") and not (path == "*" and "://" not in scope)
+
+
+def _input_versions(bare: list[str], work: str, root: str, fleet: str | None, home: str | None, cwd: str | None) -> dict[str, str]:
+    """`--depends-on PATH` with no version: the file's sha256 as it stands here, the same version `tz done` records.
+
+    Where the last `tz done` of that file ran in this same checkout and the file has changed since, someone is at work on
+    it: its last finished version is the input, so the claim is not told it is behind, and the next `tz done` mails it. A
+    name that is no file here, like `artifact://x`, takes the version its last `tz done` recorded. ValueError when there is none.
+    """
+    from ..daemon.autostart import _file_sha
+
+    try:
+        known = LeaseStore(resolve_repo_fleet(cwd, fleet=fleet)[0], home=home).versions()
+    except Exception:
+        known = {}
+    out: dict[str, str] = {}
+    for raw in bare:
+        scope = _file_scope(raw, work, root, set(known))
+        spot = os.path.normpath(os.path.join(work, raw))
+        sha = None if "://" in raw else _file_sha(os.path.dirname(spot), os.path.basename(spot))
+        etag, by_root = known.get(scope, (None, None))
+        if sha and not (etag and by_root and os.path.realpath(by_root) == (git_top(spot) or root)):
+            etag = f"sha256:{sha}"
+        if not etag:
+            why = "is a folder" if os.path.isdir(spot) else "is too big for tz to hash" if os.path.isfile(spot) else "is no file here, and no tz done recorded a version of it"
+            raise ValueError(f"--depends-on {raw} {why}, so it needs a version")
+        out[scope] = etag
+    return out
 
 
 def _file_scope(raw: str, work: str, root: str, known: set[str] | frozenset[str] = frozenset()) -> str:
@@ -886,8 +949,8 @@ def _about(target: str, label: str, root: str) -> list[str]:
 
 
 def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO, out: TextIO | None, targets: list[str], labels: dict[str, str],
-                intent: str, work: str, ttl: float | None, mode: str | None, deps: dict[str, str], *, files: bool, capacity: int | None = None, request_id: str | None = None, solo: bool = False) -> int:
-    """Take the grants, say who else is there, and leave a findable claim record."""
+                intent: str, work: str, ttl: float | None, mode: str | None, deps: dict[str, str], *, files: bool, capacity: int | None = None, request_id: str | None = None, solo: bool = False, read: Collection[str] = ()) -> int:
+    """Take the grants, say who else is there, and leave a findable claim record. `read`: the inputs whose version tz read itself."""
     shown = " ".join(labels.get(t, t) for t in targets)
     try:
         name = auto_join(fleet, home, cwd)
@@ -912,6 +975,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
             labels=labels or None, depends_on=deps, observe_files=files, capacity=capacity, request_id=request_id, solo=solo,
         )
         __import__("tz.cli.cards", fromlist=["touch"]).touch(name, home, agent, work)  # keep the seat card's worktree and branch current
+        __import__("tz.cli.heard", fromlist=["note"]).note(name, home, agent)  # a direction its brief showed before it had a seat
     except OldDaemonError as err:
         for item in err.overlaps:  # the claim is not recorded, but who holds the file is still known
             print(overlap_line(item), file=w)
@@ -945,6 +1009,8 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
     if "." in targets:  # a worktree's top folder is the whole repo, so the claim covers every worktree and the main checkout
         print(f"note: {labels.get('.', '.')} is the whole repo, so this claim covers every worktree of it. Claim the files you will edit instead.", file=w)
     print(f"not exclusive: {', '.join(others)} hold{'s' if len(others) == 1 else ''} {', '.join(theirs[:4]) or shown}{' (+' + str(len(theirs) - 4) + ')' if len(theirs) > 4 else ''}, which meets your claim. It is shared ({held}). Do not edit those until they are done or say yes" if others and not in_quota else f"ok claim {shown} {held}" + (f". Also holding a place: {', '.join(others)}" if others else ""), file=w)
+    for dep in read:
+        print(f"built on {dep} {deps[dep][:19]}{'…' if len(deps[dep]) > 19 else ''}", file=w)
     try:  # a log entry too, so `tz find --about` and other repos' readers see the claim; `tz done` withdraws it
         calls = [("publish", {"claim": {"kind": "evidence", "priority": "low", "body": intent or "claim"},
                               "key": f"claim/{agent}/{labels.get(t, t)}", "about": _about(t, labels.get(t, t), work) if files else [t]}) for t in targets]
@@ -1230,6 +1296,8 @@ def run_get(
         else:
             if not target:
                 rows = _find(name, home, {"about": about, "limit": 50}) if about else _find(name, home, {"kind": "claim", "limit": 30})
+                if any(str(r.get("key")).endswith("/heard") for r in rows):  # one for each seat after a new direction (cli/heard.py), and nobody's facts
+                    rows = [r for r in _find(name, home, {"kind": "claim", "limit": 256}) if not str(r.get("key")).endswith("/heard")][:30]
             elif "/" in target:
                 prefix = target.rstrip("/") or target
                 rows = _find(name, home, {"key": prefix, "limit": 20})
@@ -1316,7 +1384,7 @@ def run_get(
         hint = ("tz get " + suggestions[0] + (" (also: " + ", ".join(suggestions[1:]) + ")" if len(suggestions) > 1 else "")) if suggestions else "tz world --screen" if on_disk else "tz get" if target else "tz"  # a file nobody holds or wrote about: the live view is next
         return fail("get", f"nothing matches {target}" if target else "nothing stored yet", hint, out, EXIT_MISS)
     if not jsonl and str(target or "").startswith("ask"):  # a plain read needs no next step
-        next_step('tz send <asker> "<answer>" answers an ask')
+        next_step('tz send <asker> "<answer>" --re <key> answers an ask')
     return 0
 
 
@@ -1346,6 +1414,13 @@ def run_get_raw(fleet: str | None, home: str | None, key: str | None, *, cwd: st
 
 
 TZ_WIRING = (".mcp.json", ".claude/", ".claude-plugin/", ".cursor/mcp.json", ".cursor/rules/tz.mdc", ".codex/hooks.json", ".codex/config.toml", ".grok/hooks/tz.json", ".pi/extensions/tz.js")
+
+
+def _done_about(dirty: list[str], held: list[str]) -> list[str]:
+    """The changed files a done record is about: the ones this seat claimed first, since in a shared checkout the rest are other
+    seats' work. A record takes 64, and one refused for a longer list would leave the claims in place."""
+    mine = [d for d in dirty if any(overlap_scope(d, h, tails=False) for h in held)] if len(dirty) > 64 else []
+    return [p for p in dict.fromkeys(mine + dirty) if len(p) <= 512][:64]
 
 
 def agent_dirty(work: str) -> list[str]:
@@ -1658,6 +1733,46 @@ def asks_from(fleet: str | None, home: str | None, to: str, *, cwd: str | None =
         return None
 
 
+def misses_ask(fleet: str | None, home: str | None, to: Iterable[str], ref: str | None = None, name_it: str = "--re {}") -> str | None:
+    """Why this reply would close the wrong question, or None. Checked before anything is sent.
+
+    With no `ref` the daemon closes the oldest question owed to that seat, so an answer to a later one closes the wrong
+    one. With a `ref` it closes that question whoever the reply goes to, so its asker could wait for good. `name_it` is how
+    this door names a question. It fails open: a log or daemon that cannot be read refuses nothing."""
+    from ..core.types import SYSTEM, SYSTEM_NAMES
+    from ..daemon.paths import fleet_log_path
+    from ..ui.text import clean_line
+    from .wake import Mail
+
+    seats = [SYSTEM if t in SYSTEM_NAMES else t for t in to]
+    if not seats or any(t.startswith("#") or "/" in t for t in seats):  # a board or a task: not one reader
+        return None
+    try:
+        name, _root = resolve_repo_fleet(None, fleet=fleet)
+        me = _held_agent(name, home)
+        if ref:
+            msg = _rpc(name, home, [("read", {"address": ref})])[0].get("ok")
+            if not isinstance(msg, dict) or not msg.get("ask") or msg.get("answered_by") or msg.get("target") != me or msg.get("from") in (me, *seats):
+                return None
+            asker = clean_line(msg["from"])
+            return f"{msg['id']} is a question from {asker}, who would not get this answer, so nothing was sent. Send it to {asker}"
+        rows = _rpc(name, home, [("agents", {})])[0].get("ok") or []
+        owes = next((r.get("owes") for r in rows if isinstance(r, dict) and r.get("name") == me), None)
+        if isinstance(owes, int) and owes < 2:
+            return None  # the usual case: the log is not read. A seat without the view right is not told the count
+        mail = Mail(me, fleet_log_path(name, home))
+        mail.refresh()
+        for seat in seats:
+            owed = [mid for mid, asker in mail.asks.items() if asker == seat and mid not in mail.answered]
+            if len(owed) > 1:
+                shown = ", ".join(f'{name_it.format(mid)} ("{clean_line(mail.bodies.get(mid), 60, ellipsis="…")}")' for mid in owed[:5])
+                more = f" (+{len(owed) - 5} more: tz get ask/{me}/)" if len(owed) > 5 else ""
+                return f"you owe {seat} {len(owed)} answers, so nothing was sent. Say which one this is: {shown}{more}. News that answers none: tz put status/{me} \"...\" --notify {seat}"
+    except Exception:
+        return None
+    return None
+
+
 def _own_claim(leases: Iterable[dict[str, Any]], agent: str, token: str, spot: str, work: str, root: str) -> tuple[str, str | None, str] | None:
     """(path, label, checkout) of the claim, live or lapsed, that `agent` holds on `token` in this checkout."""
     for rec in leases:  # legacy paths can also be labels or cwd aliases
@@ -1697,6 +1812,7 @@ def close_one(fleet: str | None, home: str | None, token: str, *, cwd: str | Non
     Returns None when `token` is neither, so the caller treats it as a summary. A released path is added to `freed`.
     With `cites` a key is refused and stays open: closing a record is not work, so there is no done record to cite on.
     """
+    token = token if os.path.lexists(os.path.join(cwd or os.getcwd(), token)) else whole_folder(token)  # as tz claim spelled it
     try:
         name = auto_join(fleet, home, cwd)
         agent = _held_agent(name, home)
@@ -2008,7 +2124,7 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
             home,
             f"done/{agent}",
             body,
-            about=dirty or None,
+            about=_done_about(dirty, live + lapsed) or None,
             kind="evidence",
             priority="low",
             cwd=work,

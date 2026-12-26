@@ -489,7 +489,7 @@ _GROUPS = (
 )
 _MORE = (  # `tz help --all`
     ("Setup", ("init", "up", "stop", "join", "invite", "thread", "board", "stats", "narrate", "prompts", "telemetry", "scratch", "host")),
-    ("Tasks", ("offer", "take", "note", "finish", "tasks", "cancel", "publish", "alive", "bug", "bugs")),
+    ("Tasks", ("offer", "take", "note", "finish", "tasks", "cancel", "publish", "heard", "alive", "bug", "bugs")),
     ("Plumbing", ("hook", "peek", "head", "verify", "relay", "git-hook", "link", "wake-driver")),
     ("Bench", ("gym", "bench")),
 )
@@ -515,6 +515,7 @@ _SHORT = {  # the verb list and -h
     "claim": "Take a file before you edit it. Others see it",
     "brief": "The direction, the last handoff, what waits on you, then offers, mail and changes",
     "steer": "Change direction. Every seat reads it first",
+    "heard": "Who was told the direction, who moved on it, who still works without it. --wait SECS",
     "handoff": "Stop here so another seat, on any harness, can start",
     "renew": "Keep your claims alive through a long run",
     "sub": "Pick the paths and keys you want news about",
@@ -530,7 +531,7 @@ _SHORT = {  # the verb list and -h
     "world": "Same as a bare tz: one calm screen on a terminal (--all: the long view), JSON when piped. --screen: plain fleet screen, --agent: JSON snapshot",
     "init": "Wire this repo's hook, MCP and plugin to its fleet. --remove undoes it",
     "prompts": "Save what you type to agents here, on this machine only: on, off, show, clear",
-    "telemetry": "Anonymous daily usage counts: status to see what is sent, on, or off",
+    "telemetry": "Anonymous daily usage counts, off unless you turn them on: status to see what would be sent, on, or off",
     "scratch": "A throwaway fleet home: own HOME, TMPDIR, TZ_HOME. eval its exports, or tz scratch [DIR] -- CMD",
     "up": "Start a fleet daemon by hand (claim starts one for you)",
     "stop": "Stop the fleet daemon",

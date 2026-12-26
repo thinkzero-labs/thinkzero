@@ -392,7 +392,7 @@ class Recv(Seats):
         self.ok(a, "ask", b, "q?")
         r = self.ok(b, "recv")
         self.assertIs(r.json()["ok"]["ask"], True)
-        self.assertEqual(r.err, f'next: tz send {a} "<your answer>" (the reply closes the ask)\n')
+        self.assertEqual(r.err, f'next: tz send {a} "<your answer>" --re {r.json()["ok"]["id"]} (the reply closes the ask)\n')
 
     def test_send_prints_the_address_and_wake_adds_a_stderr_note(self) -> None:
         a, b = self.seat(), self.seat()
