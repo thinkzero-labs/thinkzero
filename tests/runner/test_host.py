@@ -726,8 +726,8 @@ class AnswerTest(unittest.TestCase):
         got = self.rpc("tools/call", {"name": name, "arguments": args})
         self.assertFalse(got.get("isError"), got)
 
-    def reply(self, to, text="8080"):
-        self.tool("put", key=f"reply/{to}", fact=text)
+    def reply(self, to, text="8080", ask=""):
+        self.tool("put", key=f"reply/{to}" + (f"/{ask}" if ask else ""), fact=text)
 
     def passes(self, n=1, dt=100):
         for _ in range(n):
@@ -768,7 +768,8 @@ class AnswerTest(unittest.TestCase):
     def test_one_answer_reads_one_of_two_asks_from_the_same_seat(self):
         self.tz("ada", "ask", "bob", "which port?"); self.tz("ada", "ask", "bob", "which host?")
         self.assertEqual(self.passes(), 1)
-        self.reply("ada"); self.assertEqual(self.mail(), 1)
+        self.assertTrue(self.rpc("tools/call", {"name": "put", "arguments": {"key": "reply/ada", "fact": "8080"}}).get("isError"))  # which one?
+        self.reply("ada", ask="m2"); self.assertEqual(self.mail(), 1)
         self.assertEqual(self.passes(), 2)
         self.assertIn("which host?", self.wakes[-1]); self.assertNotIn("which port?", self.wakes[-1])
         self.reply("ada"); self.assertEqual((self.passes(40), self.mail()), (2, 0))
@@ -797,7 +798,7 @@ class AnswerTest(unittest.TestCase):
         self.assertEqual(self.passes(), 1)
         self.state = "working"
         self.tz("ada", "ask", "bob", "is it safe to delete the old data?")
-        self.reply("ada"); self.reply("ada", "I also restarted it")
+        self.reply("ada", ask="m2"); self.reply("ada", "I also restarted it")
         self.assertEqual(self.fl.state.messages.owed("bob"), [])
         self.passes(); self.state = "idle"
         self.assertEqual((self.passes(), self.mail()), (2, 0))

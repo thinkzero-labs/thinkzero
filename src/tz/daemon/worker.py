@@ -16,7 +16,7 @@ from collections import deque
 from datetime import datetime
 
 from ..core.log import read_log
-from ..core.types import Caller, Refused, check_json, make_address
+from ..core.types import Caller, Refused, check_json, make_address, whole_folder
 from ..core.values import is_ref
 from .autostart import _paths_hit
 from .leases import MODES, LeaseStore
@@ -92,11 +92,11 @@ def scope_name(raw):
     if sep:  # a resource that is not a file: gpu://host/0, branch://main
         check(len(raw) <= 512 and SCHEME.fullmatch(scheme) and rest and not any(c in rest for c in ("\x00", "\\", "://"))
               and ".." not in rest.split("/"), "scope must be a workspace-relative path or scheme://name")
-        return raw
+        return whole_folder(raw)
     check(isinstance(raw, str) and 0 < len(raw) <= 512 and not raw.startswith("/")
           and not any(c in raw for c in ("\x00", "\\")) and ".." not in raw.split("/"),
           "scope must be a workspace-relative path or scheme://name")
-    return posixpath.normpath(raw)
+    return posixpath.normpath(whole_folder(raw))
 
 
 def closest(keys, target):

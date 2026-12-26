@@ -114,7 +114,7 @@ test("mail starts a turn in an idle session, and a session's own turn stops the 
   tz("two", "ask", seat("one"), "is a.py free?")
   await until(() => sent.length)
   assert.equal(sent[0].sessionID, "one")
-  assert.match(sent[0].text, /^Agent (\S+), .* not your user, .* is a\.py free\?\n.* the shell tool with the command: tz send \1 "<your answer>"$/)
+  assert.match(sent[0].text, /^Agent (\S+), .* not your user, .* is a\.py free\?\n.* the shell tool with the command: tz send \1 "<your answer>" --re m\d+$/)
   assert.equal(await step("one"), "") // the mail is that turn's task
   await idle("one")
   await step("one")

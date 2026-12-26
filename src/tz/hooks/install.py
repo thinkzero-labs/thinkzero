@@ -42,7 +42,7 @@ MAX_TAIL = 4 * 1024 * 1024  # more new log than this since the last hook call: a
 MAX_STEER_TAIL = 64 * 1024 * 1024  # the edit hook has no daemon to ask about a direction, so it reads much further
 HEARD_KEEP_S = 30 * 86400  # how long tz remembers which direction a session heard last
 
-HOOK_MATCHER = "Edit|Write"  # `tz init` gates edits only: a claim before each write, nothing on reads or shell calls
+HOOK_MATCHER = "Edit|Write|Bash"  # a claim before each edit, and news at each edit and shell command: an agent may run commands for an hour. Nothing on reads
 CODEX_MATCHER = "Edit|Write|apply_patch|Bash"
 WAKE_TIMEOUT = 12 * 3600  # seconds Claude Code lets the Stop wake hook wait; it ends itself two minutes sooner
 END_TIMEOUT = 1.0  # seconds each SessionEnd socket step may take: Claude Code gives all its SessionEnd hooks 1.5 s
@@ -299,6 +299,7 @@ class _Gate:
     def __init__(self, fdir: str, fleet: str, session: str, me: str | None, agent_id: str | None = None, steer: bool = False, start: bool = False,
                  wait: bool = False, told: Mapping[str, Any] | None = None, dones: bool = False) -> None:
         self.news: str | None = None
+        self.direction: dict[str, Any] | None = None  # the direction `news` says, when it says one
         self.relevant = True
         self._valid, self._old, self._size, self._ino, self._news_seq = False, {}, 0, 0, 0
         self._since = ""
@@ -361,6 +362,10 @@ class _Gate:
         if events:
             try:
                 self.news = _done_news(events, me, fdir) if dones else _news(events, me, fdir)
+                if self.news and not dones:
+                    from ..cli.handoff import _loader, fold
+
+                    self.direction = fold(events, _loader(fdir))["direction"]
             except Exception:
                 self.news = None
             self._news_seq = max([self._news_seq, *(e["seq"] for e in events)])
@@ -769,7 +774,7 @@ def _direction_wakes(fdir: str) -> bool:
     return said[-1:] != ["off"]
 
 
-def direction_news(fleet, home, session, me, agent_id=None, start: bool = False, wait: bool = False) -> str | None:
+def direction_news(fleet, home, session, me, agent_id=None, start: bool = False, wait: bool = False, brief: bool = False) -> str | None:
     """The line for a direction that landed since this session last heard one, or None. Asking counts as hearing it: the
     marker moves, so the edit hook, a tz command, a wait and the stop say one direction once between them. It reads only
     what the log gained since the last call, and never the daemon. A session with no marker yet, or one that cannot be
@@ -778,7 +783,10 @@ def direction_news(fleet, home, session, me, agent_id=None, start: bool = False,
 
     With `wait` the caller is a mail wait, and the line starts a turn. Its shell may have no session id, or another one
     than the hooks are given, so it goes by the seat, and what it said is noted for the seat's hooks. It says nothing where
-    it could not leave that note. "" means that only `rule/wake` holds a new direction back: the marker stays."""
+    it could not leave that note. "" means that only `rule/wake` holds a new direction back: the marker stays.
+
+    What it says is recorded as the seat's `heard` (cli/heard.py), so the one who steers sees who has it. With `brief` the
+    caller has just printed a brief, which records that itself."""
     fdir = find_fleet_dir(fleet, home=home, prefer=("sock", "joins"))
     note = _heard_path(fdir, hashlib.sha256(json.dumps([fleet, "seat", me]).encode()).hexdigest()[:40])
     if wait and note is None:
@@ -803,7 +811,11 @@ def direction_news(fleet, home, session, me, agent_id=None, start: bool = False,
             dones = _Gate(fdir, fleet, session or f"seat/{me}", me, agent_id, steer=True, start=start, dones=True)
             dones.commit()
             news = "\n".join(filter(None, (news, dones.news if dones._committed else None))) or None
-        return news
+    if me and not agent_id and not brief:  # a helper is not the seat. Outside the lock: this asks the daemon, once for each direction
+        from ..cli.heard import note as heard
+
+        heard(fleet, home, me, gate.direction if news else None)
+    return news
 
 
 def _branch_news(sock, root, path, reply, me, seen_path, fleet, space, **who) -> str | None:
@@ -1655,7 +1667,8 @@ def run_hook(
             if tool_low in _PATCH_TOOLS and not files:
                 lease_root = _file_top(".", hook_cwd)
                 files = _patch_scopes(tool_input, lease_root or hook_cwd, hook_cwd)
-            if tool_low in _SHELL_TOOLS and isinstance(tool_input.get("command"), str):
+            claude = "claude" if session_id and session_id == os.environ.get("CLAUDE_CODE_SESSION_ID") else None  # it names itself here too
+            if tool_low in _SHELL_TOOLS and (label or claude) != "claude" and isinstance(tool_input.get("command"), str):  # Claude Code writes with its own tools: around its shell it only hears news
                 lease_root = _file_top(".", hook_cwd)
                 base = tool_input.get("workdir") if isinstance(tool_input.get("workdir"), str) else None
                 named = _shell_writes(tool_input["command"], os.path.join(hook_cwd or os.getcwd(), base or "")) if lease_root else []
@@ -1672,7 +1685,6 @@ def run_hook(
                 from ..daemon.autostart import session_seat
 
                 h = os.fspath(home) if home is not None else None
-                claude = "claude" if session_id == os.environ.get("CLAUDE_CODE_SESSION_ID") else None  # it names itself here too
                 with contextlib.suppress(Exception):  # the edit goes on whatever happens here
                     _claimed_news(fleet_name, h, session_id, who or session_seat(fleet_name, session_id, h), files, lease_root,
                                   raw_agent if isinstance(raw_agent, str) and raw_agent else None, stream if stream is not None else sys.stdout,
@@ -2357,7 +2369,7 @@ def _merge_hook_list(hooks: dict[str, Any], event: str, matcher: str | None, hoo
 
 def claude_hooks(hooks: dict[str, Any], hook_cmd: str, *, codex: bool = False, prompts: bool = False) -> dict[str, Any]:
     """The hooks `tz init` wires into Claude Code, merged into `hooks` in place: the brief at SessionStart, a claim
-    before each Edit or Write, a question check at Stop, at Stop a background wait that wakes the idle session
+    before each Edit or Write, news at those and at each shell command, a question check at Stop, at Stop a background wait that wakes the idle session
     when mail comes (asyncRewake), so no seat runs `tz wait --mail` by hand, and a leave at SessionEnd, so a seat
     waiting on this one learns it is gone. tz's old PostToolUse radar entry is taken out.
 
@@ -3272,6 +3284,11 @@ def run_init(
     auth_row = None
     if not any(r["status"] == "ready" for r in env_rows) and (need := next((r for r in env_rows if r["status"] == "auth_needed"), None)):
         auth_row = ("auth", f"{need['name']}: {need['hint']}")
+    from .. import telemetry
+
+    counts_env = os.environ if environ is None else environ
+    counts_row = ("counts", "you share anonymous daily usage counts. Stop: tz telemetry off" if telemetry.enabled(telemetry.folder(counts_env), counts_env)
+                  else "tz sends no usage data. To share anonymous daily counts: tz telemetry on")
     check_rows = [(f"{glyph[mark]} {name}", detail) for mark, name, detail in checks]
     them, they = ("them", "They") if len(tracked) > 1 else ("it", "It")
     tracked_row = ("tracked", f"init also wrote {', '.join(tracked)}. This repo's git tracks {them}, so init cannot keep {them} out. {they} can hold paths on this computer: leave tz's lines out of your commits") if tracked else None
@@ -3280,14 +3297,14 @@ def run_init(
         rows = [("dir", abs_dir), ("daemon", daemon_line), ("wrote", wrote + (f" ({git_note}{', but for the tracked ones below' if tracked else ''})" if git_note else "")), ("harnesses", "  ".join(f"{r['name']}:{r['status']}" for r in env_rows))]
         if getattr(out, "isatty", lambda: False)():  # a join code goes to a terminal only, never into a log or a pipe
             rows.append(("invite", f"captain agent -> {invite['code']}{f' --home {shlex.quote(abs_home)}' if abs_home else ''}"))
-        rows += check_rows + [r for r in (tracked_row, auth_row, left_row, other_row, cursor_row) if r] + [("undo", "tz init --remove"), ("watch", "tz agents"), ("claim", 'TZ_AGENT=<your name> tz claim <path> "what you will change"')]
+        rows += check_rows + [r for r in (tracked_row, auth_row, left_row, other_row, cursor_row) if r] + [("undo", "tz init --remove"), counts_row, ("watch", "tz agents"), ("claim", 'TZ_AGENT=<your name> tz claim <path> "what you will change"')]
         rows += [*first, ("world", "tz world")]
     else:  # what a first-time person must read: that it is on, what it wired and what is left, what to type. A second machine joins with `tz invite`
         kept = ["fleet_program.py"] if program else []
         names = [*kept, ".mcp.json", ".claude/", *(["git pre-commit hook"] if pre_commit == "wrote" else []), *([".claude-plugin/"] if plugin_written else []), *([".cursor/"] if cursor_path else []), *(rel.split(os.sep)[0] + "/" for rel in extra)]
         names = [n for n in dict.fromkeys(names) if not (own := {r for r in wrote_rels if r.startswith(n)}) or own - set(tracked)]  # one that git tracks has a row of its own
         up = daemon_line if no_daemon else "daemon up" if health_ok else f"daemon starting (pid {pid}, socket pending)"
-        rows = [("ready", f"{fleet}, {up}" if named else f"{os.path.basename(abs_dir) or abs_dir}, {up} (fleet {fleet})"), *check_rows, *([("wrote", (f"{git_note}: " if git_note else "") + ", ".join(names))] if names else []), *([tracked_row] if tracked_row else []), ("undo", "tz init --remove")]
+        rows = [("ready", f"{fleet}, {up}" if named else f"{os.path.basename(abs_dir) or abs_dir}, {up} (fleet {fleet})"), *check_rows, *([("wrote", (f"{git_note}: " if git_note else "") + ", ".join(names))] if names else []), *([tracked_row] if tracked_row else []), ("undo", "tz init --remove"), counts_row]
         rows += [r for r in (auth_row, left_row, other_row, cursor_row) if r] + first
     cols = shutil.get_terminal_size((100, 30)).columns - 1
     width = max(10, *(len(label) + 2 for label, _ in rows))

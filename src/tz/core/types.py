@@ -64,9 +64,20 @@ def check_json(value: object, max_depth: int = MAX_DEPTH) -> bytes:
     except (TypeError, ValueError, UnicodeEncodeError) as err:
         raise Refused(f"the value is not UTF-8 JSON ({err})") from None
 
-def _plain(path: str) -> str:
-    """One spelling per path: a.py, ./a.py and .//a.py are one file. Case is kept, since Linux keeps it."""
+def whole_folder(path: str) -> str:
+    """`src/**` and `src/**/*` name all of src, so they are spelled `src/*`, the form every check here knows. Anything else comes back as it was."""
+    if "**" not in path:
+        return path
     head, sep, sym = path.partition("#")
+    base = head.rstrip("*/")
+    tail = head[len(base):]
+    if "**" not in tail or tail[0] != ("/" if base else "*") or base.endswith(":"):  # `src/a**`, `/**` and `gpu://**` name no folder
+        return path
+    return (f"{base}/*" if base else "*") + sep + sym
+
+def _plain(path: str) -> str:
+    """One spelling per path: a.py, ./a.py and .//a.py are one file, and src/** is src/*. Case is kept, since Linux keeps it."""
+    head, sep, sym = whole_folder(path).partition("#")
     parts = [p for p in head.split("/") if p not in ("", ".")]
     return ("." if parts in ([], ["*"]) and head.strip("/ ") else "/".join(parts)) + sep + sym  # ".", "./" and "./*" are the whole tree
 
