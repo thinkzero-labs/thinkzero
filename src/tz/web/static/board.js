@@ -92,7 +92,8 @@ function settle(nav) {   // before each draw. A page opens on its first line
 // An agent's page always has a box: a message to that agent, or an answer to the chosen question. A copy with words in it stays as it was locked.
 // An agent's own row changes as it works, and its message box does not: same agent, same words. So that copy moves on to the new row.
 const writeOf = row => row?.options.find(o => o.write);
-// Nobody runs the coordinator now, and a driver on this computer starts one when a question waits for it. The server says so only when it saw that driver running.
+// Nobody runs the coordinator now, and a driver on this computer starts one when a question waits for it. The server says so only when it saw that driver running,
+// and then a message to the coordinator goes as a question, so its box is open.
 // On the home nobody may be there to read a message without a tag. The box still opens, since a tag can send it to someone, and this row stands in for the coordinator's. It is never sent.
 const NOBODY = { id: 'nobody', kind: 'agent', title: HUB, sub: '', seats: [HUB], refs: ['seat/' + HUB], files: [], options: [{ id: 'write', write: true, label: 'Write', messages: [{ to: { seat: HUB }, text: '' }] }] };
 const unread = () => atHome() && !writeOf(W.agents.find(a => a.seat === HUB)?.row);
@@ -103,7 +104,7 @@ function ready() {
   if (c && to && c.o && (c.text || document.activeElement === box())) { c.row = mine; c.o = to; return; }
   if (c && !to && (c.text || !c.o)) return;
   const row = !c && sel?.list === 'need' && writeOf(rowOf(sel)) ? rowOf(sel) : mine, o = writeOf(row);
-  held = o ? take(row, o) : { ...lock(row || { kind: 'agent', title: route.seat, seats: [route.seat], refs: ['seat/' + route.seat], options: [] }, null, asleep(route.seat) ? route.seat + ' is not running now. A driver on this computer starts it when a question waits for it.' : route.seat + (mine ? ' has closed' : ' has not been here in the last day') + ', so it reads nothing sent from here.'), why: '' };
+  held = o ? take(row, o) : { ...lock(row || { kind: 'agent', title: route.seat, seats: [route.seat], refs: ['seat/' + route.seat], options: [] }, null, route.seat + (mine ? ' has closed' : ' has not been here in the last day') + ', so it reads nothing sent from here.'), why: '' };
   held.unread = !!held.text;
 }
 function draw() {   // now, also over a text selection that render() would wait for
@@ -255,22 +256,22 @@ function sent(c, r) {
 // own agent gets it only when it is named too. A name of no agent is never a recipient: the line over the box says so before the press, and the
 // first press only says so again. The name of an agent that has closed, or of a program that starts agents, stops the send: that seat was meant, and it
 // reads nothing sent from here. So do more than eight names, since one slip should not write to the whole fleet.
-const TAGMOST = 8, program = seat => /-driver$/.test(seat);
-const taggable = () => W.agents.filter(a => !program(a.seat) && a.seat !== W.human);   // not the seat of a program that starts agents, and not the person
+const TAGMOST = 8, program = seat => /^watch$|-driver$/.test(seat);   // watch is the seat of the relay behind tz watch: it sends alerts and reads nothing
+const taggable = () => W.agents.filter(a => !program(a.seat) && a.seat !== W.human);   // not the seat of a program, and not the person
 const TAG = '(?:^|[^\\p{L}\\p{N}_@./\\\\\\-=])@', TAGS = new RegExp(TAG + '([\\w.\\-]*\\w)(?![\\p{L}\\p{N}_@/\\\\]|[.\\-]+[\\p{L}\\p{N}_])', 'gu'), TAGGING = new RegExp(TAG + '([\\w.\\-]*)$', 'u');
 const tagsIn = text => [...new Set([...text.matchAll(TAGS)].map(m => m[1].toLowerCase()))];
 function whoGets(row, text) {
   const page = row.seats[0], by = n => taggable().find(a => a.seat.toLowerCase() === n), names = tagsIn(text);
-  const named = names.filter(n => writeOf(by(n)?.row)).map(n => by(n).seat), shut = names.filter(n => by(n) && !writeOf(by(n).row)).map(n => by(n).seat), prog = W.agents.map(a => a.seat).filter(x => program(x) && names.includes(x.toLowerCase()));
+  const named = names.filter(n => writeOf(by(n)?.row)).map(n => by(n).seat), shut = names.filter(n => by(n) && !writeOf(by(n).row)).map(n => by(n).seat), prog = W.agents.map(a => a.seat).filter(x => program(x) && (names.includes(x.toLowerCase()) || !named.length && x === page));
   // What came back after part of it went. got keeps each such message with who has it: had for these very words, wherever they stand now, and old for the ones that this page's box held before the person changed them.
   const same = got.find(g => g.text === flat(text)), g = same || got.findLast(g => g.page === page && !g.left); if (same) Object.assign(same, { page, left: false });
   const had = same ? same.had : {}, has = Object.keys(had), old = !g ? {} : same ? g.old : { ...g.old, ...g.had };
   const nobody = !named.length && unread(), all = named.length ? named : nobody ? [] : [page], part = Object.keys(old).filter(s => all.includes(s) && !has.includes(s));   // the words were changed since, so it is a new message to all it names, and the line says who had the ones before
-  return { kept: g, had, to: all.filter(s => !has.includes(s)), part, old, nobody, only: named.length && !named.includes(page) && !unread() ? page : '', shut, prog, many: named.length > TAGMOST, none: names.filter(n => !by(n) && !prog.some(x => x.toLowerCase() === n)), has };
+  return { kept: g, had, to: all.filter(s => !has.includes(s)), part, old, nobody, only: named.length && !named.includes(page) && !unread() ? page : '', shut, prog, own: prog.includes(page) && !names.includes(page.toLowerCase()), many: named.length > TAGMOST, none: names.filter(n => !by(n) && !prog.some(x => x.toLowerCase() === n)), has };
 }
 const noAgent = names => names.map(n => '@' + n).join(' and ') + (names.length > 1 ? ' are no agents here' : ' is no agent here');
 const stops = w => w.shut.length ? w.shut.join(' and ') + (w.shut.length > 1 ? ' have closed and read' : ' has closed and reads') + ' nothing sent from here. Take the tag out to send.' :   // why nothing can go as the tags stand
-  w.prog.length ? w.prog.join(' and ') + (w.prog.length > 1 ? ' are programs and read' : ' is a program and reads') + ' no messages. Take the tag out to send.' : w.many ? 'A message goes to ' + TAGMOST + ' agents at most. Take some tags out to send.' : w.nobody ? (asleep(HUB) ? 'The coordinator is not running now. A driver on this computer starts it when a question waits for it.' : 'No coordinator is running.') + ' Type @ and an agent’s name to send.' : '';
+  w.prog.length ? w.prog.join(' and ') + (w.prog.length > 1 ? ' are programs and read' : ' is a program and reads') + ' no messages.' + (w.own ? '' : ' Take the tag out to send.') : w.many ? 'A message goes to ' + TAGMOST + ' agents at most. Take some tags out to send.' : w.nobody ? 'No coordinator is running. Type @ and an agent’s name to send.' : '';
 const listed = (l, f = x => x) => l.map((x, i) => [i ? i === l.length - 1 ? ' and ' : ', ' : '', f(x)]);
 function goesTo(row, text) {   // what the line over the box says. Only who gets it is in bold
   const w = whoGets(row, text), s = l => l.length > 1, at = l => l.map(n => '@' + n);
@@ -280,7 +281,7 @@ function goesTo(row, text) {   // what the line over the box says. Only who gets
     w.has.length ? [listed(w.has), s(w.has) ? ' already have it. ' : ' already has it. '] : null,
     w.part.length ? [listed(w.part), s(w.part) ? ' already have' : ' already has', ' the words that came back. '] : null,
     w.none.length ? [listed(at(w.none)), s(w.none) ? ' are no agents here, so they go' : ' is no agent here, so it goes', ' as plain words. '] : null,
-    w.to.length === 1 ? reads(w.to[0]) : null];
+    w.to.length === 1 ? reads(w.to[0]) : w.to.filter(asleep).map(x => x + ' is not running, and this message starts it.')];
 }
 // Draws that line as the tags stand now: as the person types, and on each read, since agents come and go. held.line is who it named when the
 // person last typed or was told, and sendHeld() sends to nobody else.
@@ -364,8 +365,8 @@ function fly(c, all = [c]) {
 async function carry(c) {
   if (c.state !== 'sending') return;   // the one before it did not go
   if (stale) return fail(c, { error: 'offline' });
-  const own = c.row.kind === 'agent', goes = o => JSON.stringify(o.messages.map(m => [m.to.seat, m.text]));
-  const move = () => { const mine = own ? W.agents.find(a => a.seat === c.to)?.row : null, to = writeOf(mine); if (to && goes(to) === goes(c.o)) { c.row = mine; c.o = to; } };   // an agent's row changes as it works and with each message to it: same agent, same words
+  const own = c.row.kind === 'agent', goes = o => JSON.stringify(o.messages.map(m => [m.to.seat, m.text])), asks = o => o.messages.some(m => m.ask);
+  const move = () => { const mine = own ? W.agents.find(a => a.seat === c.to)?.row : null, to = writeOf(mine); if (to && goes(to) === goes(c.o) && (asks(c.o) || !asks(to))) { c.row = mine; c.o = to; } };   // an agent's row changes as it works and with each message to it: same agent, same words. A note that would now start the coordinator goes back to the person, who was not told that it starts one
   const send = () => post('/needs', 'needs', { op: 'send', id: c.row.id, option: c.o.id, text: c.text });
   if (own && flying.some(x => x.to === c.to && x.landed > W.asked)) await refresh(true);   // the one before it moved that row, so read where it is now
   move();
@@ -695,7 +696,7 @@ function heldPanel({ state, row, o, note, why }) {
   if (offer && !(own && o?.write && offer.box === row.refs[0])) offer = null;
   if (own && o?.write) held.line = lineFor(row, flat(typed(row)));
   const to = o?.messages || [], write = o ? o.write : !!typed(row), all = [...to, ...o?.record ? [o.record] : [], ...o?.rule ? [{ key: 'rule/autonomy', text: o.rule.text }] : [], ...o?.set ? [o.set] : []], says = m => write ? (m.text || '') + (held.text || NO_WORDS) : m.text, name = row.kind === 'agent' ? 'Your message' : 'Your answer';
-  const plain = write && all.every(m => m.to && !m.text && !m.ask);   // only the person's own words go out, and the box shows them
+  const plain = write && all.every(m => m.to && !m.text && (own || !m.ask));   // only the person's own words go out, and the box shows them. In an agent's own box the line over it says what a question starts
   const cards = all.length > 0 && !plain && [label(to.length ? 'What tz will send' : 'What tz will write'), all.map(m => h('div', { class: 'card' }, h('div', { class: 'whom', text: m.to ? 'To ' + m.to.seat + (m.ask ? ' · as a question' : '') : 'Filed as ' + m.key }), h('p', { text: says(m) })))];
   const send = o && h('button', { type: 'button', class: 'send', id: 'sendBtn', onclick: sendHeld }, state === 'refused' ? 'Go on' : to.length ? 'Send' : o.rule || o.set ? 'Set it' : 'Set aside', raises(o) ? null : h('kbd', { text: '↵' }));   // Enter from the page does not turn the dial up, so it is not offered there
   const dial = row.kind === 'dial' || row.kind === 'switch', up = o?.rule?.level === 'autopilot' && row.kind === 'dial';   // the dial's name is said once: over the level, or over how long
@@ -719,7 +720,7 @@ function heldPanel({ state, row, o, note, why }) {
       ['If not running', to.some(m => m.ask) ? 'The question stays open until answered. A configured driver may start a closed seat for it' : 'It reads this on its next tz call'],
       ['Also hears it', 'Nobody else'], ['Cost', 'No wake · $0']]) : null, latest(row))];
 }
-const reads = seat => { const a = W.agents.find(x => x.seat === seat); return !a ? '' : driven(a) ? 'It is quiet and may need you to open its window.' : atWork(a) ? 'It reads this on its next tz call.' : 'It is quiet, and reads this when it next runs.'; };
+const reads = seat => { const a = W.agents.find(x => x.seat === seat); return !a ? '' : asleep(seat) ? 'It is not running, and this message starts it.' : driven(a) ? 'It is quiet and may need you to open its window.' : atWork(a) ? 'It reads this on its next tz call.' : 'It is quiet, and reads this when it next runs.'; };
 const chooseFrom = row => [opts(row, 'p'), h('p', { class: 'note', text: row.options.some(o => o.messages.length) ? 'Pick one to see what tz will send. Nothing goes out before that.' : 'Nothing to send from here. Open it, or set it aside.' }), mute(row) ? null : openBtn(row), details(row, latest(row))];
 function linePanel() {
   if (!sel) return h('p', { class: 'note', text: order().length ? 'Choose a line, or press J.' : 'Nothing to look at. tz handles the rest.' });

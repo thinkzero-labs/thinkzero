@@ -615,7 +615,7 @@ class Fleet:
         for m in self.s.messages.messages.values():
             mine = m["from"] == self.me
             seat = m["target"] if mine else m["from"]
-            if m["cancelled"] or m["target_kind"] not in ("agent", "name") or not mine and m["target"] not in (self.me, "human") or seat not in self.agents or seat == self.me \
+            if m["cancelled"] or m["target_kind"] not in ("agent", "name") or not mine and m["target"] not in (self.me, "human") or seat not in self.agents and seat != COORDINATOR or seat == self.me \
                     or not isinstance(m["body"], str) or self.now - _ts(m["t"], 0) > 7 * DAY or not mine and NOTE.match(m["body"]):
                 continue
             land = self.progress(m) if mine else {}
@@ -646,13 +646,13 @@ class Fleet:
         for m in self.s.messages.messages.values():
             if m["from"] == self.me:
                 went[m["target"]] = max(went.get(m["target"], 0), m["seq"])
-        for seat, info in self.agents.items():
+        for seat, info in (self.agents | ({COORDINATOR: self.agents.get(COORDINATOR, {})} if self.starts else {})).items():
             if seat in SYSTEM_NAMES or not KEY.fullmatch(seat) or seat == self.me:
                 continue
             heard = self.heard(seat)
             state, task = self.state(seat), bool(self.s.tasks.open_held.get(seat))
             drive, old = self.drive(seat, state), self.now - heard
-            if old > DAY and not (self.grants.get(seat) or task or seat in asked or drive and old <= 7 * DAY or self.hosts.get(seat, {}).get("open")):
+            if old > DAY and not (self.grants.get(seat) or task or seat in asked or seat == COORDINATOR and self.starts or drive and old <= 7 * DAY or self.hosts.get(seat, {}).get("open")):
                 continue
             ticks = [dict(at=int(t), mark=k) for t, k in self.p.ticks.get(seat, ()) if self.now - t <= SPAN_S]
             harness = tools.harness(self.s, seat, self.s.seats.seats.get(info.get("seat") or "", {}).get("harness"))
@@ -681,7 +681,8 @@ class Fleet:
     def agent_row(self, seat: str, state: str, went: int) -> dict[str, Any]:
         """Write to one agent, sync it, and for a quiet one, ask about its work. Its id moves with `went`, the last message the
         person sent there, so the same button works again. An agent's own acts leave it alone, unless they end its being quiet."""
-        options = [] if state == "closed" else [dict(id="write", write=True, label="Write", key="w", messages=[dict(to=self.target(seat), text="")])]
+        starts = seat == COORDINATOR and self.starts
+        options = [] if state == "closed" and not starts else [dict(id="write", write=True, label="Write", key="w", messages=[dict(to=self.target(seat), text="") | (dict(ask=True) if starts else {})])]
         options += [dict(id="sync", label="Sync", key="s", messages=[
             dict(to=self.target(seat), text="Check in: say what you are doing now and what changed since you started. tz brief shows what you missed.")])]
         if state == "quiet" and self.now - self.heard(seat) > QUIET_S:
@@ -782,9 +783,14 @@ class Fleet:
         left = re.match(r"started .*\((\d+) of (\d+) today\)\s*$", str(r.get("body") or ""), re.S)
         return bool(r.get("active")) and day(_ts(r.get("t"), 0)) == day(self.now) and not (left and int(left[1]) < int(left[2]))
 
+    @cached_property
+    def starts(self) -> bool:
+        """Nobody runs the coordinator now, and a driver on this computer would start it for a question. So a message to it goes as one: a plain note starts nothing."""
+        return bool(self.driven) and self.state(COORDINATOR) in ("closed", "absent") and not self.capped()
+
     def view(self) -> dict[str, Any]:
         crew = self.target(COORDINATOR) if COORDINATOR in self.agents or self.driven or f"{COORDINATOR}-driver" in self.status else None
-        if crew and self.driven and crew["state"] in ("closed", "absent") and not self.capped():  # nobody runs it now, and the page knows that one would start
+        if crew and self.starts:
             crew |= dict(driver=True, why="not running: a driver on this computer starts it when a question waits for it")
         rows = self.needs()
         return dict(coordinator=crew, needs=rows, aside=[k for r in self.rows() for k in self.hidden(r)], handled=self.handled(), tracker=self.tracker(), talk=self.talk(), dial=self.dial, freeze=self.freeze, owes=self.owes(), away=self.away, away_n=len(self.settled), away_new=sum(r["seq"] > self.caught and r["address"] not in self.undone for r, _, _ in self.settled),
