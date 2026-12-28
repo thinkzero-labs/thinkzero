@@ -456,6 +456,10 @@ def _claude_line_kind(line: str) -> str:
     return "other" if obj.get("type") else ""
 
 
+# The harness starts only once the guard knows its group. If the bench dies first, the pipe closes and it never starts.
+_GATE = 'read -r _ && exec "$@" </dev/null'
+
+
 def _run_blind_session(
     *,
     agent: str,
@@ -498,6 +502,8 @@ def _run_blind_session(
     if harness == "claude" and seat_opts.get("native_subagents"):
         allowed = allowed | {"Agent"}
     refused: list[str] = []
+    if not shutil.which(argv[0], path=env.get("PATH")):  # _GATE would hide it as exit 127
+        raise FileNotFoundError(f"{harness}: {argv[0]!r} is not on PATH")
     # The guard outlives a SIGKILLed bench: when our end of its pipe closes it kills every group we told it about.
     try:
         guard = subprocess.Popen(
@@ -516,8 +522,14 @@ def _run_blind_session(
             pass
 
     with open(out_path, "wb") as fo, open(err_path, "wb") as fe:
-        proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=fe, cwd=cwd, env=env, start_new_session=True)
-        say_guard(f"pg {proc.pid}")
+        gate, opened = os.pipe()
+        try:
+            proc = subprocess.Popen(["/bin/sh", "-c", _GATE, "sh", *argv], stdin=gate, stdout=subprocess.PIPE, stderr=fe, cwd=cwd, env=env, start_new_session=True)
+            say_guard(f"pg {proc.pid}")
+            os.write(opened, b"\n")
+        finally:
+            os.close(gate)
+            os.close(opened)
         if register_proc is not None:
             register_proc(agent, proc)
         killed: list[float] = []

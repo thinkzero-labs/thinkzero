@@ -393,6 +393,7 @@ tz find --about src/ --jsonl | tz read --jsonl
 tz query "select ..."     # ask the log anything in SQL: one read-only table, log. Alone, it shows the kinds and their fields
 tz send <seat> "reply"    # direct message (answers and closes an owed ask)
 tz send ana,ben "text"    # one copy each, ending "(also sent to ben)"; a malformed name exits 2 before any copy goes out, an unknown one is stored with a warning
+tz send <seat> "text" --key K  # safe to retry: the same message under K is sent once. Another text, recipient, --re, --ask or --wake under K exits 2 and sends nothing
 tz send <seat> "…" --ask --wake  # ask, and resume the seat's session if a wake driver runs for it
 tz broadcast "notice"     # send a non-answering notice to all active seats, and to those whose harness session ended in the last day: it waits for them
 tz heard [--wait SECS] [--settled]  # who was told the current direction, who moved on it, who still works without it. Exit 0 when nobody holds a file untold
