@@ -751,6 +751,40 @@ class View(unittest.TestCase):
         ids += sync(time.time() + later)
         self.assertEqual(len(set(ids)), 3)
 
+    def test_a_message_to_a_coordinator_that_a_driver_starts_goes_as_a_question(self) -> None:
+        def box(now: float | None = None) -> dict | None:
+            row = next((a["row"] for a in self.w.fleet_read().seats() if a["seat"] == "coordinator"), None) if now is None else next((a["row"] for a in self.w.view(now)["agents"] if a["seat"] == "coordinator"), None)
+            return row and next((dict(o, row=row["id"]) for o in row["options"] if o["id"] == "write"), None)
+        send = lambda text: self.act(op="send", id=box()["row"], option="write", text=text)
+        self.w.driven = lambda: True
+        self.assertNotIn("ask", box()["messages"][0])  # it runs, so a plain note reaches it
+        self.d.close("coordinator")
+        self.w.driven = lambda: False
+        self.assertIsNone(box())  # nothing would start it
+        self.w.driven = lambda: True
+        self.assertIsNotNone(box(time.time() + 3 * 86400))  # also when it last ran days ago
+        mid = send("Who has the ledger?")["sent"][0]
+        m = self.f().s.messages.messages[mid]
+        self.assertEqual((m["to"], m["body"], m["ask"]), ("coordinator", "Who has the ledger?", True))
+        self.assertIn(mid, self.f().s.messages.open_asks["coordinator"])  # what the driver looks for
+        self.assertEqual(send("Who has the ledger?")["sent"], [mid])  # a retry asks once
+        self.d.note("alice", "driver/coordinator", "cap reached (3 of 3 starts today). ask/coordinator/ada-2 waits for coordinator.", 0)
+        self.assertIsNone(box())
+
+    def test_a_coordinator_that_never_ran_can_be_started_from_the_page(self) -> None:
+        self.w.driven = lambda: True
+        f = self.f()
+        f.agents.pop("coordinator")
+        del f.__dict__["starts"]  # what the read worked out while it was there
+        self.assertEqual(f.state("coordinator"), "absent")
+        a = next(a for a in f.seats() if a["seat"] == "coordinator")
+        self.assertTrue(a["row"]["options"][0]["messages"][0]["ask"])
+        json.dumps(a)
+        self.d.msg(self.d.ME, "coordinator", "Who has the ledger?", ask=True)
+        f = self.f()
+        f.agents.pop("coordinator", None)
+        self.assertEqual(f.talk()["coordinator"][-1]["body"], "Who has the ledger?")  # it shows at once, before the first one has joined
+
     def test_the_coordinator_is_said_to_start_when_asked_only_while_its_driver_is_seen_running(self) -> None:
         import fcntl
 
