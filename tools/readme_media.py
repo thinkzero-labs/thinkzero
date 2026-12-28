@@ -6,8 +6,9 @@ GitHub shows the copy that matches the reader's theme. Colors and type follow th
 a warm dark ground, Inter and JetBrains Mono, one ember accent for the layer tz adds or a conflict, and one color
 per harness. The pictures match thinkzero.ai: hero is its home page, fleet and moments its Build page, layers and
 query its essay. They are 880 wide, close to the width GitHub gives a README, so the text stays readable.
-Edit the text here, then run it again. Keep the file names: the README on PyPI for older releases loads them
-from main.
+Edit the text here, then run it again. The README loads hero, fleet and layers from thinkzero.ai/readme/, so copy
+those six files to public/readme/ in the site repository and deploy it first. Keep the files and names here too:
+the README on PyPI for releases up to 2.8.0 loads them from main.
 """
 from __future__ import annotations
 

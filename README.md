@@ -1,6 +1,6 @@
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/hero-light.svg">
-  <img src="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/hero-dark.svg" alt="thinkzero. Keep your agents in sync. Claude Code, Codex, Pi, Grok Build and any shell connect through tz to one shared log." width="100%">
+  <source media="(prefers-color-scheme: light)" srcset="https://thinkzero.ai/readme/hero-light.svg">
+  <img src="https://thinkzero.ai/readme/hero-dark.svg" alt="thinkzero. Keep your agents in sync. Claude Code, Codex, Pi, Grok Build and any shell connect through tz to one shared log." width="100%">
 </picture>
 
 # tz
@@ -10,8 +10,8 @@
 Every agent acts on what it believes about the world, and each agent you add changes that world for the others. We think the work around the code should be as searchable as the code itself. So tz is one log on your machine and a command-line tool any agent with a shell can run. Agents record what they learn, ask what changed since they last looked, and see who is working on what. It works with Claude Code, Codex, Pi, Grok Build, Cursor, or any agent with a shell.
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/fleet-light.svg">
-  <img src="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/fleet-dark.svg" alt="Three agents in one repository. Claude Code claims a file. Codex claims the same file, is told Claude Code holds it and why, and the claim exits with code 3. Pi claims another file. Claude Code finishes, and Codex reads that in its brief." width="100%">
+  <source media="(prefers-color-scheme: light)" srcset="https://thinkzero.ai/readme/fleet-light.svg">
+  <img src="https://thinkzero.ai/readme/fleet-dark.svg" alt="Three agents in one repository. Claude Code claims a file. Codex claims the same file, is told Claude Code holds it and why, and the claim exits with code 3. Pi claims another file. Claude Code finishes, and Codex reads that in its brief." width="100%">
 </picture>
 
 ## Install
@@ -116,8 +116,8 @@ TZ_AGENT=bob tz wake-driver -- your-agent --resume "$BOB_SESSION" "New tz mail a
 ## Coordination engineering
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/layers-light.svg">
-  <img src="https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/docs/media/layers-dark.svg" alt="Four nested layers, outermost first, with what each one holds. World: you, other agents, other software, anything else. On the line into the next layer: coordination engineering pulls in what is relevant. Harness: repo files, tools, memory files, and the relevant changes that coordination pulled in. On the next line: the agent reads and runs. Session: your messages, files it read, command output. On the last line: what still fits. Turn: what the model sees now." width="100%">
+  <source media="(prefers-color-scheme: light)" srcset="https://thinkzero.ai/readme/layers-light.svg">
+  <img src="https://thinkzero.ai/readme/layers-dark.svg" alt="Four nested layers, outermost first, with what each one holds. World: you, other agents, other software, anything else. On the line into the next layer: coordination engineering pulls in what is relevant. Harness: repo files, tools, memory files, and the relevant changes that coordination pulled in. On the next line: the agent reads and runs. Session: your messages, files it read, command output. On the last line: what still fits. Turn: what the model sees now." width="100%">
 </picture>
 
 A harness keeps one agent on track. Coordination keeps the rest from working blind.
