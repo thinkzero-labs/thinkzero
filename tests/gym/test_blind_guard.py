@@ -116,6 +116,39 @@ class TestBlindSessionGuards(unittest.TestCase):
                         bench.kill()
                         bench.wait()
 
+    def test_a_bench_killed_before_it_names_the_child_leaves_nothing_running(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = _fake(tmp, [], sleep=60)  # silent, so a closed pipe does not stop it
+            code = (  # the bench dies the moment the child exists, before it can tell the guard
+                "import os, signal, subprocess; from tz.gym import ablation\n"
+                "start = subprocess.Popen\n"
+                "def popen(argv, *a, **k):\n"
+                "    p = start(argv, *a, **k)\n"
+                f"    if {fake!r} in argv:\n"
+                f"        open({tmp + '/child'!r}, 'w').write(str(p.pid))\n"
+                "        os.kill(os.getpid(), signal.SIGKILL)\n"
+                "    return p\n"
+                "subprocess.Popen = popen\n"
+                f"ablation._run_blind_session(agent='a', harness='claude', seat_opts={{'bin': {fake!r}}}, prompt='p', cwd={tmp!r}, run_root={tmp + '/run'!r}, timeout=60)\n"
+            )
+            bench = subprocess.run([sys.executable, "-c", code], env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, timeout=30)
+            self.assertEqual(bench.returncode, -signal.SIGKILL)
+            pid = int(_read(f"{tmp}/child"))
+            try:
+                for _ in range(80):
+                    if not _alive(pid):
+                        break
+                    time.sleep(0.1)
+                self.assertFalse(_alive(pid), "child outlived the bench")
+                self.assertEqual(_read(f"{tmp}/pid"), "", "the harness ran with nobody watching it")
+            finally:
+                if _alive(pid):
+                    os.killpg(pid, signal.SIGKILL)
+
+    def test_a_missing_harness_is_an_error_not_an_empty_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(FileNotFoundError):
+            _run(tmp, os.path.join(tmp, "nothing-here"))
+
 
 if __name__ == "__main__":
     unittest.main()

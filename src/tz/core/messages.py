@@ -1,5 +1,6 @@
 """Private/role/task/board messaging with ask/re threads, batch `recv`, and split inbox cursors."""
 from __future__ import annotations
+import hashlib
 import time
 from collections import deque
 from datetime import datetime
@@ -8,7 +9,7 @@ from .claims import check_board_access, clean_board
 from .search import SearchIndex
 from .seats import Bucket, SeatStore
 from .tasks import TaskStore
-from .types import SYSTEM, SYSTEM_NAMES, NOT_YOURS, Caller, head_line, make_address, parse_address, require, valid_key, valid_name
+from .types import SYSTEM, SYSTEM_NAMES, NOT_YOURS, Caller, head_line, check_json, make_address, parse_address, require, valid_key, valid_name
 
 if TYPE_CHECKING:
     from .fleet import Fleet
@@ -25,8 +26,12 @@ class MessageStore:
     def send(self, fleet: Fleet, caller: Caller, to: str, body: object, re: str | None = None, ask: bool = False, wake: bool = False, key: str | None = None, expires: float | None = None, notice: bool = False, thread: str | None = None) -> str:
         require(valid_key(key), "message key must be a non-empty string of up to 256 chars with no line break, tab or control character")
         require(thread is None or (isinstance(thread, str) and bool(tid := self.tasks.resolve_id(thread, caller)) and fleet._sees(caller, self.tasks.tasks[tid]["address"])), NOT_YOURS)  # a link to a task thread; the audience stays `to`
-        if key and (ex := self.by_key.get((caller.agent, key))) and not self.messages[ex]["cancelled"]:
-            return self.messages[ex]["address"]
+        if key and (ex := self.by_key.get((caller.agent, key))) and not (old := self.messages[ex])["cancelled"]:  # a retry gets the first answer. Other words are a new message, never dropped in silence
+            raw, was = check_json(body), old["body"]
+            same = hashlib.sha256(raw).hexdigest() == was["sha"] if isinstance(was, dict) and "$value" in was else raw == check_json(was)
+            aim = SYSTEM if isinstance(to, str) and to in SYSTEM_NAMES else to
+            require(same and (aim, re, bool(ask), bool(wake)) == (old["to"], old["re"], old["ask"], old["wake"]), f"this key already sent {old['address']}, which is not the same message, so nothing was sent. Use a new key")
+            return old["address"]
         lim, win = fleet.state.limits, float(fleet.state.limits.get("wake_window_s") or 3600.0)
         cut, sent = time.time() - win, self.sent.setdefault(caller.agent, deque())
         while sent and sent[0] <= cut:  # a flood guard, not a lifetime cap: only sends inside the window count

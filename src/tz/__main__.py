@@ -1901,7 +1901,7 @@ def build_parser() -> argparse.ArgumentParser:
     sd.add_argument("--ask", action="store_true", help="Mark as owed question")
     sd.add_argument("--wake", action="store_true", help="Request immediate host wake")
     sd.add_argument("--re", help="The message this answers: m12, its tz:// address, or the ask's key (ask/bob/ann-1)")
-    sd.add_argument("--key", help="Idempotency key")
+    sd.add_argument("--key", help="Idempotency key: the same message again is sent once, another message under it is refused")
     sd.add_argument("--task", help="Link to this task's thread. The recipient stays the same")
     _add_client_flags(sd)
     sd.set_defaults(fn=_cmd_send)

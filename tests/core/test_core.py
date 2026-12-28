@@ -500,6 +500,24 @@ class TestCoreProtocol(unittest.TestCase):
             self.assertIn("ok", bob.call("publish", {**gone, "key": "ask/bob/alice-1"}))
             self.assertEqual([c["key"] for c in alice.call("find", {"key": "ask/bob/*"})["ok"] if c.get("status") == "active"], ["ask/bob/not-a-question"])
 
+    def test_a_message_key_sends_a_retry_once_and_refuses_another_message(self) -> None:
+        long = "price in dollars " * 2500  # kept beside the log, not in it
+        with Fleet("keys", home=self.tmp.name) as f:
+            a, bob = f.join("alice"), f.join("bob")
+            f.join("cy")
+            for n, body in enumerate(("ship in dollars", {"b": 1, "a": [2]}, long)):
+                first = {"to": "bob", "body": body, "key": f"k{n}"}
+                addr = a.call("send", first)["ok"]
+                self.assertEqual(a.call("send", dict(first))["ok"], addr)
+                for change in ({"body": "ship in euros"}, {"body": long + "."}, {"to": "cy"}, {"ask": True}, {"wake": True}):
+                    said = a.call("send", first | change).get("refused", "")
+                    self.assertIn(addr, said, change)
+                    self.assertIn("nothing was sent", said)
+                a.call("cancel", {"item": addr})  # taken back, so the key is free again
+                again = a.call("send", first | {"body": "ship in euros"})["ok"]
+                self.assertNotEqual(again, addr)
+            self.assertEqual([m["body"] for m in bob.call("recv", {"all": True})["ok"]], ["ship in euros"] * 3)
+
     def test_message_limit_counts_only_recent_sends(self) -> None:
         """The limit was a lifetime count: after 5,000 messages a seat could never send again."""
         with Fleet("msgwin", home=self.tmp.name, limits={"messages": 2, "wake_window_s": 0.3}) as f:
