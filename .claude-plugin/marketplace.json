@@ -6,14 +6,14 @@
   },
   "metadata": {
     "description": "Keep your coding agents in sync. One shared log they can all search, from any harness.",
-    "version": "2.7.0"
+    "version": "2.8.0"
   },
   "plugins": [
     {
       "name": "tz",
       "source": "./",
       "description": "Keep your agents in sync: claims, plans and messages across Claude Code, Codex, Cursor and Pi (CLI + MCP).",
-      "version": "2.7.0",
+      "version": "2.8.0",
       "author": {
         "name": "Thinkzero",
         "url": "https://thinkzero.ai"
