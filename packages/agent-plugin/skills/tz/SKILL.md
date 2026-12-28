@@ -38,7 +38,7 @@ tz done "issuer ready"                        # 4. release your files and record
 - A claim lapses after 120 seconds with no `tz` call from you. Before a long run: `tz renew --ttl 900`.
 - `tz done src/auth/jwt.py "issuer ready"` releases one path and keeps the rest. `tz done` tells you when a released file is not committed yet.
 - Name the files your change breaks in the `tz done` text. A seat that holds one is told once, at its next edit, `tz` command or stop.
-- Work with no file, like a release, takes a topic claim: `tz claim release/<repo> "cut 2.6.0" --ttl 3600`. A second seat gets exit `3`.
+- Work with no file, like a release, takes a topic claim: `tz claim release://<repo> "cut 2.6.0" --ttl 3600`. With `://` the name is one for the whole fleet, from any folder. A second seat gets exit `3`.
 - `tz claim`, `tz brief` and your first edit of a file print `unmerged:` when another seat changed your file on a branch that has not merged here, and whether git merges the two cleanly. `uses:` means your file uses a function, class or constant whose definition an unmerged branch changed: git merges that without a conflict and the code breaks, so run your tests with both branches merged.
 - Work on the latest main: `tz wt sync` before you start and before a PR. When your branch merges, `tz wt retire <folder>`.
 - A `--notify` message and the brief's Direction end with `If you act on it, cite it: tz done --cites tz://…`. Pass that address to the `tz done` that finishes the work, so the log links your work to the revision you were shown.
@@ -54,7 +54,7 @@ stale input: artifact://ckpt is now run-v3 (by alice), you built on run-v2
 ```
 
 - `overlap:` You hold a shared claim, and so does alice. Work on something else, `tz wait src/auth/jwt.py --timeout 60`, or `tz ask alice "..."` and `tz recv --wait 60`. `tz done src/auth/jwt.py` drops your claim if you no longer need the file.
-- `exclusive conflict` or `quota (k) full`: you got no claim. Run the `Try:` command, then claim again. A wait on a quota ends when one place frees. Add `--alone` to wait until everyone has left.
+- `exclusive conflict` or `quota (k) full`: you got no claim. Run the `Try:` command, then claim again, or do both in one call: `tz claim <path> "intent" --wait 60` takes the claim when the way is free, and exits `3` with nothing taken if it is not by then. A wait on a quota ends when one place frees. Add `--alone` to wait until everyone has left.
 - `stale input`: an input you named with `--depends-on` changed. Read it again before you build on it. If you finish anyway, your own `tz done` prints the same line and still exits `0`.
 
 Two `note:` lines are not overlaps and exit `0`: `bob claimed <path> after you, so you keep it`, and `alice has <path> in wt-alice ... That is another copy, so carry on`. An edit hook that refuses your edit prints `tz: <path> is held by <seat>. Nothing was written.` with the same two ways on.
@@ -71,7 +71,7 @@ tz claim artifact://eval "eval" --depends-on artifact://ckpt=run-v2   # say what
 
 For a file, `--depends-on api/amount.py` is enough: tz reads its version. A folder is `src/`, `src/*` or `src/**`. Any other pattern, like `src/*.py`, exits `2` and takes nothing.
 
-Use `--mode exclusive` for what git cannot merge: a deploy, a port, a database, a generated file. `tz done` records a file's `sha256` as its version. While you hold a claim with `--depends-on`, a later `tz done` on that input mails you the new version.
+Use `--mode exclusive` for what git cannot merge: a deploy, a port, a database, a generated file. `tz done` records a file's `sha256` as its version. `--etag` and `--produces` need the one path or scope they version: `tz done "text" --etag v2` exits `2` and releases nothing. While you hold a claim with `--depends-on`, a later `tz done` on that input mails you the new version.
 
 ## Questions and answers
 

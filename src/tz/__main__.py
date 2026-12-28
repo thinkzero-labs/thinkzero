@@ -1308,7 +1308,7 @@ def _cmd_world(args: argparse.Namespace) -> int:
 def _cmd_claim(args: argparse.Namespace) -> int:
     from .cli.verbs import run_claim_argv
 
-    code = run_claim_argv(args.fleet, args.home, [args.target, *args.intent], ttl=args.ttl, exclusive=args.block, mode=args.mode, depends_on=args.depends_on, capacity=args.capacity, request_id=args.request_id, solo=args.solo)
+    code = run_claim_argv(args.fleet, args.home, [args.target, *args.intent], ttl=args.ttl, exclusive=args.block, mode=args.mode, depends_on=args.depends_on, capacity=args.capacity, request_id=args.request_id, solo=args.solo, wait=args.wait)
     return _say_mail(args, [args.target, *args.intent], code)
 
 
@@ -1339,7 +1339,7 @@ def _cmd_put(args: argparse.Namespace) -> int:
         args.home,
         args.key,
         text,
-        about=list(args.about) if args.about else None,
+        about=[] if args.about == ["none"] else list(args.about) if args.about else None,
         notify=list(args.notify) if args.notify else None,
         if_seq=args.if_seq,
         kind=args.kind,
@@ -1999,6 +1999,7 @@ def build_parser() -> argparse.ArgumentParser:
     _world_flags(cl)
     cl.add_argument("--block", "--exclusive", dest="block", action="store_true", help="Same as --mode exclusive")
     cl.add_argument("--solo", action="store_true", help="Take nothing and exit 3 while another seat holds any of the files, as the edit hook does")
+    cl.add_argument("--wait", type=float, default=None, metavar="SECONDS", help="While another seat is in the way, wait up to this long (600 at most) and take the claim the moment it can be had. Exit 3 with nothing taken if it could not. A plain claim waits until nobody else holds the file")
     cl.add_argument("--mode", choices=("advisory", "exclusive", "quota"), default=None, help="advisory warns on overlap, exclusive refuses it, quota admits up to the scope's capacity (default: the fleet's policy for the scope, else advisory)")
     cl.add_argument("--capacity", type=int, default=None, help="With --mode quota and no fleet policy: how many agents may hold the scope at once (default 1). A later caller can only ask for less")
     cl.add_argument("--request-id", default=None, help="A key for safe retries: the same id returns the same live grant")
@@ -2010,7 +2011,7 @@ def build_parser() -> argparse.ArgumentParser:
     pu.add_argument("fact", nargs="*", help="The text, or - for stdin")
     pu.add_argument("--file", help="Store the text of this file")
     pu.add_argument("--notify", action="append", help="Message the named agent about it (repeatable, or a comma list). It is plain mail, read at their next brief; on a handback/ key the named agents are woken. handback/ and proposal/ keys tell the fleet captains unasked, as plain mail; --notify none turns that off")
-    pu.add_argument("--about", action="append")
+    pu.add_argument("--about", action="append", metavar="PATH", help="A file this is about. Repeatable. none means no file (a file of that name is ./none). Without it a contract/ or rule/ key keeps the files of its last version, and any other record names the files git shows as changed")
     pu.add_argument("--if-seq", type=int)
     pu.add_argument("--kind", choices=("evidence", "finding", "row", "decision", "question"))
     pu.add_argument("--priority", choices=("low", "high", "standing"))
@@ -2185,7 +2186,7 @@ def build_parser() -> argparse.ArgumentParser:
     wc.set_defaults(fn=_cmd_watch)
 
     dn = sub.add_parser("done", help="Record HEAD, release your claims, finish a held task. tz done <key> withdraws one key, tz done <path> releases one claim")
-    dn.add_argument("summary", nargs="*", default=[])
+    dn.add_argument("summary", nargs="*", default=[], metavar="[path ...] [summary]", help="Paths or a key first: only those are released. With no path, every claim you hold is. Then what you did, in quotes")
     dn.add_argument("--etag", default=None, help="With one path: name the version you made (default: the file's sha256)")
     dn.add_argument("--produces", action="append", default=[], metavar="SCOPE", help="With one path: another scope this work also sets to that version. Repeatable")
     dn.add_argument("--cites", action="append", default=[], metavar="ADDRESS", help="A record this work acted on, such as the tz:// revision a notice or the brief named. Kept on done/<you>. Repeatable")
@@ -2245,7 +2246,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     at = sub.add_parser("audit-tasks", help="Run every audit gate on mined benchmark task bundles")
     at.add_argument("path", help="Task directory (with task.toml) or suite folder of tasks")
-    at.add_argument("--schema-only", action="store_true", help="Check Gates 1-2 only (skip shell execution)")
+    at.add_argument("--schema-only", action="store_true", help="Check Gates 1-2 only (skip shell execution). Exit 0 when both pass; the task is not admitted, since Gates 3-6 did not run")
     at.add_argument("--json", action="store_true", help="Emit JSON report")
     at.set_defaults(
         fn=lambda a: __import__("tz.gym.audit_tasks", fromlist=["main"]).main(

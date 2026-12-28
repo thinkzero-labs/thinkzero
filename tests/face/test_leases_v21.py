@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from typing import Any
 
 from tz.core import Caller, Fleet, Refused
 from tz.core.fleet import State
@@ -189,6 +190,58 @@ class TestGrantRules(base.WorldTest):
 
 @unittest.skipUnless(__import__("shutil").which("git"), "git is not on PATH")
 class TestClaimModesOnADaemon(base.WorldTest):
+    def test_a_contract_updated_with_no_about_keeps_its_files(self) -> None:
+        tz, _ = self._seats()
+        path = next(f for f in sorted(os.listdir(os.path.join(self.tmp, "repo"))) if f != ".git")
+        self.assertIn(f"covers {path}\n", tz("a", "put", "contract/a", "v1", "--about", path).stderr)
+        for n, about in ((2, ()), (3, ()), (4, ("--about", path))):
+            put = tz("a", "put", "contract/a", f"v{n}", *about)
+            self.assertIn(f"covers {path}", put.stderr)
+            self.assertEqual("Kept from the last version" in put.stderr, not about)
+            self.assertEqual(json.loads(tz("b", "get", "contract/a", "--jsonl").stdout)["pin_status"], {path: "current"})
+            self.assertIn(f"contract/a: v{n}", tz("b", "claim", path, "x").stdout)
+            tz("b", "done", path, "x")
+        spot, tree = os.path.join(self.tmp, "repo", path), os.path.join(self.tmp, "repo")
+        with open(spot, "a", encoding="utf-8") as fh:
+            fh.write("more\n")
+        self.assertIn(f"{path} changed since the last version of contract/a", tz("a", "put", "contract/a", "typo").stderr)
+        self.assertNotIn("changed since", tz("a", "put", "contract/a", "typo 2").stderr)
+        pins = json.loads(tz("b", "get", "contract/a", "--jsonl").stdout)["pins"]
+        subprocess.run(["git", "-C", tree, "rm", "-qf", path], check=True)
+        self.assertNotIn("changed since", tz("a", "put", "contract/a", "from a checkout without it").stderr)
+        self.assertEqual(json.loads(tz("b", "get", "contract/a", "--jsonl").stdout)["pins"], pins)
+        self.assertEqual(tz("a", "put", "contract/a", "v5", "--about", "none").stderr.count("covers"), 0)
+        subprocess.run(["git", "-C", tree, "checkout", "-q", "HEAD", "--", path], check=True)  # with nothing changed in git there is no file to guess
+        self.assertIn("covers no file", tz("a", "put", "contract/first", "v1").stderr)
+        with open(spot, "a", encoding="utf-8") as fh:
+            fh.write("being edited\n")
+        self.assertIn("Taken from the files git shows as changed", tz("a", "put", "contract/guess", "v1").stderr)
+        subprocess.run(["git", "-C", tree, "checkout", "-q", "HEAD", "--", path], check=True)
+        self.assertIn(f"not kept from the last version, which recorded no file version: {path}.", tz("a", "put", "contract/guess", "v2").stderr)
+        row = json.loads(tz("b", "get", "contract/guess", "--jsonl").stdout)
+        self.assertEqual((row["about"], row.get("pins")), ([], None))  # a guess never becomes a pin
+        self.assertNotIn("covers", tz("a", "put", "contract/first", "v2").stderr)  # said once
+        self.assertNotIn("contract/a: ", tz("b", "claim", path, "x").stdout)
+
+    def test_a_topic_typed_as_a_path_says_it_is_this_repos_alone(self) -> None:
+        tz, _ = self._seats()
+        topic = tz("a", "claim", "suite/cli", "the slot")
+        self.assertEqual(topic.returncode, 0, topic.stderr)
+        self.assertIn("note: there is no suite/ here, so suite/cli is a name in ", topic.stderr)
+        self.assertIn("tz claim suite://cli", topic.stderr)
+        for plain in ("newpkg/mod.py", "newpkg/Makefile", "newpkg/sub/", "new.txt", "suite://cli"):
+            self.assertNotIn("is a name in", tz("a", "claim", plain, "x").stderr)
+
+    def test_a_topic_held_under_its_other_spelling_is_named(self) -> None:
+        tz, _ = self._seats()
+        for first, second in (("release/cli", "release://cli"), ("suite://web", "suite/web")):
+            tz("a", "claim", first, "cut it")
+            self.assertNotIn("under another name", tz("a", "claim", second, "mine too").stdout)
+            tz("a", "done", second)
+            took = tz("b", "claim", second, "cut it")
+            self.assertEqual(took.returncode, 0, took.stderr)
+            self.assertIn(f"note: a holds {first}, which may be the same thing as {second} under another name.", took.stdout)
+
     def test_an_input_moved_in_another_worktree_reaches_the_claim_built_on_it(self) -> None:
         repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
         base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
@@ -511,6 +564,79 @@ class TestClaimModesOnADaemon(base.WorldTest):
                 self.assertIn("claim/ada/a.txt", tz("get", "claim/ada/a.txt").stdout)
                 live = LeaseStore(fleet, home=home).reap()["leases"].values()
                 self.assertEqual({p for row in live for p in row["paths"]}, {"a.txt", "new file.py", "other.py"})
+
+    def _seats(self) -> Any:
+        """A repo and a real daemon: `tz(agent, *args)` runs one command, `start(agent, *args)` leaves it running."""
+        repo, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        os.makedirs(home)
+        self._track(resolve_repo_fleet(repo)[0], home)
+
+        def start(agent: str, *args: str) -> subprocess.Popen[str]:
+            return subprocess.Popen([sys.executable, "-m", "tz", *args], cwd=repo, env={**self._env(home, agent), "TZ_HOME": home}, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8")
+
+        def tz(agent: str, *args: str) -> subprocess.CompletedProcess[str]:
+            return subprocess.run([sys.executable, "-m", "tz", *args], cwd=repo, env={**self._env(home, agent), "TZ_HOME": home}, capture_output=True, text=True, encoding="utf-8", timeout=30)
+
+        return tz, start
+
+    def test_claim_wait_takes_the_claim_when_the_way_is_free_and_one_waiter_wins(self) -> None:
+        tz, start = self._seats()
+        self.assertEqual(tz("ann", "claim", "db://main", "migrate", "--mode", "exclusive").returncode, 0)
+        late = tz("bob", "claim", "db://main", "--mode", "exclusive", "--wait", "0.5")
+        self.assertEqual((late.returncode, late.stdout), (3, ""))
+        self.assertIn("waiting up to 0.5s for db://main, held by ann", late.stderr)
+        self.assertIn("exclusive conflict: db://main held by ann", late.stderr)
+        both = [start(who, "claim", "db://main", "mine", "--mode", "exclusive", "--wait", "6") for who in ("bob", "cy")]
+        time.sleep(1.5)
+        self.assertEqual([p.poll() for p in both], [None, None])
+        self.assertEqual(tz("ann", "done", "db://main", "--etag", "v7").returncode, 0)
+        outs = [p.communicate(timeout=30)[0] for p in both]
+        self.assertEqual(sorted(p.returncode for p in both), [0, 3])  # the loser took nothing
+        won = next(o for o, p in zip(outs, both) if p.returncode == 0)
+        self.assertIn("ok claim db://main exclusive", won)
+        self.assertIn("etag db://main v7", won)
+
+    def test_claim_wait_on_a_plain_file_waits_until_it_is_alone_and_in_a_quota_for_one_place(self) -> None:
+        tz, start = self._seats()
+        self.assertEqual(tz("ann", "claim", "a.py", "edit").returncode, 0)
+        plain = start("bob", "claim", "a.py", "next", "--wait", "20")
+        time.sleep(1.5)
+        self.assertIsNone(plain.poll())
+        self.assertEqual(tz("ann", "done", "a.py").returncode, 0)
+        out, _ = plain.communicate(timeout=30)
+        self.assertEqual(plain.returncode, 0, out)
+        self.assertNotIn("overlap", out)
+        for who in ("ann", "bob"):
+            self.assertEqual(tz(who, "claim", "gpu://0", "--mode", "quota", "--capacity", "2").returncode, 0)
+        third = start("cy", "claim", "gpu://0", "--wait", "20")  # no mode: it takes a place, and needs only one to be free
+        time.sleep(1.5)
+        self.assertIsNone(third.poll())
+        self.assertEqual(tz("ann", "done", "gpu://0").returncode, 0)
+        out, err = third.communicate(timeout=30)
+        self.assertEqual(third.returncode, 0, out + err)
+        self.assertIn("Also holding a place: bob", out)
+        self.assertEqual(tz("dee", "claim", "gpu://0", "--wait", "601").returncode, 2)
+
+    def test_claim_names_an_input_nobody_recorded_and_the_done_that_keeps_other_claims(self) -> None:
+        tz, _ = self._seats()
+        self.assertEqual(tz("ann", "claim", "artifact://real").returncode, 0)
+        self.assertEqual(tz("ann", "done", "artifact://real", "--etag", "v1").returncode, 0)
+        r = tz("bob", "claim", "a.py", "x", "--depends-on", "artifact://real=v1", "--depends-on", "artifact://rael=v1")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("note: no version of artifact://rael is recorded in this fleet, so v1 was not checked", r.stdout)
+        self.assertNotIn("artifact://real is", r.stdout)
+        with open(os.path.join(self.tmp, "repo", "input.txt"), "w", encoding="utf-8") as fh:
+            fh.write("one\n")
+        own = tz("bob", "claim", "c.py", "x", "--depends-on", "input.txt", "--wait", "5")
+        self.assertIn("built on input.txt sha256:", own.stdout, own.stderr)
+        self.assertNotIn("is recorded in this fleet", own.stdout)  # tz read that version itself, so nothing was mistyped
+        self.assertEqual(tz("bob", "done", "c.py", "x").returncode, 0)
+        self.assertIn('then tz done "what changed". ', r.stderr)
+        more = tz("bob", "claim", "b.py", "y")
+        self.assertIn('then tz done b.py "what changed" (with no path it releases all your claims)', more.stderr)
+        self.assertEqual(tz("bob", "done", "b.py", "what changed").returncode, 0)
+        self.assertIn('then tz done "what changed". ', tz("bob", "claim", "a.py", "z").stderr)  # one claim again
 
     def test_missed_path_never_finishes_a_task_or_frees_another_claim(self) -> None:
         from tz.core.fleet import State

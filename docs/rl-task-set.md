@@ -108,7 +108,7 @@ tz put review/shard-00-1 '{"of": "task/shard-00-1", "keep": true}'
 tz finish "reviewed 2, kept 1"
 ```
 
-For code tasks in the Harbor or CoordGym layout (`task.toml`, `gold/`, `tests/`), `tz audit-tasks <dir>` runs six gates with no model calls. It was not run for this page. For other data, write your own gate.
+For code tasks in the Harbor or CoordGym layout (`task.toml`, `gold/`, `tests/`), `tz audit-tasks <dir>` runs six gates with no model calls. With `--json` each gate is `true` (passed), `false` (ran and failed) or `"not_run"` (skipped, as gates 3 to 6 are with `--schema-only`). A `--schema-only` run exits 0 when gates 1 and 2 pass, but `admitted` stays `false`: read that, not the exit code, to know a task passed all six. Gate 4 needs a gold reward above 0.8. A task with a noisy reward can set its own minimum in `task.toml`: `min_gold_reward = 0.6` under `[verifier]`. The audit prints the minimum it used and whether the task set it, so look twice at a task that lowered its own. It was not run for this page. For other data, write your own gate.
 
 ## Score
 
