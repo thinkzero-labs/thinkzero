@@ -1330,7 +1330,8 @@ class RealDaemon(unittest.TestCase):
             self.assertEqual((read()["freeze"]["may"], read()["freeze"]["row"]["options"], read()["dial"]["row"]["options"]), (False, [], []))
 
     def test_send_is_a_notice_and_cancel_takes_it_back(self) -> None:
-        self.assertEqual(self.tz("bob", "ask", "ada", "ship it?").returncode, 0)
+        asked = self.tz("bob", "ask", "ada", "ship it?")
+        self.assertEqual(asked.returncode, 0, asked.stdout + asked.stderr)
         with mock.patch.dict(os.environ, self.env, clear=True):
             say = wire_say("vw", os.path.join(self.tmp, "home"), "ada")
             sent = say([("send", dict(to="bob", body="Pause on a.py.", key="fleet:0123456789ab:x:0", notice=True))])

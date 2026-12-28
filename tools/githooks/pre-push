@@ -1,9 +1,8 @@
 #!/bin/sh
-# Pre-push check for tz. Pull requests run only a Linux smoke in CI, so this
-# covers your own OS (usually macOS) before you push.
+# Pre-push check for tz, so a push rarely fails in CI.
 #   install:            git config core.hooksPath tools/githooks
-#   default:            the fast test dirs plus the replay, about a minute
-#   TZ_PREPUSH=full     the whole suite plus the replay
+#   default:            most test folders plus the replay, about 2 minutes
+#   TZ_PREPUSH=full     the whole suite plus the replay, about 5 minutes
 #   TZ_PREPUSH=0        skip (or git push --no-verify)
 #   TZ_PREPUSH_PYTHON   the Python to use (3.12 or newer)
 # tests/face, tests/contract and tests/docs are left out of the default; CI runs them on every PR.
@@ -33,21 +32,12 @@ run="$py -m tz scratch --"
 start=$(date +%s)
 log=$(mktemp "${TMPDIR:-/tmp}/tz-prepush.XXXXXX")
 if [ "$mode" = full ]; then
-  what="full suite + replay"
-  $run "$py" -W error -m unittest discover -s tests -t . >"$log" 2>&1
+  what="full suite + replay"; set --
 else
   what="core gym integrations proof runner stand web + top-level tests + replay"
-  $run "$py" -W error -c '
-import sys, unittest
-loader = unittest.TestLoader()
-suite = unittest.TestSuite()
-for d in ("core", "gym", "integrations", "proof", "runner", "stand", "web"):
-    suite.addTests(loader.discover("tests/" + d, top_level_dir="."))
-for m in ("tests.test_e2e", "tests.test_old_paths", "tests.test_trial_fixes"):
-    suite.addTests(loader.loadTestsFromName(m))
-sys.exit(not unittest.TextTestRunner().run(suite).wasSuccessful())
-' >"$log" 2>&1
+  set -- tests/core tests/gym tests/integrations tests/proof tests/runner tests/stand tests/web tests.test_e2e tests.test_old_paths tests.test_trial_fixes
 fi
+$run "$py" tools/run_tests.py "$@" >"$log" 2>&1
 rc=$?
 if [ $rc -eq 0 ]; then
   $run "$py" -W error -m tz.gym.replay >>"$log" 2>&1

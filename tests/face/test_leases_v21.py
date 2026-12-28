@@ -259,8 +259,10 @@ class TestClaimModesOnADaemon(base.WorldTest):
             return subprocess.run([sys.executable, "-m", "tz", *args], cwd=repo, env={**self._env(home, agent), "TZ_HOME": home}, capture_output=True, text=True, encoding="utf-8", timeout=20)
 
         def ship(agent: str, scope: str, etag: str, *deps: str) -> None:
-            tz(agent, "claim", scope, *[x for d in deps for x in ("--depends-on", d)], "build")
-            self.assertEqual(tz(agent, "done", scope, "--etag", etag, "built").returncode, 0)
+            took = tz(agent, "claim", scope, *[x for d in deps for x in ("--depends-on", d)], "build")
+            self.assertIn(took.returncode, (0, 3), took.stdout + took.stderr)  # 3: an input moved, and the claim stands
+            made = tz(agent, "done", scope, "--etag", etag, "built")
+            self.assertEqual(made.returncode, 0, made.stdout + made.stderr)
 
         def changes(agent: str) -> list[str]:
             return re.findall(r'alice changed[^"\n]*', tz(agent, "recv", "--all").stdout)

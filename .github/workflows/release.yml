@@ -44,7 +44,7 @@ jobs:
           VERSION: ${{ inputs.version }}
       - name: Suite (a PR opened by this workflow does not start test.yml; the full matrix runs on main after merge)
         run: |
-          python -W error -m unittest discover -s tests -t .
+          python tools/run_tests.py
           python -W error -m tz.gym.replay
         env:
           PYTHONPATH: src

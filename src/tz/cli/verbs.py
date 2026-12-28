@@ -790,7 +790,7 @@ def run_claim(fleet: str | None, home: str | None, target: str | list[str], inte
     if not typed or not all(typed):
         return fail("claim", "empty target", 'tz claim src/app.py "what you will change"', out)
     if ttl is not None and not float(ttl) > 0:
-        return fail("claim", f"--ttl must be above 0, got {ttl:g}", f"tz claim {typed[0]} --ttl 600", out)
+        return fail("claim", f"--ttl must be above 0, got {ttl:g}", f"tz claim {shlex.quote(typed[0])} --ttl 600", out)
     mode = "exclusive" if exclusive else mode
     literal = [os.path.lexists(os.path.join(work, t)) for t in typed]  # a file may have `*` in its name
     typed = [t if there else whole_folder(t) for t, there in zip(typed, literal)]
@@ -805,19 +805,19 @@ def run_claim(fleet: str | None, home: str | None, target: str | list[str], inte
         if dep.strip() and (not eq or os.path.isfile(os.path.join(work, dep.strip()))):
             bare.append(dep.strip())
         elif not (dep_scope.strip() and dep_etag.strip()):
-            return fail("claim", f"--depends-on wants a path, or <path>=<version>, got {dep!r}", f"tz claim {typed[0]} --depends-on src/api.py", out)
+            return fail("claim", f"--depends-on wants a path, or <path>=<version>, got {dep!r}", f"tz claim {shlex.quote(typed[0])} --depends-on src/api.py", out)
         else:
             deps[dep_scope.strip()] = dep_etag.strip()
     named = [t for t in typed if "://" in t]  # gpu://host/0, branch://main: a resource that is not a file
     if named and len(named) != len(typed):
-        return fail("claim", "files and scheme:// resources go on separate claims", f"tz claim {named[0]}", out)
+        return fail("claim", "files and scheme:// resources go on separate claims", f"tz claim {shlex.quote(named[0])}", out)
     if named:
         if bare:
             here = os.path.realpath(work)
             try:
                 deps |= (read := _input_versions(bare, here, git_top(here) or worktree_root(here), fleet, home, cwd))
             except ValueError as err:
-                return fail("claim", err, f"tz claim {typed[0]} --depends-on <path>=<version>", out)
+                return fail("claim", err, f"tz claim {shlex.quote(typed[0])} --depends-on '<path>=<version>'", out)
         return _claim_held(fleet, home, cwd, w, out, list(dict.fromkeys(typed)), {}, intent, work, ttl, mode, deps, files=False, capacity=capacity, request_id=request_id, solo=solo, read=read)
     real_work = os.path.realpath(work)
     spots = [os.path.normpath(os.path.join(real_work, raw)) for raw in typed]
@@ -836,7 +836,7 @@ def run_claim(fleet: str | None, home: str | None, target: str | list[str], inte
         try:
             deps |= (read := _input_versions(bare, real_work, root, fleet, home, cwd))
         except ValueError as err:
-            return fail("claim", err, f"tz claim {typed[0]} --depends-on <path>=<version>", out)
+            return fail("claim", err, f"tz claim {shlex.quote(typed[0])} --depends-on '<path>=<version>'", out)
     targets: list[str] = []
     labels: dict[str, str] = {}
     for raw, typed_spot in zip(typed, spots):
@@ -964,7 +964,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
             h = held[0]
             note = f" ({_clean(h['intent'], 80)})" if h.get("intent") else ""
             return fail("claim", f"{labels.get(h['path'], h['path'])} held by {h['seat']}{note}, so --solo took nothing",
-                        f"tz ask {h['seat']} \"may I edit {labels.get(h['path'], h['path'])}?\", or tz wait --scope {h['path']}{' --alone' if any(o.get('quota') for o in held if o['path'] == h['path']) else ''}", out, EXIT_OVERLAP)
+                        f"tz ask {h['seat']} \"may I edit {labels.get(h['path'], h['path'])}?\", or tz wait --scope {shlex.quote(h['path'])}{' --alone' if any(o.get('quota') for o in held if o['path'] == h['path']) else ''}", out, EXIT_OVERLAP)
         acquired = LeaseStore(name, home=home).acquire(
             agent,
             harness_pid(),
@@ -981,11 +981,11 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
             print(overlap_line(item), file=w)
         return fail("claim", err, "tz stop", out)
     except Exception as err:
-        return fail("claim", err, _way_out(err, f"tz claim {shown} --request-id <a new id>" if "request_id" in str(err) else "tz doctor", fleet, home), out)
+        return fail("claim", err, _way_out(err, f"tz claim {shlex.join(labels.get(t, t) for t in targets)} --request-id <a new id>" if "request_id" in str(err) else "tz doctor", fleet, home), out)
     if not acquired.get("ok"):
         busy = [str(p) for p in acquired.get("paths") or []] or [shown]  # name the path that is held, not every path asked for
         when = (f" ({_clean(acquired['intent'], 80)})" if acquired.get("intent") else "") + held_for(acquired, time.time())
-        return fail("claim", f"{acquired.get('reason') or 'exclusive conflict'}: {' '.join(busy)} held by {acquired['holder']}{when}", f"tz wait --scope {busy[0] if acquired.get('paths') else targets[0]}{' --alone' if acquired.get('quota') else ''}", out, EXIT_OVERLAP)
+        return fail("claim", f"{acquired.get('reason') or 'exclusive conflict'}: {' '.join(busy)} held by {acquired['holder']}{when}", f"tz wait --scope {shlex.quote(busy[0] if acquired.get('paths') else targets[0])}{' --alone' if acquired.get('quota') else ''}", out, EXIT_OVERLAP)
     lease = acquired["lease"]
     over = acquired.get("overlaps") or []
     stale_in = acquired.get("stale_inputs") or []
@@ -1056,7 +1056,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
     if not in_quota and any(item.get("kind") != "drift" for item in over):
         return EXIT_OVERLAP
     if stale_in:
-        next_step(f"read {stale_in[0]['scope']} again, then tz claim {shown} --depends-on {stale_in[0]['scope']}={stale_in[0]['current']}")
+        next_step(f"read {stale_in[0]['scope']} again, then tz claim {shlex.join(labels.get(t, t) for t in targets)} --depends-on {shlex.quote(stale_in[0]['scope'] + '=' + str(stale_in[0]['current']))}")
         return EXIT_OVERLAP
     next_step((f'edit {shown}, then tz done "what changed"' if files else f"use {shown}, then tz done {targets[0]}") + f'. The claim lapses after {float(lease["ttl"]):g}s with no tz call from this agent. Long run: tz renew --ttl 900')
     return 0
@@ -1951,7 +1951,7 @@ def note_done(fleet: str | None, home: str | None, why: str, paths: list[str], *
     except Exception as err:
         reason = str(err)
     # The claim is gone, so the same command again would be a whole `tz done`. Say how to keep the text instead.
-    return fail("done", f"{', '.join(paths)} released, but the {'text' if why else 'record of it'} was not kept: {reason}", f'tz doctor, then tz claim {" ".join(paths)} "keep the note" and the same tz done again', out)
+    return fail("done", f"{', '.join(paths)} released, but the {'text' if why else 'record of it'} was not kept: {reason}", f'tz doctor, then tz claim {shlex.join(paths)} "keep the note" and the same tz done again', out)
 
 
 def _unknown_cite(fleet: str | None, home: str | None, cites: list[str]) -> str | None:

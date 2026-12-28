@@ -6,6 +6,7 @@ import json
 import os
 import socket
 import stat
+import shlex
 import shutil
 import subprocess
 import sys
@@ -607,8 +608,8 @@ class TestSSHLink(unittest.TestCase):
         rc = run_link([
             "--host", "u@box",
             "--remote-dir", "/remote/tz",
-            "--socket", os.path.join(self.tmp.name, "s.sock"),
-            "--ssh", fake_ssh,
+            "--socket", "/tmp/s",  # never opened: the fake ssh ends first
+            "--ssh", shlex.quote(fake_ssh),
             "--retry", "0.02,0.05",
             "--",
             "tz", "check-seat",

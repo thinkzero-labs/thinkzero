@@ -2,6 +2,7 @@
 import io
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -120,12 +121,13 @@ class SideBySideTests(unittest.TestCase):
 
         def run(*rest):
             """Run one put in the scratch home, and another in a home below its TMPDIR, as a test suite does."""
-            script = (f"{sys.executable} -m tz put note/a one && TZ_HOME=$TMPDIR/deep {sys.executable} -m tz put note/b two && "
-                      "echo $TZ_HOME")
+            py = shlex.quote(sys.executable)
+            script = (f"{py} -m tz put note/a one && TZ_HOME=$TMPDIR/deep {py} -m tz put note/b two && "
+                      "echo \"$TZ_HOME\"")
             got = subprocess.run([sys.executable, "-m", "tz", "scratch", *rest, "--", "sh", "-c", script],
                                  env=self.env, cwd=self.root, capture_output=True, text=True, timeout=60)
             self.assertEqual(got.returncode, 0, got.stderr)
-            state = got.stdout.split()[-1]
+            state = got.stdout.splitlines()[-1]
             homes = (state, os.path.join(os.path.dirname(state), "tmp", "deep"))
             self.assertIn("log.jsonl", os.listdir(os.path.join(homes[1], "scratch")))
             return homes, [daemon_status("scratch", home)["running"] for home in homes]

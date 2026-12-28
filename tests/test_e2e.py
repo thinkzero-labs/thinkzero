@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -173,10 +174,11 @@ class TestEndToEndStack(unittest.TestCase):
                         "TZ_SEAT_FILE": os.path.join(tmp, "seat.json"),
                     }
                     # Join once, then execute a single chained UNIX pipeline: `tz find --jsonl | tz read --jsonl`!
+                    py, home = shlex.quote(sys.executable), shlex.quote(tmp)
                     cmd = (
-                        f"{sys.executable} -m tz join {inv['code']} -f pipe --home {tmp} --jsonl >/dev/null && "
-                        f"{sys.executable} -m tz find --about src/clock.py -f pipe --home {tmp} --jsonl | "
-                        f"{sys.executable} -m tz read -f pipe --home {tmp} --jsonl"
+                        f"{py} -m tz join {inv['code']} -f pipe --home {home} --jsonl >/dev/null && "
+                        f"{py} -m tz find --about src/clock.py -f pipe --home {home} --jsonl | "
+                        f"{py} -m tz read -f pipe --home {home} --jsonl"
                     )
                     done = subprocess.run(["/bin/sh", "-c", cmd], capture_output=True, text=True, encoding="utf-8", env=env, timeout=10)
                     self.assertEqual(done.returncode, 0, done.stderr)

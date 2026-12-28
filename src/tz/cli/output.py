@@ -440,7 +440,7 @@ def run_doctor(fleet: str | None, home: str | None, *, cwd: str | None = None, o
     try:
         if status.get("running") and daemon_stale(fleet_dir(cli, home)):
             tz = tz_command()  # a bare `tz` that is not on PATH gives "command not found"
-            print(f"{'':<8} it runs older code than this CLI. Restart it: {tz} stop -f {cli}, then {tz + ' up ' + prog + ' --daemon' if prog else 'run any tz call'}", file=w)
+            print(f"{'':<8} it runs older code than this CLI. Restart it: {tz} stop -f {cli}, then {tz + ' up ' + shlex.quote(prog) + ' --daemon' if prog else 'run any tz call'}", file=w)
     except (OSError, ValueError):
         pass
     if old := [str(pid) for pid, joined in live_relays(cli) if stamp > joined + 1.0]:

@@ -1,10 +1,12 @@
-"""Tests for tz.cli.status_table and tz.cli.log_report including 500-event realism and 10,000-event <25ms benchmark."""
+"""Tests for tz.cli.status_table and tz.cli.log_report including 500-event realism and a speed limit for 10,000 events."""
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 import time
+from collections.abc import Callable
 import unittest
 from typing import Any
 
@@ -395,7 +397,7 @@ class TestBoardAndReport(unittest.TestCase):
         self.assertIn("head/main", md)
         self.assertIn("Write Collisions", md)
 
-    def test_report_10000_events_under_25ms(self) -> None:
+    def test_report_of_10000_events_costs_little_more_than_reading_them(self) -> None:
         b = _LogBuilder(fleet="perf")
         b.add("fleet.open", {"boards": {}, "rights": {}, "admins": ["lead"]}, dt=0.0, agent="coach")
         for idx in range(8):
@@ -443,19 +445,24 @@ class TestBoardAndReport(unittest.TestCase):
         self.assertEqual(b.seq, 10_000)
         log_path = b.write(os.path.join(self.tmp.name, "log10k.jsonl"))
 
-        # Warm the file cache once, then take the second best of 7 runs: a loaded machine slows some runs, never most
+        # Timed against a plain read of the same file, turn by turn, in processor time, so the limit holds on a slow or busy computer too
         rep = analyze_log(log_path)
         self.assertEqual(rep["events"], 10_000)
         self.assertEqual(rep["torn_lines"], 0)
 
-        times_ms: list[float] = []
-        for _ in range(7):
-            t0 = time.perf_counter()
-            rep = analyze_log(log_path)
-            times_ms.append((time.perf_counter() - t0) * 1000.0)
-        second_ms = sorted(times_ms)[1]
-        budget_ms = 100.0 if os.environ.get("CI") else 25.0  # shared CI runners are about 3x slower than a laptop
-        self.assertLess(second_ms, budget_ms, f"10k-event analyze_log second best={second_ms:.2f}ms (runs={times_ms}), budget <{budget_ms:.0f}ms")
+        def plain_read() -> None:
+            with open(log_path, encoding="utf-8") as fh:
+                for line in fh:
+                    json.loads(line)
+
+        def ms(work: Callable[[], object]) -> float:
+            t0 = time.process_time()
+            work()
+            return (time.process_time() - t0) * 1000.0
+
+        pairs = [(ms(lambda: analyze_log(log_path)), ms(plain_read)) for _ in range(9)]
+        report_ms, read_ms = (min(side) for side in zip(*pairs))
+        self.assertLess(report_ms, 3 * read_ms, f"report {report_ms:.2f} ms, plain read {read_ms:.2f} ms (runs={pairs})")
         self.assertGreater(rep["tokens"]["tokens"], 0)
 
     def test_watermark_receipts_msg_lifecycle_and_cli_smoke(self) -> None:

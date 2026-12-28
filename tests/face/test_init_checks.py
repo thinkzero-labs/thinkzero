@@ -6,6 +6,7 @@ import glob
 import io
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -150,9 +151,9 @@ class InitChecks(unittest.TestCase):
         home, main = os.path.join(self.tmp, "h"), os.path.realpath(self.repo)
         text, ready = self._init(which=which)
         self.assertIn("→ codex", text)
-        opens = f"cd {main} && codex"
-        self.assertIn(f"Codex skips them until you trust them once. Check that every command in .codex/hooks.json runs tz, then: cd {self.repo} && codex, and pick Trust all and continue", text)
-        self.assertEqual(codex_step(ready, True).splitlines()[1], f"    cd {self.repo} && codex")
+        opens = f"cd {shlex.quote(main)} && codex"
+        self.assertIn(f"Codex skips them until you trust them once. Check that every command in .codex/hooks.json runs tz, then: cd {shlex.quote(self.repo)} && codex, and pick Trust all and continue", text)
+        self.assertEqual(codex_step(ready, True).splitlines()[1], f"    cd {shlex.quote(self.repo)} && codex")
         self.assertIn("codex exec does so without telling you", codex_step(ready, True))
         self.assertTrue(codex_step(ready, False).startswith('tell the person: "One step left for Codex'))
 
@@ -227,7 +228,7 @@ class InitChecks(unittest.TestCase):
         clone = os.path.join(self.tmp, "clone")
         subprocess.run(["git", "clone", "-q", self.repo, clone], check=True, capture_output=True)
         there = lambda: run_init(directory=clone, fleet="chk", home=home, no_daemon=True, stream=io.StringIO(), environ={"HOME": self.tmp}, home_dir=self.tmp, which_fn=which)  # noqa: E731
-        self.assertIn("/clone && codex", codex_step(there(), True))
+        self.assertRegex(codex_step(there(), True), r"/clone.? && codex")  # a folder with a space is quoted
         self.assertIn("Trusted: Codex has run them", self._init(which=which)[0])
         self.assertNotIn(said, tz("brief", at=clone, CODEX_THREAD_ID="t6").stderr)  # its hooks run in the first clone
         self.assertIn(said, tz("brief", at=clone, CODEX_THREAD_ID="t7").stderr)
@@ -336,7 +337,7 @@ class InitChecks(unittest.TestCase):
         self.assertEqual(wake(tree), [])
         cut(os.path.join(self.repo, rel))
         main = os.path.realpath(self.repo)
-        self.assertEqual(wake(tree), [f"wake     codex: mail does not wake an idle session, because the Stop hook with --wake is missing from {main}/.codex/hooks.json. Put it back: cd {main} && tz init"])
+        self.assertEqual(wake(tree), [f"wake     codex: mail does not wake an idle session, because the Stop hook with --wake is missing from {main}/.codex/hooks.json. Put it back: cd {shlex.quote(main)} && tz init"])
         self._init(which=which)
         self.assertEqual(wake(tree), [])
 
