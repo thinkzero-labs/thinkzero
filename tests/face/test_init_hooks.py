@@ -1730,8 +1730,12 @@ class InitHooksTest(unittest.TestCase):
 
         rows = dict(sandbox_rows("ih", self.home))
         self.assertEqual(list(rows), ["claude", "codex", "pi"])
-        self.assertIn("allowUnixSockets", rows["claude"])
-        self.assertIn(os.path.join(self.home, "ih", "face", "sock"), rows["claude"])
+        self.assertIn('"excludedCommands": ["tz *"]', rows["claude"])
+        with mock.patch.object(sys, "platform", "darwin"):
+            mac = dict(sandbox_rows("ih", self.home))["claude"]
+        self.assertIn(os.path.join(self.home, "ih", "face", "sock"), mac)
+        with mock.patch.object(sys, "platform", "linux"):  # its sandbox ignores allowUnixSockets: every socket or none
+            self.assertNotIn("allowUnixSockets", dict(sandbox_rows("ih", self.home))["claude"])
         self.assertIn("writable_roots", rows["codex"])
         self.assertIn("network_access = true", rows["codex"])
         env = self.env("a") | {"GIT_AUTHOR_NAME": "a", "GIT_AUTHOR_EMAIL": "a@x", "GIT_COMMITTER_NAME": "a", "GIT_COMMITTER_EMAIL": "a@x"}

@@ -309,6 +309,9 @@ class View(unittest.TestCase):
         self.assertEqual(next(s["harness"] for s in self.w.view()["seats"] if s["seat"] == "reed"), "Claude Code · Opus 5.6")
         self.d.note("nova", "seat/reed", "model: gpt-5.4", 0)  # another seat wrote it: not reed's word
         self.assertEqual(kind("reed"), "Claude Code")
+        self.d.note("reed", "seat/reed", "harness: shell", 0)  # a plain shell that Claude Code started: its own word wins, as in tz live
+        self.assertEqual(kind("reed"), "shell")
+        self.assertEqual(next(s["harness"] for s in self.w.view()["seats"] if s["seat"] == "reed"), "shell")
 
     def test_the_end_of_a_session_is_not_something_the_agent_did(self) -> None:
         at = lambda: next((a["ended"], a["acted"], a["state"]) for a in self.f().seats() if a["seat"] == "kai")

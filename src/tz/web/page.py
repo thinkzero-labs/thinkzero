@@ -645,7 +645,7 @@ class World(reader.World):
             rec = s.seats.agents.get(name) or {}
             a = known.get(name) or dict(seat=name, at=int(_ts(rec.get("last_t"), 0)) if rec.get("last_t") else 0,
                                         state="closed" if rec.get("closed") else "quiet", holds=0, report=None)
-            seats.append(dict(a, name=self.label(name), harness=tools.kind(harness.get(name), tools.card(s, name).get("model")),
+            seats.append(dict(a, name=self.label(name), harness=tools.kind(tools.harness(s, name, harness.get(name)), tools.card(s, name).get("model")),
                               closed=safe(rec.get("closed") or "", 140), joined=bool(rec), sends=name in voices, asks=name in targets))
         names = self.topics()
         decisions = []

@@ -2230,6 +2230,9 @@ def run_init_remove(*, directory: str | os.PathLike[str] = ".", fleet: str | Non
             lines.append(f"dropped {os.path.relpath(folder, abs_dir)}/")
         except OSError:
             pass
+    prog_path = os.path.join(abs_dir, "fleet_program.py")
+    if lines and (starts := _program_fleet(prog_path)):  # the records of a named fleet stay, and this file is how it starts again
+        lines.append(f"left fleet_program.py: it starts the fleet {starts}, whose records stay. Delete it if you are done with that fleet")
     print("\n".join(lines) if lines else f"tz init: nothing to undo in {abs_dir}", file=stream or sys.stdout)
     return lines
 

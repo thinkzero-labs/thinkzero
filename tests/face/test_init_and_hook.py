@@ -102,7 +102,10 @@ class TestInitKeepsUserFiles(InitHookTestBase):
     def test_remove_drops_files_that_held_only_tz(self) -> None:
         work = os.path.join(self.tmp, "ws")
         self._init(work)
-        run_init_remove(directory=work, stream=io.StringIO())
+        out = io.StringIO()
+        run_init_remove(directory=work, stream=out)
+        self.assertIn("left fleet_program.py: it starts the fleet keep", out.getvalue())  # the one file it leaves is named
+        self.assertTrue(os.path.exists(os.path.join(work, "fleet_program.py")))
         self.assertFalse(os.path.exists(os.path.join(work, ".mcp.json")))
         self.assertFalse(os.path.exists(os.path.join(work, ".claude")))
 

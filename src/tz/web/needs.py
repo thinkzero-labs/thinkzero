@@ -655,7 +655,7 @@ class Fleet:
             if old > DAY and not (self.grants.get(seat) or task or seat in asked or drive and old <= 7 * DAY or self.hosts.get(seat, {}).get("open")):
                 continue
             ticks = [dict(at=int(t), mark=k) for t, k in self.p.ticks.get(seat, ()) if self.now - t <= SPAN_S]
-            harness = self.s.seats.seats.get(info.get("seat") or "", {}).get("harness") or ""
+            harness = tools.harness(self.s, seat, self.s.seats.seats.get(info.get("seat") or "", {}).get("harness"))
             out.append(dict(seat=seat, kind=tools.kind(harness, tools.card(self.s, seat).get("model")), ended=self.ended(seat), state=state, acted=int(heard), plan=self.plan_of(seat),
                             files=self.grants.get(seat, [])[:8], after=order.get(seat, {}).get("after", [])[:8], before=order.get(seat, {}).get("before", [])[:8], apart=sorted(apart.get(seat, ())), harness=harness, ticks=ticks, drive=drive, task=task, host=self.hosts.get(seat),
                             row=self.agent_row(seat, state, went.get(seat, 0))))
@@ -673,7 +673,7 @@ class Fleet:
                and self.now - (t := _ts(m["t"], 0)) > QUIET_S]
         if not old:
             return ""
-        harness = self.s.seats.seats.get(self.agents[seat].get("seat") or "", {}).get("harness") or ""
+        harness = tools.harness(self.s, seat, self.s.seats.seats.get(self.agents[seat].get("seat") or "", {}).get("harness"))
         asks = f"{len(old)} ask{'s' * (len(old) > 1)} unread, {'the oldest ' * (len(old) > 1)}for {ago(self.now - min(old))}. "
         return asks + ("Nothing here is waiting for its mail. It may be in one long turn. If it has stopped, resume it or hand its work on." if re.search("claude|codex", harness, re.I) else
                        "Nothing on this computer can wake it. Open its window and send it any message, or hand its work on.")

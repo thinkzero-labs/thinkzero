@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import fcntl
 import os
 import shlex
@@ -24,6 +25,24 @@ def check_home() -> None:
         raise EnvError(NO_HOME)
 
 
+WALL = "a sandbox or a read-only disk"
+
+
+def refused(what: str, at: str, why: str) -> EnvError:
+    """The error for a write that `at` refused. When its own permissions allow the write, changing them helps nobody: a harness's
+    sandbox or a read-only mount is in the way, so say that and who can let tz through."""
+    try:
+        st = os.stat(at)
+        shift = 6 if st.st_uid == os.geteuid() else 3 if st.st_gid in {os.getegid(), *os.getgroups()} else 0
+        allowed = st.st_mode >> shift & 0o3 == 0o3
+    except OSError:
+        allowed = False
+    if allowed:
+        return EnvError(f"{what}: {why}. Its permissions allow it, so {WALL} is in the way. Run tz outside the sandbox, or have the person let it through: "
+                        "tz doctor prints the lines to add. Do not point TZ_HOME elsewhere to dodge this: that opens a separate fleet")
+    return EnvError(f"{what}: {why}. Fix its permissions, or set TZ_HOME to another folder")
+
+
 def check_parent(folder: str) -> str:
     """The first path at or above a missing state folder that exists. It must be a folder we can make folders in:
     a file or a dangling link there makes every claim fail too."""
@@ -33,7 +52,7 @@ def check_parent(folder: str) -> str:
     if not os.path.isdir(parent):
         raise EnvError(f"cannot create the state folder {folder}: {parent} is {'a link to nothing' if os.path.islink(parent) else 'a file'}, not a folder. Move it, or set TZ_HOME to another folder")
     if not os.access(parent, os.W_OK | os.X_OK):
-        raise EnvError(f"cannot create the state folder {folder}: {parent} takes no writes. Fix its permissions, or set TZ_HOME to another folder")
+        raise refused(f"cannot create the state folder {folder}", parent, f"{parent} takes no writes")
     return parent
 
 
@@ -50,6 +69,8 @@ def check_writable(folder: str) -> None:
         finally:
             os.close(fd)
     except OSError as err:
+        if err.errno in (errno.EACCES, errno.EPERM, errno.EROFS):
+            raise refused(f"cannot {step} the state folder {folder}", folder, str(err.strerror)) from None
         raise EnvError(f"cannot {step} the state folder {folder} ({err.strerror}). Free space or fix its permissions, or set TZ_HOME to another folder") from None
     finally:
         try:
