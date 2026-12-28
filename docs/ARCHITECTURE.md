@@ -239,12 +239,14 @@ flowchart TD
     F4 -- no --> FD["dir- plus sha12 of the folder"]
     F4 -- yes --> F5{"tz-fleet mark in git common dir, same inode?"}
     F5 -- yes --> FM["the marked name"]
-    F5 -- no --> F6{"name owned by another git dir?"}
+    F5 -- no --> F7{"folder had a fleet before git init?"}
+    F7 -- yes --> FD
+    F7 -- no --> F6{"name owned by another git dir?"}
     F6 -- no --> FR["repo- plus sha12 of the git common dir"]
     F6 -- yes --> FN["repo- plus sha12 of common dir and inode"]
 ```
 
-All worktrees of one repo share the git common dir, so they share one fleet. A moved repo keeps its inode, so it keeps its fleet. A copy gets its own.
+All worktrees of one repo share the git common dir, so they share one fleet. A moved repo keeps its inode, so it keeps its fleet. A folder keeps its fleet when `git init` makes it a repo. A copy gets its own.
 
 The agent name is the first of these that applies (`auto_session_name`):
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import contextlib
 import hashlib
 import io
@@ -18,7 +19,7 @@ import threading
 import time
 import unittest
 
-from tz.daemon.autostart import mark_fleet, resolve_repo_fleet
+from tz.daemon.autostart import fleet_owner, mark_fleet, resolve_repo_fleet
 from tz.daemon.leases import LeaseStore
 from tz.hooks.install import run_hook
 from tz.cli.output import dead_fleets, prune_fleets
@@ -288,6 +289,59 @@ class TestRepoFleet(WorldTest):
         os.makedirs(loose)
         os.environ.pop("TZ_FLEET", None)
         self.assertTrue(resolve_repo_fleet(loose)[0].startswith("dir-"))
+
+    def test_git_init_right_after_tz_init_keeps_the_fleet(self) -> None:
+        # The hooks name the folder's fleet. A second fleet after `git init` hid the person's direction from every agent.
+        # "no record" is a folder set up by 2.6.6, which did not write down whose fleet it is
+        for case in ("right away", "no record", "no daemon"):
+            with self.subTest(case):
+                app, home, run = self._new_app(case)
+                run("ann", "tz", "init", *(["--no-daemon"] if case == "no daemon" else []))
+                (fleet,) = os.listdir(home)
+                self._track(fleet, home)
+                if case == "no record":
+                    os.unlink(os.path.join(home, fleet, "repo-owner"))
+                run("ann", "git", "init", "-q", ".")
+                run("ann", "tz", "steer", "keep the cookie name")
+                self.assertEqual([name for name in os.listdir(home) if name.startswith(("repo-", "dir-"))], [fleet])
+                self.assertIn("keep the cookie name", run("ann", "tz", "hook", "--fleet", fleet, stdin=self._start(app)))
+
+    def test_git_init_in_a_folder_in_use_keeps_its_records(self) -> None:
+        app, home, run = self._new_app("in use")
+        run("ann", "tz", "init")
+        (fleet,) = os.listdir(home)
+        self._track(fleet, home)
+        run("ann", "tz", "put", "contract/api", "returns 201")
+        run("ann", "tz", "claim", "app.py", "first draft")
+        run("ann", "git", "init", "-q", ".")
+        self.assertIn("ann is editing app.py", run("bob", "tz", "claim", "app.py", "rename", code=3))
+        self.assertIn("names: ann (holds app.py)", run("bob", "tz", "done", "renamed app.py"))
+        self.assertIn("returns 201", run("ann", "tz", "get", "contract/api"))
+        moved, copy = (os.path.join(self.tmp, name) for name in ("moved app", "copy"))
+        os.rename(app, moved)
+        self.assertIn("returns 201", run("ann", "tz", "get", "contract/api", cwd=moved))
+        self.assertEqual(fleet_owner(fleet, home)[1], os.path.join(os.path.realpath(moved), ".git"))  # or the cleanup of dead fleets would take it
+        shutil.copytree(moved, copy)
+        os.environ["TZ_HOME"] = home
+        self.assertTrue(resolve_repo_fleet(copy)[0].startswith("repo-"))
+
+    def _new_app(self, name: str) -> tuple[str, str, Callable[..., str]]:
+        app, home = os.path.join(self.tmp, name, "new app"), os.path.join(self.tmp, name, "h")
+        os.makedirs(app)
+        os.makedirs(home)
+
+        def run(agent: str, *args: str, cwd: str = app, stdin: str = "", code: int = 0) -> str:
+            env = {**self._env(home, agent), "TZ_HOME": home}
+            argv = [sys.executable, "-m", *args] if args[0] == "tz" else args
+            done = subprocess.run(argv, cwd=cwd, env=env, input=stdin, capture_output=True, text=True, encoding="utf-8", timeout=30)
+            self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+            return done.stdout + done.stderr
+
+        return app, home, run
+
+    @staticmethod
+    def _start(cwd: str) -> str:
+        return json.dumps({"session_id": "s1", "hook_event_name": "SessionStart", "source": "startup", "cwd": cwd})
 
     @unittest.skipIf(os.name == "nt", "fake git is a shell script")
     def test_slow_git_keeps_both_seats_in_one_fleet(self) -> None:

@@ -324,6 +324,29 @@ def _owned_by_other(name: str, common: str, home: str | None = None) -> bool:
         return False
 
 
+def _folder_name(folder: str) -> str:
+    """The fleet name of a folder outside git, from its path."""
+    return f"dir-{hashlib.sha256(folder.encode('utf-8')).hexdigest()[:12]}"
+
+
+def folder_fleet(common: str, home: str | None = None) -> str | None:
+    """The fleet this folder had before `git init` made it a repo, if it had one.
+
+    Its hooks name that fleet, so a new one would split the agents from the shell.
+    """
+    top, leaf = os.path.split(common)
+    if leaf != ".git":
+        return None
+    name = _folder_name(top)
+    owner = fleet_owner(name, home)
+    if not owner[1]:  # set up by a tz that did not write down the owner yet
+        return name if os.path.isdir(fleet_dir(name, home)) else None
+    try:  # `mark_fleet` hands the fleet from the folder to its git dir. Both count, for a call that comes in between
+        return name if owner[0] == str(os.stat(top).st_ino) or owner == (str(os.stat(common).st_ino), common) else None
+    except OSError:
+        return None
+
+
 def _keep(path: str, text: str) -> None:
     """Write `text` to `path` unless it is there already or the folder is missing. Fail open."""
     tmp = f"{path}.{os.getpid()}"
@@ -354,13 +377,15 @@ def mark_fleet(common: str, name: str, home: str | None = None, *, named_init: b
         return
     from .remote import link_of, linked_repo
 
-    if not named_init and (now := marked_fleet(common)) != name and (linked_repo(common) != common or (now and link_of(fleet_dir(now, home)))):
+    now = marked_fleet(common)
+    if not named_init and now != name and (linked_repo(common) != common or (now and link_of(fleet_dir(now, home)))):
         return  # it joined another machine's fleet: a look at its old one with --fleet must not take it back
-    if named_init or name in _repo_names(common):
+    adopted = now in (None, name) and name == folder_fleet(common, home)
+    if named_init or adopted or name in _repo_names(common):
         _keep(os.path.join(common, _FLEET_MARK), f"{name} {ino}\n")
-    elif name != f"dir-{hashlib.sha256(common.encode('utf-8')).hexdigest()[:12]}" and marked_fleet(common) != name:
+    elif name != _folder_name(common) and now != name:
         return  # a named fleet, not this folder's own
-    if not named_init and not _owned_by_other(name, common, home):  # first folder to use the name owns it; a move updates the path
+    if not named_init and (adopted or not _owned_by_other(name, common, home)):  # first folder to use the name owns it; a move updates the path
         _keep(owner, f"{ino} {common}\n")
 
 
@@ -444,7 +469,7 @@ def resolve_repo_fleet(cwd: str | None = None, *, fleet: str | None = None, wire
 
     Worktrees of one repo share `repo-<sha12>` of the git common dir, kept in a mark
     there so a moved repo keeps its fleet. Outside git, the name is `dir-<sha12>` of
-    the cwd. An explicit `fleet` argument wins, then `$TZ_FLEET`, then the fleet
+    the cwd, and a later `git init` there keeps it. An explicit `fleet` argument wins, then `$TZ_FLEET`, then the fleet
     `tz init` wired this folder to (skip that with `wired=False`). A caller that drops the root
     (`root_needed=False`) and names the fleet skips the two git calls that find it.
     """
@@ -461,10 +486,12 @@ def resolve_repo_fleet(cwd: str | None = None, *, fleet: str | None = None, wire
         return name, root
     if common and (kept := marked_fleet(common)):
         return kept, root
+    if common and (kept := folder_fleet(common)):
+        return kept, root  # tz was here before git
     if common:
         plain, fresh = _repo_names(common)
         return (fresh if _owned_by_other(plain, common) else plain), root  # a moved repo keeps the old path's name
-    return f"dir-{hashlib.sha256(root.encode('utf-8')).hexdigest()[:12]}", root
+    return _folder_name(root), root
 
 
 def _pkg_parent() -> str:

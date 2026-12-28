@@ -56,7 +56,7 @@ def concerned(fleet: str, home: str | None, agent: str, work: str, text: str) ->
     found: dict[str, str] = {}
     for row in sorted(rows, key=lambda r: str(r["seat"])):
         seat = row["seat"]
-        here = row.get("any_root") or (same_clone(facts, row["known"]) if facts and row.get("known") else row.get("repo") == (facts or {}).get("name"))
+        here = row.get("any_root") or (same_clone(facts, row.get("known") or {"names": [row.get("repo")]}) if facts else not row.get("repo"))
         if hit := next((p for p in row.get("paths") or () if here and isinstance(p, str) and _names_path(text, p, root)), None):
             found[seat] = found.get(seat) or hit
         elif seat not in found and re.search(r"(?<![\w./:-])@?" + re.escape(seat) + r"(?![\w-]|[./]\w)", text):
