@@ -323,15 +323,26 @@ def _read_pid(fd: int) -> int | None:
 
 
 def acquire_pid_lock(folder: str, fleet_name: str) -> int:
-    """Acquire exclusive non-blocking flock on `<folder>/stand.pid` and write our PID."""
+    """Take the exclusive flock on `<folder>/stand.pid` and write our PID. A live stand is refused at once, a passing check is waited out."""
     os.makedirs(folder, mode=0o700, exist_ok=True)
     from .checks import check_state
 
     check_state(folder)
     fd = os.open(os.path.join(folder, PID_FILE), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
+    until = time.monotonic() + 5.0
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except OSError:
+            try:  # `lock_holder_pid` shares the lock for an instant to ask who has it. Only a live stand refuses to share it
+                fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                if time.monotonic() < until:
+                    time.sleep(0.001)
+                    continue
+            except OSError:
+                pass
         pid = None
         for _ in range(5):
             if (pid := _read_pid(fd)) is not None:
