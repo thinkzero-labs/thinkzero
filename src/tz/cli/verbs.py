@@ -725,6 +725,7 @@ def run_sub(fleet: str | None, home: str | None, *, about: list[str], keys: list
     print(f"ok sub agent={me} {shown or 'all news (no filter)'}")
     if shown:
         print("always shown: messages to you, rule/, contract/direction, asks to you")
+        print("this filters what tz brief shows and wakes nobody. One mail when a key changes: tz watch <id> --key <prefix>")
     return 0
 
 
@@ -1044,6 +1045,16 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
             if (row.get("priority") in ("standing", "high") or key.startswith(("rule/", "contract/"))) and (key or row.get("address")) not in seen:
                 seen.add(key or str(row.get("address")))
                 print(f"{key or row.get('kind')}: {row.get('head') or ''}", file=w)
+    if files:
+        try:  # a thread with no tz holds no claim, so its note is all that tells
+            from .threads import PREFIX, threads_from, touching
+
+            rows = [r for r in _find(name, home, {"key": PREFIX, "limit": 200}) if str(r.get("key")).startswith(PREFIX)]
+            notes = [{"kind": "claim", "agent": r.get("agent"), "t": r.get("t"), "body": {"key": r["key"], "body": r.get("body")}} for n in range(0, len(rows), 12) for r in _read_bodies(name, home, rows[n:n + 12], full=True)]
+            for line in touching(threads_from(notes), targets, time.time()):
+                print(line, file=w)
+        except Exception:
+            pass
     if files:  # a seat that released its claim may still have this file changed on a branch that has not merged
         from .unmerged import contracts, print_lines, print_users
         try:  # what others agreed about a file this one is built on

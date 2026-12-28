@@ -293,13 +293,15 @@ class _Gate:
     whatever the seat is called, and its news is a direction only. With `start` that marker
     is made even when the fleet has no log yet. A `wait` hears no rule: one switched on asks nothing of an idle seat. `told` is
     the seat's note of the directions a wait or a hook said before, so neither says one again. With `dones` too, its news is
-    only what other seats' `tz done` said that names this seat, and the marker is the session's and the seat's.
+    only what other seats' `tz done` said that names this seat, and the marker is the session's and the seat's. That gate also
+    keeps, in `rules`, the new contracts and dead ends about a file, for `_held_news` to match with what the seat holds.
     """
 
     def __init__(self, fdir: str, fleet: str, session: str, me: str | None, agent_id: str | None = None, steer: bool = False, start: bool = False,
                  wait: bool = False, told: Mapping[str, Any] | None = None, dones: bool = False) -> None:
         self.news: str | None = None
         self.direction: dict[str, Any] | None = None  # the direction `news` says, when it says one
+        self.rules: list[dict[str, Any]] = []
         self.relevant = True
         self._valid, self._old, self._size, self._ino, self._news_seq = False, {}, 0, 0, 0
         self._since = ""
@@ -340,11 +342,12 @@ class _Gate:
             end = tail.rfind(b"\n") + 1  # a half-written last line waits for the next call
             self._size = off + end
             mine = f'"{me}"'.encode() if me else None
+            held_keys = (*_HELD_KEYS, f'"key":"claim/{me}/'.encode())
             for line in tail[:end].split(b"\n"):
                 if not line or b'"kind":"call"' in line or b'"kind":"log.head"' in line:
                     continue
                 direction = b'"key":"steer/now"' in line
-                if b'"key":"done/' in line if dones else direction or (not wait and b'"key":"rule/' in line) or (not steer and b'"key":"handoff/' in line):
+                if b'"key":"done/' in line or any(k in line for k in held_keys) if dones else direction or (not wait and b'"key":"rule/' in line) or (not steer and b'"key":"handoff/' in line):
                     try:
                         ev = json.loads(line)
                         if isinstance(ev, dict) and isinstance(ev.get("seq"), int) and ev["seq"] > max(self._news_seq, said if direction else 0) and str(ev.get("t")) >= since:
@@ -362,6 +365,7 @@ class _Gate:
         if events:
             try:
                 self.news = _done_news(events, me, fdir) if dones else _news(events, me, fdir)
+                self.rules = events if dones else []
                 if self.news and not dones:
                     from ..cli.handoff import _loader, fold
 
@@ -461,6 +465,52 @@ def _done_news(events: list[dict[str, Any]], me: str | None, fdir: str) -> str |
                     f' Read it whole: tz query "select body from log where seq={int(ev["seq"])}"' if len(text) > DONE_CAP else "")
     parts = list(found.values())
     more = f" | {len(parts) - 2} more name you: tz find --key done/" if len(parts) > 2 else ""
+    return "tz news: " + " | ".join(parts[-2:]) + more if parts else None
+
+
+_HELD_KEYS = (b'"key":"contract/', b'"key":"dead-end/')  # keys no invited machine may write (`member_ops.RIGHTS`), so a guest's text never gets in here
+
+
+def _held_news(events: list[dict[str, Any]], me: str, fleet: str, home: str | None) -> str | None:
+    """The contracts and dead ends other seats just wrote about a file `me` holds, each key once with its newest text: the
+    newest two, and how many more. Agents edit on under a rule that changed while they worked, and `tz claim` says it only
+    to the next one. Files freed by the `tz done` that asks count too: that seat has no later edit to hear it at.
+    It asks who holds what only when there is such a record, so a call with no news stays as quick as before."""
+    from ..cli.handoff import _loader
+    from ..core.types import overlap_scope
+    from ..daemon.leases import LeaseStore
+    from ..daemon.paths import fleet_dir
+
+    fresh: dict[str, dict[str, Any]] = {}
+    freed: list[tuple[int, str]] = []
+    for ev in events:
+        body = ev.get("body")
+        if ev.get("kind") != "claim" or not isinstance(body, dict) or body.get("board") is not None or not isinstance(key := body.get("key"), str):
+            continue
+        about = [a for a in body.get("about") or () if isinstance(a, str)]
+        if key.startswith(f"claim/{me}/"):  # `tz done` withdraws the claim's record: the file was the seat's until here
+            if body.get("body") is None and ev.get("agent") == me:
+                freed.append((ev["seq"], key.split("/", 2)[2]))
+        elif key.startswith(("contract/", "dead-end/")):
+            fresh.pop(key, None)  # the newest text of a key stands, also when it was withdrawn or is the seat's own
+            if body.get("body") is not None and ev.get("agent") != me and about:
+                fresh[key] = ev
+    if not fresh:
+        return None
+    # what a plain `tz claim` met on its way was printed by that claim. The edit hook claims without a word, so it does not count
+    held = [(p, 0 if row.get("hook") else int(row.get("first") or 0)) for row in LeaseStore(fleet, home=home, timeout=0.5).reap().get("leases", {}).values()
+            if row.get("seat") == me for p in row.get("paths") or () if isinstance(p, str) and not p.startswith("read:")]
+    load, parts = _loader(fleet_dir(fleet, home)), []
+    for key, ev in fresh.items():
+        about = [a for a in ev["body"]["about"] if isinstance(a, str)]
+        mine = [(p, "hold") for p, first in held if ev["seq"] > first] + [(p, "just freed") for seq, p in freed if ev["seq"] < seq]
+        if (hit := next((m for m in mine if any(overlap_scope(m[0], a) for a in about)), None)) is None:
+            continue
+        with contextlib.suppress(ValueError, TypeError, RecursionError):
+            text = str(load(ev["body"]["body"]))
+            parts.append(f"{_clean(ev.get('agent') or '?', 40)} wrote {_clean(key, 80)} about {_clean(hit[0], 80)}, which you {hit[1]}: {_quote(text, DONE_CAP)}"
+                         + (f" Read it whole: tz get {_clean(key, 80)} --full" if len(text) > DONE_CAP else ""))
+    more = f" | {len(parts) - 2} more about your files: tz brief" if len(parts) > 2 else ""
     return "tz news: " + " | ".join(parts[-2:]) + more if parts else None
 
 
@@ -810,7 +860,11 @@ def direction_news(fleet, home, session, me, agent_id=None, start: bool = False,
         if not wait and me:  # a done is meant for one seat, and two seats may share a session: a marker for each
             dones = _Gate(fdir, fleet, session or f"seat/{me}", me, agent_id, steer=True, start=start, dones=True)
             dones.commit()
-            news = "\n".join(filter(None, (news, dones.news if dones._committed else None))) or None
+            rules = None
+            if dones._committed and dones.rules and not brief:
+                with contextlib.suppress(Exception):
+                    rules = _held_news(dones.rules, me, fleet, home)
+            news = "\n".join(filter(None, (news, dones.news if dones._committed else None, rules))) or None
     if me and not agent_id and not brief:  # a helper is not the seat. Outside the lock: this asks the daemon, once for each direction
         from ..cli.heard import note as heard
 

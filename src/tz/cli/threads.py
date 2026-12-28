@@ -7,19 +7,27 @@ seat on harness `cloud`, and the fleet page shows it. `tz thread done <name>` ta
 
 A project coordinator on a machine with tz registers each cloud thread it starts, so no person has to.
 The note works through any client: `tz put thread/<name> "title: ...\\nbranch: ..."` does the same.
+
+`tz claim` warns when a claimed path is one a thread says it touches. Nobody can see such a thread end, so a note that
+nobody renewed for `FRESH_S` stops warning: `tz thread add <name>` alone renews it.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
+import time
+from datetime import datetime
 from typing import Any, TextIO
 
+from ..core.types import overlap_scope
 from ..ui.text import clean_line, safe_json
 from .cards import KEY_RE, MAX_VALUE, dump, parse
 
 PREFIX = "thread/"
+FRESH_S = 3 * 86_400.0
 NAME_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-_.")
 
 
@@ -37,6 +45,28 @@ def threads_from(events: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
         elif name:
             out[name] = {"card": parse(body.get("body")), "by": ev.get("agent"), "t": ev.get("t")}
     return out
+
+
+def fresh(t: object, now: float) -> bool:
+    """Whether a note written at `t` still counts as news of a running thread."""
+    try:
+        return now - datetime.fromisoformat(str(t).replace("Z", "+00:00")).timestamp() <= FRESH_S
+    except ValueError:
+        return False
+
+
+def touching(threads: dict[str, dict[str, Any]], paths: list[str], now: float) -> list[str]:
+    """Pure. One line for each registered thread that says it touches one of these paths, spelled from the repo root."""
+    out = []
+    for name, th in sorted(threads.items()):
+        card = th["card"]
+        says = [p.removeprefix("./") for p in re.split(r"[,\s]+", str(card.get("touches") or "")) if p]
+        if not fresh(th.get("t"), now) or not (hit := next((s for s in says if any(overlap_scope(s, p, tails=False) for p in paths)), None)):
+            continue
+        by, branch = clean_line(th.get("by") or "?", 40), clean_line(card.get("branch") or "", 80)
+        out.append(f"note: thread {clean_line(name, 63)} ({clean_line(card.get('where') or 'cloud', 20)}) says it touches {clean_line(hit, 120)}. tz cannot see it run or stop it. "
+                   + (f"Look at its branch {branch}, or ask" if branch else "Ask") + f" {by}, who registered it")
+    return out[:3] + ([f"note: {len(out) - 3} more threads say so: tz thread"] if len(out) > 3 else [])
 
 
 def _fields(words: list[str]) -> dict[str, str] | str:
@@ -77,6 +107,8 @@ def run_thread(fleet: str | None, home: str | None, action: str, name: str | Non
             for k in ("branch", "touches", "pr", "plan"):
                 if c.get(k):
                     print(f"  {k}: {clean_line(c[k])}", file=w)
+            if c.get("touches") and not fresh(th.get("t"), time.time()):
+                print(f"  quiet for 3 days, so tz claim no longer warns about it. Still running: tz thread add {clean_line(n)}. Ended: tz thread done {clean_line(n)}", file=w)
         return 0
     if not name or not set(name) <= NAME_CHARS or len(name) > 63 or not name[0].isalnum():
         return fail("thread", f"{name!r} is not a thread name: lower case letters, digits, - _ and .", "tz thread add homepage title=\"Rewrite the homepage\"", out)

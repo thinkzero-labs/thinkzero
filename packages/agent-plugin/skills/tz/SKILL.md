@@ -38,6 +38,8 @@ tz done "issuer ready"                        # 4. release your files and record
 - A claim lapses after 120 seconds with no `tz` call from you. Before a long run: `tz renew --ttl 900`.
 - `tz done src/auth/jwt.py "issuer ready"` releases one path and keeps the rest. `tz done` tells you when a released file is not committed yet.
 - Name the files your change breaks in the `tz done` text. A seat that holds one is told once, at its next edit, `tz` command or stop.
+- `tz news: ann wrote contract/amount about api/amount.py, which you hold: "..."` means a rule about your file changed while you worked. Check your edit against it before you go on.
+- `note: thread <name> (cloud) says it touches <path>` after a claim means a session tz cannot see may change that file too. You hold the claim. Look at its branch, or ask the seat the line names.
 - Work with no file, like a release, takes a topic claim: `tz claim release/<repo> "cut 2.6.0" --ttl 3600`. A second seat gets exit `3`.
 - `tz claim`, `tz brief` and your first edit of a file print `unmerged:` when another seat changed your file on a branch that has not merged here, and whether git merges the two cleanly. `uses:` means your file uses a function, class or constant whose definition an unmerged branch changed: git merges that without a conflict and the code breaks, so run your tests with both branches merged.
 - Work on the latest main: `tz wt sync` before you start and before a PR. When your branch merges, `tz wt retire <folder>`.
