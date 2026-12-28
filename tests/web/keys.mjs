@@ -1161,6 +1161,12 @@ await at0('with no coordinator the home sends only to a tag', async p => {
 await at0('a message from the home starts a coordinator that a driver starts, with a tag and without', async p => {
   await change('shut coordinator'); await change('driver'); await p.poll(); const says = whoLine(p); await p.write('Who has the ledger?'); await p.key('Enter'); await p.poll(); const line = chatted(p).at(-1); await p.type('@coordinator and now?'); const tag = whoLine(p); await p.key('Enter'); await p.poll(); return { says, line, tag, sent: p.sent, asks: p.run("W.talk.coordinator.filter(m => m.mine).slice(-2).map(m => m.ask)") };
 });
+await at0('a note does not turn into a question that starts the coordinator', async p => {
+  await p.write('Just a note.'); const says = whoLine(p); await change('shut coordinator'); await change('driver'); await p.key('Enter'); await p.poll(); const first = p.landed, box = p.box().value, now = whoLine(p); await p.key('Enter'); await p.poll(); return { says, first, box, now, sent: p.sent, ask: p.run("W.talk.coordinator.filter(m => m.mine).at(-1).ask") };
+});
+await at0('a message to two says which of them it starts', async p => {
+  await change('shut coordinator'); await change('driver'); await p.poll(); await p.write('@coordinator @reed look'); return { says: whoLine(p) };
+});
 await at0('the relay behind tz watch is a program, and a message to it is not sent', async p => {
   await change('join watch'); await p.poll(); await p.write('@watch who are you'); const says = whoLine(p); await p.key('Enter'); const toast = p.toast(); await p.go('#/a/watch'); await p.write('hello'); const own = over(p); await p.key('Enter'); return { says, toast, own };
 });

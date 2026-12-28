@@ -785,6 +785,19 @@ class View(unittest.TestCase):
         f.agents.pop("coordinator", None)
         self.assertEqual(f.talk()["coordinator"][-1]["body"], "Who has the ledger?")  # it shows at once, before the first one has joined
 
+    def test_the_first_message_from_the_page_starts_a_coordinator_no_one_has_seen(self) -> None:
+        d = Demo(tempfile.mkdtemp(prefix="tz-view-first-"))
+        self.addCleanup(shutil.rmtree, d.folder, ignore_errors=True)
+        d.path.write_bytes(b"".join(d.path.read_bytes().splitlines(True)[:5]))  # only the fleet's start and its first four agents
+        d.n = 5
+        w = World(d.path, Local(d.folder / "local.json"), Demo.FLEET, Demo.ME, Demo.NAMES, mode="demo")
+        there = lambda: next((a["row"] for a in w.view()["agents"] if a["seat"] == "coordinator"), None)
+        self.assertIsNone(there())
+        w.driven = lambda: True
+        got = needs.act(dict(op="send", id=there()["id"], option="write", text="Who has the ledger?"), w.fleet_read, d.say, w.set_aside)
+        self.assertIn(got["sent"][0], w.fleet_read().s.messages.open_asks["coordinator"])
+        self.assertEqual([m["body"] for m in w.view()["talk"]["coordinator"]], ["Who has the ledger?"])
+
     def test_the_coordinator_is_said_to_start_when_asked_only_while_its_driver_is_seen_running(self) -> None:
         import fcntl
 

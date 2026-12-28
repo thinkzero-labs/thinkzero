@@ -281,7 +281,7 @@ function goesTo(row, text) {   // what the line over the box says. Only who gets
     w.has.length ? [listed(w.has), s(w.has) ? ' already have it. ' : ' already has it. '] : null,
     w.part.length ? [listed(w.part), s(w.part) ? ' already have' : ' already has', ' the words that came back. '] : null,
     w.none.length ? [listed(at(w.none)), s(w.none) ? ' are no agents here, so they go' : ' is no agent here, so it goes', ' as plain words. '] : null,
-    w.to.length === 1 ? reads(w.to[0]) : null];
+    w.to.length === 1 ? reads(w.to[0]) : w.to.filter(asleep).map(x => x + ' is not running, and this message starts it.')];
 }
 // Draws that line as the tags stand now: as the person types, and on each read, since agents come and go. held.line is who it named when the
 // person last typed or was told, and sendHeld() sends to nobody else.
@@ -365,8 +365,8 @@ function fly(c, all = [c]) {
 async function carry(c) {
   if (c.state !== 'sending') return;   // the one before it did not go
   if (stale) return fail(c, { error: 'offline' });
-  const own = c.row.kind === 'agent', goes = o => JSON.stringify(o.messages.map(m => [m.to.seat, m.text]));
-  const move = () => { const mine = own ? W.agents.find(a => a.seat === c.to)?.row : null, to = writeOf(mine); if (to && goes(to) === goes(c.o)) { c.row = mine; c.o = to; } };   // an agent's row changes as it works and with each message to it: same agent, same words
+  const own = c.row.kind === 'agent', goes = o => JSON.stringify(o.messages.map(m => [m.to.seat, m.text])), asks = o => o.messages.some(m => m.ask);
+  const move = () => { const mine = own ? W.agents.find(a => a.seat === c.to)?.row : null, to = writeOf(mine); if (to && goes(to) === goes(c.o) && (asks(c.o) || !asks(to))) { c.row = mine; c.o = to; } };   // an agent's row changes as it works and with each message to it: same agent, same words. A note that would now start the coordinator goes back to the person, who was not told that it starts one
   const send = () => post('/needs', 'needs', { op: 'send', id: c.row.id, option: c.o.id, text: c.text });
   if (own && flying.some(x => x.to === c.to && x.landed > W.asked)) await refresh(true);   // the one before it moved that row, so read where it is now
   move();
