@@ -384,10 +384,10 @@ tz thread add <name> k=v  # register a cloud thread tz cannot see, so seats see 
 tz me plan="…"            # publish or update your seat card. The model fills itself in where the harness tells its hooks (Claude Code 2.1.345, Codex, Cursor, Pi). Else add model=<id>
 tz brief                  # ready offers, unread mail, news, overlaps, lapsed leases and what other seats plan
 tz take --wait 3600       # stand ready when you are free: block until there is a task to take, exit 1 when none came
-tz claim <path> "intent"  # take a TTL lease (--mode exclusive | quota --capacity N | --depends-on P)
+tz claim <path> "intent"  # take a TTL lease (--mode exclusive | quota --capacity N | --depends-on P | --wait 60 to wait for it and take it in one call)
 tz done <path> "summary"  # release a grant after verifying your change. An input that moved prints `stale input: ...`, still exit 0
 tz done "summary" --cites tz://fleet/claim/<id>  # also keep the revision this work acted on (repeatable). With a key, or a tz:// address nobody knows, it exits 2 and releases nothing
-tz put <key> "fact"       # store a singleton fact (--about <path> pins file SHA-256; --if-seq CAS)
+tz put <key> "fact"       # store a singleton fact (--about <path> pins the file's hash, added to git or not, up to 64 MB, and `tz get` marks the fact stale when it changes, or unknown when this checkout never had the file; an update of a contract/ or rule/ key without --about keeps the files the last version pinned, --about none clears them; --if-seq CAS)
 tz get [key] [--about P]  # read a key, prefix, or all contracts and active holders for a file
 tz find --about src/ --jsonl | tz read --jsonl
 tz query "select ..."     # ask the log anything in SQL: one read-only table, log. Alone, it shows the kinds and their fields
@@ -398,7 +398,7 @@ tz broadcast "notice"     # send a non-answering notice to all active seats, and
 tz heard [--wait SECS] [--settled]  # who was told the current direction, who moved on it, who still works without it. Exit 0 when nobody holds a file untold
 tz renew --ttl 900        # extend live leases before a long test run
 tz optimize [--apply]     # fold log friction into dead-seat cleanup, stale-note hygiene, and TTL tuning
-tz stats                  # what the log holds. `Acts` counts claims, puts and dones made while the log had something for that seat tz had not told it
+tz stats                  # what the log holds. `Acts` counts claims, puts and dones made while the log had something for that seat tz had not told it. `claims_refused` counts claims an exclusive hold or a full quota turned away, once per seat and hold, not those `--solo` or an edit hook stopped first
 tz head [--at SEQ:HASH]   # print or verify a tamper-evident log hash receipt
 tz verify [--export F]    # check every record's signed receipt; export receipts, checkpoint, keys, aat or otlp
 tz leave "task done"      # close your seat and return any unanswered asks

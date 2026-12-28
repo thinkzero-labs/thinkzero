@@ -182,6 +182,18 @@ class Brief(Seats):
         self.assertEqual((r.rc, r.err), (1, ""))
         self.assertRegex(r.out, rf"^nothing new for {b} since seq \d+\. Every stored key: tz get\n$")
 
+    def test_what_others_hold_is_set_apart_from_nothing_new(self) -> None:
+        a, b = self.seat(), self.fresh()
+        p = self.path()
+        self.ok(a, "claim", p, "x")
+        self.tz(b, "brief")
+        r = self.tz(b, "brief")
+        self.assertEqual((r.rc, r.err), (1, ""))
+        self.assertRegex(r.out, rf"^nothing new for {b} since seq \d+\. Every stored key: tz get\. Others now:\n")
+        self.assertIn(f"held {p} by {a}: x", r.out)
+        self.ok(a, "leave")
+        self.assertNotIn(a, self.tz(b, "world", "--json").json()["active_seats"])
+
     def test_news_topics_go_to_news_and_other_keys_to_facts(self) -> None:
         a, b, n = self.seat(), self.fresh(), self.seat("n")
         for key in (f"contract/{n}", f"finding/{n}", f"k/{n}", f"claim/{a}/{n}.py", f"done/{a}"):

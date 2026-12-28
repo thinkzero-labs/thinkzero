@@ -138,7 +138,7 @@ def _fold_events(
         row["max_not_told"], row["max_age_s"] = max(row["max_not_told"], n), max(row["max_age_s"], oldest)
         row["last"] = {"what": what, "seq": seq, "ts": now_t, "not_told": n, "age_s": oldest}
 
-    collisions_detected = written_behind = 0
+    collisions_detected = written_behind = claims_refused = 0
     written_behind_tasks: list[dict[str, Any]] = []
     tot_tokens = tot_input = tot_cr = tot_cw = tot_output = peak_ctx = completed_tasks = merged_tasks = 0
     tot_w = 0.0
@@ -409,6 +409,8 @@ def _fold_events(
             elif kind == "resource.tx":
                 if in_win and (op := body.get("op")) in ("acquire", "release"):
                     act(agent or body.get("holder"), "claim" if op == "acquire" else "done", now_t)
+                elif in_win and op == "refuse":  # one line per seat and the claim in its way, however often it retries
+                    claims_refused += 1
 
             elif kind == "msg":
                 to = body.get("to")
@@ -603,7 +605,7 @@ def _fold_events(
             "inbox": _lag_stats(lags_msg),
         },
         "untold": [row for _, _, _, row in untold_pairs],
-        "collisions": {"detected": collisions_detected, "written_behind": written_behind, "written_behind_tasks": written_behind_tasks},
+        "collisions": {"detected": collisions_detected, "written_behind": written_behind, "written_behind_tasks": written_behind_tasks, "claims_refused": claims_refused},
         "acts": acts,
         "tokens": {
             "tokens": tot_tokens,
@@ -693,10 +695,11 @@ def format_report(data: dict[str, Any]) -> str:
     lines.extend([
         f"  untold={len(data['untold'])}",
         "",
-        f"Collisions & Drift: detected={col['detected']}  written_behind={col['written_behind']}",
+        f"Collisions & Drift: detected={col['detected']}  written_behind={col['written_behind']}  claims_refused={col.get('claims_refused', 0)}",
         *_act_lines(data.get("acts") or {}),
         "",
         f"Tokens & Context: total={tok['tokens']:,}  w={tok['weighted_w']:,.1f}  cache_hit={tok['cache_hit_ratio']*100:.1f}%  peak_ctx={tok['peak_ctx_window']:,}",
+        *(["  no seat reported its tokens, so 0 here means not known"] if not (tok["tokens"] or tok["output"] or tok["weighted_w"]) else []),
         f"  split: in={tok['input']:,}  cache_read={tok['cache_read']:,}  cache_write={tok['cache_write']:,}  out={tok['output']:,}",
         f"  tasks: completed={tok['completed_tasks']}  merged={tok['merged_tasks']}  w/task={w_task}",
         "",

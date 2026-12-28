@@ -375,7 +375,7 @@ def _acquire(fl: Any, who: Caller, req: dict[str, Any], now: int) -> dict[str, A
     if soft:
         _renew(fl, who, {}, now)  # an edit keeps every claim of the seat live, not only the file it touched
     lease = {"lease_id": grants[0]["id"], "grants": [g["id"] for g in grants], "seat": seat, "paths": list(paths), "ttl": max(g["ttl_ms"] for g in grants) / 1000, "mode": grants[0]["mode"], "fence": grants[0]["fence"]}
-    return {"ok": True, "lease": lease, "overlaps": [*by_holder.values(), *drift], "stale_inputs": stale_inputs, "logged": logged}
+    return {"ok": True, "lease": lease, "overlaps": [*by_holder.values(), *drift], "stale_inputs": stale_inputs, "logged": logged, **({"unknown_inputs": new} if (new := [d for d in deps if (None, d) not in rs.etags]) else {})}  # `unknown_inputs`: nobody has recorded a version of these, so nothing was compared
 
 
 def _repo_of(req: dict[str, Any]) -> dict[str, Any] | None:

@@ -351,6 +351,8 @@ class TestBoardAndReport(unittest.TestCase):
         self.assertIn("Delivery Lag (s):", formatted)
         self.assertIn("Collisions & Drift:", formatted)
         self.assertIn("Tokens & Context:", formatted)
+        self.assertNotIn("means not known", formatted)
+        self.assertIn("no seat reported its tokens, so 0 here means not known", format_report(rep_early))
 
     def test_each_act_counts_what_its_seat_had_not_been_told(self) -> None:
         b = _LogBuilder()
@@ -370,6 +372,8 @@ class TestBoardAndReport(unittest.TestCase):
         self.assertEqual((bob["acts"], bob["behind"], bob["last"]["what"], bob["last"]["not_told"]), (1, 0, "put", 0))
         text = format_report(rep)
         self.assertIn("Acts (claim, put, done): 3  with records not told=2  not told for over 60s=2", text)
+        self.assertEqual((rep["collisions"]["claims_refused"], rep["collisions"]["detected"]), (1, 0))  # b.py was asked for and refused
+        self.assertIn("Collisions & Drift: detected=0  written_behind=0  claims_refused=1", text)
         self.assertIn("late=2/2  most not told=3  at its last act=3 (oldest 80s)", text)
         self.assertNotIn("ignored", text)
 

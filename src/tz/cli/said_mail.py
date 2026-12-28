@@ -55,8 +55,10 @@ def new_mail(fleet: str, home: str | None, seat: str, *, read: bool = True) -> l
     shown = rows[:MOST]
     if read and (ids := [r["id"] for r in shown if not r["ask"]]):
         _mark_read(fleet, home, seat, ids)
+    closed = {r["id"] for r in shown if r["ask"] and r["id"] in mail.answered}  # this seat wrote to the asker before it was shown the question, which closed it
+    shown = [{**r, "ask": False} if r["id"] in closed else r for r in shown]
     persons = person_seats(fleet, home)
-    return [_line(r, mail.bodies.get(r["id"], r["head"]), fleet, persons) for r in shown] + ([f"{len(rows) - MOST} more: tz recv --all"] if len(rows) > MOST else [])
+    return [_line(r, mail.bodies.get(r["id"], r["head"]), fleet, persons) + (f' It was a question, and it is closed. If nothing you sent answers it: tz send {clean_line(r["from"], 120)} "..." --re {r["id"]}' if r["id"] in closed else "") for r in shown] + ([f"{len(rows) - MOST} more: tz recv --all"] if len(rows) > MOST else [])
 
 
 def after_verb(fleet: str | None, home: str | None, words: list[str], *, read: bool = True) -> str:

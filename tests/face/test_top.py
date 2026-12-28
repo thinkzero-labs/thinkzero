@@ -54,6 +54,19 @@ class BuildTests(unittest.TestCase):
         self.assertIn("cy released src/b.py", [w for w, _ in snap.log])
         self.assertEqual((snap.seq, snap.active), (11, 3))  # ada, bob, cy wrote in the last 120 s; dan only lapsed
 
+    def test_a_seat_that_left_is_not_active_and_its_claims_are_not_lapsed(self) -> None:
+        def left(seq: int, ago: float, by: str = "bob") -> dict:
+            return {"seq": seq, "t": NOW - ago, "agent": "bob", "kind": "seat.gone", "body": {"seat": "s2", "agent": "bob", "why": "left", "closed": True, "by": by}}
+
+        events = [ev(1, "ada", "claim/ada/a.py", "x", 30), ev(2, "bob", "claim/bob/b.py", "y", 20)]
+        ada = {"l1": lease("ada", ["a.py"], 10)}
+        for by in ("bob", "cap"):  # it left, or a captain closed it
+            snap = build("f", [*events, left(3, 5, by)], ada, NOW)
+            self.assertEqual((snap.active, [w.target for w in snap.work]), (1, ["a.py"]))
+        by_daemon = build("f", [*events, left(3, 5, "_tz")], ada, NOW)  # quiet for an hour, so its claim did lapse
+        self.assertEqual({w.target: w.live for w in by_daemon.work}, {"a.py": True, "b.py": False})
+        self.assertEqual(build("f", [*events, left(3, 5), ev(4, "bob", "plan/x", "back", 1)], ada, NOW).active, 2)
+
     def test_a_claim_lapsed_two_days_ago_leaves_the_screen(self) -> None:
         day = 86400
         events = [ev(1, "ada", "claim/ada/old.py", "left days ago", 3 * day), ev(2, "bob", "claim/bob/kept.py", "renewed until an hour ago", 3 * day),

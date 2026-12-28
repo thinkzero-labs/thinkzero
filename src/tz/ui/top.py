@@ -202,6 +202,10 @@ def build(fleet: str, events: list[dict], leases: dict[str, dict], now: float, *
             snap.heard[agent] = max(snap.heard.get(agent, 0.0), when)
         if kind == "resource.tx" and isinstance(agent, str) and isinstance(body.get("meta"), dict) and (said := clean_harness(body["meta"].get("harness"))) != "unknown":
             snap.harness[agent] = said
+        if kind == "seat.gone" and body.get("closed"):  # it left, or a captain closed it: not active, however lately it wrote. A later write brings it back
+            seen.pop(who := str(body.get("agent") or agent), None)
+            if body.get("by") not in SYSTEM_NAMES:  # closing let go of its claims. A quiet seat the daemon closed had let them lapse
+                claims = {k: v for k, v in claims.items() if k[0] != who}
         if kind == "claim" and isinstance(body.get("key"), str):
             key, gone = body["key"], body.get("body") is None
             if key.startswith("claim/") and key.count("/") >= 2:

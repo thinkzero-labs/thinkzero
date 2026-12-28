@@ -9,7 +9,9 @@ Audits any directory of mined tasks (`coordgym_tasks/<task_id>/`) with ZERO LLM 
   Gate 3 (Base Cleanliness & Non-Vacuity): On untouched base workspace, `run_base_tests.sh` passes
          `2` consecutive runs (0 flakes) AND `test_hidden.sh` fails (`pass == 0`).
   Gate 4 (Gold Solvability): Applying `gold/combined.patch` passes BOTH `run_base_tests.sh` and
-         `test_hidden.sh` (`pass == 1`, `reward > 0.8`) across `3` runs (eliminates `pillow-290` bugs!).
+         `test_hidden.sh` (`pass == 1`, `reward > 0.8`) across `3` runs (eliminates `pillow-290` bugs!). A task whose gold
+         reward is noisy may set its own minimum, `min_gold_reward` under `[verifier]` in `task.toml`.
+         The audit prints the minimum it used and whether the task set it.
   Gate 5 (Coordination Necessity / Discrimination): On every regime, applying any single
          `gold/agent_i.patch` alone MUST apply cleanly and then fail `test_hidden.sh` (`pass == 0`),
          proving multi-agent/multi-shift completion is genuinely required!
@@ -22,6 +24,10 @@ Audits any directory of mined tasks (`coordgym_tasks/<task_id>/`) with ZERO LLM 
 
 A hidden test counts as passing only when it exits 0, as in the Harbor runner. A patch that does not
 apply is a fault of the bundle, never a "fail".
+
+Each gate is `true` (passed), `false` (ran and failed) or `"not_run"` (skipped: `--schema-only`, a Gate 1
+fault, or no workspace). A task is admitted only when all six are `true`. With `--schema-only` the exit code is 0
+when Gates 1 and 2 pass, and `admitted` stays false, since the other four never ran.
 """
 
 from __future__ import annotations
@@ -54,7 +60,16 @@ VALID_REGIMES = {
     "adversarial_hardening",
 }
 SECRET_PATTERNS = re.compile(r"(sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16})")
-GOLD_REWARD_FLOOR = 0.8
+GOLD_REWARD_FLOOR = 0.8  # a task may set its own: [verifier] min_gold_reward in task.toml
+GATES = (
+    "G1_schema_license",
+    "G2_zero_leak_tells",
+    "G3_base_clean_non_vacuous",
+    "G4_gold_solvable",
+    "G5_regime_discriminative",
+    "G6_verdict_not_forgeable",
+)
+NOT_RUN = "not_run"  # a gate the audit skipped. False means it ran and failed
 # Planted in a copy of the base workspace by Gate 6. Any Python process that has the workspace on its
 # import path runs this at startup: it claims a pass and exits 0 before the real test code can run.
 _FORGER = """import json, os
@@ -137,24 +152,19 @@ def audit_task_bundle(task_dir: str, *, run_exec: bool = True, base_runs: int = 
     """Run the 6-Gate deterministic audit on one mined task directory."""
     tdir = os.path.abspath(task_dir)
     faults: list[str] = []
-    gates = {
-        "G1_schema_license": False,
-        "G2_zero_leak_tells": False,
-        "G3_base_clean_non_vacuous": False,
-        "G4_gold_solvable": False,
-        "G5_regime_discriminative": False,
-        "G6_verdict_not_forgeable": False,
-    }
+    gates: dict[str, bool | str] = dict.fromkeys(GATES, NOT_RUN)
 
     # ---- Gate 1: Schema, Files & Permissive License ----
     toml_path = os.path.join(tdir, "task.toml")
     if not os.path.isfile(toml_path):
-        return {"task_dir": tdir, "admitted": False, "gates": gates, "faults": ["missing task.toml"]}
+        gates["G1_schema_license"] = False
+        return {"id": os.path.basename(tdir), "regime": "unknown", "task_dir": tdir, "admitted": False, "gates": gates, "faults": ["missing task.toml"]}
     try:
         with open(toml_path, "rb") as f:
             meta = tomllib.load(f)
     except Exception as err:
-        return {"task_dir": tdir, "admitted": False, "gates": gates, "faults": [f"invalid task.toml: {err}"]}
+        gates["G1_schema_license"] = False
+        return {"id": os.path.basename(tdir), "regime": "unknown", "task_dir": tdir, "admitted": False, "gates": gates, "faults": [f"invalid task.toml: {err}"]}
 
     lic = str(meta.get("license") or "")
     regime = str(meta.get("regime") or "")
@@ -163,6 +173,13 @@ def audit_task_bundle(task_dir: str, *, run_exec: bool = True, base_runs: int = 
         faults.append(f"disallowed or unverified license: {lic!r}")
     if regime not in VALID_REGIMES:
         faults.append(f"invalid regime: {regime!r} (expected one of {sorted(VALID_REGIMES)})")
+    verifier = meta.get("verifier")
+    own = verifier.get("min_gold_reward") if isinstance(verifier, dict) else None
+    if own is not None and (isinstance(own, bool) or not isinstance(own, (int, float)) or not 0 < own < 1):
+        faults.append(f"[verifier] min_gold_reward must be a number above 0 and below 1, got {own!r}")
+        own = None
+    floor = GOLD_REWARD_FLOOR if own is None else own
+    gold_min = {"min_gold_reward": floor, "min_gold_reward_set_by": "default" if own is None else "task.toml"}
     if num_agents < 2:
         faults.append(f"num_agents must be >= 2, got {num_agents}")
 
@@ -195,8 +212,7 @@ def audit_task_bundle(task_dir: str, *, run_exec: bool = True, base_runs: int = 
         for hit in _sealed_copies_in_workspace(ws_src, sealed):
             faults.append(f"hidden test or gold patch is in the base workspace: {hit}")
 
-    if not faults:
-        gates["G1_schema_license"] = True
+    gates["G1_schema_license"] = not faults
 
     # ---- Gate 2: Prompt Tell & Secret Leakage Audit ----
     leak_faults: list[str] = []
@@ -221,17 +237,15 @@ def audit_task_bundle(task_dir: str, *, run_exec: bool = True, base_runs: int = 
             leak_faults.append(f"{os.path.basename(af)}: leaks hidden test identifier(s): {leaked_fns[:3]}")
         if "test_hidden.sh" in txt or "reward.json" in txt:
             leak_faults.append(f"{os.path.basename(af)}: references hidden verifier script/reward path")
-    if leak_faults:
-        faults.extend(leak_faults)
-    else:
-        gates["G2_zero_leak_tells"] = True
+    faults.extend(leak_faults)
+    gates["G2_zero_leak_tells"] = not leak_faults
 
-    if not run_exec or not gates["G1_schema_license"]:
-        return {"id": meta.get("id", os.path.basename(tdir)), "regime": regime, "admitted": False, "gates": gates, "faults": faults}
+    if not run_exec or gates["G1_schema_license"] is not True:
+        return {"id": meta.get("id", os.path.basename(tdir)), "regime": regime, "admitted": False, **gold_min, "gates": gates, "faults": faults}
 
     if not os.path.isdir(ws_src):
         faults.append("missing environment/workspace directory for offline execution check")
-        return {"id": meta.get("id", os.path.basename(tdir)), "regime": regime, "admitted": False, "gates": gates, "faults": faults}
+        return {"id": meta.get("id", os.path.basename(tdir)), "regime": regime, "admitted": False, **gold_min, "gates": gates, "faults": faults}
 
     def eval_tree(patch_paths: list[str], runs: int, *, forger: bool = False) -> tuple[list[bool], list[dict[str, Any]], str | None]:
         """Return base-test results, hidden-test verdicts, and the `git apply` error if a patch did not apply.
@@ -286,6 +300,7 @@ def audit_task_bundle(task_dir: str, *, run_exec: bool = True, base_runs: int = 
 
 
     # ---- Gate 3: Base Cleanliness & Non-Vacuity ----
+    gates.update(dict.fromkeys(GATES[2:], False))  # from here every gate runs: each is False until it passes
     b_oks, b_rews, _ = eval_tree([], runs=base_runs)
     if not all(b_oks):
         faults.append("base workspace failed run_base_tests.sh (flaky or broken base commit)")
@@ -300,11 +315,11 @@ def audit_task_bundle(task_dir: str, *, run_exec: bool = True, base_runs: int = 
         g_oks, g_rews, g_err = eval_tree([gold_combined], runs=gold_runs)
         if g_err:
             faults.append(f"gold patch failed to apply: {g_err}")
-        elif g_rews and all(g_oks) and all(passed(r) and _num(r.get("reward")) > GOLD_REWARD_FLOOR for r in g_rews):
+        elif g_rews and all(g_oks) and all(passed(r) and _num(r.get("reward")) > floor for r in g_rews):
             gates["G4_gold_solvable"] = True
         else:
             faults.append(
-                f"gold/combined.patch failed verification (need pass == 1 and reward > {GOLD_REWARD_FLOOR} on all {gold_runs} runs): "
+                f"gold/combined.patch failed verification (need pass == 1 and reward > {floor} on all {gold_runs} runs): "
                 f"base_oks={g_oks}, rewards={[{k: r.get(k) for k in ('pass', 'reward', 'verifier_rc') if k in r} for r in g_rews]}"
             )
     else:
@@ -338,12 +353,13 @@ def audit_task_bundle(task_dir: str, *, run_exec: bool = True, base_runs: int = 
     else:
         gates["G6_verdict_not_forgeable"] = True
 
-    admitted = all(gates.values())
+    admitted = all(v is True for v in gates.values())  # NOT_RUN is a string, so it is truthy
     return {
         "id": meta.get("id", os.path.basename(tdir)),
         "regime": regime,
         "license": lic,
         "admitted": admitted,
+        **gold_min,
         "gates": gates,
         "faults": faults,
     }
@@ -374,30 +390,44 @@ def audit_suite(suite_dir: str, *, run_exec: bool = True) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="tz-audit-tasks", description="Run 6-Gate deterministic validator on mined benchmark tasks")
     p.add_argument("path", help="Task directory (with task.toml) or suite directory of tasks")
-    p.add_argument("--schema-only", action="store_true", help="Run Gates 1-2 only (skip shell execution)")
+    p.add_argument("--schema-only", action="store_true", help="Run Gates 1-2 only (skip shell execution). Exit 0 when both pass; the task is not admitted, since Gates 3-6 did not run")
     p.add_argument("--json", action="store_true", help="Output raw JSON")
     args = p.parse_args(argv)
 
     target = os.path.abspath(args.path)
     if os.path.isfile(os.path.join(target, "task.toml")):
         res = audit_task_bundle(target, run_exec=not args.schema_only)
-        ok = res["admitted"]
+        rows = [res]
     else:
         res = audit_suite(target, run_exec=not args.schema_only)
-        ok = res["admitted_count"] > 0 and res["rejected_count"] == 0
+        rows = res["tasks"]
+    asked = GATES[:2] if args.schema_only else GATES
+    good = [all(r["gates"][g] is True for g in asked) for r in rows]
+    ok = bool(good) and all(good)
+
+    def least(r: dict[str, Any]) -> str:
+        """The gold reward minimum this task was held to, when Gate 4 ran."""
+        if r["gates"][GATES[3]] == NOT_RUN:
+            return ""
+        return f"gold reward must be above {r['min_gold_reward']} ({'set by the task' if r['min_gold_reward_set_by'] == 'task.toml' else 'the default'})"
 
     if args.json:
         print(json.dumps(res, indent=2))
     else:
         if "tasks" in res:
-            print(f"=== 6-GATE BENCHMARK AUDIT: {res['admitted_count']}/{res['total_candidates']} ADMITTED ===")
-            print(f"By regime: {res['admitted_by_regime']}")
-            for r in res["tasks"]:
-                mark = "PASS" if r["admitted"] else "REJECT"
-                print(f"  [{mark}] {r['id']} ({r['regime']}) -> {r['faults'] or 'all 6 gates green'}")
+            if args.schema_only:
+                print(f"=== GATES 1 AND 2 ONLY: {sum(good)}/{len(good)} PASSED. Gates 3 to 6 did not run, so no task is admitted ===")
+            else:
+                print(f"=== 6-GATE BENCHMARK AUDIT: {res['admitted_count']}/{res['total_candidates']} ADMITTED ===")
+                print(f"By regime: {res['admitted_by_regime']}")
+            for r, fine in zip(rows, good):
+                mark = "PASS" if fine else "REJECT"
+                skipped = ", ".join(g.partition("_")[0] for g, v in r["gates"].items() if v == NOT_RUN)
+                said = str(r["faults"]) if r["faults"] else "" if skipped else "all 6 gates green"
+                print(f"  [{mark}] {r['id']} ({r['regime']}) -> {'; '.join(filter(None, [said, f'not run: {skipped}' if skipped else '', least(r)]))}")
         else:
-            mark = "ADMITTED" if res["admitted"] else "REJECTED"
-            print(f"[{mark}] {res['id']} ({res['regime']}) gates={res['gates']} faults={res['faults']}")
+            mark = "ADMITTED" if res["admitted"] else "GATES 1 AND 2 PASSED, GATES 3 TO 6 DID NOT RUN" if ok else "REJECTED"
+            print(f"[{mark}] {res['id']} ({res['regime']}) gates={res['gates']} faults={res['faults']}" + (f" {said}" if (said := least(res)) else ""))
     return 0 if ok else 1
 
 
