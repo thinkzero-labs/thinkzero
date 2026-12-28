@@ -203,7 +203,8 @@ class TestPackagingAndManifests(unittest.TestCase):
     def test_package_readmes_use_absolute_links(self) -> None:
         # PyPI and npm show these READMEs away from the repo, where a relative link or image is a dead route.
         blob = "https://github.com/thinkzero-labs/thinkzero/blob/main/"
-        raw = "https://raw.githubusercontent.com/thinkzero-labs/thinkzero/main/"
+        # Safari can fail to load raw.githubusercontent.com images in a README. GitHub and PyPI proxy these.
+        media = "https://thinkzero.ai/readme/"
         targets = re.compile(r'\]\(\s*<?([^)\s>]+)|(?:src|href|srcset)\s*=\s*"([^"]+)"|^\s*\[[^\]]+\]:\s*(\S+)', re.M)
         for readme in (os.path.join(REPO_ROOT, "README.md"), os.path.join(PI_DIR, "README.md")):
             with open(readme, encoding="utf-8") as fh:
@@ -213,9 +214,10 @@ class TestPackagingAndManifests(unittest.TestCase):
             for url in urls:
                 with self.subTest(readme=os.path.relpath(readme, REPO_ROOT), url=url):
                     self.assertRegex(url, r"^(https?:|mailto:|#)", "use an absolute URL: PyPI and npm cannot follow a relative one")
-                    for prefix in (blob, raw):
+                    self.assertNotIn("raw.githubusercontent.com", url, f"serve README images from {media}")
+                    for prefix, folder in ((blob, ""), (media, "docs/media/")):
                         if url.startswith(prefix):
-                            path = url[len(prefix):].split("#")[0]
+                            path = folder + url[len(prefix):].split("#")[0]
                             self.assertTrue(os.path.exists(os.path.join(REPO_ROOT, path)), f"{url} names no file in the repo")
 
 
