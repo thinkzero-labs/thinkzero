@@ -100,7 +100,7 @@ async function open(small = false, at = '#/needs') {   // small: a window where 
   const ctx = vm.createContext({ document: doc, window: win, console, navigator: {}, Event, localStorage: store, sessionStorage: store, CSS: { escape: s => s.replace(/["\\]/g, '\\$&') }, AbortSignal, URL,
     location: { get hash() { return hash; }, set hash(h) { hash = h; win.fire('hashchange'); } }, matchMedia: q => ({ get matches() { return /max-width/.test(q) && p.small; }, addEventListener(k, f) { p.resized = f; } }), innerHeight: 800, getSelection: () => selection,
     scrollY: 0, scrollTo(x, y) { ctx.scrollY = y; }, setInterval(f) { p.second = f; }, setTimeout(f, ms) { if (ms !== 5000) return 0; p.clock.push(f); return f; }, clearTimeout(f) { p.clock = p.clock.filter(x => x !== f); },   // the five seconds an answer waits. No other timer runs
-   
+
     fetch: async (url, o = {}) => {
       p.inFlight++;
       try {
