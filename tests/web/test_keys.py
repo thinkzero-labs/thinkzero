@@ -41,7 +41,7 @@ SCENES: dict[str, dict[str, object]] = {
     "your own words on a push that an agent suggests": dict(sends=1, landed=1, cards=[["nova", "Not yet."]], undo=True),
     "Y on a focused line that is not the chosen one": dict(sends=0, landed=0, cards=0, then=[["nova", "Yes: publish it now"]]),
     "an answer to a handback": dict(
-        sends=1, landed=1, cards=[["reed", "On handback/price: Forty."], ["Filed as proposal/ada-price", "On handback/price: Forty."]], toast="Answered reed and filed it.", now="sent", row=False, left=[]),
+        sends=1, landed=1, cards=[["reed", "On handback/price: Forty."], ["Filed as proposal/ada-price", "On handback/price: Forty."]], toast="Answered reed and filed it.", row=False, left=[]),
     "Details opens beside an answer, and the words stay": dict(
         sends=1, landed=1, line="Goes to reed, and is filed as your answer. Details shows the exact text.", before=False, after=True, still=True, text="Forty.", toast="Answered reed and filed it."),
     "a note that is not plain folds away, is not counted, and goes back": dict(sends=1, landed=1, same=True, fold=True, to=["reed"], toast="Sent to reed. U takes it back until they see it."),
@@ -66,15 +66,15 @@ SCENES: dict[str, dict[str, object]] = {
     "a poll does not put another question under the Send button": dict(sends=1, landed=0, still=True, note="Not sent to reed" + GONE),
     "a double-click on Send": dict(sends=1, landed=1, undone=False),
     "an answer of two lines shows as it goes out": dict(sends=1, landed=1),
-    "an answer from its box": dict(sends=1, landed=1, left=[], now="sent", focus="BODY", toast="Answered nova."),
+    "an answer from its box": dict(sends=1, landed=1, left=[], focus="BODY", toast="Answered nova."),
     "a send fails": dict(sends=1, landed=0, toast=UNSURE, text="Keep both.", focus=True),
     "one answer goes while another waits": dict(sends=1, landed=1, text="Later."),
     "set aside after typing, then restored": dict(sends=0, landed=1, gone=True, text="Keep both."),
     "typing on after a click on Send": dict(sends=1, landed=1, text="No.", left=[]),
-    "another line is clicked while an answer is going out": dict(
-        sends=1, landed=1, busy="Still sending to reed. That press did nothing.", text="Yes.", now="sent", toast="Answered reed."),
+    "another line is clicked while a message is going out": dict(
+        sends=1, landed=1, busy="Still sending to claude. That press did nothing.", text="Yes.", now="sent", toast="Sent to claude. U takes it back until they see it."),
     "the row leaves while its send is going out": dict(sends=1, landed=0, now="answer"),
-    "the page changes while a send is going out, and it fails": dict(sends=2, landed=1, still="sending", toast=UNSURE, text="Keep both."),
+    "the page changes while a send is going out, and it fails": dict(sends=2, landed=1, toast=UNSURE, text="Keep both."),
     "an open copy when the page changes, and a poll while typing": dict(sends=0, landed=0, kept=True, open=False),
     "Enter on Close": dict(sends=0, landed=0, open=False),
     "a choice or an Undo on another line is clicked while a send is going out": dict(sends=2, landed=2, off=True, same=True, left=2, now="sent"),
@@ -92,7 +92,7 @@ SCENES: dict[str, dict[str, object]] = {
     "an agent closes while a message to it is typed": dict(sends=1, landed=0, note="Not sent to kai" + GONE + WORDS, text="Use the new name.", fixed=True),
     "two messages to one agent, the reply to the first lost": dict(sends=2, landed=2, toast="Sent to claude. U takes it back until they see it.", box="", went=["One.", "Two."]),
     "a message goes out as the page goes offline": dict(sends=1, landed=1, off=UNSURE, toast="Sent to claude. U takes it back until they see it.", now="sent", once=1, left=[]),
-    "an answer to a handback goes out as the page goes offline": dict(sends=1, landed=1, toast="Answered reed and filed it.", once=1, open=False),
+    "an answer to a handback goes out as the page goes offline": dict(sends=1, landed=1, toast="Your answer to reed did go out.", once=1, open=False),
     "a message goes out as the page goes offline, and other words are open by then": dict(sends=1, landed=1, toast="Your message to claude did go out.", text="Two.", box=""),
     "an answer cannot be filed, and the reply got lost too": dict(sends=1, landed=1, toast="Answered reed, but it could not be filed. Other agents may ask again."),
     "the same words to an agent again, and they do not go out": dict(sends=2, landed=1, toast=UNSURE, after=UNSURE, once=1),
@@ -128,9 +128,9 @@ SCENES: dict[str, dict[str, object]] = {
     "K, S and Enter from a panel with no Send button": dict(sends=1, landed=1, stuck=False),
     "a sheet opens on a tap and leaves on Escape": dict(
         sends=0, landed=0, load=False, moved=False, open=True, modal="true", behind=True, after=dict(sheet=False, y=600, line=True), free=False, text="Keep both."),
-    "a sheet leaves after a send": dict(sends=1, landed=1, toast="Answered nova.", after=dict(sheet=False, y=600, line=True), now="sent", free=True),
+    "a sheet leaves after a send": dict(sends=1, landed=1, toast="Answered nova.", after=dict(sheet=False, y=600, line=True), free=True),
     "a sheet leaves on a tap beside it, on its cross and on Close, and not during a send": dict(
-        sends=1, landed=1, said=[dict(sheet=False, y=600, line=True)] * 3, busy=True, toast="Still sending to nova. That press did nothing.", after=False),
+        sends=1, landed=1, said=[dict(sheet=False, y=600, line=True)] * 3, busy=True, toast="Still sending to kai. That press did nothing.", after=False),
     "the row under a sheet leaves": dict(sends=0, landed=0, open=True, y=600, after=False),
     "U on Agents, where no line shows the message, shows it first": dict(sends=1, landed=1, after=False, left=1, sheet=True, says=True, gone=0, end=False),
     "U on a sent line that is off screen shows it first": dict(sends=1, landed=1, left=1, sheet=True, gone=0),
@@ -148,7 +148,7 @@ SCENES: dict[str, dict[str, object]] = {
     "U on an answer that nobody has seen": dict(sends=1, landed=1, seen=False, toast="An answer can\u2019t be taken back. Send a correction instead.", panel=True, left=1),
     "another window sends half of another answer": dict(sends=2, landed=1, note="Not sent to reed and iris" + CHANGED, text="Yes.", toast="Answered iris.", other=[]),
     "who goes first on a file is shown on the agents, and asks nothing": dict(
-        sends=0, landed=0, work=["coordinator", "nova"], asks=False, tag=["Waits on you", "After reed", "Waiting at a prompt"], claude=["reed on src/ledger/export.py"], reed=["on src/ledger/export.py, then claude"]),
+        sends=0, landed=0, work=["nova", "coordinator"], asks=False, tag=["Waits on you", "After reed", "Waiting at a prompt"], claude=["reed on src/ledger/export.py"], reed=["on src/ledger/export.py, then claude"]),
     "what tz host says of each session": dict(
         sends=0, landed=0, squares=['nova, working, 3 waiting on you | orange', 'reed, quiet, waiting at a prompt for 6 min | orange'], key='3 agents wait on you, 1 waits at a prompt', side='Waiting at a prompt for 6 min', needs=0, copy='tz host open reed --fleet demo',
         nova=['working', [], 'Working | tz host open nova --fleet demo'],
@@ -298,7 +298,8 @@ SCENES: dict[str, dict[str, object]] = {
     "a tag is picked with the caret inside a name": dict(sends=0, landed=0, r=[['@nova hi', 6], ['@nova .', 6], ['see @reed -x, ok', 10], ['@nova fix this bug', 6], ['@coordinator fix this bug', 13]]),
     "a name inside a path or a word is not a tag": dict(sends=0, landed=0, r={'see lib/@nova': 'kai', 'x_@nova': 'kai', 'a.@nova': 'kai', 'a-@nova': 'kai', 'é@nova': 'kai', '(@nova)': 'nova', '"@nova"': 'nova', 'ok,@nova': 'nova', "@nova's": 'nova', '@nova.': 'nova', '@nova/ui': 'kai', '@nova@host': 'kai', '@novaé': 'kai', 'x?u=@nova': 'kai', '@nova-x/y': 'kai'}),
     "a tag in an answer is plain words to who asked": dict(sends=1, landed=1, list=None, sent=['nova'], got=[[]]),
-    "the home shows every agent once, and the sidebar only those that match the finder": dict(sends=0, landed=0, once=True, side=['#/ Home6', '#/activity Activity'], found=['#/a/nova']),
+    "the home shows every agent once, and with text in the finder the sidebar only those that match": dict(
+        sends=0, landed=0, once=True, side=['#/', '#/activity', '#/a/iris', '#/a/claude', '#/a/nova', '#/a/reed', '#/needs', '#/a/coordinator', '#/a/kai'], found=['#/a/nova']),
     "the home in one look": dict(sends=0, landed=0, head=['6 things need your call\xa0›', '#/needs'], tiles=['BUTTON Code freezeOffNothing is frozen by rule.', 'A AutonomousOffEvery question comes to you.'], groups=['2 working', '3 quiet', '1 idle', '3 agents wait on you, 1 waits at a prompt', '2 asks with no answer'], wait=4, owes=True, over='Goes to coordinator, as one line. It reads this on its next tz call.', focus=True, title='(6) ThinkZero', bar='Home', count=['2 asks with no answer']),
     "what an agent wrote shows its formatting, and never as HTML": dict(sends=0, landed=0, same=True, home=[
         "B Result", "\n", "B Numbers", " and ", "CODE run/x", ":\n• ", "B first", ": 2**3\n• second <b onclick=\"x\">no</b>\n• src/**/a.js and **/b.js\n", "CODE - **as is**", "\nDone, **not closed"]),
@@ -373,6 +374,35 @@ SCENES: dict[str, dict[str, object]] = {
     "one message to two stays one line while the clock ticks": dict(sends=2, landed=2, then=[['', '@nova @reed sync up', 'Sent to nova · no answer yetUndo', 'Sent to reed · no answer yetUndo']]),
     "a question of the coordinator is answered from the home": dict(sends=1, landed=1, on=['Answer: Rename the column?', True, '', ['Answering', 'Rename the column?', 'Details']], then=[['', 'coordinator asked', 'Rename the column?'], ['', 'Yes, rename it.', 'Answered coordinator']], left=0, box='Half a thought', passed=['', 'Yes, rename it.', 'Answered coordinator · passed on to kai'], open=0),
     "a second passes": dict(sends=0, landed=0, still=0, grew=1, seen=True, rests=0, minute=1),
+    # The five seconds in which an answer can be taken back, and the sidebar.
+    "an answer waits five seconds, and U in that time puts it back": dict(
+        sends=1, landed=1, toast='Your answer goes to nova in 5 seconds.UndoU', line=['waiting Keep both. | Goes to nova in 5 secondsUndo'], left=1, sent=0, back=['Not sent to nova. Your answer is back under its question.', 'Keep both.', True, 0, 0], last='Answered nova.', hid=0),
+    "Undo on the notice takes back a Yes, which has no words": dict(
+        sends=0, landed=0, toast='Your answer goes to nova in 5 seconds.UndoU', now='Not sent to nova.', title='Yes: publish it now', waits=0, row=True),
+    "two answers wait side by side, and U takes back the last one only": dict(
+        sends=1, landed=1, both=['waiting nova: Keep both.', 'waiting reed: Later.'], one=['waiting nova: Keep both.'], sent=['nova'], left=['Later.']),
+    "U while another answer is being written leaves that one in the panel": dict(
+        sends=0, landed=0, box='Lat', toast='Not sent to nova. Your answer is back under its question.', text='Keep both.'),
+    "a message to the same agent goes after the answer that waits": dict(
+        sends=2, landed=2, line=['waiting Keep both. | Goes to nova in 5 secondsUndo'], waits=0, order=['Keep both.', 'And hurry.']),
+    "Undo on an agent’s page brings the box back to the question": dict(
+        sends=0, landed=0, line=['waiting Keep both. | Goes to nova in 5 secondsUndo'], left=1, about='Answering: Keep both for one release, or switch now?', text='Keep both.', waits=0),
+    "a closed tab sends the answers that wait, at once": dict(
+        sends=2, landed=2, waits=0, state=0),
+    "the question is withdrawn while its answer waits, and Undo keeps the words": dict(
+        sends=0, landed=0, note='Not sent to reed. Nobody is waiting for this now. Copy your words if you need them.', text='Later.'),
+    "an answer that waited does not go, and is back under its question": dict(
+        sends=2, landed=1, note='Not confirmed. Check Activity before trying again.', text='Keep both.', last='Answered nova.', open=False),
+    "the sidebar has who waits on you first, and Done as a count": dict(
+        sends=0, landed=0, all=['need iris', 'need claude', 'need nova', 'need reed', 'work coordinator', 'done kai'], labels=['Needs you', 'Working1', 'Done1'], folded=True, open=True, back=['need kai']),
+    "a card opens its agent with the box on that question": dict(
+        sends=1, landed=1, at='agent reed', box='Answering: Rename the column?', card=True),
+    "the list stays as it is while the pointer is in it": dict(
+        sends=0, landed=0, held=True, turned=['nav agent turned | Needs you', 'nav agent turned | Needs you'], then=['need iris', 'need claude', 'need nova', 'need reed']),
+    "a press in the list is not lost when the page draws again": dict(
+        sends=0, landed=0, same=True),
+    "a note that may need you is said in the sidebar": dict(
+        sends=0, landed=0, more='1 note may need you', opens=True),
 }
 
 

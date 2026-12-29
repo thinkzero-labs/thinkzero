@@ -548,3 +548,20 @@ a.cell:hover{outline:2px solid var(--fg);outline-offset:1px}
 .line.mine .pips .state{font-size:13px;color:var(--dim)}.line.mine .pips .state{margin-right:12px}
 @media(max-width:860px){#status{font-size:30px}.sw{padding:10px 12px}.pgroups{gap:14px 18px}.cells{gap:6px;max-width:none}.cells .cell{width:18px;height:18px;border-radius:4px}button.pl{margin:-13px 0}.owes{flex-basis:100%}.owe{min-height:44px}}
 @media(max-width:480px){.switches{grid-template-columns:minmax(0,1fr)}}
+
+/* The sidebar's shelves. A card is the one raised thing in it, since it waits on the person. */
+#nav button.label{width:100%;border-radius:6px;min-height:0;align-items:baseline}#nav button.label:hover{color:var(--fg)}
+#nav button.label>span:first-child::after{content:"";display:inline-block;width:5px;height:5px;margin:0 0 2px 8px;border:solid var(--dim);border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
+#nav button.label[aria-expanded=true]>span:first-child::after{transform:rotate(45deg)}
+.nav.ask{display:block;margin-bottom:6px;padding:9px 10px 10px;background:var(--card);border:1px solid var(--edge2);border-radius:8px}
+.nav.ask .top{display:flex;gap:8px;align-items:baseline}
+.nav.ask .what,.nav.agent .what{color:var(--a,var(--fg))}
+.nav.ask .why{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;height:2.9em;line-height:1.45;margin-top:3px;color:var(--fg);overflow-wrap:anywhere}
+.nav.ask[aria-current=page]{border-color:var(--mid)}
+.nav.turned{box-shadow:inset 0 0 0 1px var(--hot)}.nav.turned .grow small{color:var(--hot-text)}
+.nav.notes{font-size:13px}
+.fly.waiting .line.mine{border-style:dashed}
+.board:not(.talk) .fly .line.mine{margin:8px 0}
+#toast:has(.link){display:flex;align-items:center;gap:12px;text-align:left}
+#toast .link{color:inherit;text-decoration:underline;text-underline-offset:3px;min-height:0;font-weight:500}
+#toast kbd{color:inherit;border-color:currentColor;opacity:.7}
