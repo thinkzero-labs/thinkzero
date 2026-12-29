@@ -27,11 +27,13 @@ const inPlay = a => atWork(a) || prompted(a) || a.files.length > 0 || (a.state =
 const sorted = () => W.agents.map((a, i) => [a, i]).sort((p, q) => (RANK[p[0].state] ?? 9) - (RANK[q[0].state] ?? 9) || p[1] - q[1]).map(x => x[0]);
 const lanes = () => all ? sorted() : sorted().filter(inPlay);
 const atWork = a => a.state === 'active' || a.host?.state === 'working';   // tz host sees a long turn in which the agent writes nothing to the log
-const working = () => sorted().filter(atWork);
+const began = (a, b) => a.began - b.began || a.seat.localeCompare(b.seat);   // in the order they started, so a line stays where it is while its agent works
+const working = () => W.agents.filter(atWork).sort(began);
 // A nudge to an agent is not a decision. It folds away, and only decisions are counted as needing the person.
 const isNudge = r => r.kind === 'handoff' || r.kind === 'sync';
 const decides = r => !isNudge(r) && !r.unclear;   // what an agent wrote without saying plainly what it needs is folded away, and not counted either
-const decisions = () => W.needs.filter(decides);
+const gone = r => flying.some(c => c.state !== 'failed' && c.row.id === r.id);   // its answer is pressed, and waits or is on its way
+const decisions = () => W.needs.filter(r => decides(r) && !gone(r));
 // What tz host says of a session it keeps: only what adds to the log's own word. Nobody but the person can answer a prompt. Idle, closed and can't tell are in Details.
 const prompted = a => a.host?.state === 'prompt', stuck = a => !!a.host?.stuck;
 const satFor = a => a.host.sure && W.time - a.host.since >= 60 ? ' for ' + dur(W.time - a.host.since) : '';   // no time when nobody saw it begin
@@ -61,7 +63,7 @@ const busyWith = a => a.files.length > 0 || a.task;
 const atHome = () => !!W && route.view === 'home' && !(W.start && !W.needs.length);
 const here = () => route.view === 'agent' || atHome();   // one agent's own page: a conversation, with a box for that agent always open under it
 const sheety = () => small.matches && !here();
-const waitingOn = seat => [...W.needs.filter(r => !decides(r)), ...decisions()].filter(r => r.seats.includes(seat) && !flying.some(c => c.state !== 'failed' && c.row.id === r.id));   // what matters most sits next to the box
+const waitingOn = seat => [...W.needs.filter(r => !decides(r)), ...decisions()].filter(r => r.seats.includes(seat) && !gone(r));   // what matters most sits next to the box
 // The dial says what agents may settle without the person. It sits on the coordinator's page, with what was settled under it.
 const DIAL = { list: 'dial', id: 'dial' }, SWITCH = { list: 'switch', id: 'freeze' }, HUB = 'coordinator', LEVEL = { ask: 'Off', review: 'Review', autopilot: 'On' };
 const hub = () => route.view === 'agent' && route.seat === HUB;
@@ -84,8 +86,9 @@ const same = (a, b) => a && b && a.list === b.list && a.id === b.id;
 const openable = r => r && (r.href || r.record);
 const openRow = r => r.href ? go(r.href) : openRecord(r.record);
 function settle(nav) {   // before each draw. A page opens on its first line
-  if (nav && held?.state !== 'sending') { held = null; shown = false; sel = (hub() && route.dial ? DIAL : here() ? order().at(-1) : order()[0]) || null; }
+  if (nav && held?.state !== 'sending') { held = null; shown = false; sel = (order().some(x => same(x, ui.want)) ? ui.want : hub() && route.dial ? DIAL : here() ? order().at(-1) : order()[0]) || null; }
   else if (!order().some(x => same(x, sel)) && !(!here() && sel?.list === 'sent' && W.tracker.some(t => t.id === sel.id))) { sel = null; shown = false; }   // Agents has no sent lines, and U still works there
+  if (nav) ui.want = null;   // the question a card in the sidebar was pressed for
   flying = flying.filter(c => !(c.state === 'sent' && (c.home ? !atHome() || landed(c) : c.to === c.seat ? real(c) || W.asked > c.landed : nav && c.seat !== (here() && route.seat))) && !(nav && c.kept && c.seat !== (here() && route.seat)));   // the log has it now, so its own line shows it
   if (here()) ready();
 }
@@ -139,6 +142,9 @@ function foldAgents() { all = !all; store('tz-view-all', all ? '1' : '0'); draw(
 //   refused    go on to open, if it can      close, words kept   -                -                  close, then as above
 //
 // On an agent's own page a copy is always open. Closing one, or sending it, puts the message box for that agent back. See pageKey().
+//
+// An answer closes its question, so the server cannot take it back. Pressed, it waits WAIT seconds in this page as a copy that is `waiting`, with Undo, and
+// then goes the one way every copy goes: release() hands it to carry(). Undo before that posts nothing: the words are back in their box.
 //
 // Refused: nothing is known to have gone out. The panel already shows the row as it is now, and that Enter sends nothing.
 // Enter on a focused line, button or link does what that says instead. The Close button closes, and so does another page.
@@ -209,10 +215,11 @@ async function sendHeld() {
     group.had = w.had; group.old = w.old; group.line = w.to; group.gid = w.has.length ? w.kept.gid : '';
     return fly(group[0], group);
   }
-  if (here() && o.write && o.messages.length) return fly(c);
+  if (closes(row, o) || here() && o.write && o.messages.length) return fly(c);
   c.state = 'sending';
   for (const b of $('peek').querySelectorAll('button')) b.disabled = true;
   if (box()) box().readOnly = true;
+  if (letOut(o.messages.map(m => m.to.seat))) await queue;
   const r = await post('/needs', 'needs', { op: 'send', id: row.id, option: o.id, text });
   if (!r.ok && o.messages.length) lost.push(c);   // also when it was refused: another window may have sent the very same
   await refresh(true);
@@ -248,9 +255,10 @@ function sent(c, r) {
   else if (o.write && pull(row.refs, c.words).at >= 0 && !on && held?.state === 'open' && held.o?.write && held.row.refs.some(m => row.refs.includes(m)) && box()) { put(typed(held.row)); held.unread = 'The box changed. What went out was taken from it.'; held.joined = true; }   // other words had come back in front of these
   if (row.kind === 'agent' && o.write) gotToo(text, row.seats[0], r.sent[0]);
   if (on) { held = null; shown = false; sel = r.sent.length ? { list: 'sent', id: row.id } : row.kind === 'dial' || row.kind === 'switch' ? keyOf(row) : null; draw(); if (sheety()) home(false); if (here() && !finding() && !document.activeElement?.closest?.('div.line')) toEmpty(); if (here() && row.seats.includes(route.seat) && row.kind !== 'switch') { held.unread = !!held.text; scrollTo(0, bottom()); } } else render();
-  toast(o.done ? o.done + (r.filed === false ? '. It could not be filed.' : o.record ? '.' : '') : !r.sent.length ? 'Set aside here. The fleet is unchanged.' : o.record || o.messages[0].re ? 'Answered ' + c.who + (r.filed ? ' and filed it.' : r.filed === false ? ', but it could not be filed. Other agents may ask again.' : '.') :
+  toast(o.done || o.record || o.messages[0]?.re ? went(c, r) : !r.sent.length ? 'Set aside here. The fleet is unchanged.' :
     on ? 'Sent to ' + c.who + (here() ? W.tracker.some(t => t.id === row.id && t.people.some(p => p.seat === route.seat)) ? '. Undo takes it back until they see it.' : '. On Activity, U takes it back until they see it.' : '. U takes it back until they see it.') : 'Your message to ' + c.who + ' did go out.');
 }
+const went = ({ o, who }, r) => o.done ? o.done + (r.filed === false ? '. It could not be filed.' : o.record ? '.' : '') : 'Answered ' + who + (r.filed ? ' and filed it.' : r.filed === false ? ', but it could not be filed. Other agents may ask again.' : '.');
 // ---------- @ tags in an agent's own box
 // A tag is @name at the start of a word: not inside an address or a path. The open agents it names get the message, each the same words as its own locked copy, and the page's
 // own agent gets it only when it is named too. A name of no agent is never a recipient: the line over the box says so before the press, and the
@@ -327,40 +335,66 @@ function pickTag(i) {   // the name takes the place of what stands after the @, 
 // changes when tz answers. When one does not go, what was pressed after it for the same agent is not sent either, and the words of all of
 // them are back in the box, before anything typed since.
 const real = c => !!there(c) || [...W.tracker.flatMap(t => t.people), ...W.talk[c.to] || []].some(p => c.mids?.includes(p.mid));   // the log, as read, shows it
-const said = c => c.state === 'failed' ? c.note : c.state === 'sending' ? 'Sending to ' + c.who + '…' : 'Sent to ' + c.who + (c.filed ? ', and filed' : c.filed === false ? ', but it could not be filed. Other agents may ask again.' : '');
+const said = c => c.state === 'failed' ? c.note : c.state === 'waiting' ? 'Goes to ' + c.who + ' in ' + WAIT + ' seconds' : c.state === 'sending' ? 'Sending to ' + c.who + '…' : 'Sent to ' + c.who + (c.filed ? ', and filed' : c.filed === false ? ', but it could not be filed. Other agents may ask again.' : '');
 // c.seat is the page it was pressed on and c.to who gets it. A message with @ tags is one copy for each agent it names, and they share one line.
 const shows = c => flying.includes(c) && (c.state === 'failed' || c.to !== c.seat || c.home && atHome() || !real(c));
 // On the home a message for several stays one line until the log shows it at each of them, so it never splits in two.
 const landed = c => (c.group || [c]).filter(x => flying.includes(x)).every(x => x.state === 'sent' && (real(x) || W.asked > x.landed));
 const flyingTo = seat => [...new Set(flying.filter(c => c.seat === seat).map(c => (c.group || [c]).find(shows)))].filter(Boolean);
-const lineState = g => g.some(x => x.state === 'failed') ? 'failed' : g.some(x => x.state === 'sending') ? 'sending' : 'sent';
+const lineState = g => g.some(x => x.state === 'failed') ? 'failed' : g.some(x => x.state === 'sending') ? 'sending' : g.some(x => x.state === 'waiting') ? 'waiting' : 'sent';
 function flyLine(c) {
   const g = (c.group || [c]).filter(shows), m = c.o.messages.find(m => m.to.seat === c.to) || c.o.messages[0];
   const li = h('li', { class: 'fly ' + lineState(g) }, h('div', { class: 'line mine' }, h('div', { class: 'title', text: strip((m.text || '') + c.text) }),
-    h('div', { class: 'pips' }, g.map(x => x.sp = h('span', { class: 'state' + (x.state === 'failed' ? ' no' : ''), role: x.state === 'failed' ? 'alert' : 'status', text: said(x) })))));
+    h('div', { class: 'pips' }, g.map(x => x.sp = h('span', { class: 'state' + (x.state === 'failed' ? ' no' : ''), role: x.state === 'failed' ? 'alert' : 'status', text: said(x) })), c.un = c.state === 'waiting' ? btn('Undo', 'link', e => { e.stopPropagation(); unsend(c); }, { 'data-fid': 'unsend' + c.gid }) : null)));
   for (const x of c.group || [c]) x.el = g.includes(x) ? li : null;
   return li;
 }
-const tell = c => { if (c.el && main.contains(c.el)) { c.el.className = 'fly ' + lineState((c.group || [c]).filter(x => x.el === c.el)); c.sp.className = 'state' + (c.state === 'failed' ? ' no' : ''); c.sp.textContent = said(c); c.sp.setAttribute('role', c.state === 'failed' ? 'alert' : 'status'); } };
+const tell = c => { if (c.state !== 'waiting') c.un?.remove(); if (c.el && main.contains(c.el)) { c.el.className = 'fly ' + lineState((c.group || [c]).filter(x => x.el === c.el)); c.sp.className = 'state' + (c.state === 'failed' ? ' no' : ''); c.sp.textContent = said(c); c.sp.setAttribute('role', c.state === 'failed' ? 'alert' : 'status'); } };
 // The page itself changes what the box holds. The copy and the line over it follow, no list of agents opens, and who the person last saw as its recipients stays, unless they picked a tag.
 function changed(b, own) { byHand = !!own; offer = null; try { b.dispatchEvent(new Event('input')); } finally { byHand = true; } offer = null; drawOffer(); }
 const put = words => { const b = box(); b.value = words; changed(b); };
-function fly(c, all = [c]) {
-  const row = c.from || c.row, read = x => x.seat === route.seat && x.state === 'failed' && !x.kept, old = flying.some(read), ol = main.querySelector('section.talked ol.lines');
+function fly(c, all = [c]) {   // off: an answer from a page that is no conversation. It shows on Needs you, and in its agent's conversation
+  const row = c.from || c.row, off = !here(), seat = off ? row.seats[0] : route.seat, read = x => x.state === 'failed' && !x.kept && (off ? x.row.refs.some(m => row.refs.includes(m)) : x.seat === seat), old = flying.some(read), state = closes(row, c.o) ? 'waiting' : 'sending', ol = main.querySelector('section.talked ol.lines');
   const gid = c.group?.gid || 'g' + Date.now() + '-' + flying.length;   // one for all its copies, so they stay one line
-  for (const x of all) Object.assign(x, { fly: true, state: 'sending', seat: route.seat, to: x.to || route.seat, words: typed(row), home: atHome(), gid });
+  for (const x of all) Object.assign(x, { fly: true, state, off, seat, to: x.to || seat, words: c.o.write ? typed(row) : '', home: atHome(), gid });
+  if (state === 'sending') letOut(all.map(x => x.to));
   flying = [...flying.filter(x => !read(x)), ...all];   // what did not go has been read by now, and its words are in a box
-  for (const m of row.refs) delete drafts[m];
+  if (c.o.write) for (const m of row.refs) delete drafts[m];
   if (row.kind === 'agent') letGo(route.seat, c.text);   // an answer to a question leaves the message in the agent's own box as it is
   if (row.kind === 'agent' && !c.note && !old && ol) {   // the box stays as it is, empty: nothing but the new line is drawn
     held = take(row, c.from ? writeOf(row) : c.o); drawn = held; put('');
     ol.append(flyLine(c)); box().focus({ preventScroll: true });   // also after a click on Send: the next message can be typed at once
+  } else if (off) {
+    held = null; shown = false; sel = null; draw(); if (sheety()) home(false);
   } else {   // an answered question leaves the page, and the box for the agent comes back
     held = null; sel = { list: 'agent', id: route.seat }; draw();
     if (!finding() && !document.activeElement?.closest?.('div.line')) toEmpty();
   }
-  scrollTo(0, bottom());
-  for (const x of all) { const turn = queue.then(() => carry(x)); queue = turn.catch(() => { if (x.state === 'sending') fail(x, {}); }); }   // a fault here must not hold up the next one, and it still shows as a fault
+  if (!off) scrollTo(0, bottom());
+  if (state === 'sending') return all.forEach(line);
+  c.timer = setTimeout(() => release(c), WAIT * 1000);
+  if (off) toast('Your answer goes to ' + c.who + ' in ' + WAIT + ' seconds.', c);
+}
+const line = x => { const turn = queue.then(() => carry(x)); queue = turn.catch(() => { if (x.state === 'sending') fail(x, {}); }); };   // a fault here must not hold up the next one, and it still shows as a fault
+// ---------- the seconds in which an answer can still be taken back
+const WAIT = 5, closes = (row, o) => !['agent', 'dial', 'auto', 'switch'].includes(row.kind) && o.messages.length > 0 && (!!o.record || o.messages.some(m => m.re));
+function release(c, now) {   // now: the page is leaving, so it goes at once and waits for no other
+  if (c.state !== 'waiting') return;
+  clearTimeout(c.timer); c.state = 'sending'; tell(c); untoast(c);
+  if (now) carry(c).catch(() => { if (c.state === 'sending') fail(c, {}); }); else line(c);
+}
+const letOut = seats => flying.filter(x => x.state === 'waiting' && x.o.messages.some(m => seats.includes(m.to.seat))).map(x => release(x)).length;   // a message to the same agent goes after the answer that was pressed before it
+const leaving = () => { for (const c of [...flying]) release(c, true); };   // the person pressed Send, so a closed tab must not lose it
+window.addEventListener('pagehide', leaving);
+document.addEventListener('visibilitychange', () => { if (document.hidden) leaving(); });
+const nextOf = c => W.needs.find(n => n.id === c.row.id) || W.needs.find(n => n.refs.some(m => c.row.refs.includes(m)) && (c.off || n.seats.includes(c.seat)));   // the question as it is now
+function unsend(c) {
+  if (c?.state !== 'waiting') return;
+  clearTimeout(c.timer); c.state = 'back'; flying = flying.filter(x => x !== c); untoast(c);
+  const next = nextOf(c), o = next?.options.find(x => x.id === c.o.id), refs = [...new Set([...c.row.refs, ...next?.refs || []])], words = [c.words, typed({ refs })].filter(Boolean).join('\n'), busy = held && (held.state === 'sending' || held.o && !held.o.write || held.text);
+  if (c.o.write) for (const m of refs) drafts[m] = words;
+  if (!busy && (here() ? c.row.seats.includes(route.seat) : route.view === 'now')) hold(o ? lock(next, o) : lock(c.row, undefined, 'Not sent to ' + c.who + '.')); else render();   // what the person writes or reads in the panel now stays there
+  toast('Not sent to ' + c.who + '.' + (c.o.write ? ' Your answer is back under its question.' : ''));
 }
 async function carry(c) {
   if (c.state !== 'sending') return;   // the one before it did not go
@@ -373,7 +407,7 @@ async function carry(c) {
   let r = await send();
   if (!r.ok && r.error === 'moved' && own) { await refresh(true); const was = c.row.id; move(); if (c.row.id !== was) r = await send(); }   // the agent acted since the last read. Nothing went, so once more to where it is now
   if (r.ok) { flown(c, r); if (!flying.some(x => x.state === 'sending')) refresh(); return; }   // the read brings Undo to the line. It is the page's own read, and waits for nothing
-  if (c.loose || maybe(r)) lost.push(c);
+  if (c.loose || maybe(r) || closes(c.row, c.o)) lost.push(c);   // an answer also when it was refused: another window may have sent the very same
   await refresh(true);
   if (c.state === 'sending') fail(c, r);   // else found() saw it in the log
 }
@@ -382,54 +416,57 @@ function flown(c, r) {
   const failed = c.state === 'failed';
   Object.assign(c, { state: 'sent', mids: r.sent, filed: r.filed, landed: Date.now() });
   if (c.home) keepSent(c);
-  if (!failed) { gotToo(c.text, c.to, c.mids[0]); return tell(c); }
+  if (!failed) { gotToo(c.text, c.to, c.mids[0]); if (c.off) toast(went(c, r)); return tell(c); }
   const g = c.group && (got.find(g => g.group === c.group) || got.find(g => g.text === c.text)), under = c.back || (c.from || c.row).refs, may = () => { if (!g || g.left) for (const m of under) if (drafts[m]?.trim()) mayHold[m] = c.who; };
   if (g && !(c.to in g.had)) { g.had[c.to] = c.mids[0]; delete g.told; }
   // It went after all, so its words leave the box, also from in front of what was pressed after it and typed since. Left there, the next send would take them along a second time.
   if (c.group?.some(x => x.state !== 'sent')) { may(); toast('Your message to ' + c.who + ' did go out.'); return render(); }   // the others it names still wait in the box, and the line over it says who has it
-  const { was, at } = pull(under, c.words);
+  const { was, at } = c.o.write ? pull(under, c.words) : { was: '', at: -1 };
   for (const x of flying) if (x.cut === c) x.note = 'Not sent to ' + x.who + '. It is back in the box.';
   const mine = held?.state === 'open' && held.o?.write && held.row.refs.some(m => under.includes(m)) && box();
   // Changed or moved since they came back, they are not found, and the box is left as it is. Then the next Enter says they may still be there, and sends nothing.
   if (at >= 0 && !Object.values(drafts).some(d => flat(d) === c.text)) got = got.filter(x => x !== g);   // the same words may stand in another agent's box too
   if (at >= 0 || !was.trim()) { if ((c.from || c.row).kind === 'agent') delete seen[c.seat]; }
   else may();   // kept under the box and not on the open panel: the person may be on another page by now. For a message with tags got says it
-  if (mine) { put(typed(held.row)); if (held.text && at >= 0) { held.unread = 'The box changed. What went out was taken from it.'; held.joined = true; } }
+  if (c.off && !here() && held?.row && held.state !== 'sending' && held.row.refs.some(m => c.row.refs.includes(m)) && (c.o.write ? !typed(held.row) : held.o?.id === c.o.id)) { held = null; shown = false; }   // its question is answered
+  else if (mine) { put(typed(held.row)); if (held.text && at >= 0) { held.unread = 'The box changed. What went out was taken from it.'; held.joined = true; } }
   toast('Your ' + (c.o.record || c.o.messages[0].re ? 'answer' : 'message') + ' to ' + c.who + ' did go out.' + (at < 0 && was.trim() ? ' Its words may still be in the box. Take them out before you send.' : '')); render();
 }
 function fail(c, r) {
-  const cut = flying.filter(x => x === c || x.state === 'sending' && x.seat === c.seat), back = new Set();
+  const cut = flying.filter(x => x === c || !c.off && !x.off && ['sending', 'waiting'].includes(x.state) && x.seat === c.seat), back = new Set();
   let ask = null, gone = null, joined = false;   // joined: the box now holds more than the one message that did not go
   for (const x of cut) { x.state = 'failed'; if (x !== c) x.cut = c; x.note = x !== c ? 'Not sent to ' + x.who + (x.group && x.group === c.group ? ' either.' : '. The message before it did not go.') : r.error === 'offline' ? 'Offline. Nothing was sent.' : r.error in ERR ? 'Not sent to ' + x.who + '. ' + ERR[r.error] : UNSURE; }
   const once = new Set();
   for (const x of cut.reverse()) {   // the words go back in front of what the box holds now, the last one first, so they stand in the order they were pressed
     const src = x.from || x.row;
     if (x.group) { if (once.has(x.group)) continue; once.add(x.group); const on = o => Object.fromEntries(Object.entries(o).filter(([, m]) => !undone.has(m))), was = got.findLast(g => g.page === x.seat && !g.left), had = on({ ...x.group.had, ...Object.fromEntries(x.group.filter(y => y.state === 'sent').map(y => [y.to, y.mids[0]])) }); for (const g of got) if (g.page === x.seat) g.left = true; got = [...got.filter(g => g.text !== x.text), { page: x.seat, group: x.group, gid: x.gid, text: x.text, had, old: on({ ...x.group.old, ...was?.old, ...was?.had }) }]; }   // one message, however many it names: who has it is said over the box
-    const next = src.kind === 'agent' ? W.agents.find(a => a.seat === x.seat)?.row : W.needs.find(n => n.id === x.row.id) || W.needs.find(n => n.refs.some(m => x.row.refs.includes(m)) && n.seats.includes(x.seat));
+    const next = src.kind === 'agent' ? W.agents.find(a => a.seat === x.seat)?.row : nextOf(x), again = x.o.write ? writeOf(next) : next?.options.find(y => y.id === x.o.id);
     const to = [...new Set([...src.refs, ...next?.refs || []])], now = typed({ refs: to }), words = [x.words, now].filter(Boolean).join('\n');
     joined ||= !!now;
     if (src.kind === 'agent') seen[x.seat] = [...new Set([...(x.group ? x.group.line.filter(s => !(s in got.find(g => g.group === x.group).had)) : [x.to]), ...now && seen[x.seat] ? seen[x.seat].split(',') : []])].join();   // who the line named at the press, so an agent that came or left meanwhile is told of first
-    for (const m of to) { drafts[m] = words; back.add(m); }
+    if (x.o.write) for (const m of to) { drafts[m] = words; back.add(m); }
     x.back = to;
-    if (src.kind !== 'agent') { if (next && writeOf(next)) ask = { row: next, note: x.note }; else { gone = x; x.kept = true; } }   // kept: nobody waits for that answer now, so no box is left for it. Its line stays while this page does
+    if (src.kind !== 'agent') { if (again) ask = { row: next, o: again, note: x.note }; else { gone = x; x.kept = true; } }   // kept: nobody waits for that answer now, so no box is left for it. Its line stays while this page does
   }
   for (const x of cut) if (x.loose && !lost.includes(x)) lost.push(x);
   for (const x of cut) if (x.group) x.back = x.group.find(y => y.back).back;
   const writes = held?.state === 'open' && held.o?.write && box();
+  if (c.off && route.view === 'now' && !held && (ask || gone)) { toast(c.note); return hold(ask ? lock(ask.row, ask.o, ask.note) : lock(gone.row, undefined, gone.note)); }
   if (!here() || route.seat !== c.seat) {   // another page is open by now. The words wait under their own line, and in the box of that agent when it is open here too
     if (writes && held.row.refs.some(m => back.has(m))) { put(typed(held.row)); held.unread = 'What did not go is back in the box' + (joined ? ', in front of what you wrote since.' : '.'); held.joined = joined; }
     render(); return toast(c.note);
   }
   const idle = writes && held.row.kind === 'agent' && !held.text;   // idle: the agent's own box, with nothing in it
   if (writes && held.row.refs.some(m => back.has(m))) put(typed(held.row));
-  else if (idle && ask) return hold(lock(ask.row, writeOf(ask.row), ask.note));   // an answer goes back to its question with the reason, as a send that was refused: Enter goes on to its box. Not while a message is being written
+  else if (idle && ask) return hold(lock(ask.row, ask.o, ask.note));   // an answer goes back to its question with the reason, as a send that was refused: Enter goes on to its box. Not while a message is being written
   else if (idle && gone) return hold(lock(gone.row, undefined, gone.note));   // the question is gone: the words show to be copied, and no Enter sends them
   else if (held && !held.o && held.state !== 'sending') held = null;   // its agent has closed: the note about that shows the words to copy
   const on = document.activeElement === box();
   draw();
   if (held?.o?.write && held.text && (joined || !on)) { held.unread = 'What did not go is back in the box' + (joined ? ', in front of what you wrote since.' : '.'); held.joined = joined; }   // nobody has read that as one message. The next Enter says so, and the one after sends
 }
-async function undo() {   // only the chosen line
+async function undo() {   // only the chosen line. With none, the answer that still waits
+  if (sel?.list !== 'sent' && !(held && !here())) { const c = flying.findLast(x => x.state === 'waiting'); if (c) return unsend(c); }
   if (held && !(here() && held.state !== 'sending') || sel?.list !== 'sent') return;
   if (stale) return toast('Offline. Nothing was taken back.');
   if (here() && !inView(document.querySelector('li.on .pips'))) return document.querySelector('li.on .line')?.scrollIntoView({ block: 'center' });
@@ -452,7 +489,7 @@ function part(label, n, lines, more, head) {
 }
 const blank = text => h('li', { class: 'none', text });
 function viewNow() {
-  const asks = decisions(), n = asks.length, work = working(), fly = inFlight(), c = W.coordinator, off = W.aside;
+  const asks = decisions(), n = asks.length, work = working(), fly = inFlight(), going = flying.filter(c => c.state === 'waiting' || c.off && c.state === 'sending'), c = W.coordinator, off = W.aside;
   const sub = [plural(work.length, 'agent') + ' working', fly.length ? fly.length + ' sent, waiting to land' : '',
     W.handled.length ? plural(W.handled.length, 'thing') + ' handled without you' : '', c ? { active: 'the coordinator is working', quiet: 'the coordinator is quiet' }[c.state] || (c.driver ? 'the coordinator starts when it is asked' : 'no coordinator is running') : ''].filter(Boolean);
   if (W.start && !n) return firstAgent(W.start);
@@ -460,7 +497,7 @@ function viewNow() {
   return [h('h1', { id: 'status', text: n ? plural(n, 'thing') + (n === 1 ? ' needs you' : ' need you') : 'Nothing needs you' }), h('p', { id: 'statusSub', text: sub.join(' · ') }), dialNote(), readsFor(),
     n || restore ? part('Needs you', n, asks.map(needLine), restore) : null,
     nudgeLines(W.needs.filter(isNudge)), unclearLines(W.needs.filter(r => r.unclear)),
-    fly.length ? part('Sent, waiting to land', fly.length, fly.map(sentLine)) : null,
+    fly.length + going.length ? part('Sent, waiting to land', fly.length + going.length, [...going.map(flyLine), ...fly.map(sentLine)]) : null,
     part('Working now', work.length, work.length ? work.map(workLine) : blank('Nobody is working right now.')),
     requestLines(),
     W.handled.length ? h('ol', { class: 'lines' }, handledLine()) : null];
@@ -802,7 +839,7 @@ function press() {
 // Where the keys go when a box comes up by itself: into it when it is empty. With a draft in it the next Enter would send words that nobody just read, so there Enter only goes to the box.
 const finding = () => /^(INPUT|SELECT)$/.test(document.activeElement?.tagName);   // someone types in the finder: a send that lands or fails leaves the keys there
 const toEmpty = () => { (held?.o?.write && !held.text ? box() : main).focus({ preventScroll: true }); if (held?.o) held.unread = !!held.text; };   // last: the redraw may have put the keys back in the box, which counts as read
-// A choice that shows gives way to the message box. W goes to it from a question too: the rest of a sentence may be on its way, and an answer can't be taken back.
+// A choice that shows gives way to the message box. W goes to it from a question too: the rest of a sentence may be on its way, and an answer can't be taken back for long.
 function toBox(own) {
   if (held.o && !held.o.write || own && held.row.kind !== 'agent') { held = null; sel = order().at(-1); draw(); }
   if (held.o && box()) box().focus({ preventScroll: true }); else toast(held.note || '');

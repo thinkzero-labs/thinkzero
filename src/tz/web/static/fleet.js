@@ -156,12 +156,13 @@ function fold(key, label, note, body) {
   return h('section', { class: 'folded' }, b, on ? body() : null);
 }
 
-function toast(text) {
+function toast(text, c) {   // c: an answer that can still be taken back. That stays until it goes
   const t = $('toast');
-  t.textContent = text; t.hidden = false;
+  t.replaceChildren(...c ? [text, btn('Undo', 'link', () => unsend(c)), h('kbd', { text: 'U' })] : [text]); t.c = c; t.hidden = false;
   t.style.bottom = W && here() && !$('peek').hidden ? Math.round(innerHeight - $('peek').getBoundingClientRect().top) + 10 + 'px' : '';   // over the box, not on it
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => t.hidden = true, 4200);
+  clearTimeout(toastTimer); if (!c) toastTimer = setTimeout(() => t.hidden = true, 4200);
 }
+const untoast = c => { const t = $('toast'); if (t.c === c) t.hidden = true; };
 async function copy(text, button) {
   try { await navigator.clipboard.writeText(text); if (button) { const old = button.textContent; button.textContent = 'Copied'; setTimeout(() => button.textContent = old, 1600); } else toast('Copied'); }
   catch {
@@ -172,7 +173,7 @@ async function copy(text, button) {
 }
 async function post(path, action, data) {
   try {
-    const r = await reach(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fleet-Action': action }, body: JSON.stringify(data), signal: AbortSignal.timeout(20000) });
+    const r = await reach(path, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Fleet-Action': action }, body: JSON.stringify(data), keepalive: true, signal: AbortSignal.timeout(20000) });   // keepalive: it arrives also when the tab closes now
     const body = await r.json().catch(() => { if (r.ok) throw 0; });   // taken, but by whom and how is not known
     return { ok: r.ok, status: r.status, ...body };
   } catch { return { ok: false, status: 0, error: 'unconfirmed' }; }
@@ -282,24 +283,60 @@ function prose(text) {
   return out;
 }
 
-// ---------- sidebar: the home, Activity, and the agents that match what is typed in the finder
+// ---------- sidebar: the home, Activity, and every agent once, by who must act: the person, the agent, nobody. While the finder has text, the agents that match it
+// Needs you is oldest first and Working is in the order they started, so an agent keeps its place while it works. Done folds to a count, and an agent that acts again leaves it by itself.
+const SHELVES = [['need', 'Needs you'], ['work', 'Working'], ['quiet', 'Quiet'], ['done', 'Done']];
+const reportOf = a => W.changes.find(c => c.seat === a.seat), asksOf = a => decisions().filter(r => r.seats.includes(a.seat)).sort((x, y) => x.at - y.at);
+const unclearOf = a => W.needs.some(r => r.unclear && r.seats.includes(a.seat));
+// Done says only what the log shows: its seat closed, or its last report is a handback and it holds nothing. A report that may still ask the person something is not done.
+const shelfOf = a => asksOf(a).length || stuck(a) ? 'need' : atWork(a) ? 'work' : !unclearOf(a) && !driven(a) && (a.state === 'closed' || !busyWith(a) && /^handback\//.test(reportOf(a)?.key || '')) ? 'done' : 'quiet';
+const waitSince = a => asksOf(a)[0]?.at ?? a.host?.since ?? 0;
+let laid = [], aim = false, down = false;   // laid: who stands on which shelf. aim: the pointer is in the list, so it stays as laid. down: a press is under way
+function shelve() {
+  if (aim) return laid.filter(x => W.agents.some(a => a.seat === x.seat));
+  const on = s => W.agents.filter(a => !program(a.seat) && a.state !== 'absent' && shelfOf(a) === s);
+  const by = { need: (a, b) => waitSince(a) - waitSince(b) || began(a, b), work: began, quiet: began, done: (a, b) => b.acted - a.acted || began(a, b) };
+  return laid = SHELVES.flatMap(([s]) => on(s).sort(by[s]).map(a => ({ seat: a.seat, shelf: s })));
+}
 function renderSide() {
-  const n = decisions().length, q = find.value.trim().toLowerCase(), said = a => W.changes.find(c => c.seat === a.seat);
+  if (down) return;   // a list drawn anew between press and release would lose the click
+  const n = decisions().length, q = find.value.trim().toLowerCase(), fid = $('nav').contains(document.activeElement) && document.activeElement.dataset?.fid;
   const link = (href, label, on, trail) => h('a', { class: 'nav', href, 'aria-current': on ? 'page' : null, 'data-fid': 'nav' + href }, h('span', { class: 'grow', text: label }), trail);
-  const row = a => {
-    const mine = decisions().filter(r => r.seats.includes(a.seat)).length, last = said(a)?.title, doing = a.seat === HUB && dialOn() ? 'Autopilot: ' + dialSays().toLowerCase() : prompted(a) ? 'Waiting at a prompt' + satFor(a) : driven(a) ? 'Waiting for you to drive' : a.plan || last || (a.files.length ? 'Holds ' + a.files[0] : LIFE[a.state]);
-    const e = h('a', { class: 'nav agent', href: '#/a/' + a.seat, 'aria-current': route.view === 'agent' && route.seat === a.seat ? 'page' : null, 'data-fid': 'side' + a.seat, title: [a.seat, a.kind, a.plan].filter(Boolean).join(': ') }, icon(a.state),
-      h('span', { class: 'grow' }, h('span', { class: 'what', text: a.seat }), h('small', { text: doing })),
-      mine ? h('span', { class: 'count', text: mine, title: mine + ' waiting on you' }) : h('small', { text: ago(a.acted) }));
+  const face = (a, cls, asks, ...kids) => {
+    const e = h('a', { class: 'nav agent ' + cls, href: '#/a/' + a.seat, 'aria-current': route.view === 'agent' && route.seat === a.seat ? 'page' : null, 'data-fid': 'side' + a.seat, title: [a.seat, a.kind, a.plan].filter(Boolean).join(': '),
+      onclick: e => { if (!asks.length || e.metaKey || e.ctrlKey || e.shiftKey) return; e.preventDefault(); ui.want = keyOf(asks[0]); go('#/a/' + a.seat); } }, ...kids);   // its page opens with the box on that question
     if (tint(a)) e.style.setProperty('--a', tint(a));
     return e;
   };
-  const hit = q ? sorted().filter(a => [a.seat, a.kind, a.plan, said(a)?.title].join(' ').toLowerCase().includes(q)) : [];
+  const row = (a, shelf) => {
+    const asks = asksOf(a), last = reportOf(a)?.title, turned = shelf && shelf !== 'need' && shelfOf(a) === 'need';
+    const doing = turned ? 'Needs you' : a.seat === HUB && dialOn() ? 'Autopilot: ' + dialSays().toLowerCase() : prompted(a) ? 'Waiting at a prompt' + satFor(a) : driven(a) ? 'Waiting for you to drive' : unclearOf(a) && shelf ? 'May need you: ' + last : shelf === 'done' ? last || LIFE[a.state] : a.plan || last || (a.files.length ? 'Holds ' + a.files[0] : LIFE[a.state]);
+    return face(a, turned ? 'turned' : '', asks, icon(a.state), h('span', { class: 'grow' }, h('span', { class: 'what', text: a.seat }), h('small', { text: doing })),
+      asks.length ? h('span', { class: 'count', text: asks.length, title: asks.length + ' waiting on you' }) : h('small', { text: ago(a.acted) }));
+  };
+  const card = a => {   // one agent that waits on the person, with what it asked first
+    const asks = asksOf(a), first = asks[0];
+    return face(a, 'ask', asks, h('span', { class: 'top' }, h('span', { class: 'what grow', text: a.seat }), asks.length > 1 ? h('small', { text: '+' + (asks.length - 1) + ' more' }) : null, first ? h('small', { text: ago(first.at) }) : null),
+      h('span', { class: 'why', text: first ? first.title : prompted(a) ? 'Waiting at a prompt in its terminal' + satFor(a) : 'Nothing more for you here.' }));
+  };
+  const shelf = ([s, name], all) => {
+    const list = all.filter(x => x.shelf === s).map(x => W.agents.find(a => a.seat === x.seat)), on = s !== 'done' || !!ui.open.done, unclear = s === 'need' ? W.needs.filter(r => r.unclear).length : 0;
+    if (!list.length && !unclear) return null;
+    const count = h('span', { text: list.length || '' });
+    return [s === 'done' ? h('button', { type: 'button', class: 'label', 'aria-expanded': String(on), 'data-fid': 'done', onclick: () => { ui.open.done = !on; renderSide(); } }, h('span', { text: name }), count) : h('div', { class: 'label' }, h('span', { text: name }), s === 'need' ? null : count),
+      on ? list.map(a => s === 'need' ? card(a) : row(a, s)) : null, unclear ? h('a', { class: 'nav notes', href: '#/needs', 'data-fid': 'unclearside', onclick: () => { ui.open.unclear = true; }, text: plural(unclear, 'note') + ' may need you' }) : null];
+  };
+  const hit = q ? sorted().filter(a => [a.seat, a.kind, a.plan, reportOf(a)?.title].join(' ').toLowerCase().includes(q)) : [], all = shelve();
   $('nav').replaceChildren(...[
     link('#/', 'Home', route.view === 'home', n ? h('span', { class: 'count', text: n, title: plural(n, 'thing') + (n === 1 ? ' needs your call' : ' need your call') }) : null),
     link('#/activity', 'Activity', route.view === 'activity'),
-    q ? [h('div', { class: 'label' }, h('span', { text: 'Agents' }), h('span', { text: hit.length })), hit.length ? hit.map(row) : h('p', { class: 'empty', text: 'No agent matches.' })] : null].flat(Infinity).filter(Boolean));
+    q ? [h('div', { class: 'label' }, h('span', { text: 'Agents' }), h('span', { text: hit.length })), hit.length ? hit.map(a => row(a)) : h('p', { class: 'empty', text: 'No agent matches.' })] : SHELVES.map(s => shelf(s, all))].flat(Infinity).filter(Boolean));
+  if (fid) document.querySelector('[data-fid="' + CSS.escape(fid) + '"]')?.focus({ preventScroll: true });
 }
+$('nav').addEventListener('pointerenter', () => { aim = true; });
+$('nav').addEventListener('pointerleave', () => { aim = false; if (W) renderSide(); });
+$('nav').addEventListener('pointerdown', () => { down = true; });
+for (const k of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(k, () => { if (down) setTimeout(() => { down = false; if (W) renderSide(); }, 0); });   // after the click
 // The finder lists the agents that match and does nothing else. Enter opens the agent of that name, else the first whose name starts so, else the first match. Who a message goes to does not change.
 const find = $('find');
 find.oninput = () => { if (W) renderSide(); };

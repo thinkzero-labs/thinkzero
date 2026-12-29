@@ -57,6 +57,7 @@ class El extends Events {
   set textContent(t) { this.replaceChildren(String(t)); }
   append(...kids) { for (const k of kids) { const n = k?.nodeType ? k : new Text(k); if (n.parentNode) n.parentNode.childNodes = n.parentNode.childNodes.filter(x => x !== n); n.parentNode = this; this.childNodes.push(n); } }
   replaceChildren(...kids) { for (const n of this.childNodes) n.parentNode = null; this.childNodes = []; this.append(...kids); this.doc.left(); }
+  remove() { if (this.parentNode) { this.parentNode.childNodes = this.parentNode.childNodes.filter(x => x !== this); this.parentNode = null; this.doc.left(); } }
   contains(n) { for (; n; n = n.parentNode) if (n === this) return true; return false; }
   matches(s) { return test(this, s); }
   closest(s) { for (let n = this; n instanceof El; n = n.parentNode) if (test(n, s)) return n; return null; }
@@ -88,7 +89,7 @@ const tick = () => new Promise(r => setImmediate(r));
 
 let disk = null;   // what two windows of one browser share, when a scene opens two
 async function open(small = false, at = '#/needs') {   // small: a window where the panel is a sheet
-  const doc = new Doc(), win = new Events(), html = fs.readFileSync(path.join(folder, 'fleet.html'), 'utf8'), p = { doc, sends: 0, landed: 0, wrong: [], before: null, inFlight: 0, held: 0, rows: new Map(), typed: new Map(), took: new Set(), groups: new Set(), failed: [], lost: [], jumped: false, titles: new Map(), small };
+  const doc = new Doc(), win = new Events(), html = fs.readFileSync(path.join(folder, 'fleet.html'), 'utf8'), p = { doc, sends: 0, landed: 0, wrong: [], before: null, inFlight: 0, held: 0, rows: new Map(), typed: new Map(), took: new Set(), groups: new Set(), failed: [], lost: [], jumped: false, titles: new Map(), small, win, clock: [], still: false };   // still: the five seconds do not pass by themselves
   for (const [, tag, attrs] of html.matchAll(/<(\w+)([^>]*\bid="[^>]*)>/g)) {
     const e = doc.createElement(tag); e.setAttribute('id', /\bid="([^"]+)"/.exec(attrs)[1]); e.hidden = /\shidden\b/.test(attrs); doc.body.append(e);
   }
@@ -98,7 +99,8 @@ async function open(small = false, at = '#/needs') {   // small: a window where 
   const store = { getItem: k => disk?.[k] ?? null, setItem(k, v) { if (disk) disk[k] = v; }, removeItem() { } };
   const ctx = vm.createContext({ document: doc, window: win, console, navigator: {}, Event, localStorage: store, sessionStorage: store, CSS: { escape: s => s.replace(/["\\]/g, '\\$&') }, AbortSignal, URL,
     location: { get hash() { return hash; }, set hash(h) { hash = h; win.fire('hashchange'); } }, matchMedia: q => ({ get matches() { return /max-width/.test(q) && p.small; }, addEventListener(k, f) { p.resized = f; } }), innerHeight: 800, getSelection: () => selection,
-    scrollY: 0, scrollTo(x, y) { ctx.scrollY = y; }, setInterval(f) { p.second = f; }, setTimeout: () => 0, clearTimeout() { },
+    scrollY: 0, scrollTo(x, y) { ctx.scrollY = y; }, setInterval(f) { p.second = f; }, setTimeout(f, ms) { if (ms !== 5000) return 0; p.clock.push(f); return f; }, clearTimeout(f) { p.clock = p.clock.filter(x => x !== f); },   // the five seconds an answer waits. No other timer runs
+   
     fetch: async (url, o = {}) => {
       p.inFlight++;
       try {
@@ -125,7 +127,7 @@ async function open(small = false, at = '#/needs') {   // small: a window where 
     const bad = goes => p.wrong.push({ after: p.last, op: data.op, goes, shown: p.before, title: p.title, jumped: p.jumped });
     if (data.op === 'undo') { p.undos = (p.undos || 0) + 1; if (p.target ? p.target !== data.id : p.on ? p.on !== data.id : p.titles.get(data.id) !== p.title) bad(data.id); return; }
     for (const r of p.run('W.agents.map(a => a.row)')) if (!p.rows.has(r.id)) p.rows.set(r.id, r);   // a message that waited its turn goes to its agent's row as that is by then
-    const copy = p.run('flying').find(c => c.state === 'sending' && c.text === data.text && c.pressed && (!c.group || c.row.id === data.id)), at = copy?.pressed || p;   // one that waited its turn is held to what the panel showed at its own press
+    const copy = p.run('flying').find(c => c.state === 'sending' && c.text === data.text && c.pressed && (c.row.kind === 'agent' && !c.group || c.row.id === data.id)), at = copy?.pressed || p;   // one that waited its turn is held to what the panel showed at its own press
     const row = p.rows.get(data.id), o = row.options.find(x => x.id === data.option);
     const says = m => o.write ? (m.text || '') + data.text.trim().replace(/\s+/g, ' ') : m.text;
     const goes = o.messages.map(m => [m.to.seat, says(m)]);
@@ -143,7 +145,7 @@ async function open(small = false, at = '#/needs') {   // small: a window where 
     p.unsent = null; if (part) { const w = copy.group.went, to = goes[0][0]; w.push(to); p.unsent = () => w.splice(w.indexOf(to), 1); }
     if (at.jumped || at.changed || (copy?.group ? !part : JSON.stringify(goes) !== JSON.stringify(at.before)) || (row.kind === 'switch' ? at.title !== o.label : row.kind === 'dial' ? at.title + at.picked !== set : row.kind !== 'agent' && at.title !== row.title)) bad(goes);
   };
-  const going = (m, text) => p.run('flying').some(c => c.state === 'sending' && (c.from || c.row).refs.includes(m) && c.words.includes(text));   // the words are on a line that is on its way
+  const going = (m, text) => p.run('flying').some(c => ['waiting', 'sending'].includes(c.state) && (c.from || c.row).refs.includes(m) && c.words.includes(text));   // the words are on a line that is on its way
   p.kept = () => {
     for (const c of p.run('flying')) if (c.state === 'failed' && !c.seen) {   // what did not go is back under what it answers, with what was typed since
       c.seen = true; p.failed.push(c);
@@ -171,7 +173,8 @@ async function open(small = false, at = '#/needs') {   // small: a window where 
   p.hold = () => { let go; p.slow = new Promise(r => { go = r; }); p.free = () => { p.slow = null; go(); }; p.land = async () => { p.free(); await p.does('land', () => { }); }; };   // sends take a while
   p.stall = () => { let go; p.late = new Promise(r => { go = r; }); return () => { p.late = null; go(); }; };   // and so does a read of the log
   p.idle = () => wait(() => p.inFlight > p.held || p.run('busy'));
-  p.does = async (name, f) => { const was = p.run('W') && chosen(), from = doc.activeElement; for (const x of p.failed) if (x.state === 'sent' && (/already went out/.test(p.toast()) || /already ha/.test(p.toast()) && p.toast().split(' already ha')[0].split(/, | and /).includes(x.to))) x.told = true; p.before = p.shown(); p.named = doc.getElementById('peek').hidden || !doc.getElementById('peek').querySelector('.sends') ? null : doc.getElementById('peek').querySelectorAll('.sends b').map(b => b.textContent); p.on = p.run('W && here()') && doc.querySelector('li.on .line')?.s.id; p.title = doc.getElementById('peek').hidden ? doc.querySelector('li.on .title')?.textContent : doc.getElementById('peek').querySelector('h3')?.textContent; p.picked = doc.getElementById('peek').querySelectorAll('button.opt').filter(b => b.className.includes('pick')).map(b => ' ' + b.textContent).join(''); p.last = name; p.changed = !!p.note(); p.told = /already ha/.test(p.toast() + (doc.getElementById('peek').querySelector('.goes')?.textContent || '')); for (const g of p.groups) if (!(p.run('drafts')['seat/' + g[0].seat] || '').trim()) g.done = true; for (const r of p.run('W ? [...W.needs, ...W.agents.map(a => a.row), W.dial.row, W.freeze.row, ...W.away.map(a => a.row).filter(Boolean)] : []')) p.rows.set(r.id, r); for (const t of p.run('W?.tracker') || []) p.titles.set(t.id, t.title); f(); for (const c of p.run('flying')) c.pressed ||= { before: p.before, named: p.named, title: p.title, picked: p.picked, jumped: p.jumped, changed: p.changed, told: p.told }; p.whole(); await tick(); await p.idle(); await tick(); p.whole(); p.kept(); p.jump(name, was); if (/^(w|Enter)$/.test(name) && doc.activeElement === p.box() && from !== p.box() && from.tagName !== 'INPUT' || name === 'Enter' && from.tagName === 'BUTTON') p.jumped = false; };
+  p.pass = async () => { if (!p.clock.length) return; for (const f of p.clock.splice(0)) f(); await tick(); await p.idle(); await tick(); };   // five seconds later
+  p.does = async (name, f) => { const was = p.run('W') && chosen(), from = doc.activeElement; for (const x of p.failed) if (x.state === 'sent' && (/already went out/.test(p.toast()) || /already ha/.test(p.toast()) && p.toast().split(' already ha')[0].split(/, | and /).includes(x.to))) x.told = true; p.before = p.shown(); p.named = doc.getElementById('peek').hidden || !doc.getElementById('peek').querySelector('.sends') ? null : doc.getElementById('peek').querySelectorAll('.sends b').map(b => b.textContent); p.on = p.run('W && here()') && doc.querySelector('li.on .line')?.s.id; p.title = doc.getElementById('peek').hidden ? doc.querySelector('li.on .title')?.textContent : doc.getElementById('peek').querySelector('h3')?.textContent; p.picked = doc.getElementById('peek').querySelectorAll('button.opt').filter(b => b.className.includes('pick')).map(b => ' ' + b.textContent).join(''); p.last = name; p.changed = !!p.note(); p.told = /already ha/.test(p.toast() + (doc.getElementById('peek').querySelector('.goes')?.textContent || '')); for (const g of p.groups) if (!(p.run('drafts')['seat/' + g[0].seat] || '').trim()) g.done = true; for (const r of p.run('W ? [...W.needs, ...W.agents.map(a => a.row), W.dial.row, W.freeze.row, ...W.away.map(a => a.row).filter(Boolean)] : []')) p.rows.set(r.id, r); for (const t of p.run('W?.tracker') || []) p.titles.set(t.id, t.title); f(); for (const c of p.run('flying')) c.pressed ||= { before: p.before, named: p.named, title: p.title, picked: p.picked, jumped: p.jumped, changed: p.changed, told: p.told }; p.whole(); await tick(); await p.idle(); await tick(); if (!p.still) await p.pass(); p.whole(); p.kept(); p.jump(name, was); if (/^(w|Enter)$/.test(name) && doc.activeElement === p.box() && from !== p.box() && from.tagName !== 'INPUT' || name === 'Enter' && from.tagName === 'BUTTON') p.jumped = false; };
   p.note = () => doc.getElementById('peek').querySelectorAll('.note').find(e => e.id === 'refused')?.textContent;
   p.toast = () => doc.getElementById('toast').textContent;
   p.key = (key, more) => p.does(key, () => {
@@ -265,7 +268,7 @@ const goesTo = p => p.shown().map(c => c[0].replace(/-\d+$/, ''));
 const PRICE = /picks? price/i;
 await scene('an answer to a handback', async p => {
   await change('next reed 1'); await p.poll(); await answer(p, PRICE, 'Forty.'); const cards = p.shown().map(([to, text]) => [to.replace(/-\d+$/, ''), text]); await p.key('Enter');
-  return { cards, toast: p.toast(), now: kind(p), row: !!p.line(PRICE), left: Object.values(p.run('drafts')).filter(Boolean) };
+  return { cards, toast: p.toast(), row: !!p.line(PRICE), left: Object.values(p.run('drafts')).filter(Boolean) };
 });
 const more = p => p.doc.getElementById('peek').querySelectorAll('button.fold').find(b => /Details/.test(b.textContent)), opened = p => !more(p).parentNode.childNodes.at(-1).hidden;
 await scene('Details opens beside an answer, and the words stay', async p => {
@@ -351,7 +354,7 @@ await scene('a double-click on Send', async p => {
 await scene('an answer of two lines shows as it goes out', async p => { await answer(p, NOVA, 'one\n- two'); await p.key('Enter'); });
 
 // ---------- one draft per question: only a send of those words clears it
-await scene('an answer from its box', async p => { await answer(p, NOVA, 'Keep both.'); await p.key('Enter'); return { left: Object.values(p.run('drafts')).filter(Boolean), now: kind(p), focus: p.doc.activeElement.tagName, toast: p.toast() }; });
+await scene('an answer from its box', async p => { await answer(p, NOVA, 'Keep both.'); await p.key('Enter'); return { left: Object.values(p.run('drafts')).filter(Boolean), focus: p.doc.activeElement.tagName, toast: p.toast() }; });
 await scene('a send fails', async p => {
   await answer(p, NOVA, 'Keep both.'); p.down = true; await p.key('Enter'); p.down = false;
   return { toast: p.toast(), text: p.box()?.value, focus: p.doc.activeElement === p.box() };
@@ -365,13 +368,13 @@ await scene('set aside after typing, then restored', async p => {
 
 // ---------- one send at a time, and the status line names it
 await scene('typing on after a click on Send', async p => {
-  await answer(p, NOVA, 'No.'); p.hold(); await p.click(button(p)); await p.click(p.box()); await p.type('No, wait.'); const text = p.box().value;
+  await p.go('#/agents'); await p.click(p.line(/^claude/)); await p.key('w'); await p.type('No.'); p.hold(); await p.click(button(p)); await p.click(p.box()); await p.type('No, wait.'); const text = p.box().value;
   await p.land();
   return { text, left: Object.values(p.run('drafts')).filter(Boolean) };
 });
-await scene('another line is clicked while an answer is going out', async p => {
-  await asked(p, 'reed'); await answer(p, RENAME, 'Yes.'); p.hold(); await p.key('Enter');
-  await p.click(p.line(NOVA)); const busy = p.toast(), text = p.box().value; await p.poll(); await p.key('Enter');
+await scene('another line is clicked while a message is going out', async p => {
+  await p.go('#/agents'); await p.click(p.line(/^claude/)); await p.key('w'); await p.type('Yes.'); p.hold(); await p.key('Enter');
+  await p.click(p.line(/^nova/)); const busy = p.toast(), text = p.box().value; await p.poll(); await p.key('Enter');
   await p.land();
   return { busy, text, now: kind(p), toast: p.toast() };
 });
@@ -381,9 +384,9 @@ await scene('the row leaves while its send is going out', async p => {
   return { now: kind(p) };
 });
 await scene('the page changes while a send is going out, and it fails', async p => {
-  await answer(p, NOVA, 'Keep both.'); p.hold(); await p.key('Enter'); await p.go('#/activity'); const still = p.run('held?.state'); p.down = true; await p.land(); p.down = false;
+  await answer(p, NOVA, 'Keep both.'); p.hold(); await p.key('Enter'); await p.go('#/activity'); p.down = true; await p.land(); p.down = false;
   const toast = p.toast(); await p.go('#/needs'); await answer(p, NOVA); const text = p.box()?.value; await p.key('Enter');
-  return { still, toast, text };
+  return { toast, text };
 });
 await scene('an open copy when the page changes, and a poll while typing', async p => {
   await answer(p, NOVA, 'Keep both.'); const b = p.box(); await change('any 1'); await p.poll(); const kept = p.box() === b && p.doc.activeElement === b;
@@ -582,12 +585,12 @@ await scene('a sheet opens on a tap and leaves on Escape', async p => {
   return { load, moved, open, modal, behind, after, free: !p.doc.getElementById('main').shut || peek(p).hidden, text: p.box().value };
 }, true);
 await scene('a sheet leaves after a send', async p => {
-  p.run('scrollY = 600'); await answer(p, NOVA, 'Keep both.'); p.run('scrollY = 0'); await p.key('Enter'); return { toast: p.toast(), after: at(p), now: kind(p), free: !p.doc.getElementById('main').shut };
+  p.run('scrollY = 600'); await answer(p, NOVA, 'Keep both.'); p.run('scrollY = 0'); await p.key('Enter'); return { toast: p.toast(), after: at(p), free: !p.doc.getElementById('main').shut };
 }, true);
 await scene('a sheet leaves on a tap beside it, on its cross and on Close, and not during a send', async p => {
   const said = [], shut = { beside: () => p.doc.getElementById('veil'), cross: () => peek(p).querySelector('.x'), close: () => peek(p).querySelectorAll('button').find(b => /^Close/.test(b.textContent)) };
   for (const f of Object.values(shut)) { p.run('scrollY = 600'); await p.click(p.line(NOVA)); await p.key('1'); if (!said.length) await p.type('Keep both.'); p.run('scrollY = 0'); await p.click(f()); said.push(at(p)); }
-  await p.key('1'); p.hold(); await p.press(); await p.click(shut.beside()); const busy = at(p).sheet, toast = p.toast(); await p.land(); return { said, busy, toast, after: at(p).sheet };
+  await nudge(p); p.hold(); await p.press(); await p.click(shut.beside()); const busy = at(p).sheet, toast = p.toast(); await p.land(); return { said, busy, toast, after: at(p).sheet };
 }, true);
 await scene('the row under a sheet leaves', async p => {
   p.run('scrollY = 600'); await p.click(p.line(/kai is quiet/)); const open = at(p).sheet; p.run('scrollY = 0'); await change('kai'); await p.poll(); const y = p.run('scrollY'); await p.key('j'); return { open, y, after: at(p).sheet };
@@ -632,7 +635,7 @@ await scene('a row with nothing to send opens', async p => {
   const line = p.line(/closed before answering/), says = line.querySelectorAll('button').map(b => b.textContent); await p.click(line.querySelectorAll('button')[0]); return { says, at: p.run('route.view') };
 });
 await scene('U on an answer that nobody has seen', async p => {
-  await answer(p, NOVA, 'Keep both.'); await p.key('Enter'); const seen = p.run('W.tracker[0].people[0].seen'), says = peek(p).textContent; await p.key('u'); return { seen, toast: p.toast(), panel: /An answer can’t be taken back/.test(says), left: p.run('W.tracker').length };
+  await answer(p, NOVA, 'Keep both.'); await p.key('Enter'); const seen = p.run('W.tracker[0].people[0].seen'); await p.click(p.line(/Keep both\./)); const says = peek(p).textContent; await p.key('u'); return { seen, toast: p.toast(), panel: /An answer can’t be taken back/.test(says), left: p.run('W.tracker').length };
 });
 await scene('another window sends half of another answer', async p => {
   await asked(p, 'reed', 'iris'); await answer(p, RENAME, 'Yes.'); const q = await open(); await answer(q, RENAME, 'No.'); await change('half'); await q.press(); await p.press(); const note = p.note(), text = p.box()?.value;
@@ -691,10 +694,10 @@ await scene('a quiet agent is not counted as working', async p => {
   const work = p.doc.getElementById('main').querySelectorAll('section').find(s => s.getAttribute('aria-label') === 'Working now'), rows = work.querySelectorAll('div.line').map(e => e.s.id), quiet = p.run("W.agents.filter(a => a.state !== 'active' && a.files.length).length > 0");
   return { quiet, idle: rows.filter(s => !p.run(`atWork(W.agents.find(a => a.seat === '${s}'))`)), same: p.doc.getElementById('statusSub').textContent.startsWith(rows.length + ' agent') };
 });
-await scene('the home shows every agent once, and the sidebar only those that match the finder', async p => {
+await scene('the home shows every agent once, and with text in the finder the sidebar only those that match', async p => {
   await p.go('#/'); const main = p.doc.getElementById('main'), cells = () => main.querySelectorAll('a.cell').map(e => e.getAttribute('href').slice(4)), nav = p.doc.getElementById('nav'), links = () => nav.querySelectorAll('a').map(a => a.getAttribute('href') + ' ' + a.textContent);
   const idle = main.querySelectorAll('button.pl')[0]; if (idle) await p.click(idle); const all = cells(), every = p.run('W.agents.map(a => a.seat)'), side = links(), find = p.doc.getElementById('find');
-  find.value = 'nov'; find.fire('input'); return { once: [...all].sort().join() === [...every].sort().join(), side, found: links().slice(2).map(x => x.split(' ')[0]) };
+  find.value = 'nov'; find.fire('input'); return { once: [...all].sort().join() === [...every].sort().join(), side: side.map(x => x.split(' ')[0]), found: links().slice(2).map(x => x.split(' ')[0]) };
 });
 await scene('the finder narrows the list, and a message still goes where it was going', async p => {
   await p.key('/'); const find = p.doc.getElementById('find'), at = p.doc.activeElement === find, nav = p.doc.getElementById('nav');
@@ -1252,6 +1255,59 @@ await scene('autopilot on a small window', async p => {
   return { on, ends, sheet, off: level(p), after: p.doc.body.classList.contains('sheet') };
 }, true);
 
+// ---------- an answer waits five seconds, and Undo in that time sends nothing
+const airs = p => p.run('flying').map(c => c.state + ' ' + c.who + ': ' + c.text), going5 = p => p.doc.getElementById('main').querySelectorAll('li.fly').map(e => e.className.slice(4) + ' ' + e.querySelector('.title').textContent + ' | ' + e.querySelector('.pips').textContent);
+await scene('an answer waits five seconds, and U in that time puts it back', async p => {
+  p.still = true; const n = p.run('decisions().length'); await answer(p, NOVA, 'Keep both.'); await p.key('Enter');
+  const toast = p.toast(), line = going5(p), left = n - p.run('decisions().length'), sent = p.sends; await p.key('u');
+  const back = [p.toast(), p.box()?.value, p.doc.activeElement === p.box(), n - p.run('decisions().length'), p.clock.length]; await p.key('Enter'); await p.pass(); return { toast, line, left, sent, back, last: p.toast(), hid: going5(p).length };
+});
+await scene('Undo on the notice takes back a Yes, which has no words', async p => {
+  p.still = true; await change('wants release'); await p.poll(); await p.click(p.line(/Publish 2\.7/)); await p.key('y'); await p.press(); const toast = p.toast();
+  await p.click(p.doc.getElementById('toast').querySelector('button')); return { toast, now: p.toast(), title: peek(p).querySelector('.card p')?.textContent, waits: p.clock.length, row: !!p.line(/Publish 2\.7/) };
+});
+await scene('two answers wait side by side, and U takes back the last one only', async p => {
+  p.still = true; await asked(p, 'reed'); await answer(p, NOVA, 'Keep both.'); await p.key('Enter'); await answer(p, RENAME, 'Later.'); await p.key('Enter'); const both = airs(p); await p.key('u'); const one = airs(p); await p.key('Escape'); await p.pass(); return { both, one, sent: p.sent, left: Object.values(p.run('drafts')).filter(Boolean) };
+});
+await scene('U while another answer is being written leaves that one in the panel', async p => {
+  p.still = true; await asked(p, 'reed'); await answer(p, NOVA, 'Keep both.'); await p.key('Enter'); await answer(p, RENAME, 'Lat'); await p.click(p.doc.getElementById('main').querySelector('li.fly').querySelector('button')); const box = p.box()?.value, toast = p.toast(); await p.key('Escape'); await answer(p, NOVA); return { box, toast, text: p.box().value };
+});
+await scene('a message to the same agent goes after the answer that waits', async p => {
+  p.still = true; await answer(p, NOVA, 'Keep both.'); await p.key('Enter'); await p.go('#/a/nova'); const line = going5(p); await p.key('w'); await p.type('And hurry.'); await p.key('Enter');
+  return { line, waits: p.clock.length, order: p.run('W').talk.nova.filter(m => m.mine).map(m => m.body).slice(-2).map(t => t.replace(/^.*: /, '')) };
+});
+await scene('Undo on an agent’s page brings the box back to the question', async p => {
+  p.still = true; await p.go('#/a/nova'); const n = p.run('waitingOn("nova").length'); await p.click(p.line(NOVA)); await p.type('Keep both.'); await p.key('Enter'); const line = going5(p), left = n - p.run('waitingOn("nova").length');
+  await p.click(p.doc.getElementById('main').querySelector('li.fly').querySelector('button')); return { line, left, about: about(p), text: p.box().value, waits: p.clock.length };
+});
+await scene('a closed tab sends the answers that wait, at once', async p => {
+  p.still = true; await asked(p, 'reed'); await answer(p, NOVA, 'Keep both.'); await p.key('Enter'); await answer(p, RENAME, 'Later.'); await p.key('Enter'); await p.does('leave', () => p.win.fire('pagehide')); return { waits: p.clock.length, state: p.run('flying').filter(c => c.state === 'waiting').length };
+});
+await scene('the question is withdrawn while its answer waits, and Undo keeps the words', async p => {
+  p.still = true; await asked(p, 'reed'); await answer(p, RENAME, 'Later.'); await p.key('Enter'); await change('withdraw reed'); await p.poll(); await p.key('u'); const note = p.note(), text = p.box()?.value; await p.key('Enter'); return { note, text };
+});
+await scene('an answer that waited does not go, and is back under its question', async p => {
+  p.still = true; await answer(p, NOVA, 'Keep both.'); await p.key('Enter'); p.down = true; await p.does('land', () => { }); await p.pass(); p.down = false; const note = p.note(), text = p.box()?.value; await p.press(); await p.press(); await p.pass(); return { note, text, last: p.toast(), open: !!p.run('held') };
+});
+// ---------- the sidebar: every agent once, by who must act
+const shelves = p => p.run('laid').map(x => x.shelf + ' ' + x.seat), rail = p => p.doc.getElementById('nav'), seatIn = (p, seat) => rail(p).querySelector('[data-fid="side' + seat + '"]');
+await scene('the sidebar has who waits on you first, and Done as a count', async p => {
+  await change('kai'); await p.poll(); const all = shelves(p), labels = rail(p).querySelectorAll('.label').map(e => e.textContent), folded = !seatIn(p, 'kai'); await p.click(rail(p).querySelector('button.label')); const open = !!seatIn(p, 'kai');
+  await change('ask kai'); await p.poll(); return { all, labels, folded, open, back: shelves(p).filter(x => /kai/.test(x)) };
+});
+await scene('a card opens its agent with the box on that question', async p => {
+  await asked(p, 'reed'); await p.click(seatIn(p, 'reed')); const at = place(p), box = about(p); await p.type('Later.'); await p.key('Enter'); return { at, box, card: /ask/.test(seatIn(p, 'reed')?.className) };
+});
+await scene('the list stays as it is while the pointer is in it', async p => {
+  const was = shelves(p); rail(p).fire('pointerenter'); await asked(p, 'kai', 'coordinator'); const held = JSON.stringify(shelves(p)) === JSON.stringify(was), turned = ['kai', 'coordinator'].map(s => seatIn(p, s).className + ' | ' + seatIn(p, s).querySelector('.grow small')?.textContent); rail(p).fire('pointerleave');
+  return { held, turned, then: shelves(p).slice(0, 4) };
+});
+await scene('a press in the list is not lost when the page draws again', async p => {
+  const e = seatIn(p, 'nova'); rail(p).fire('pointerdown'); await change('any 1'); await p.poll(); return { same: seatIn(p, 'nova') === e };
+});
+await scene('a note that may need you is said in the sidebar', async p => {
+  p.run('ui.open.unclear = false'); const e = rail(p).querySelector('a.notes'); await p.click(e); return { more: e.textContent, opens: p.run('ui.open.unclear') };
+});
 for (const small of [false, true]) for (const seed of seeds) await scene('random keys, seed ' + seed + (small ? ', small window' : ''), async p => {
   let x = Number(seed) * 2654435761 >>> 0, slow = 0, off = 0;
   const r = n => { x ^= x << 13; x ^= x >>> 17; x ^= x << 5; x >>>= 0; return x % n; }, any = a => a[r(a.length)];
@@ -1259,7 +1315,8 @@ for (const small of [false, true]) for (const seed of seeds) await scene('random
     if (slow && !--slow) { p[any(['down', 'deaf', 'dark', '', '', ''])] = true; await p.land(); if (p.dark) { p.cut = false; await p.poll(); } p.down = p.deaf = p.dark = false; } else if (!slow && !r(12)) { slow = 2 + r(6); p.hold(); }
     if (off && !--off) { p.cut = false; await p.poll(); } else if (!off && !r(40)) { off = 1 + r(4); p.cut = true; }
     if (p.run('drawer.open || !BOARD.includes(route.view)')) { p.run('if (drawer.open) drawer.close()'); await p.go('#/needs'); }
-    const all = [...p.doc.getElementById('main').querySelectorAll('div.line, button.opt'), ...peek(p).querySelectorAll('button'), p.doc.getElementById('veil')].filter(e => !e.disabled && !e.shut && (small || e.className !== 'x')), n = r(24);
+    if (!r(5)) p.still = !p.still; else if (!r(6)) await p.does('pass', () => p.pass());
+    const all = [...p.doc.getElementById('main').querySelectorAll('div.line, button.opt, li.fly button'), ...peek(p).querySelectorAll('button'), p.doc.getElementById('veil')].filter(e => !e.disabled && !e.shut && (small || e.className !== 'x')), n = r(24);
     if (small && peek(p).hidden === (p.run('!!(here() || held?.row || shown && sel)'))) p.wrong.push({ after: p.last, sheet: !peek(p).hidden });
     if (slow && p.box() && !r(3)) await p.click(p.box());   // back into an answer that is going out
     if (p.box() && p.doc.activeElement === p.box() && r(3)) await p.type(i % 7 === 3 ? '@nova @reed note ' + i : i % 7 === 5 ? '@nobody says ' + i : i % 11 === 4 ? 'see ' + i + ' @no' : 'Answer ' + i);   // some with tags: two agents, a name of nobody, and one half typed with the list open
@@ -1275,6 +1332,6 @@ for (const small of [false, true]) for (const seed of seeds) await scene('random
     else if (button(p)) await p.click(button(p));
     else if (p.box()) await p.click(p.box());
   }
-  p.cut = false; if (slow) await p.land();
+  p.cut = false; p.still = false; if (slow) await p.land(); else await p.does('pass', () => { });
 }, small);
 process.stdout.write('done ' + JSON.stringify(say) + '\n', () => process.exit(0));   // a long line is not out yet when write returns

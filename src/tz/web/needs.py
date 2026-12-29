@@ -656,7 +656,7 @@ class Fleet:
                 continue
             ticks = [dict(at=int(t), mark=k) for t, k in self.p.ticks.get(seat, ()) if self.now - t <= SPAN_S]
             harness = tools.harness(self.s, seat, self.s.seats.seats.get(info.get("seat") or "", {}).get("harness"))
-            out.append(dict(seat=seat, kind=tools.kind(harness, tools.card(self.s, seat).get("model")), ended=self.ended(seat), state=state, acted=int(heard), plan=self.plan_of(seat),
+            out.append(dict(seat=seat, kind=tools.kind(harness, tools.card(self.s, seat).get("model")), ended=self.ended(seat), state=state, acted=int(heard), began=int(_ts(self.s.seats.seats.get(info.get("seat") or "", {}).get("joined_t"), 0)), plan=self.plan_of(seat),
                             files=self.grants.get(seat, [])[:8], after=order.get(seat, {}).get("after", [])[:8], before=order.get(seat, {}).get("before", [])[:8], apart=sorted(apart.get(seat, ())), harness=harness, ticks=ticks, drive=drive, task=task, host=self.hosts.get(seat),
                             row=self.agent_row(seat, state, went.get(seat, 0))))
         out.sort(key=lambda a: (a["state"] != "active", a["state"] == "closed", -a["acted"]))
