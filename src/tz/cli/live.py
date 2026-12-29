@@ -19,6 +19,7 @@ from typing import Any
 
 from ..ui.top import BOLD, DIM, RED, RST, _QUIET, Snap, _share, _ts, _words, age, cut, overlap_with, short
 from .agents import pick, seat_rows, tree
+from .labels import known_as, named, plan_of
 
 SPARK = "▁▂▃▄▅▆▇█"
 ANSI = re.compile(r"\033\[[0-9;]*m")
@@ -155,16 +156,15 @@ def spark(counts: list[int]) -> str:
 
 def _seat_lines(rows: list[dict[str, Any]], flat: bool) -> list[str]:
     placed = [(0, r) for r in rows] if flat else tree(rows)
-    names = ["  " * d + short(r["seat"]) for d, r in placed]
-    nw = min(24, max([4] + [len(n) for n in names]))
-    hw = min(10, max([4] + [len(str(r.get("harness") or "-")) for _d, r in placed]))
+    names = ["  " * d + named(r) for d, r in placed]
+    nw = min(56, max([4] + [len(n) for n in names]))
     out = []
     for name, (_d, r) in zip([cut(n, nw) for n in names], placed):
         tags = [f"holds {r['holds']}"] * bool(r["holds"]) + [f"owes {r['owes']}"] * bool(r["owes"]) + [f"unread {r['unread']}"] * bool(r["unread"])
         tags += ["STALE"] * bool(r["stale"]) + [f"closed ({r['closed']})"] * bool(r.get("closed"))
         acted = "-" if r["acted_s"] is None else age(r["acted_s"])
-        plan = r["card"].get("plan") if isinstance(r.get("card"), dict) else None
-        out.append(f"{name:<{nw}}  {str(r.get('harness') or '-'):<{hw}}  {acted:>4}  " + "  ".join(tags + [f"plan: {plan}"] * bool(plan)))
+        plan = plan_of(r)
+        out.append(f"{name:<{nw}}  {acted:>4}  " + "  ".join(tags + [f"plan: {plan}"] * bool(plan)))
     return out
 
 
@@ -188,7 +188,8 @@ def screen(world: World, view: View, now: float, *, width: int = 100, height: in
     sw = min(14, max([4] + [len(w.seat) for w in live]))
     tw = min(max(16, width // 3), max([4] + [len(w.target) for w in live]))
     holds = [f"{cut(w.seat, sw):<{sw}}  {cut(w.target, tw):<{tw}}  {age(now - w.ts):>4}  " + (f"OVERLAP {','.join(w.overlaps)}  " if w.overlaps else "") + w.intent for w in live]
-    asks = [f"{a[0]} -> {a[1]}  {age(now - a[3])}  {a[2]}" for a in snap.asks]
+    known = known_as(world.seats)
+    asks = [f"{known.get(a[0], a[0])} -> {known.get(a[1], a[1])}  {age(now - a[3])}  {a[2]}" for a in snap.asks]
     rows = [r for r in world.log if matches(r, view.filter)] if view.filter else world.log
     log = [f"{time.strftime('%H:%M', time.localtime(ts))}  {cut(seat, 12):<12}  {kind:<7}  {words}" for ts, seat, kind, words in rows]
     log_title = "LOG" + (f"  filter: {view.filter}  ({len(rows)} of {len(world.log)})" if view.filter else "")
@@ -304,11 +305,13 @@ def load_world(fleet: str, home: str | None, now: float, events: list[dict], me:
 
         mood = _calm().Calm(fleet, me, now, snap.daemon)
         mood.direction, mood.mine, mood.others = _calm().decisions(handoff.fold(events, handoff._loader(fleet_dir(fleet, home))), me)
+    from .labels import add_labels, titles
     from .threads import threads_from
 
     from .claude_trust import guard_now
 
     rows = seat_rows(snap, core, now, cards_from(events), threads_from(events))
+    add_labels(rows, snap.work, titles(fleet, home))
     guard = guard_now(fleet, home, {str(r.get("harness")) for r in rows if r.get("acted_s") is not None and r["acted_s"] < WINDOW_S and not r.get("closed")}, now)
     return World(snap, rows, trends(events, now), log_rows(events, now), damaged, guard, mood)
 

@@ -790,7 +790,7 @@ class Views(Seats):
         doc = self.tz(a, "agents", "--json").json()
         self.assertEqual(sorted(doc), ["agents", "fleet", "seq"])
         row = next(r for r in doc["agents"] if r["seat"] == a)
-        self.assertEqual(sorted(row), sorted(["seat", "acted_s", "behind", "unread", "owes", "holds", "card", "parent", "harness", "joined", "closed", "stale", "state", "state_reason"]))
+        self.assertEqual(sorted(row), sorted(["seat", "acted_s", "behind", "unread", "owes", "holds", "card", "parent", "harness", "joined", "closed", "stale", "state", "state_reason", "label", "topic"]))
         self.assertRegex(self.tz(a, "agents").out, r"^tz agents  fx  seq \d+\nSEAT +ACTED +BEHIND +UNREAD +OWES +HOLDS +STATE +WHY\n")
 
     def test_board_json_and_markdown(self) -> None:

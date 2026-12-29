@@ -96,12 +96,14 @@ def pick(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def render(rows: list[dict[str, Any]], fleet: str, seq: int, hidden: list[dict[str, Any]]) -> str:
     cols = ("SEAT", "ACTED", "BEHIND", "UNREAD", "OWES", "HOLDS")
-    w = max([14] + [len(clean_line(short(r["seat"]))) for r in rows])
+    from .labels import named
+
+    names = [named(r) for r in rows]
+    w = max([14] + [len(n) for n in names])
     t = lambda v: "-" if v is None else age(v)  # noqa: E731
     lines = [f"tz agents  {clean_line(fleet)}  seq {seq}", f"{cols[0]:<{w}}  " + "  ".join(f"{c:>6}" for c in cols[1:]) + f"  {'STATE':<8}  WHY"]
-    for r in rows:
+    for seat, r in zip(names, rows):
         cells = (t(r["acted_s"]), "-" if r["behind"] is None else str(r["behind"]), str(r["unread"]), str(r["owes"]), str(r["holds"]))
-        seat = clean_line(short(r["seat"]))
         reason = clean_line(r.get("state_reason", ""))
         closed = clean_line(r["closed"]) if r.get("closed") else ""
         lines.append(f"{seat:<{w}}  " + "  ".join(f"{c:>6}" for c in cells) + f"  {clean_line(r.get('state', '-')):<8}  {reason}" + ("  stale" if r["stale"] else "") + (f"  closed ({closed})" if closed and closed not in reason else "") + ("" if r.get("joined", True) or r.get("thread") else "  no seat"))
@@ -204,9 +206,11 @@ def _load_rows(fleet: str | None, home: str | None, verb: str) -> tuple[str, Any
     except (KeyError, TypeError, ValueError, AttributeError):
         core = []  # a damaged field: still show who acted and what they hold
         print(f"tz {verb}: the log has a damaged entry, so BEHIND, UNREAD and task counts are left out. Check it: tz doctor", file=sys.stderr)
+    from .labels import add_labels, titles
     from .threads import threads_from
 
     rows = seat_rows(snap, core, now, cards_from(events), threads_from(events))
+    add_labels(rows, snap.work, titles(name, home))
     from . import handoff
 
     states = with_states(rows, events, snap, handoff.fold(events, handoff._loader(folder)), now)

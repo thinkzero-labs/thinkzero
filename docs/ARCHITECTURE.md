@@ -298,7 +298,7 @@ Fleet folders live under `--home`, else `TZ_FLEET_HOME`, else `TZ_HOME`, else `$
  ├─ seen/<agent>.json    news cursor and tz sub filter
  ├─ values/<sha256>      large bodies
  ├─ spool/               commits from the git hook, waiting for the daemon
- ├─ prompts/             what the person typed to agents, until tz prompts off. Never leaves the machine
+ ├─ prompts/             what the person typed to agents, and session titles, until tz prompts off. Never leaves the machine
  ├─ backups/log.<seq>.jsonl   the 5 newest copies from clean stops
  └─ repo-owner           inode and path of the repo
 ```

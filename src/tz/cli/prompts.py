@@ -76,8 +76,11 @@ def set_on(fleet: str, home: str | None, on: bool, said: str, *, heard: bool = T
 
 
 def clear(fleet: str, home: str | None = None) -> int:
-    """Delete every saved message. How many there were."""
+    """Delete every saved message, and the session titles made from them (labels.py). How many messages there were."""
+    from .labels import clear as clear_titles
+
     n = len(saved(fleet, home))
+    clear_titles(fleet, home)
     try:
         os.unlink(os.path.join(_folder(fleet, home), "saved.jsonl"))
     except FileNotFoundError:

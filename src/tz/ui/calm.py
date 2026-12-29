@@ -26,6 +26,7 @@ GREEN_S, YELLOW_S = 600.0, 3600.0
 AIM = 25  # lines: one screen, with room under it
 EVENT_CAP = 3
 NAME = 16  # cells a seat name may take on this screen; a longer one ends in `…`
+TOPIC = 48  # and what it works on
 PALETTE = ((86, 182, 194), (229, 192, 123), (198, 120, 221), (152, 195, 121), (97, 175, 239), (224, 108, 117), (209, 154, 102), (130, 190, 170))  # one per seat, picked by name
 SPARK = "▁▂▃▄▅▆▇█"
 RST, BOLD, DIM = "\033[0m", "\033[1m", "\033[2m"
@@ -76,6 +77,7 @@ class Calm:
     trend: list[int] = field(default_factory=list)  # events a minute, oldest first
     latest: list[tuple[float, str, str]] = field(default_factory=list)  # ts, seat, words; newest first
     hidden: dict[str, int] = field(default_factory=dict)
+    topics: dict[str, str] = field(default_factory=dict)  # what each seat works on (cli/labels.py)
     guard: list[tuple[str, str, str]] = field(default_factory=list)  # harness, on/warns/ready/OFF, why: for the harnesses at work now
     unseen: int = 0  # handoffs newer than the reader's cursor that this screen does not show
 
@@ -136,13 +138,18 @@ def load(fleet: str, home: str | None, me: str, snap: dict[str, Any] | None = No
         pass
     from ..cli.agents import seat_rows, with_states
 
-    rows = seat_rows(top, core, now)  # the same rows and the same state `tz agents` shows
+    from ..cli.cards import cards_from
+    from ..cli.labels import add_labels, titles
+
+    rows = seat_rows(top, core, now, cards_from(events))  # the same rows and the same state `tz agents` shows
     states = with_states(rows, events, top, state, now)
     joined = {r["seat"] for r in rows if r.get("joined", True)}
     harness = {str(ev["body"].get("agent")): str(ev["body"].get("harness") or "") for ev in events if ev.get("kind") == "seat.join" and isinstance(ev.get("body"), dict)}
     c = fold(top, state, harness, log_rows(events, now), trends(events, now)["events"], me, snap or {}, closed, since, states, joined)
     from ..cli.claude_trust import guard_now
 
+    add_labels(rows, top.work, titles(fleet, home))
+    c.topics = {short(r["seat"]): r["topic"] for r in rows if r["topic"]}
     c.guard = guard_now(fleet, home, {s.harness for s in c.seats if s.state == "running"}, now)
     return c
 
@@ -411,7 +418,7 @@ def _lines(c: Calm, width: int, ink: Ink, row_cap: int, seat_cap: int, hold_cap:
                 a = s.acted_s
                 if state == "running":
                     dot, style = ("●", "green") if a is not None and a < GREEN_S else ("●", "yellow") if a is not None and a < YELLOW_S else ("○", "dim")
-                    put([("  ", ""), (dot, style), (" " + cut(s.seat, NAME), f"seat:{s.seat}")] + [("  " + cut(s.harness, 10), "dim")] * (s.harness not in ("", "unknown")), "" if a is None else age(a))
+                    put([("  ", ""), (dot, style), (" " + cut(s.seat, NAME), f"seat:{s.seat}")] + [(" · " + cut(x, w), "dim") for x, w in ((s.harness, 10), (c.topics.get(s.seat, ""), TOPIC)) if x not in ("", "unknown")], "" if a is None else age(a))
                     if hold_cap:
                         tw = min(24, max(sum(_w(ch) for ch in t) for t, _i in s.holds)) if s.holds else 0
                         for target, intent in s.holds[:hold_cap]:

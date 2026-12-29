@@ -1608,6 +1608,12 @@ def run_hook(
             from ..daemon.autostart import session_seat
 
             note_model(fleet_name, who or session_seat(fleet_name, session_id, os.fspath(home) if home is not None else None), payload, session_id)
+        if payload.get("transcript_path") and session_id and (named or not raw_agent):
+            from ..cli.labels import note_title
+            from ..daemon.autostart import session_seat
+
+            where = os.fspath(home) if home is not None else None
+            note_title(fleet_name, where, who or session_seat(fleet_name, session_id, where), payload, session_id)
         event_low = event_name.replace("_", "").lower()
         event_low = _EVENT_ALIASES.get(event_low, event_low)
         grok = bool(session_id and os.environ.get("GROK_SESSION_ID") == session_id)  # Grok Build sets it for its hooks alone
