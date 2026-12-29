@@ -127,7 +127,7 @@ tz wait --key rules/ --timeout 600                        # wait instead of poll
 tz wait rep/17/ --for a,b,c --value clean                 # a barrier: until rep/17/a, b and c all say clean
 ```
 
-One fact per key. Replace a note, do not append to it. The first line stands alone, since a reader may see only that. Name who must act.
+One fact per key. Replace a note, do not append to it. The first line stands alone, since a reader may see only that. Name who must act. A note asks nobody: when your work waits on a person, `tz ask` them and name the ask in the note. If `tz put` prints `next: tz ask <person> ...`, do that, unless the note waits on nothing.
 
 ## Tasks
 
