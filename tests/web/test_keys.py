@@ -330,7 +330,7 @@ SCENES: dict[str, dict[str, object]] = {
     "the coordinator comes back while the home waits with words in its box": dict(sends=1, landed=1, says='Goes to coordinator, as one line. It reads this on its next tz call.', first=['Who gets this has changed: it now goes to coordinator. Nothing was sent. Send it again if you mean it.', 0], sent=['coordinator']),
     "a long answer folds on the home and opens in place": dict(sends=1, landed=1, was='body clamp', now='body'),
     "old links and the arrow keys find their pages": dict(sends=0, landed=0, out={'#/': 'home', '': 'home', '#/now': 'now', '#/needs': 'now', '#/activity': 'activity', '#/agents': 'agents', '#/projects': 'projects', '#/a/kai': 'agent', '#/%': 'home', '#/nonsense': 'home'}, turns=['now', 'agents', 'activity', 'home'], left='activity'),
-    "the home of an empty fleet": dict(sends=0, landed=0, h='Open your first agent in shop', joined='Nothing needs you', groups=['0 working', '0 quiet'], over='No coordinator is running. Type @ and an agent’s name to send.'),
+    "the home of an empty fleet": dict(sends=0, landed=0, h='Open your first agent in shop', joined='No questions for you', groups=['0 working', '0 quiet'], over='No coordinator is running. Type @ and an agent’s name to send.'),
     "who already has a message is known after other sends, on this page and on another": dict(sends=5, landed=4, back='Goes to reed only, not to kai. nova already has it. It is quiet, and reads this when it next runs.', still='Goes to reed only, not to kai. nova already has it. It is quiet, and reads this when it next runs.', got=[['@nova @reed go'], ['@nova @reed go']], box=''),
     "the page’s own agent is the one that does not go, twice": dict(sends=4, landed=2, one='Goes to kai. nova already has it. It is quiet and may need you to open its window.', two='Goes to kai. nova already has it. It is quiet and may need you to open its window.', got=[['@nova @kai go'], ['@nova @kai go']]),
     "a word is typed on the same line after one of several did not go": dict(sends=4, landed=3, says='Goes to nova and reed only, not to kai. nova already has the words that came back. ', first=['nova already has the words that came back. Nothing was sent. Send it again if you mean it.', 2], got=[['@nova @reed go', '@nova @reed go now'], ['@nova @reed go now']]),
@@ -403,6 +403,8 @@ SCENES: dict[str, dict[str, object]] = {
         sends=0, landed=0, same=True),
     "a note that may need you is said in the sidebar": dict(
         sends=0, landed=0, more='1 note may need you', opens=True),
+    "home says what it knows and no more": dict(
+        sends=0, landed=0, some='6 things need your call\xa0›', notes='1 note may need you\xa0›', opens=True, list='1 note may need you', none='No questions for you', more='Read the latest reports', home='No questions for you'),
 }
 
 

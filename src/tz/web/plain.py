@@ -24,6 +24,15 @@ HOLD = re.compile(r"^(?:lift|end) (?:the |your )?(?:\w+ )?(?:freeze|hold)(?: on 
 GO = re.compile(HOLD.pattern + r"|^(?:say|give) (?:the |a |your )?go\b(?: (?:to|for|on) (?:the |start )?(?:push|pushing|pushes)$|:|$)", re.I)
 AND = r"say|tell|trie|pick|decide|merge|push|read|run|lift|answer|approve|confirm|review|publish|choose|open|close|check|try|test|sign|send|post"
 
+OWNER = r"(?:(?:the|a|its|our) )?(?:owner|maintainer|human|person|user)(?! of\b)(?:'s|’s)?"  # someone who is no agent, without a name
+WHOSE = r"(?:(?:the|a|its|our) )?(?:(?:owner|maintainer|human)(?! of\b)(?:'s|’s)?|(?:person|user)(?:'s|’s))"  # "the form needs the user to sign in" is about a form
+YES = r"(?:approval|sign-?off|go-ahead|a (?:go|yes|decision)|the go)"
+UNNAMED = re.compile(rf"\b(?:next(?: actor| step)?|who acts(?: next)?)(?:\*\*)?(?::(?:\*\*)?| is) *{OWNER}\b(?!'|’| (?:can|may|could|might)\b)|\b{OWNER} acts next\b"
+                     rf"|\b(?:needs?|awaiting|awaits|pending|blocked on|wait(?:s|ing)? (?:on|for)) (?:{WHOSE}\b|your\b|{YES}\b(?! (?:from|by|of) (?!{OWNER}\b|you\b)))"
+                     rf"|\bnot (?:yet )?approved\b|\buntil (?:{OWNER}|you) (?:approves?|decides?|says?|agrees?|picks?|confirms?)\b|\byour (?:call|decision|go|approval)\b", re.I)
+OVER = re.compile(r"(?:\b(?:no longer|not|never|nobody|nothing|no one|already|was|were|used to)|n[’']t)(?: (?!(?:and|but|so)\b)[\w-]+){0,2} *$|\b(?:if|when|whenever|which|shows?)\b[^.;,]*$", re.I)  # right before it: no longer so, or a rule about such cases
+PART = re.compile(r"(?<=[.!?;])\s+|\n+")
+
 
 def verb(word: str) -> str:
     """reads -> read, says -> say, tries -> try, publishes -> publish. Any other word comes back as it is."""
@@ -70,6 +79,28 @@ def question(text: str, seat: re.Pattern[str] | None) -> str:
     """The one question in an ask, when it reads on its own. Two questions are a bundle, which has no title."""
     asked = [s for s in re.split(r"(?<=[.!?:])\s+", " ".join(text.split())) if s.endswith("?")]
     return asked[0] if len(asked) == 1 and readable(asked[0], seat) else ""
+
+
+def owed(by: str) -> re.Pattern[str]:
+    """How a report says in passing that it waits on the person, or will after another step: "a push needs Ada's word", "then reed asks Ada". `by` finds the
+    person's name as a name. "On Ada's standing yes" is a yes already given, so a yes alone is not enough."""
+    who = rf"(?-i:{by})"
+    return re.compile(rf"\b(?:needs?|awaiting|awaits|pending|blocked on|wait(?:s|ing)? (?:on|for)|asks?) {who}(?!\w)|\b(?:once|until) {who} (?:has |have )?\w+"
+                      rf"|{who} (?:has not|hasn[’']t|did not|didn[’']t) (?:yet )?(?:said|say|seen|see|answered|answer|approved|approve|confirmed|confirm|decided|decide|picked|pick|agreed|agree|read)\b", re.I)
+
+
+def waits(text: str, mine: re.Pattern[str], seat: re.Pattern[str] | None) -> tuple[str, bool]:
+    """The first sentence in which a report waits on a yes from the person, and whether it names them. "Next: the owner approves the plan" names nobody.
+    A bare "needs approval" beside an agent's name may wait on that agent, so it does not count. A guess from words, so it is only good for a row that says it is one."""
+    for part in PART.split(text):
+        for find in (mine, UNNAMED):
+            m = find.search(part)
+            if not m or OVER.search(part[:m.start()]) or re.search(r"\bany ?more\b", part[m.end():], re.I):
+                continue
+            if find is mine or re.search(rf"\b(?:{OWNER}|you|your)\b", m[0], re.I) or not (seat and seat.search(part)):
+                part = part.replace("**", "").strip(" \t-*•>")
+                return part[:1].upper() + part[1:], find is mine
+    return "", False
 
 
 def many(text: str) -> bool:

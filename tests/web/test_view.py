@@ -546,6 +546,68 @@ class View(unittest.TestCase):
         self.assertEqual((m["target"], m["ask"]), ("reed", False))
         self.assertIn("tz ask ada", m["body"])
 
+    def maybe(self) -> dict[str, dict]:
+        return {r["record"]["key"]: r for r in self.f().needs() if r["kind"] == "maybe"}
+
+    def test_a_report_that_waits_on_the_person_in_passing_may_need_them(self) -> None:
+        said = {  # as agents really wrote them, with the names and the subjects changed
+            "plan/words": "Next: the next seat that works on the docs takes this. Ada has not said yes to the word choices yet, so show them first. Nobody holds it.",
+            "finding/count": "Next: the coordinator asks Ada whether to build the single-row fix.",
+            "handback/rules": "Next: the coordinator, once Ada has seen the review page and confirmed or corrected decision 1 there.",
+            "handback/loose": "- Page fix: a second seat reviews it, then reed asks Ada about a push (handback/page-fix).",
+            "handback/page-fix": "Then a second seat reviews page-fix (1a2b3c4) before any PR; a push needs Ada's word.",
+            "handback/small": "Two commits need Ada's yes before a push, since they change an exit code: 1a2b3c4 and 5d6e7f8.",
+            "handback/quick": "Next: reed asks Ada once for both changes, after 1.2.0 is out; no other seat acts.",
+            "handback/release": "Next: reed publishes the 1.2.0 release once main's own test run passes. The package upload needs Ada's own approval.",
+            "handback/launch": "One test job is still running. nova waits for Ada to say if it may merge like that (status/nova).",
+            "handback/loop": "No real run has been made; that costs money and needs Ada's yes.",
+        }
+        nobody = {
+            "plan/price": "Three price tiers. Proposed, not yet approved.",
+            "proposal/names": "**Next:** the owner picks a name.",
+            "handback/pay": "The plan was built and needs the owner's approval.",
+            "note/upload": "The upload is ready. It needs approval before I push.",
+            "spec/api": "I hold it until you approve.",
+        }
+        self.assertEqual(self.maybe(), {})
+        for key, text in (said | nobody).items():
+            self.d.note("reed", key, text, 0)
+        rows = self.maybe()
+        self.assertEqual(set(rows), {*said, *nobody})
+        self.assertEqual({k for k, r in rows.items() if r["unclear"] == needs.PASSING}, set(said))
+        self.assertEqual({k for k, r in rows.items() if r["unclear"] == needs.NOBODY}, set(nobody))
+        self.assertEqual((rows["handback/loop"]["title"], rows["handback/loop"]["sub"], [o["id"] for o in rows["handback/loop"]["options"]]), ("That costs money and needs Ada's yes.", "From Reed’s report", ["plain", "skip"]))
+        got = self.act(op="send", id=rows["plan/price"]["id"], option="plain")
+        m = self.f().s.messages.messages[got["sent"][0]]
+        self.assertEqual(m["target"], "reed")
+        self.assertIn("does not say whose", m["body"])
+        self.assertIn("handback/pay", {c["key"] for c in self.w.snapshot()["changes"]})  # a guess does not take a report out of the feed
+        self.w.local.apply(dict(op="caught", seq=self.f().s.seq), self.w)
+        self.assertEqual(self.maybe(), {})
+
+    def test_a_yes_already_given_and_a_wait_for_an_agent_do_not_need_the_person(self) -> None:
+        for n, text in enumerate((
+                "Live: the fleet runs 1a2b3c4 since 5:21 PM, one restart, on Ada's standing yes (proposal/ada-updates).", "PR 12 merged as 1a2b3c4, on Ada's yes (proposal/ada-push-page).",
+                "This takes the place of handback/page-link: nothing there waits for Ada any more.", "Nothing to do unless Ada asks.", "It needs approval from kai.", "kai needs approval.", "It no longer needs Ada's yes.",
+                "It was waiting for approval.", "It doesn't need approval.", "No approval needed.", "When a seat needs approval, the page shows a row.", "The form needs the user to sign in.", "Next: the owner can try it.",
+                "Waiting for the owner of a.py.", "Closed. It needs the owner's approval.")):
+            self.d.note("reed", f"handback/n{n}", "Demo record. " * (not text.startswith("Closed")) + text, 0)
+        self.d.note("reed", "status/reed", "It needs the owner's approval.", 0)  # no report
+        self.d.note("reed", "finding/drift-x", "It needs the owner's approval.", 0)
+        self.assertEqual(self.maybe(), {})
+
+    def test_a_report_that_may_need_the_person_leaves_when_it_is_answered_handled_merged_or_replaced(self) -> None:
+        for key in ("said", "handled", "again"):
+            self.d.note("reed", "handback/" + key, "It needs the owner's approval.", 0)
+        self.d.note("reed", "handback/pr", "Opened lab/cli#12. Next: the owner merges #12.", 0)
+        at = {r["key"]: r["address"] for r in self.f().s.claims.claims.values() if r["active"] and r["key"]}
+        self.assertEqual(len(self.maybe()), 4)
+        self.d.ev("claim", dict(kind="decision", id="m1", priority="low", body="Yes.", key="proposal/ada-said", cites=[at["handback/said"]]), "nova")
+        self.d.ev("claim", dict(kind="evidence", id="m2", priority="low", body="Settled in chat.", key="handled/it", cites=[at["handback/handled"]]), "nova")
+        self.d.note("reed", "handback/again", "Pushed.", 0)
+        self.seen("lab/cli#12")
+        self.assertEqual(self.maybe(), {})
+
     def test_reports_that_wait_on_the_same_go_are_one_row_and_other_steps_stay_apart(self) -> None:
         self.d.note("reed", "handback/a", "Ready. Next: Ada lifts the freeze.", 0)
         self.d.note("nova", "handback/b", "Built. Next: Ada lifts the freeze.", 0)
