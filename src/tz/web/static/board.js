@@ -487,6 +487,7 @@ document.addEventListener('click', e => { if (e.detail > 1 && e.target.closest('
 function part(label, n, lines, more, head) {
   return h('section', { 'aria-label': label }, head || h('div', { class: 'sec' }, h('h2', { class: 'label', text: label }), n ? h('span', { class: 'n', text: n }) : null), h('ol', { class: 'lines' }, lines), more);
 }
+const NONE = 'No questions for you';   // the page knows only the questions it can read, so it never says that nothing needs the person
 const blank = text => h('li', { class: 'none', text });
 function viewNow() {
   const asks = decisions(), n = asks.length, work = working(), fly = inFlight(), going = flying.filter(c => c.state === 'waiting' || c.off && c.state === 'sending'), c = W.coordinator, off = W.aside;
@@ -494,8 +495,9 @@ function viewNow() {
     W.handled.length ? plural(W.handled.length, 'thing') + ' handled without you' : '', c ? { active: 'the coordinator is working', quiet: 'the coordinator is quiet' }[c.state] || (c.driver ? 'the coordinator starts when it is asked' : 'no coordinator is running') : ''].filter(Boolean);
   if (W.start && !n) return firstAgent(W.start);
   const restore = off.length ? btn('Restore ' + off.length + ' set aside', 'link rest', async () => { for (const id of off) await save({ op: 'aside', id, on: false }); }, { 'data-fid': 'restore' }) : null;
-  return [h('h1', { id: 'status', text: n ? plural(n, 'thing') + (n === 1 ? ' needs you' : ' need you') : 'Nothing needs you' }), h('p', { id: 'statusSub', text: sub.join(' · ') }), dialNote(), readsFor(),
+  return [h('h1', { id: 'status', text: n ? plural(n, 'thing') + (n === 1 ? ' needs you' : ' need you') : NONE }), h('p', { id: 'statusSub', text: sub.join(' · ') }), dialNote(), readsFor(),
     n || restore ? part('Needs you', n, asks.map(needLine), restore) : null,
+    !n ? h('p', { class: 'names' }, 'A report can still wait on you in words this page does not know. ', h('a', { class: 'link', href: '#/activity', 'data-fid': 'latest', text: 'Read the latest reports' })) : null,
     nudgeLines(W.needs.filter(isNudge)), unclearLines(W.needs.filter(r => r.unclear)),
     fly.length + going.length ? part('Sent, waiting to land', fly.length + going.length, [...going.map(flyLine), ...fly.map(sentLine)]) : null,
     part('Working now', work.length, work.length ? work.map(workLine) : blank('Nobody is working right now.')),
@@ -506,7 +508,7 @@ function viewNow() {
 function viewHome() {
   if (!atHome()) return firstAgent(W.start);
   const n = decisions().length;
-  return [h('h1', { id: 'status', class: n ? 'waits' : null }, h('a', { href: '#/needs', 'data-fid': 'calls' }, n ? [plural(n, 'thing') + (n === 1 ? ' needs your call' : ' need your call'), h('span', { class: 'arrow', 'aria-hidden': 'true', text: '\u00a0›' })] : 'Nothing needs you')), switches(), fleetTile(), chatPart()];
+  return [h('h1', { id: 'status', class: n ? 'waits' : null }, h('a', { href: '#/needs', 'data-fid': 'calls' }, n ? [plural(n, 'thing') + (n === 1 ? ' needs your call' : ' need your call'), h('span', { class: 'arrow', 'aria-hidden': 'true', text: '\u00a0›' })] : NONE)), switches(), fleetTile(), chatPart()];
 }
 const setBy = (by, at) => at ? 'Set by ' + (by === W.me ? 'you' : by) + ' ' + since(at) + '.' : 'Nobody has set it yet.';
 // A tile says its name, on or off, and what that means now. Who set it shows on hover, and in the panel. Both switches are rule/ records, so a seat that may not steer is offered nothing to press.
