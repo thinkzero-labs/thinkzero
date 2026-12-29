@@ -1217,7 +1217,10 @@ def run_put(
         if hint:
             to = key.split("/")[1] if key.startswith("ask/") and not told else ""  # the shape of a question to a seat, which only tz ask delivers
             untold = valid_name(to) and to != _held_agent(name, home)
-            next_step(f'tz ask {to} "..." to ask {to}. This record told nobody' if untold else watch_offer(key, fact) or f"tz get {key}")
+            if not untold and (offer := ask_offer(name, home, key, fact)):
+                print(f"next: {offer}", file=out) if out is not None else next_step(offer)  # an agent on MCP sees only `out`
+            else:
+                next_step(f'tz ask {to} "..." to ask {to}. This record told nobody' if untold else watch_offer(key, fact) or f"tz get {key}")
     except Exception as err:
         why = str(err)
         if about is None and len(scopes) > 64 and 'about must be a list of up to 64' in why:
@@ -1239,6 +1242,28 @@ def run_put(
                 return fail("put", f"{key} was written by {writer}. Only {writer}, or a seat that may steer, can replace it", f"tz put {key}-2 ... for a record of your own, or tz ask {writer} 'please update {key}'", out)
         return fail("put", err, _way_out(err, f"tz put {key} ... --cites <tz:// address>" if "cites" in why else "tz put -h", fleet, home), out)
     return 0
+
+
+def ask_offer(name: str, home: str | None, key: str, fact: str) -> str:
+    """A report that says it waits on the person asks nobody. The ask that would, for a writer who has no question open to them. "" for any other
+    report, and when something could not be read: this is a hint, and the record is already written."""
+    from ..daemon.autostart import person_names
+    from .waits import REPORTS, asks_already, waits_on
+
+    if not key.startswith(REPORTS) or not (hit := waits_on(fact, names := person_names(name, home))) or asks_already(key, fact, names):
+        return ""
+    try:
+        me = _held_agent(name, home)
+        if me.lower() in names:
+            return ""
+        for who in {*names, hit[0], "human"}:
+            if any(row.get("status") == "active" for row in _find(name, home, {"key": f"ask/{who}/{me}-*", "limit": 20})):
+                return ""
+        seats = {str(r.get("name")).lower() for r in _ok(_rpc(name, home, [("agents", {"all": True})])[0]) or [] if isinstance(r, dict)}
+    except Exception:
+        return ""
+    to = hit[0] if hit[0] in seats else names[0]  # a name nobody sits under, such as a first name: the seat the person reads as comes first in `names`
+    return f'tz ask {to} "..." --title "..." --waits "..." if this waits on {to}: "{_clean(hit[1], 120)}". A report asks nobody'
 
 
 def watch_offer(key: str, fact: str) -> str:

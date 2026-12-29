@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from tz.cli.handoff import fold as handoff_state
+from tz.cli.waits import turn_of
 from tz.core.fleet import State
 from tz.core.log import scan_bytes
 from tz.core.types import SYSTEM_NAMES
@@ -180,13 +181,7 @@ class World:
         self.opens = re.compile(rf"^(?:waiting (?:on|for) {who}|needs {who}|blocked on {who}|{who} please|for {who}:|approval needed from {who})", re.I)
         # Dana, McAllen or @dana, and a seat name that is not a first name as it is written. "Next: mark it ready" is no name, and "human" is too plain a word.
         by = "(?:" + "|".join(["(?![a-z])(?i:" + re.escape(self.called) + ")", "@(?i:" + "|".join(re.escape(p) for p in (me, self.called)) + ")", *([re.escape(me)] if me.lower() != self.called else [])]) + ")"
-        mark = r"(?i:next(?: actor| step)?|who acts(?: next)?)"
-        # A handback says who acts next, in one marked place: "Next: Dana merges #7", "Who acts: Dana, ...", "Dana acts next: ...".
-        # "on Dana's word" is history, "Next: review, then Dana merges" is somebody else's turn, "Dana can try it" is an offer.
-        # "Open for Dana: ..." and "Waiting on Dana: ..." count only with the colon that says what for. The mark may sit in a list or in bold.
-        self.turn = re.compile(rf"(?:^[ \t]*(?:[-*•>] +)?|(?<=[.;!?\n] ))(?:\*\*)?(?:{mark}(?::(?:\*\*)? *|\*\*: *| is ){by}(?:(?:'s|’s)(?= *:)|\b(?!'|’| (?:can|may|could|might|does not|doesn[’']t|need not|is done)\b))|{by} acts next\b"
-                               rf"|(?i:(?:waiting|waits) on|(?:open|left) for|needs) {by}(?::(?:\*\*)?|\*\*:)(?![ *(]*(?i:none|nothing|n/a|no open)\b))"
-                               r"[^\n;]*?(?=\.\s|[;\n]|\.?$)", re.M)
+        self.turn = re.compile(turn_of(by), re.M)
         self.settled = re.compile(rf"(?:already approved|no longer waiting|{who} approved|approval received|approved by {who})", re.I)
 
     def reset(self) -> None:

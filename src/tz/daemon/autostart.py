@@ -141,6 +141,30 @@ def person_seats(fleet: str, home: str | None = None) -> tuple[str, ...]:
     return tuple(dict.fromkeys(name for name in (kept, os_user()) if name))
 
 
+def first_name() -> str:
+    """What agents may call the person at this computer: "ada" when the seat is `adalovelace`. It may be someone else's name, so the page asks before it reads for it."""
+    try:
+        import pwd
+
+        return (pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0].split() or [""])[0].lower()
+    except (ImportError, KeyError, OSError):
+        return ""
+
+
+def person_names(fleet: str, home: str | None = None) -> tuple[str, ...]:
+    """What agents may call the person at this computer in their notes, lower case: the name they gave the Fleet page, their seats and their first name.
+    Good for a hint to an agent only. It gives nobody the person's say."""
+    from .paths import fleet_log_path
+
+    try:
+        with open(os.path.join(os.path.dirname(fleet_log_path(fleet, home)), "page.json"), encoding="utf-8") as f:
+            also = json.load(f)["also"]
+    except (OSError, ValueError, KeyError, TypeError, RecursionError):
+        also = ""
+    names = [*person_seats(fleet, home), also if isinstance(also, str) else "", first_name()]
+    return tuple(dict.fromkeys(n.lower() for n in names if len(n) > 1 and valid_name(n) and n.lower() not in {"human", "root", "user", "admin", *SYSTEM_NAMES}))
+
+
 def person_name() -> str | None:
     """The seat name of the person at a bare terminal: the OS user name. None for anything that is not a person typing.
 

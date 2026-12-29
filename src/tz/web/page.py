@@ -1121,7 +1121,7 @@ def make(port: int = 0, *, demo: bool = False, fleet: str = "tz", home: str | No
          state: str | Path | None = None) -> Any:
     """A server bound to loopback, not yet serving. Port 0 picks a free one at random."""
     from tz.cli.wake import driven, waiting
-    from tz.daemon.autostart import person_seats
+    from tz.daemon.autostart import first_name, person_seats
     from tz.daemon.paths import fleet_log_path
     from tz.daemon.remote import link_of
 
@@ -1175,16 +1175,6 @@ def be(fleet: str, home: str | None, me: str) -> bool:
     local = Local(log.parent / "page.json")
     local.save(local.load() | dict(me=me))
     return True
-
-
-def first_name() -> str:
-    """What agents may call the person at this computer: "ada" when the seat is `adalovelace`. The page asks before it reads for it, since it may be someone else's name."""
-    try:
-        import pwd
-
-        return (pwd.getpwuid(os.getuid()).pw_gecos.split(",")[0].split() or [""])[0].lower()
-    except (ImportError, KeyError, OSError):
-        return ""
 
 
 def run(fleet: str | None, home: str | None, *, demo: bool = False, port: int | None = None, me: str | None = None, only: list[str] | None = None, show: bool = True) -> int:
