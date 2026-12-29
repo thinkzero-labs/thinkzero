@@ -19,12 +19,9 @@ from tz.core.types import SYSTEM_NAMES
 from tz.ui.seat_state import _WORK_KINDS, seat_states
 from tz.ui.top import _ask_parts, _ts
 
-from . import plain
-
 DAY = 86400
 KEY = re.compile(r"^[\w./-]{1,145}$", re.ASCII)
 DONE = re.compile(r"^(?:closed|resolved|settled|withdrawn|cancelled|superseded|fixed)\b", re.I)
-WAITING = ("handback/", "plan/", "proposal/", "finding/", "note/", "spec/")  # the records in which an agent says in passing that it waits on a yes
 KINDS = {"finding": "Finding", "handback": "Report", "change": "Change", "run": "Run", "handoff": "Handoff", "steer": "Direction"}
 # The words after a secret-sounding word go, assigned or not. The lead-in is bounded so one long word cannot stall the page.
 _SECRET = re.compile(
@@ -183,7 +180,6 @@ class World:
         self.opens = re.compile(rf"^(?:waiting (?:on|for) {who}|needs {who}|blocked on {who}|{who} please|for {who}:|approval needed from {who})", re.I)
         # Dana, McAllen or @dana, and a seat name that is not a first name as it is written. "Next: mark it ready" is no name, and "human" is too plain a word.
         by = "(?:" + "|".join(["(?![a-z])(?i:" + re.escape(self.called) + ")", "@(?i:" + "|".join(re.escape(p) for p in (me, self.called)) + ")", *([re.escape(me)] if me.lower() != self.called else [])]) + ")"
-        self.owed = plain.owed(by)
         mark = r"(?i:next(?: actor| step)?|who acts(?: next)?)"
         # A handback says who acts next, in one marked place: "Next: Dana merges #7", "Who acts: Dana, ...", "Dana acts next: ...".
         # "on Dana's word" is history, "Next: review, then Dana merges" is somebody else's turn, "Dana can try it" is an offer.
@@ -342,37 +338,26 @@ class World:
         done = {r["key"] for r in active if r["key"].startswith(("ask/", "needs/", "request/", "handoff/")) and over(r)}  # the person's recorded answer cites the question
         actions = [a for a in actions if a["key"] not in done]
         settled = [r for r in active if r["key"].startswith("handled/")]  # shown as handled, so a row that one of these settles never just vanishes
-        settles = lambda r: any(r["address"] in p["cites"] and p["seq"] > r["seq"] for p in settled)
-
-        def landed(r: dict[str, Any], turn: str) -> bool:
+        for key, (r, turn, more) in asks.items():  # the person's turn, unless the log shows it is over
             whole = {pr for pr in re.findall(r"[\w.-]+/[\w.-]+#\d+\b", r["body"])}
             prs = re.findall(r"(?:[\w.-]+/)*[\w.-]*#\d+\b", turn)  # another repo has a #12 too: a watch counts only for owner/repo#12, which the handback may say once and then shorten
             long = {pr: named[0] for pr in prs if len(named := [w for w in whole if w.endswith(pr)]) == 1}
             # Only what tz itself saw land counts. A report's own "#12 merged as a1b2c3d" does not: it may be a local merge, another repository's number or a plan, and no list of words tells them apart
-            return bool(prs) and all(pr in long and {f"{long[pr]} is merged", f"{long[pr]} is merged".lower()} & merged for pr in prs)
-
-        for key, (r, turn, more) in asks.items():  # the person's turn, unless the log shows it is over
-            if not landed(r, turn) and not settles(r) and not over(r):
+            landed = prs and all(pr in long and {f"{long[pr]} is merged", f"{long[pr]} is merged".lower()} & merged for pr in prs)
+            settles = any(r["address"] in p["cites"] and p["seq"] > r["seq"] for p in settled)
+            if not landed and not settles and not over(r):
                 actions = [a for a in actions if a["key"] != key] + [dict(notes[key], turn=turn, more=more)]
-        had, seats = {a["key"] for a in actions}, plain.names([a for a in {*s.seats.agents, "coordinator"} if a.lower() not in people | {self.called}])
-        for r in active:  # what says in other words that it waits on the person, or on a yes without saying whose. Without a row the page would look as if nothing did
-            key, body = r["key"], r["body"]
-            if not key.startswith(WAITING) or key in had or r in said or key.startswith(("proposal/auto-", "finding/drift-", "finding/stuck-")) or r["agent"].lower() in people or not isinstance(body, str) or now - _ts(r["t"], 0) > 7 * DAY:
-                continue
-            words, named = plain.waits(body, self.owed, seats)
-            if words and not DONE.match(body.strip()) and not landed(r, words) and not settles(r) and not over(r):
-                actions.append(self.info(key, r["agent"], r["seq"], r["t"], body, KINDS.get(key.split("/")[0], "Plan"), topics) | dict(maybe=safe(words, 400), named=named))
         connect(notes, {r["key"]: r for r in active})
         actions.sort(key=lambda a: -a["seq"])
         for it in actions:
             refs = re.findall(r"(?:finding|handback|run)/[\w.-]+", it["body"])
             it["references"] = [dict(key=k, body=notes[k]["body"]) for k in refs[:3] if k in notes and k != it["key"]]
-        linked = {k["key"] for a in actions if not a.get("maybe") for k in a["references"]}  # a guess hides nothing
+        linked = {k["key"] for a in actions for k in a["references"]}
         actions = [a for a in actions if a["key"] not in linked or a.get("turn") or a["kind"] in ("Task", "Decision")]
         seen: set[tuple[str, str]] = set()
         events = []
         for it in feed:  # a handback and a change note often report the very same merge
-            if any(it["key"] == a["key"] and not a.get("maybe") for a in actions):  # that one is a guess, so the report stays in the feed too
+            if any(it["key"] == a["key"] for a in actions):
                 continue
             m = re.search(r"\bPR #?(\d+) (?:is on main|merged)", it["body"], re.I)
             token = (it["seat"], m[1] if m else it["title"])

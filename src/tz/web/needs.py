@@ -31,12 +31,10 @@ QUIET_S = 15 * 60  # a seat's state is wake.seat_state's. This only says when a 
 SPAN_S = 2 * 3600  # how far back the agent timeline goes
 COORDINATOR = "coordinator"  # the fixed seat that takes work a quiet seat may have dropped
 PREFIX = "fleet:"
-KINDS = ("answer", "record", "thread", "turn", "yours", "handoff", "sync", "mention", "maybe", "reply")  # what the list shows first
+KINDS = ("answer", "record", "thread", "turn", "yours", "handoff", "sync", "mention", "reply")  # what the list shows first
 ADDRESSED = re.compile(r"(?:ask|needs|request|task|handoff)/")
 NOTE = re.compile(rf"(?!finding/(?:drift|stuck)-)(?:{'|'.join(REPORTS)})/\S+ from \S+: ")  # how tz tells a seat of a new record. The page shows no drift or stuck finding as a report, so those notes stay messages
 TALK = 60  # messages kept per agent
-NOBODY = "It waits on a yes and does not say whose."
-PASSING = "It says that it waits on you, now or after another step."
 SKIP = dict(id="skip", label="Set aside", messages=[])  # sends nothing: the row goes aside on this machine
 AWAY = 7  # days that an answer the dial gave stays on the page
 FREEZE = "rule/code-freeze"  # the one switch the page sets, as tz reads it: "on: <the rule>" or "off" (docs/operations.md)
@@ -296,7 +294,7 @@ class Fleet:
                                   refs=[f"tz://{self.s.fleet_name}/msg/{i['mid']}" for i in (last, end)], options=[SKIP]), f"{t['id']}:{t['latest']}:{why}"))
         for it in self.records:
             key, asked = it["key"], ADDRESSED.match(it["key"])  # a status that only names the person is a guess
-            if ((turn := it.get("turn")) or it.get("maybe")) and it["seq"] <= self.caught:
+            if (turn := it.get("turn")) and it["seq"] <= self.caught:
                 continue  # read from text, so a Catch up after it settles it. A real ask stays until it is answered
             r = self.s.claims.claims.get(self.s.claims.by_board_key.get((None, key)) or "") or {}
             # The record tz ask wrote beside its message is that ask. Any other record that cites an ask is its own thing.
@@ -308,12 +306,12 @@ class Fleet:
             if answers and (yes := says.pop("recommend")):
                 answers.insert(0, answers[0] | dict(id="yes", label="Yes", key="y", write=False, messages=[m | dict(text=f"{m['text']}Yes: {yes}") for m in answers[0]["messages"]], record=answers[0]["record"] | dict(text=f"{answers[0]['record']['text']}Yes: {yes}")))
             if turn or not asked:
-                says |= dict(unclear=says["unclear"] or ("" if turn else (PASSING if it["named"] else NOBODY) if it.get("maybe") else "It only names you."))
+                says |= dict(unclear=says["unclear"] or ("" if turn else "It only names you."))
                 if says["unclear"] and there:
                     answers.append(self.unclear(it))
-            said = turn or asked or it.get("maybe") or next((p for p in re.split(r"(?<=[.!?])\s+", it["body"]) if self.owed.search(p)), "")
-            rows.append(seal(dict(kind="turn" if turn else "record" if asked else "maybe" if it.get("maybe") else "mention", title=(says.pop("title") if turn or asked else "") or (it["title"] if asked or not said else safe(said, 119)), at=it["at"], seats=[it["seat"]], project=it["channel"],
-                                  sub=told if turn or asked or it.get("maybe") else f"{it['name']} names you. That is a guess from its words", record=it, **{k: v for k, v in says.items() if k not in ("title", "recommend")},
+            said = turn or asked or next((p for p in re.split(r"(?<=[.!?])\s+", it["body"]) if self.owed.search(p)), "")
+            rows.append(seal(dict(kind="turn" if turn else "record" if asked else "mention", title=(says.pop("title") if turn or asked else "") or (it["title"] if asked or not said else safe(said, 119)), at=it["at"], seats=[it["seat"]], project=it["channel"],
+                                  sub=told if turn or asked else f"{it['name']} names you. That is a guess from its words", record=it, **{k: v for k, v in says.items() if k not in ("title", "recommend")},
                                   href="#/r/" + key[5:] if key.startswith("task/") else "", refs=[r.get("address") or key, key, *asks], was=f"n:{it['seq']}", options=[*answers, SKIP]), f"{key}:{it['seq']}"))
         return self.one_go(sorted(rows, key=lambda r: -r["at"]))
 
@@ -352,10 +350,8 @@ class Fleet:
         return [dict(id="answer", write=True, label="Answer", messages=msgs, record=record)]
 
     def unclear(self, it: dict[str, Any]) -> dict[str, Any]:
-        """Send it back: the seat that wrote it, or the coordinator when that one has closed, puts it plainly, or says that it is not the person's."""
-        words = (f"{it['key']} waits on a yes and does not say whose. If it is mine, ask me one question at a time, in words that someone outside the work understands: "
-                 f"tz ask {self.called} \"...\" --title \"...\" --waits \"...\". If it is not, file it again and name who acts next.") if it.get("maybe") and not it["named"] else (
-                 f"{it['key']} names me, but I can't tell what you need from me. If something still waits on me, ask me one question at a time, in words that someone outside the work understands: "
+        """Send it back: the seat that wrote it, or the coordinator when that one has closed, puts it plainly or takes the person's name off it."""
+        words = (f"{it['key']} names me, but I can't tell what you need from me. If something still waits on me, ask me one question at a time, in words that someone outside the work understands: "
                  f"tz ask {self.called} \"...\" --title \"...\" --waits \"...\". If nothing does, file it again without my name.")
         gone = self.closed(it["seat"]) and it["seat"] != COORDINATOR
         return dict(id="plain", label="Ask for a plain question", messages=[dict(to=self.target(COORDINATOR), ask=True, text=f"{it['seat']} has closed, so this comes to you. {words}") if gone else dict(to=self.target(it["seat"]), text=words)])

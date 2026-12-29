@@ -403,8 +403,8 @@ SCENES: dict[str, dict[str, object]] = {
         sends=0, landed=0, same=True),
     "a note that may need you is said in the sidebar": dict(
         sends=0, landed=0, more='1 note may need you', opens=True),
-    "home says what it knows and no more": dict(
-        sends=0, landed=0, some='6 things need your call\xa0›', notes='1 note may need you\xa0›', opens=True, list='1 note may need you', none='No questions for you', more='Read the latest reports', home='No questions for you'),
+    "with no question the page does not say that nothing needs you": dict(
+        sends=0, landed=0, some=['6 things need your call\xa0›', '6 things need you', None], none=['No questions for you', 'No questions for you', 'Read the latest reports'], to='#/activity'),
 }
 
 

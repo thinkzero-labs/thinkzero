@@ -2,7 +2,7 @@
 // The home, Needs you, Agents and Activity, and the panel that shows what a choice sends. fleet.js reads the log (W), routes and renders.
 // What needs you is decided in needs.py. A send goes from the person's seat, with no wake.
 const BOARD = ['now', 'agents', 'activity', 'agent', 'home'], PAGES = ['home', 'now', 'agents', 'activity'], PATH = { home: '', now: 'needs' };   // PAGES: what the arrow keys go through
-const KIND = { answer: 'Asked you', record: 'Asked you', thread: 'Stopped', turn: 'Your turn', handoff: 'Quiet', sync: 'Missed', yours: 'You hold it', mention: 'Names you', maybe: 'May need you', reply: 'Replied', dial: 'Autopilot', switch: 'Code freeze', auto: 'Answered without you' };
+const KIND = { answer: 'Asked you', record: 'Asked you', thread: 'Stopped', turn: 'Your turn', handoff: 'Quiet', sync: 'Missed', yours: 'You hold it', mention: 'Names you', reply: 'Replied', dial: 'Autopilot', switch: 'Code freeze', auto: 'Answered without you' };
 const LIFE = { active: 'Active', quiet: 'Quiet · unknown', closed: 'Closed', absent: 'Not here' };
 const RANK = { active: 0, quiet: 1, closed: 2, absent: 3 };
 // Agents have colors by harness, as the design system's agent tokens. Unknown harness: plain ink.
@@ -487,19 +487,18 @@ document.addEventListener('click', e => { if (e.detail > 1 && e.target.closest('
 function part(label, n, lines, more, head) {
   return h('section', { 'aria-label': label }, head || h('div', { class: 'sec' }, h('h2', { class: 'label', text: label }), n ? h('span', { class: 'n', text: n }) : null), h('ol', { class: 'lines' }, lines), more);
 }
-// The page reads the log, so it never says that nothing needs the person: only that no question is there, or how many notes may hold one.
-const mayNeed = n => plural(n, 'note') + ' may need you';
+const NONE = 'No questions for you';   // the page knows only the questions it can read, so it never says that nothing needs the person
 const blank = text => h('li', { class: 'none', text });
 function viewNow() {
-  const asks = decisions(), n = asks.length, maybe = W.needs.filter(r => r.unclear), work = working(), fly = inFlight(), going = flying.filter(c => c.state === 'waiting' || c.off && c.state === 'sending'), c = W.coordinator, off = W.aside;
+  const asks = decisions(), n = asks.length, work = working(), fly = inFlight(), going = flying.filter(c => c.state === 'waiting' || c.off && c.state === 'sending'), c = W.coordinator, off = W.aside;
   const sub = [plural(work.length, 'agent') + ' working', fly.length ? fly.length + ' sent, waiting to land' : '',
     W.handled.length ? plural(W.handled.length, 'thing') + ' handled without you' : '', c ? { active: 'the coordinator is working', quiet: 'the coordinator is quiet' }[c.state] || (c.driver ? 'the coordinator starts when it is asked' : 'no coordinator is running') : ''].filter(Boolean);
   if (W.start && !n) return firstAgent(W.start);
   const restore = off.length ? btn('Restore ' + off.length + ' set aside', 'link rest', async () => { for (const id of off) await save({ op: 'aside', id, on: false }); }, { 'data-fid': 'restore' }) : null;
-  return [h('h1', { id: 'status', text: n ? plural(n, 'thing') + (n === 1 ? ' needs you' : ' need you') : maybe.length ? mayNeed(maybe.length) : 'No questions for you' }), h('p', { id: 'statusSub', text: sub.join(' · ') }), dialNote(), readsFor(),
+  return [h('h1', { id: 'status', text: n ? plural(n, 'thing') + (n === 1 ? ' needs you' : ' need you') : NONE }), h('p', { id: 'statusSub', text: sub.join(' · ') }), dialNote(), readsFor(),
     n || restore ? part('Needs you', n, asks.map(needLine), restore) : null,
-    !n && !maybe.length ? h('p', { class: 'names' }, 'A report can still wait on you in words this page does not know. ', h('a', { class: 'link', href: '#/activity', 'data-fid': 'latest', text: 'Read the latest reports' })) : null,
-    nudgeLines(W.needs.filter(isNudge)), unclearLines(maybe),
+    !n ? h('p', { class: 'names' }, 'A report can still wait on you in words this page does not know. ', h('a', { class: 'link', href: '#/activity', 'data-fid': 'latest', text: 'Read the latest reports' })) : null,
+    nudgeLines(W.needs.filter(isNudge)), unclearLines(W.needs.filter(r => r.unclear)),
     fly.length + going.length ? part('Sent, waiting to land', fly.length + going.length, [...going.map(flyLine), ...fly.map(sentLine)]) : null,
     part('Working now', work.length, work.length ? work.map(workLine) : blank('Nobody is working right now.')),
     requestLines(),
@@ -508,8 +507,8 @@ function viewNow() {
 // ---------- the home: what needs the person as one link, two switches, the fleet at a glance, and one conversation with the coordinator
 function viewHome() {
   if (!atHome()) return firstAgent(W.start);
-  const n = decisions().length, maybe = W.needs.filter(r => r.unclear).length, more = h('span', { class: 'arrow', 'aria-hidden': 'true', text: '\u00a0›' });
-  return [h('h1', { id: 'status', class: n || maybe ? 'waits' : null }, h('a', { href: '#/needs', 'data-fid': 'calls', onclick: () => { if (!n && maybe) ui.open.unclear = true; } }, n ? [plural(n, 'thing') + (n === 1 ? ' needs your call' : ' need your call'), more] : maybe ? [mayNeed(maybe), more] : 'No questions for you')), switches(), fleetTile(), chatPart()];
+  const n = decisions().length;
+  return [h('h1', { id: 'status', class: n ? 'waits' : null }, h('a', { href: '#/needs', 'data-fid': 'calls' }, n ? [plural(n, 'thing') + (n === 1 ? ' needs your call' : ' need your call'), h('span', { class: 'arrow', 'aria-hidden': 'true', text: '\u00a0›' })] : NONE)), switches(), fleetTile(), chatPart()];
 }
 const setBy = (by, at) => at ? 'Set by ' + (by === W.me ? 'you' : by) + ' ' + since(at) + '.' : 'Nobody has set it yet.';
 // A tile says its name, on or off, and what that means now. Who set it shows on hover, and in the panel. Both switches are rule/ records, so a seat that may not steer is offered nothing to press.
@@ -599,7 +598,7 @@ function nudgeLines(rows) {
   const q = rows.filter(r => r.kind === 'handoff').length, m = rows.length - q;
   return rows.length ? fold('nudges', 'Can wait', [q ? plural(q, 'quiet agent') + ' holding work' : '', m ? plural(m, 'missed change') : ''].filter(Boolean).join(', '), () => h('ol', { class: 'lines' }, rows.map(needLine))) : null;
 }
-const unclearLines = rows => rows.length ? fold('unclear', 'Not clear yet', mayNeed(rows.length) + ' but ' + (rows.length === 1 ? 'does' : 'do') + ' not say plainly what you should do', () => h('ol', { class: 'lines' }, rows.map(needLine))) : null;
+const unclearLines = rows => rows.length ? fold('unclear', 'Not clear yet', plural(rows.length, 'note') + (rows.length === 1 ? ' names you but does' : ' name you but do') + ' not say plainly what you should do', () => h('ol', { class: 'lines' }, rows.map(needLine))) : null;
 function readsFor() {   // the names a record can use for the person. A name counts only once they said it is theirs
   const l = W.local, set = async name => { if (await save({ op: 'also', name })) { ui.also = null; render(); } }, ask = text => btn(text, 'link', () => { ui.also = l.also || ''; render(); }, { 'data-fid': 'also' });
   if (ui.also != null) return h('div', { class: 'inline names' }, h('input', { type: 'text', maxlength: 32, value: ui.also, 'aria-label': 'What agents call you', placeholder: 'What agents call you', 'data-fid': 'alsoname', oninput: e => { ui.also = e.target.value; },

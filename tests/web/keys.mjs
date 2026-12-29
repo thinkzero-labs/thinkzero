@@ -1308,11 +1308,10 @@ await scene('a press in the list is not lost when the page draws again', async p
 await scene('a note that may need you is said in the sidebar', async p => {
   p.run('ui.open.unclear = false'); const e = rail(p).querySelector('a.notes'); await p.click(e); return { more: e.textContent, opens: p.run('ui.open.unclear') };
 });
-await scene('home says what it knows and no more', async p => {
-  const head = () => p.doc.getElementById('status'), at = async f => { p.run('W.needs = W.needs.filter(r => ' + f + '); ui.open.unclear = false; render()'); return head().textContent; };
-  await p.go('#/'); const some = await at('true'), notes = await at('r.unclear'); await p.click(head().querySelector('a')); const opens = p.run('ui.open.unclear');
-  await p.go('#/needs'); const list = await at('r.unclear'), none = await at('false'), more = p.doc.getElementById('main').querySelector('[data-fid="latest"]')?.textContent; await p.go('#/');
-  return { some, notes, opens, list, none, more, home: await at('false') };
+await scene('with no question the page does not say that nothing needs you', async p => {
+  const head = () => p.doc.getElementById('status').textContent, link = () => p.doc.getElementById('main').querySelector('[data-fid="latest"]');
+  const both = async keep => { const out = []; for (const at of ['#/', '#/needs']) { await p.go(at); if (!keep) p.run('W.needs = W.needs.filter(r => !decides(r)); render()'); out.push(head()); } return [...out, link()?.textContent ?? null]; };
+  const some = await both(true), none = await both(false); return { some, none, to: link().getAttribute('href') };
 });
 for (const small of [false, true]) for (const seed of seeds) await scene('random keys, seed ' + seed + (small ? ', small window' : ''), async p => {
   let x = Number(seed) * 2654435761 >>> 0, slow = 0, off = 0;
