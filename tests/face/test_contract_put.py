@@ -1,6 +1,7 @@
 """Contract replacement through real CLI clients and a temporary program fleet."""
 
 import json
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -82,6 +83,16 @@ class TestContractPut(WorldTest):
         self.assertIn(new["address"], winner.stdout)
         self.call("ann", "put", KEY, "back", "--if-seq", str(new["seq"]), code=2)
         self.assertEqual(self.current(), new)
+
+    def test_update_of_a_record_about_no_file_stays_about_no_file(self):
+        subprocess.run(["git", "init", "-q", "."], cwd=self.tmp, check=True, capture_output=True)
+        Path(self.tmp, "unrelated.txt").write_text("changed", encoding="utf-8")
+        put = self.call("ann", "put", KEY, "revised")
+        self.assertNotIn("covers", put.stderr)
+        record = json.loads(self.call("bob", "get", KEY, "--full", "--jsonl").stdout)
+        self.assertEqual((record["body"], record.get("about") or []), ("revised", []))
+        first = self.call("ann", "put", "contract/first", "new")  # no last version: git still supplies the files
+        self.assertIn("unrelated.txt", first.stderr)
 
     def test_private_namesake_is_not_the_public_writer(self):
         self.call("eve", "publish", "private text", "--board", "private", "--key", KEY)
