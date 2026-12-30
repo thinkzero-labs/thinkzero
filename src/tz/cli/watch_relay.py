@@ -192,6 +192,9 @@ class Relay:
             return
         if not hit:
             return
+        if not any(r["key"] == key and r["seq"] == head["seq"] for r in self.store.rows(key)):
+            self.log(sub=key, skip="cancelled or replaced during the check")  # the next pass reads the new record
+            return
         repeat = "every" in spec["when"]
         to = str(spec.get("for") or seat)  # decide() checked it is a seat name
         by = f" Set for you by {seat}." if to != seat else ""

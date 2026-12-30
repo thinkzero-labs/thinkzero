@@ -9,7 +9,7 @@ from tz.cli.broadcast import MARK
 from tz.cli.wake import Mail, worth
 from tz.cli.verbs import watch_offer
 from tz.cli.watch import build_when, decide, describe, ended, offer, pr_in, until_text, validate
-from tz.cli.watch_relay import outside
+from tz.cli.watch_relay import Relay, outside
 
 NOW = 1_800_000_000.0
 SPEC = json.dumps({"when": {"pr": "o/r#70", "is": "merged"}})
@@ -138,6 +138,49 @@ class Outside(unittest.TestCase):
     def test_long_text_is_cut(self):
         self.assertLessEqual(len(outside("word " * 400)), 400)
         self.assertEqual(outside("  "), "")
+
+
+class FakeStore:
+    """One subscription, watch/iris/x. `mid` is what the seat does to it while the source is being checked."""
+
+    def __init__(self, mid=None):
+        self.row, self.body, self.mid, self.notes, self.sent = {"key": "watch/iris/x", "agent": "iris", "seq": 10}, SPEC, mid, [], []
+
+    def pull(self, ref):
+        if self.mid:
+            self.row, self.body = {**self.row, "seq": 11}, self.mid
+        return "o/r", {"merged_at": "2027-01-15T08:00:00Z"}
+
+    def rows(self, prefix, since=None):
+        return [self.row] if self.row["key"].startswith(prefix) else []
+
+    def read(self, rows):
+        return {r["key"]: {**r, "t": "2027-01-15T07:59:00Z", "body": self.body} for r in rows}
+
+    def put(self, key, value):
+        self.notes.append(json.loads(value))
+
+    def send(self, seat, body, wake):
+        self.sent.append(body)
+        return True, "", False
+
+
+class MidPass(unittest.TestCase):
+    def go(self, mid=None):
+        store = FakeStore(mid)
+        relay = Relay(store, store, clock=lambda: NOW)
+        relay.log = lambda **row: None
+        relay.step()
+        return store
+
+    def test_an_untouched_watch_fires(self):
+        store = self.go()
+        self.assertEqual((len(store.sent), store.notes[0]["end"]), (1, "fired"))
+
+    def test_a_watch_cancelled_or_replaced_during_the_check_sends_and_records_nothing(self):
+        for mid in ("cancel: pr o/r#70 is merged", json.dumps({"when": {"pr": "o/r#71", "is": "merged"}})):
+            store = self.go(mid)
+            self.assertEqual((store.sent, store.notes), ([], []), mid)
 
 
 class Quiet(unittest.TestCase):
