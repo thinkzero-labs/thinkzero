@@ -26,6 +26,7 @@ from tz.daemon.lifecycle import (
     not_back,
     stand_status,
     stand_stop,
+    start_daemon,
 )
 
 
@@ -701,6 +702,30 @@ stand.run()
                 proc.stdout.close()
             if proc.stderr is not None:
                 proc.stderr.close()
+
+    def test_failed_background_start_says_why(self) -> None:
+        log_file = os.path.join(self.tmp.name, "up.log")
+
+        def up(source: str) -> str:
+            with self.assertRaises(StandError) as caught:
+                start_daemon(self._write_program("why.py", source), home=self.home, log_file=log_file, wait=30.0)
+            return str(caught.exception)
+
+        # A refusal of several lines comes whole: its first line names the fault, its last only the way out
+        log = Log(os.path.join(self.home, "why", "log.jsonl"))
+        log.append(log.make("why", "fleet.open", {"captains": ["lead"]}, agent="coach"))
+        log.close()
+        said = up("NAME = 'why'\nFLEET = {'captains': ['boss']}\n")
+        self.assertIn(f"(see {log_file})", said)
+        self.assertIn("refusing to reopen", said)
+        self.assertIn("captains: existing=['lead'] != requested=['boss']", said)
+        self.assertIn("--allow-config-change", said)
+
+        # A crash gives its last line, and nothing an older start left in the same log
+        said = up("NAME = 'why'\nFLEET = {'captains': ['lead']}\ndef START(fleet):\n    raise RuntimeError('no disk today')\n")
+        self.assertIn("no disk today", said)
+        self.assertNotIn("Traceback", said)
+        self.assertNotIn("refusing to reopen", said)
 
 
 @unittest.skipUnless(shutil.which("git"), "git is not on PATH")
