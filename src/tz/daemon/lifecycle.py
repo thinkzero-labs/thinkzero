@@ -924,6 +924,7 @@ def start_daemon(
         cmd.append("--allow-config-change")
 
     with open(log_out, "ab") as lf:
+        log_from = lf.tell()
         proc = subprocess.Popen(
             cmd,
             stdin=subprocess.DEVNULL,
@@ -944,7 +945,16 @@ def start_daemon(
         time.sleep(0.03)
     if proc.poll() is None:
         threading.Thread(target=proc.wait, name=f"tz-reap-{prog.name}", daemon=True).start()
-    raise DaemonError(f"failed to start stand daemon for {prog.name!r} (see {log_out})")
+    why = ""
+    try:
+        with open(log_out, "rb") as logf:
+            logf.seek(log_from)  # only what this start wrote, not an older one's lines
+            why = logf.read().decode("utf-8", "replace").strip()
+    except OSError:
+        pass
+    refused = why.rfind("tz up: refused: ")  # a refusal can take several lines, and its first names the fault
+    why = why[refused if refused >= 0 else why.rfind("\n") + 1:]
+    raise DaemonError(f"failed to start stand daemon for {prog.name!r} (see {log_out})" + (f": {why}" if why else ""))
 
 
 # Old names, kept so code written for 2.0 still imports.
