@@ -49,8 +49,8 @@ def _fields(words: list[str]) -> dict[str, str] | str:
     return got
 
 
-def run_thread(fleet: str | None, home: str | None, action: str, name: str | None, sets: list[str], *, json_out: bool = False, out: TextIO | None = None) -> int:
-    """`tz thread [list]`, `tz thread add NAME key=value...` and `tz thread done NAME`."""
+def run_thread(fleet: str | None, home: str | None, action: str, name: str | None, sets: list[str], *, json_out: bool = False, out: TextIO | None = None, into: str | None = None) -> int:
+    """`tz thread [list]`, `tz thread add NAME key=value...`, `tz thread done NAME` and `tz thread folder NAME`."""
     from ..core.log import read_log
     from ..daemon.autostart import auto_join, resolve_repo_fleet
     from ..daemon.paths import fleet_log_path
@@ -58,6 +58,14 @@ def run_thread(fleet: str | None, home: str | None, action: str, name: str | Non
     from .verbs import _held_agent, _ok, _rpc
 
     w = out or sys.stdout
+    if action == "folder":
+        from .thread_folder import NAME_RE, run_folder
+
+        if not name or not NAME_RE.fullmatch(name) or sets:
+            return fail("thread", "folder takes one name: a thread or a seat, in letters, digits, dot, dash or underscore", "tz thread folder homepage", out)
+        return run_folder(fleet, home, name, into=into, json_out=json_out, out=out)
+    if into is not None:
+        return fail("thread", "--out goes with folder", "tz thread folder <name> --out <folder>", out)
     fname = fleet or resolve_repo_fleet()[0]
     path = fleet_log_path(fname, home)
     known = threads_from(read_log(path)[0]) if os.path.isfile(path) else {}

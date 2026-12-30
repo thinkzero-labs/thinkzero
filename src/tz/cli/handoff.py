@@ -605,7 +605,7 @@ def write_mirror(root: str, view: dict[str, Any]) -> bool:
         except FileNotFoundError:
             os.mkdir(folder)
         owner = _owner(folder)
-        if owner is None and set(os.listdir(folder)) - {".gitignore", ".lock"}:
+        if owner is None and set(os.listdir(folder)) - {".gitignore", ".lock", "threads"}:
             return False  # a .tz that was here first
         if owner is not None and owner.get("fleet") != view["fleet"]:
             return False  # another fleet's mirror
