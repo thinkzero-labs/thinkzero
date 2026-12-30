@@ -1185,7 +1185,7 @@ def run_put(
 
     last = _last_version(name, home, key) if about is None and key.startswith(("contract/", "rule/")) else {}  # what a claim prints beside its file
     kept, moved = list(last.get("about") or ()) if last.get("pins") else [], []  # no pin: files git showed as changed then, a guess its author never named
-    scopes = list(about) if about is not None else kept or git_dirty_paths(work)  # [] means about nothing
+    scopes = list(about) if about is not None else kept or ([] if last and not last.get("about") else git_dirty_paths(work))  # [] means about nothing, and a last version about nothing stays so
     if scopes:
         if kept:
             payload["about"], moved = pin_again(claim, last, work)
