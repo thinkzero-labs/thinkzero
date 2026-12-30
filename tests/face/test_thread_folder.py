@@ -19,7 +19,7 @@ import tempfile
 import unittest
 
 from tz.cli.handoff import build, write_mirror
-from tz.cli.thread_folder import BRIEF_MOST, STATE_MOST, may_write, members, render, slug, sync
+from tz.cli.thread_folder import BRIEF_MOST, STATE_MOST, may_write, members, render, slug, stamp, sync
 from tz.core import Fleet
 from tz.core.log import read_log
 
@@ -112,7 +112,7 @@ class RebuildTest(unittest.TestCase):
         events = self.events if events is None else events
         files = render(events, name, "tf")
         self.assertIsNotNone(files, name)
-        return sync(folder, files, name, "tf", int(events[-1]["seq"]), members(events, name))
+        return sync(folder, files, name, "tf", int(events[-1]["seq"]), members(events, name), stamp(events, name))
 
     def test_a_deleted_folder_comes_back_byte_for_byte_for_every_thread(self) -> None:
         same = 0
@@ -177,11 +177,11 @@ class RebuildTest(unittest.TestCase):
         self.assertTrue(brief.startswith("# Export part 5\n\nThread `job-05` of fleet `tf`."))
         self.assertIn("- touches: export/part05/\n", brief)
         self.assertIn("- seat seat05 (claude): build part 5 of the export, worktree wt05, branch job-05\n", brief)
-        self.assertRegex(brief, r"Ship the export before the importer\. \(by lead, seq \d+\)")
-        self.assertRegex(brief, r"- contract/now \(by lead, seq \d+\): Exports are JSON lines, one record a line\.")
+        self.assertRegex(brief, r"Ship the export before the importer\. \(by lead, seq \d+, (?:the same minute|\d+ min earlier)\)")
+        self.assertRegex(brief, r"- contract/now \(by lead, seq \d+, (?:the same minute|\d+ min earlier)\): Exports are JSON lines, one record a line\.")
         self.assertIn("- seat00 holds export/shared.py: part 0 needs a helper", brief)  # the first of the 20 to claim it
-        self.assertRegex(state, r"- part 5 writes its rows \(export/part05/writer\.py\) at 000000000000\. seat05, seq \d+, tz://tf/claim/[0-9a-f]+\n")
-        self.assertRegex(state, r"- handback/job-05 \(by seat05, seq \d+\): Done: writer for part 5\. Next: seat06 reviews it\.")
+        self.assertRegex(state, r"- part 5 writes its rows \(export/part05/writer\.py\) at 000000000000\. seat05, seq \d+, (?:the same minute|\d+ min earlier), tz://tf/claim/[0-9a-f]+\n")
+        self.assertRegex(state, r"- handback/job-05 \(by seat05, seq \d+, (?:the same minute|\d+ min earlier)\): Done: writer for part 5\. Next: seat06 reviews it\.")
         self.assertIn("## Holding\nNo file.\n", state)  # released its own, and came second on the shared one
         self.assertIn("## Owed answers\nNone.\n", state)
         self.assertNotIn("\tseat05\t", scope.replace("\ttouches\tjob-05\t", ""))
@@ -190,7 +190,7 @@ class RebuildTest(unittest.TestCase):
         self.assertRegex(asked, r"\Afrom: seat06\nto: seat05\nid: m\d+\naddress: tz://tf/msg/m\d+\nseq: \d+\nsent: \S+\nask: yes\n\nDoes part 5 keep the header row\?\n\Z")
 
         files = render(self.events, "job-03", "tf")  # opened its mail, answered nothing
-        self.assertRegex(files["state.md"], r"## Owed answers\n- m\d+ from seat04 \(seq \d+\): Does part 3 keep the header row\?\n")
+        self.assertRegex(files["state.md"], r"## Owed answers\n- m\d+ from seat04 \(seq \d+, (?:the same minute|\d+ min earlier)\): Does part 3 keep the header row\?\n")
         files = render(self.events, "job-02", "tf")  # opened nothing
         self.assertEqual(sorted(k.split("/")[0] for k in files if "/" in k), ["inbox", "inbox", "inbox"])
         self.assertIn("- inbox/: 3 messages not opened yet.", files["brief.md"])
@@ -323,9 +323,104 @@ class BudgetTest(unittest.TestCase):
         self.assertTrue(may_write(files["scope"], "docs/intro.md"))
         self.assertIn("- touches: docs/ (not docs/spec/), README.md\n", files["brief.md"])
         self.assertIn("- the guide reads top to bottom. ana, seq 3, ", files["state.md"])  # no sha, so no "at"
-        self.assertIn("- handback/guide-rewrite (by ana, seq 4): Done: the guide. Next: ben reads it.", files["state.md"])
+        self.assertIn("- handback/guide-rewrite (by ana, seq 4, the same minute): Done: the guide. Next: ben reads it.", files["state.md"])
         self.assertNotIn("importer", files["state.md"])  # another seat's handback is not this thread's
-        self.assertIn("- status/ana (by ben, seq 6)", files["state.md"])  # a status goes by its name, whoever wrote it
+        self.assertIn("- status/ana (by ben, seq 6, the same minute)", files["state.md"])  # a status goes by its name, whoever wrote it
+
+
+def on(day: int, clock: str, rec: dict) -> dict:
+    """`rec` as written on that day of December 2026, at that time, UTC."""
+    return rec | {"t": f"2026-12-{day:02d}T{clock}:00.000Z"}
+
+
+class DatesTest(unittest.TestCase):
+    """The folder reads no clock. Every date is a record's own, and every age counts back from the log's last record."""
+
+    def log(self) -> list[dict]:
+        return [on(10, "09:00", claim(1, "ana", "seat/ana", "thread: Guide\nplan: rewrite the guide")),
+                on(11, "09:00", {"seq": 2, "fleet": "big", "kind": "claim", "agent": "lead", "body": {"id": "d2", "key": "steer/now", "kind": "decision", "board": None, "body": json.dumps({"text": "Docs before features."})}}),
+                on(12, "09:00", claim(3, "lead", "contract/now", "Every page names its owner.")),
+                on(12, "10:00", {"seq": 4, "fleet": "big", "kind": "resource.tx", "agent": "ana", "body": {"id": "g1", "op": "acquire", "scope": "docs/guide.md", "board": None, "holder": "ana", "note": "rewrite"}}),
+                on(12, "11:00", claim(5, "ana", "done/ana", json.dumps({"summary": "first half reads top to bottom", "paths": ["docs/guide.md"]}))),
+                on(12, "11:30", claim(6, "ana", "handback/guide", "Done: first half. Next: ben reads it.")),
+                on(13, "08:00", {"seq": 7, "fleet": "big", "kind": "msg", "agent": "ben", "body": {"id": "m1", "target_kind": "name", "target": "ana", "body": "Is the second half coming?", "ask": True, "re": None}}),
+                on(21, "12:00", claim(8, "ben", "note/tests", "the suite is green"))]
+
+    def test_a_thread_nobody_touched_for_nine_days_says_so_and_every_line_has_its_date(self) -> None:
+        files = render(self.log(), "guide", "big")
+        brief, state = files["brief.md"], files["state.md"]
+        self.assertIn("\n\nAs of the log's last record, seq 8, 2026-12-21 12:00 UTC. Idle for 9 d: this thread's last record is seq 6 on 2026-12-12. "
+                      "Check that the task still stands before you act on it: tz brief. Every age here counts back from that record, not from now.\n\n## Task\n", brief)
+        self.assertIn("Docs before features. (by lead, seq 2, 2026-12-11, 10 d earlier)\n", brief)
+        self.assertIn("- contract/now (by lead, seq 3, 2026-12-12, 9 d earlier): Every page names its owner.\n", brief)
+        self.assertTrue(state.startswith("# State of guide\n\nAs of the log's last record, seq 8, 2026-12-21 12:00 UTC.\n\n## Done\n"))
+        self.assertIn("- first half reads top to bottom (docs/guide.md). ana, seq 5, 2026-12-12, 9 d earlier, tz://big/claim/0000000000000005\n", state)
+        self.assertIn("- handback/guide (by ana, seq 6, 2026-12-12, 9 d earlier): Done: first half. Next: ben reads it.\n", state)
+        self.assertIn("- docs/guide.md (ana, seq 4, 2026-12-12, 9 d earlier)\n", state)
+        self.assertIn("- m1 from ben (seq 7, 2026-12-13, 8 d earlier): Is the second half coming?\n", state)
+        self.assertEqual(stamp(self.log(), "guide"), {"seq": 8, "at": "2026-12-21T12:00:00.000Z", "at_ms": 1797854400000, "last_seq": 6, "last_at": "2026-12-12T11:30:00.000Z",
+                                                      "last_ms": 1797075000000, "idle_s": 9 * 86400 + 1800})
+        self.assertEqual(render(self.log(), "guide", "big"), files)  # the same log, the same bytes: nothing here asked what time it is
+
+    def test_a_thread_that_just_wrote_is_not_called_idle_and_ages_within_a_day_drop_the_date(self) -> None:
+        back = self.log() + [on(21, "12:05", claim(9, "ana", "status/ana", "writing the second half"))]
+        brief = render(back, "guide", "big")["brief.md"]
+        self.assertIn("As of the log's last record, seq 9, 2026-12-21 12:05 UTC. This thread's last record is seq 9, the same minute. Every age", brief)
+        self.assertNotIn("Idle for", brief)
+        later = back + [on(21, "17:20", claim(10, "ben", "note/tests", "still green"))]
+        files = render(later, "guide", "big")
+        self.assertIn("seq 10, 2026-12-21 17:20 UTC. This thread's last record is seq 9, 5 h earlier. Every age", files["brief.md"])
+        self.assertIn("- status/ana (by ana, seq 9, 5 h earlier): writing the second half\n", files["state.md"])
+        day = later + [on(22, "12:05", claim(11, "ben", "note/tests", "green again"))]  # a full day with no record of its own
+        self.assertIn("Idle for 1 d: this thread's last record is seq 9 on 2026-12-21. Check that the task still stands", render(day, "guide", "big")["brief.md"])
+
+    def test_a_thread_tz_cannot_see_is_dated_by_its_own_note_and_mail_alone_is_not_a_record(self) -> None:
+        ev = [on(10, "09:00", claim(1, "lead", "thread/site", "title: Rewrite the homepage\ntouches: site/\nwhere: cloud")),
+              on(14, "09:00", claim(2, "lead", "handback/site", "Branch pushed. Next: a seat opens the pull request.")),
+              on(20, "09:00", {"seq": 3, "fleet": "big", "kind": "msg", "agent": "ben", "body": {"id": "m1", "target_kind": "name", "target": "inbox-only", "body": "anyone there?", "ask": False, "re": None}})]
+        self.assertIn("Idle for 6 d: this thread's last record is seq 2 on 2026-12-14.", render(ev, "site", "big")["brief.md"])
+        self.assertIn("seq 3, 2026-12-20 09:00 UTC. No seat of this thread has written a record. Every age", render(ev, "inbox-only", "big")["brief.md"])
+
+    def test_a_record_with_no_time_or_a_bad_one_prints_no_date(self) -> None:
+        ev = [claim(1, "ana", "seat/ana", "thread: Guide") | {"t": "not a time"}, {k: v for k, v in claim(2, "ana", "handback/guide", "half done").items() if k != "t"}]
+        files = render(ev, "guide", "big")
+        self.assertIn("As of the log's last record, seq 2. This thread's last record is seq 2. Every age", files["brief.md"])
+        self.assertIn("- handback/guide (by ana, seq 2): half done\n", files["state.md"])
+        self.assertEqual((stamp(ev, "guide")["idle_s"], stamp([], "guide")["seq"]), (None, 0))
+
+    def test_the_manifest_says_when_and_the_budget_holds_with_a_date_on_every_line(self) -> None:
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix="tzd", dir=tempfile.gettempdir()))
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        ev = self.log()
+        self.assertIsNone(sync(os.path.join(tmp, "guide"), render(ev, "guide", "big"), "guide", "big", 8, members(ev, "guide"), stamp(ev, "guide")))
+        with open(os.path.join(tmp, "guide", "thread.json"), encoding="utf-8") as f:
+            seen = json.load(f)
+        self.assertEqual({k: seen[k] for k in ("seq", "at", "last_seq", "last_at", "idle_s")}, {"seq": 8, "at": "2026-12-21T12:00:00.000Z", "last_seq": 6, "last_at": "2026-12-12T11:30:00.000Z", "idle_s": 779400})
+        for words in ("migrate the exporter to streaming writes ", "流式写入导出器的迁移工作 "):
+            heavy = BudgetTest().heavy(words)
+            late = heavy + [{"seq": len(heavy) + 1, "t": "2028-01-20T12:00:00.000Z", "fleet": "big", "kind": "claim", "agent": "dee", "body": {"id": "z", "key": "note/z", "kind": "evidence", "board": None, "body": "much later"}}]
+            files = render(late, "big-job", "big")
+            brief, state = files["brief.md"].encode("utf-8"), files["state.md"].encode("utf-8")
+            self.assertLessEqual((len(brief), len(state)), (BRIEF_MOST, STATE_MOST))
+            self.assertLessEqual((len(brief) + len(state)) / 3, 1500)
+            self.assertIn("Idle for 400 d: this thread's last record is seq ", files["brief.md"])
+            for part in ("## Task\n", "## Direction\n", "## Near\n", "## Read next\n- state.md"):
+                self.assertIn(part, files["brief.md"], words)
+            for part in ("2026-12-16, 400 d earlier", "## Done\n- ", "## Handed back\n- ", "## Holding\n- ", "## Owed answers\n- m"):
+                self.assertIn(part, files["state.md"], words)
+
+    def test_a_section_longer_than_its_share_stays_whole_when_the_file_has_room(self) -> None:
+        said = "Done: the first half of the guide, with every page checked against the old one. Next: ben reads it and says what is missing."
+        ev = self.log()[:6] + [on(12, "12:00", claim(7, "ana", "handback/guide-second-half", said)), on(12, "13:00", claim(8, "ana", "handoff/guide-pictures-and-tables", said)),
+                               on(21, "12:00", claim(9, "ben", "note/tests", "the suite is green"))]
+        state = render(ev, "guide", "big")["state.md"]
+        back = state.split("## Handed back\n")[1].split("\n## ")[0]
+        self.assertGreater(len(back.encode("utf-8")), 360)  # more than the section's share, and the file is far under its cap
+        self.assertEqual(back.count("\n- "), 2)
+        self.assertTrue(back.startswith("- handoff/guide-pictures-and-tables (by ana, seq 8, 2026-12-12, 8 d earlier): Done: the first half"))
+        self.assertIn("\n- handback/guide-second-half (by ana, seq 7, 2026-12-12, 9 d earlier): Done: the first half", back)
+        self.assertIn("\n- 1 more: tz get handback/ and tz get handoff/\n", back)
+        self.assertNotIn("cut at", state)
 
 
 class SameFileTest(unittest.TestCase):

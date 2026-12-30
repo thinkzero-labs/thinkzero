@@ -25,7 +25,7 @@ import os
 import re
 import stat
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, TextIO
 
 from ..core.types import overlap_scope
@@ -33,6 +33,7 @@ from ..ui.text import clean_line, clean_multiline, safe_json
 
 FOLDER = "threads"
 MANIFEST = "thread.json"
+IDLE_CAUTION_MS = 86_400_000  # a thread with no record of its own for a day says so in its brief
 BRIEF_MOST, STATE_MOST = 3000, 1500  # UTF-8 bytes. Together 1,500 tokens at three bytes a token, which paths and ids come close to
 MAIL_MOST = 4000  # UTF-8 bytes of one message in its file. The whole text: tz read <address>
 UNREAD_MOST, READ_MOST = 200, 50  # message files kept, newest first
@@ -79,6 +80,15 @@ def _part(title: str, lines: list[str], most: int, more: str) -> str:
     return _cut(f"## {title}\n" + "\n".join(lines) + "\n", most, more)
 
 
+def _page(head: str, parts: list[tuple[str, list[str], int, str]], most: int, more: str) -> str:
+    """A file of `## title` sections in at most `most` bytes. Every section is whole when the file fits. When it does
+    not, each section keeps to its own share, so a long one never pushes another off the page."""
+    whole = "\n".join([head, *(_part(title, lines, most, hint) for title, lines, _, hint in parts)])
+    if len(whole.encode("utf-8")) <= most:
+        return whole
+    return _cut("\n".join([head, *(_part(*part) for part in parts)]), most, more)
+
+
 def members(events: list[dict[str, Any]], name: str) -> list[str]:
     """Pure. The seats that work on thread `name`, sorted."""
     from .cards import cards_from
@@ -95,6 +105,44 @@ def _ms(t: object) -> int | None:
         return None
 
 
+def _day(ms: int) -> str:
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d")
+
+
+def _span(ms: int) -> str:
+    """A length of time in its largest whole unit: 9 d, 5 h, 12 min."""
+    for unit, size in (("d", 86_400_000), ("h", 3_600_000), ("min", 60_000)):
+        if ms >= size:
+            return f"{ms // size} {unit}"
+    return "under a minute"
+
+
+def _when(ms: int | None, tip: int | None) -> str:
+    """How long before the log's last record a record was written: `, 2026-12-21, 9 d earlier`, or `, 5 h earlier` within
+    a day, when the date is the brief's own. Empty when the record has no time."""
+    if ms is None:
+        return ""
+    if tip is None or tip < ms:
+        return f", {_day(ms)}"
+    return (f", {_day(ms)}" if tip - ms >= 86_400_000 else "") + (f", {_span(tip - ms)} earlier" if tip - ms >= 60_000 else ", the same minute")
+
+
+def stamp(events: list[dict[str, Any]], name: str, names: set[str] | None = None) -> dict[str, Any]:
+    """Pure. When the log's last record was written, when this thread last wrote one, and the time between.
+
+    The log's own last record is the clock: no clock is read, so one log always gives one answer. A thread's records
+    are those its seats wrote, and its own `thread/NAME` and `handback/NAME` notes, which is how a thread tz cannot
+    see shows that it moved."""
+    names = set(members(events, name)) | {name} if names is None else names
+    own = (f"thread/{name}", f"handback/{name}")
+    last = next((ev for ev in reversed(events) if ev.get("agent") in names or (isinstance(ev.get("body"), dict) and ev["body"].get("key") in own)), None)
+    tip = events[-1] if events else None
+    tip_ms, last_ms = _ms(tip.get("t")) if tip else None, _ms(last.get("t")) if last else None
+    return {"seq": int(tip.get("seq") or 0) if tip else 0, "at": clean_line(tip.get("t") or "", 40) if tip else "", "at_ms": tip_ms,
+            "last_seq": int(last.get("seq") or 0) if last else None, "last_at": clean_line(last.get("t") or "", 40) if last else "", "last_ms": last_ms,
+            "idle_s": (tip_ms - last_ms) // 1000 if tip_ms is not None and last_ms is not None and tip_ms >= last_ms else None}
+
+
 def _grants(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Every file claim that is held as of the log's last record, oldest first: taken, not given back, and not
     past its lease by that record's time. The log's own time is the clock, so one log always gives one answer.
@@ -106,7 +154,7 @@ def _grants(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
             continue
         gid, op = str(body.get("id")), body.get("op")
         if op == "acquire" and body.get("board") is None and isinstance(body.get("scope"), str) and "://" not in body["scope"]:
-            held[gid] = {"path": clean_line(body["scope"], 512), "by": clean_line(body.get("holder") or "?", 64), "seq": int(ev.get("seq") or 0), "note": clean_line(body.get("note") or "", 120), "until": body.get("expires_ms")}
+            held[gid] = {"path": clean_line(body["scope"], 512), "by": clean_line(body.get("holder") or "?", 64), "seq": int(ev.get("seq") or 0), "note": clean_line(body.get("note") or "", 120), "until": body.get("expires_ms"), "ms": _ms(ev.get("t"))}
         elif op == "renew":
             for one in [gid, *(str(i) for i in body.get("also") or [])]:
                 if one in held:
@@ -147,7 +195,7 @@ def _latest(events: list[dict[str, Any]], prefix: str) -> dict[str, dict[str, An
         if body.get("body") is None:
             out.pop(key, None)
         else:
-            out[key] = {"text": body.get("body"), "by": clean_line(ev.get("agent") or "?", 64), "seq": int(ev.get("seq") or 0), "id": str(body.get("id") or "")}
+            out[key] = {"text": body.get("body"), "by": clean_line(ev.get("agent") or "?", 64), "seq": int(ev.get("seq") or 0), "id": str(body.get("id") or ""), "ms": _ms(ev.get("t"))}
     return out
 
 
@@ -163,7 +211,7 @@ def _mail(events: list[dict[str, Any]], names: set[str]) -> list[dict[str, Any]]
             mail.pop(str(body["id"]), None)
         elif ev.get("kind") == "msg" and body.get("target_kind") in ("agent", "name") and body.get("target") in names and ev.get("agent") not in names and ev.get("agent") not in theirs and body.get("id"):
             mail[str(body["id"])] = {"id": str(body["id"]), "to": str(body["target"]), "from": clean_line(ev.get("agent") or "?", 64), "seq": int(ev.get("seq") or 0),
-                                     "t": clean_line(ev.get("t") or "", 40), "ask": bool(body.get("ask")), "re": clean_line(body.get("re") or "", 200), "body": body.get("body")}
+                                     "t": clean_line(ev.get("t") or "", 40), "ms": _ms(ev.get("t")), "ask": bool(body.get("ask")), "re": clean_line(body.get("re") or "", 200), "body": body.get("body")}
     return sorted(mail.values(), key=lambda m: m["seq"])
 
 
@@ -235,6 +283,17 @@ def render(events: list[dict[str, Any]], name: str, fleet: str) -> dict[str, str
 
     # brief.md: every part has its own share of the budget, so a long task never pushes the direction off the page
     state = fold(events)
+    now = stamp(events, name, names)
+    tip = now["at_ms"]
+    as_of = f"seq {now['seq']}" + (f", {_day(tip)} {datetime.fromtimestamp(tip / 1000, timezone.utc):%H:%M} UTC" if tip is not None else "")
+    if now["last_seq"] is None:
+        moved = "No seat of this thread has written a record."
+    elif now["idle_s"] is None:
+        moved = f"This thread's last record is seq {now['last_seq']}."
+    elif now["idle_s"] * 1000 >= IDLE_CAUTION_MS:
+        moved = f"Idle for {_span(now['idle_s'] * 1000)}: this thread's last record is seq {now['last_seq']} on {_day(now['last_ms'])}. Check that the task still stands before you act on it: tz brief."
+    else:
+        moved = f"This thread's last record is seq {now['last_seq']}" + (f", {_span(now['idle_s'] * 1000)} earlier." if now["idle_s"] >= 60 else ", the same minute.")
     title = _clip(card.get("title") or next((seat_cards[s].get("thread") for s in seats if seat_cards.get(s, {}).get("thread")), "") or name, 100)
     task = [f"- {k}: {_clip(card[k], 150)}" for k in ("plan", "branch", "touches", "pr", "where") if card.get(k)]
     for s in seats[:3]:
@@ -246,21 +305,22 @@ def render(events: list[dict[str, Any]], name: str, fleet: str) -> dict[str, str
     task = task or [f"- no card yet. Its seat sets one: tz me thread=\"{name}\" plan=\"...\""]
     way = []
     if d := state.get("direction"):
-        way.append(f"{_clip(d.get('text'), 330)} (by {_clip(d.get('by'), 32)}, seq {d.get('seq')})")
+        way.append(f"{_clip(d.get('text'), 330)} (by {_clip(d.get('by'), 32)}, seq {d.get('seq')}{_when(_ms(d.get('t')), tip)})")
     contracts = sorted(_latest(events, "contract/").items(), key=lambda kv: -kv[1]["seq"])
-    way += [f"- {_clip(k, 40)} (by {_clip(v['by'], 32)}, seq {v['seq']}): {_clip(v['text'], 130)}" for k, v in contracts[:2]]
+    way += [f"- {_clip(k, 40)} (by {_clip(v['by'], 32)}, seq {v['seq']}{_when(v['ms'], tip)}): {_clip(v['text'], 130)}" for k, v in contracts[:2]]
     if len(contracts) > 2:
         way.append(f"- {len(contracts) - 2} older: tz get contract/")
     way = way or ["None set. tz steer sets one."]
-    close = [_clip(f"- {g['by']} holds {_clip(g['path'], 70)}" + (f": {_clip(g['note'], 40)}" if g["note"] else "") + f" (seq {g['seq']})", 150) for g in near[:3]]
+    close = [_clip(f"- {g['by']} holds {_clip(g['path'], 70)}" + (f": {_clip(g['note'], 40)}" if g["note"] else "") + f" (seq {g['seq']}{_when(g['ms'], tip)})", 180) for g in near[:3]]
     if len(near) > 3:
         close.append(f"- {len(near) - 3} more: the ! lines in scope")
     close = close + ["Ask before you edit one: tz ask <seat> \"...\""] if close else ["Nobody else holds a file this thread touches."]
     nxt = ["- state.md: what is done, what was handed back, what is held, which asks are owed", f"- inbox/: {len(waiting)} message{'' if len(waiting) == 1 else 's'} not opened yet. tz recv opens one and tells its sender",
            "- scope: the paths this thread may write (+) and the paths another seat holds (!)"]
-    head = f"# {title}\n\nThread `{name}` of fleet `{fleet}`. tz writes this folder from the fleet log. A change made here reaches nobody.\n"
-    files["brief.md"] = _cut("\n".join([head, _part("Task", task, 820, f"tz get thread/{name}, tz agents"), _part("Direction", way, 820, "tz brief"),
-                                         _part("Near", close, 560, "scope"), _part("Read next", nxt, 340, "the files beside this one")]), BRIEF_MOST, "tz brief")
+    head = (f"# {title}\n\nThread `{name}` of fleet `{fleet}`. tz writes this folder from the fleet log. A change made here reaches nobody.\n\n"
+            f"As of the log's last record, {as_of}. {moved} Every age here counts back from that record, not from now.\n")
+    files["brief.md"] = _page(head, [("Task", task, 780, f"tz get thread/{name}, tz agents"), ("Direction", way, 760, "tz brief"),
+                                     ("Near", close, 520, "scope"), ("Read next", nxt, 320, "the files beside this one")], BRIEF_MOST, "tz brief")
 
     # state.md
     done = sorted(((k, v) for k, v in _latest(events, "done/").items() if k[5:] in names), key=lambda kv: -kv[1]["seq"])
@@ -272,31 +332,34 @@ def render(events: list[dict[str, Any]], name: str, fleet: str) -> dict[str, str
             rec = None
         rec = rec if isinstance(rec, dict) else {"summary": v["text"]}
         paths = [p for p in rec.get("paths") or [] if isinstance(p, str)]
-        did.append(f"- {_clip(rec.get('summary'), 90)}" + (f" ({_clip(paths[0], 40)}{f' and {len(paths) - 1} more' if len(paths) > 1 else ''})" if paths else "")
-                   + (f" at {_clip(rec['sha'], 12, '')}" if isinstance(rec.get("sha"), str) and rec["sha"].strip() else "") + f". {_clip(key[5:], 32)}, seq {v['seq']}, {_clip(f'tz://{fleet}/claim/' + v['id'], 70)}")
+        did.append(f"- {_clip(rec.get('summary'), 80)}" + (f" ({_clip(paths[0], 40)}{f' and {len(paths) - 1} more' if len(paths) > 1 else ''})" if paths else "")
+                   + (f" at {_clip(rec['sha'], 12, '')}" if isinstance(rec.get("sha"), str) and rec["sha"].strip() else "") + f". {_clip(key[5:], 32)}, seq {v['seq']}{_when(v['ms'], tip)}, {_clip(f'tz://{fleet}/claim/' + v['id'], 70)}")
     if len(done) > 2:
         did.append(f"- {len(done) - 2} more: tz get done/")
     notes = sorted(((k, v) for p in ("handback/", "handoff/", "status/") for k, v in _latest(events, p).items()
                     if k.split("/", 1)[1] in names or (p != "status/" and v["by"] in names)), key=lambda kv: -kv[1]["seq"])  # a seat may name its handback after the work
-    back = [f"- {_clip(k, 40)} (by {_clip(v['by'], 32)}, seq {v['seq']}): {_clip(v['text'] if isinstance(v['text'], str) else json.dumps(v['text'], ensure_ascii=False, sort_keys=True), 110)}" for k, v in notes[:2]]
+    back = [f"- {_clip(k, 40)} (by {_clip(v['by'], 32)}, seq {v['seq']}{_when(v['ms'], tip)}): {_clip(v['text'] if isinstance(v['text'], str) else json.dumps(v['text'], ensure_ascii=False, sort_keys=True), 100)}" for k, v in notes[:2]]
     if len(notes) > 2:
         back.append(f"- {len(notes) - 2} more: tz get handback/ and tz get handoff/")
-    holds = [_clip(f"- {_clip(g['path'], 60)} ({g['by']}, seq {g['seq']})", 100) for g in mine[-2:]]
+    holds = [_clip(f"- {_clip(g['path'], 60)} ({g['by']}, seq {g['seq']}{_when(g['ms'], tip)})", 130) for g in mine[-2:]]
     if len(mine) > 2:
         holds.append(f"- {len(mine) - 2} more: the + lines in scope")
     answered = {str(ev["body"]["re"]).rsplit("/", 1)[-1] for ev in events if ev.get("kind") == "msg" and ev.get("agent") in names and isinstance(ev.get("body"), dict) and isinstance(ev["body"].get("re"), str)}
     asks = [m for m in mail if m["ask"] and m["id"] not in answered]
-    owed = [f"- {_clip(m['id'], 16)} from {_clip(m['from'], 32)} (seq {m['seq']}): {_clip(m['body'] if isinstance(m['body'], str) else '', 80)}" for m in asks[-1:]]
+    owed = [f"- {_clip(m['id'], 16)} from {_clip(m['from'], 32)} (seq {m['seq']}{_when(m['ms'], tip)}): {_clip(m['body'] if isinstance(m['body'], str) else '', 70)}" for m in asks[-1:]]
     if len(asks) > 1:
         owed.append(f"- {len(asks) - 1} older: tz brief")
-    files["state.md"] = _cut("\n".join([f"# State of {name}\n", _part("Done", did or ["Nothing recorded yet."], 520, "tz get done/"), _part("Handed back", back or ["Nothing yet."], 400, f"tz get handback/{name}"),
-                                         _part("Holding", holds or ["No file."], 240, "scope"), _part("Owed answers", owed or ["None."], 240, "tz brief")]), STATE_MOST, "tz brief")
+    files["state.md"] = _page(f"# State of {name}\n\nAs of the log's last record, {as_of}.\n", [("Done", did or ["Nothing recorded yet."], 490, "tz get done/"),
+                              ("Handed back", back or ["Nothing yet."], 360, "tz get handback/ and tz get handoff/"), ("Holding", holds or ["No file."], 270, "scope"),
+                              ("Owed answers", owed or ["None."], 220, "tz brief")], STATE_MOST, "tz brief")
     files["scope"] = "\n".join(scope) + "\n"
     return files
 
 
-def manifest(files: dict[str, str], name: str, fleet: str, tip: int, seats: list[str]) -> str:
-    return json.dumps({"fleet": fleet, "thread": name, "seq": tip, "seats": seats, "files": sorted(files)}, indent=1, sort_keys=True) + "\n"
+def manifest(files: dict[str, str], name: str, fleet: str, tip: int, seats: list[str], now: dict[str, Any] | None = None) -> str:
+    """`now` is `stamp()`'s answer: with it the folder also says when the log's last record and the thread's last record were written."""
+    when = {"at": now["at"], "last_seq": now["last_seq"], "last_at": now["last_at"], "idle_s": now["idle_s"]} if now else {}
+    return json.dumps({"fleet": fleet, "thread": name, "seq": tip, "seats": seats, "files": sorted(files)} | when, indent=1, sort_keys=True) + "\n"
 
 
 def _owner(folder: str) -> dict[str, Any] | None:
@@ -308,7 +371,7 @@ def _owner(folder: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
-def sync(folder: str, files: dict[str, str], name: str, fleet: str, tip: int, seats: list[str]) -> str | None:
+def sync(folder: str, files: dict[str, str], name: str, fleet: str, tip: int, seats: list[str], now: dict[str, Any] | None = None) -> str | None:
     """Make `folder` hold exactly `files` and the manifest. Returns why not, or None when it is done.
 
     It writes only into a folder that is new, empty or already this thread's, and removes only files an earlier
@@ -342,7 +405,7 @@ def sync(folder: str, files: dict[str, str], name: str, fleet: str, tip: int, se
         except (OSError, ValueError):
             pass
         _atomic(path, text)
-    _atomic(os.path.join(folder, MANIFEST), manifest(files, name, fleet, tip, seats))
+    _atomic(os.path.join(folder, MANIFEST), manifest(files, name, fleet, tip, seats, now))
     return None
 
 
@@ -377,15 +440,17 @@ def run_folder(fleet: str | None, home: str | None, name: str, *, into: str | No
         folder = os.path.join(mirror, FOLDER, name)
     tip = int(events[-1]["seq"]) if events else 0
     seats = members(events, name)
+    now = stamp(events, name, set(seats) | {name})
     try:
-        why = sync(folder, files, name, fname, tip, seats)
+        why = sync(folder, files, name, fname, tip, seats, now)
     except OSError as err:
         why = str(err)
     if why:
         return fail("thread", why, f"tz thread folder {name} --out <an empty folder>", out)
     unopened = sum(1 for rel in files if rel.startswith("inbox/"))
     if json_out:
-        print(safe_json({"fleet": fname, "thread": name, "folder": folder, "seq": tip, "seats": seats, "files": sorted(files), "unopened": unopened}), file=w)
+        print(safe_json({"fleet": fname, "thread": name, "folder": folder, "seq": tip, "seats": seats, "files": sorted(files), "unopened": unopened,
+                         "at": now["at"], "last_seq": now["last_seq"], "last_at": now["last_at"], "idle_s": now["idle_s"]}), file=w)
         return 0
     print(f"ok thread folder {folder} seq={tip} files={len(files)} unopened={unopened}", file=w)
     next_step("tz recv" if unopened else f"tz thread folder {name}   (again, after the log changes)")
