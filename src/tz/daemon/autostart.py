@@ -764,6 +764,11 @@ def ensure_daemon(fleet: str, *, home: str | None = None, timeout: float = 15.0)
         if proc.poll() is None:
             threading.Thread(target=proc.wait, name=f"tz-reap-{fleet}", daemon=True).start()
             raise TimeoutError(f"the daemon of fleet {fleet!r} is still starting, because this computer is busy. Run the same command again")
+        # It may have been refused because another stand holds the lock, one the first look missed. Use that one, and wait for it if it is still starting
+        while (info := daemon_status(fleet, home=home, seq=False)).get("running") and time.monotonic() < deadline:
+            if _socket_alive(sock, 1.0):
+                return {"ok": True, "fleet": fleet, "pid": info.get("pid"), "socket": sock, "spawned": False, "dir": folder}
+            time.sleep(0.03)
         tail = ""
         try:
             with open(log_out, "rb") as logf:
