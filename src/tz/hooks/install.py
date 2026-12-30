@@ -774,7 +774,7 @@ def _direction_wakes(fdir: str) -> bool:
     return said[-1:] != ["off"]
 
 
-def direction_news(fleet, home, session, me, agent_id=None, start: bool = False, wait: bool = False, brief: bool = False) -> str | None:
+def direction_news(fleet, home, session, me, agent_id=None, start: bool = False, wait: bool = False, brief: bool = False, late: bool = False) -> str | None:
     """The line for a direction that landed since this session last heard one, or None. Asking counts as hearing it: the
     marker moves, so the edit hook, a tz command, a wait and the stop say one direction once between them. It reads only
     what the log gained since the last call, and never the daemon. A session with no marker yet, or one that cannot be
@@ -786,7 +786,7 @@ def direction_news(fleet, home, session, me, agent_id=None, start: bool = False,
     it could not leave that note. "" means that only `rule/wake` holds a new direction back: the marker stays.
 
     What it says is recorded as the seat's `heard` (cli/heard.py), so the one who steers sees who has it. With `brief` the
-    caller has just printed a brief, which records that itself."""
+    caller has just printed a brief, which records that itself. `late`: the command it is said around finishes the work."""
     fdir = find_fleet_dir(fleet, home=home, prefer=("sock", "joins"))
     note = _heard_path(fdir, hashlib.sha256(json.dumps([fleet, "seat", me]).encode()).hexdigest()[:40])
     if wait and note is None:
@@ -814,7 +814,7 @@ def direction_news(fleet, home, session, me, agent_id=None, start: bool = False,
     if me and not agent_id and not brief:  # a helper is not the seat. Outside the lock: this asks the daemon, once for each direction
         from ..cli.heard import note as heard
 
-        heard(fleet, home, me, gate.direction if news else None)
+        heard(fleet, home, me, gate.direction if news else None, late=late)
     return news
 
 
@@ -845,14 +845,17 @@ def _branch_news(sock, root, path, reply, me, seen_path, fleet, space, **who) ->
     return None
 
 
-def _claimed_news(fleet, home, session, me, files, root, agent_id, stream, direction=True, label=None) -> None:
+_FINISHES = re.compile(r"\btz\s+(?:done|finish)\b")  # a shell command that ends the work it is part of
+
+
+def _claimed_news(fleet, home, session, me, files, root, agent_id, stream, direction=True, label=None, late=False) -> None:
     """After the claiming hook lets an edit through: a direction this session has not heard, new mail, and what other branches mean
     for the files. One JSON answer, or none: a harness reads no second one. `tz init` wires this hook, so a seat that never runs tz
     hears all three here. `direction` False: a hook of Cursor's own says that one. Mail only where the harness is known to show it
     to the agent, and not to a subagent: saying it marks it read."""
     said = []
     with contextlib.suppress(Exception):
-        said.append(direction and direction_news(fleet, home, session, me, agent_id))
+        said.append(direction and direction_news(fleet, home, session, me, agent_id, late=late))
     if label in ("claude", "codex") and not agent_id:
         with contextlib.suppress(Exception):
             from ..cli.said_mail import new_mail
@@ -1694,7 +1697,8 @@ def run_hook(
                 with contextlib.suppress(Exception):  # the edit goes on whatever happens here
                     _claimed_news(fleet_name, h, session_id, who or session_seat(fleet_name, session_id, h), files, lease_root,
                                   raw_agent if isinstance(raw_agent, str) and raw_agent else None, stream if stream is not None else sys.stdout,
-                                  direction=not (cursor_sent and _cursor_answers(fleet_name, home, hook_cwd, "posttooluse")), label=label or claude)
+                                  direction=not (cursor_sent and _cursor_answers(fleet_name, home, hook_cwd, "posttooluse")), label=label or claude,
+                                  late=tool_low in _SHELL_TOOLS and _FINISHES.search(str(tool_input.get("command") or "")) is not None)
             return code
         after = event_low == "posttooluse"
         leases_on = _leases_on()

@@ -2045,9 +2045,9 @@ def _seat_or(fleet: str | None, home: str | None, cwd: str | None) -> str:
         return "<seat>"
 
 
-def note_done(fleet: str | None, home: str | None, why: str, paths: list[str], *, cwd: str | None = None, out: TextIO | None = None, cites: list[str] | None = None) -> int:
+def note_done(fleet: str | None, home: str | None, why: str, paths: list[str], *, cwd: str | None = None, out: TextIO | None = None, cites: list[str] | None = None, used: list[str] | None = None) -> int:
     """`tz done a.py "why"`: keep the why. It goes in `done/<seat>` with the paths released, as a whole `tz done` writes.
-    `--cites` keeps the records this work acted on in the same `done/<seat>`."""
+    `--cites` keeps the records this work acted on in the same `done/<seat>`, `--used` the words of the direction it used."""
     from .concerns import names_of, said_line
 
     work, said = os.path.abspath(cwd or os.getcwd()), io.StringIO()
@@ -2055,7 +2055,7 @@ def note_done(fleet: str | None, home: str | None, why: str, paths: list[str], *
         name = auto_join(fleet, home, cwd)
         agent = _held_agent(name, home)
         names = names_of(name, home, agent, work, why)
-        body = json.dumps({"summary": why, "sha": git_text(work, ["rev-parse", "HEAD"]).strip(), "paths": paths, **names}, ensure_ascii=False, separators=(",", ":"))
+        body = json.dumps({"summary": why, "sha": git_text(work, ["rev-parse", "HEAD"]).strip(), "paths": paths, **({"used": used} if used is not None else {}), **names}, ensure_ascii=False, separators=(",", ":"))
         if run_put(fleet, home, f"done/{agent}", body, about=paths, kind="evidence", priority="low", cwd=work, out=said, hint=False, cites=cites) == 0:
             print(said.getvalue(), end="", file=out or sys.stdout)
             if names:
@@ -2114,10 +2114,16 @@ def _spaced_file(text: str, fleet: str | None, home: str | None, cwd: str | None
     return None
 
 
-def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None, relay: bool = False, cites: list[str] | None = None) -> int:
+def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None, relay: bool = False, cites: list[str] | None = None, used: list[str] | None = None) -> int:
     """Release, then name this branch's unmerged files: a claim ends here, but the branch lives until it merges."""
-    code = _run_done(fleet, home, summary, cwd=cwd, out=out, words=words, etag=etag, produces=produces, relay=relay, cites=cites)
+    code = _run_done(fleet, home, summary, cwd=cwd, out=out, words=words, etag=etag, produces=produces, relay=relay, cites=cites, used=used)
     if code == 0:
+        try:
+            from .finished import redo_late
+            if late := redo_late(auto_join(fleet, home, cwd), home):
+                print(f"redo: the direction changed before this was finished, so {', '.join(late[:6])} is offered as a task: tz brief", file=out or sys.stdout)
+        except Exception:
+            pass
         try:
             name = auto_join(fleet, home, cwd)
             from .unmerged import print_users, record
@@ -2129,11 +2135,16 @@ def run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | No
     return code
 
 
-def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None, relay: bool = False, cites: list[str] | None = None) -> int:
+def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | None = None, out: TextIO | None = None, words: list[str] | None = None, etag: str | None = None, produces: list[str] | None = None, relay: bool = False, cites: list[str] | None = None, used: list[str] | None = None) -> int:
     token = summary.strip()
     cites = [c for c in cites or [] if c]
     if gone := _unknown_cite(fleet, home, cites):  # before anything is released: the record that cites it would be refused after
         return fail("done", f"{NOT_YOURS}: --cites {gone}. Nothing was released", "tz find <words from the record>, for its address in this fleet", out)
+    used = None if not used else [] if [u.strip().casefold() for u in used] == ["none"] else used
+    if used:
+        from .finished import unsaid
+        if why := unsaid(auto_join(fleet, home, cwd), home, used):
+            return fail("done", f"--used: {why}. Nothing was released", 'the same tz done with --used "<words of the direction>", or --used none', out)
     # Resolve one exact identity before guessing path list vs task summary.
     item = words[0] if words else summary
     first = item.strip()
@@ -2146,10 +2157,10 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
         if code is None:
             return fail('done', 'no matching question or file claim', 'tz get', out)
         why = ' '.join(words[1:]).strip() if words else ''
-        return note_done(fleet, home, why, released, cwd=cwd, out=out, cites=cites) if not code and (why or cites) and released else code
+        return note_done(fleet, home, why, released, cwd=cwd, out=out, cites=cites, used=used) if not code and (why or cites or used is not None) and released else code
     one: list[str] = []
     if token and len(token.split()) == 1 and (code := close_one(fleet, home, token, cwd=cwd, out=out, etag=etag, produces=produces, freed=one, cites=cites)) is not None:
-        return note_done(fleet, home, "", one, cwd=cwd, out=out, cites=cites) if not code and cites and one else code
+        return note_done(fleet, home, "", one, cwd=cwd, out=out, cites=cites, used=used) if not code and (cites or used is not None) and one else code
     # Keep the relay's original whitespace while consuming *each* path.
     # A spaced first path must not turn the rest of the release into a note.
     rest = words or [summary]
@@ -2188,7 +2199,7 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
             cause = "--etag and --produces take one path" if etag or produces else "paths go before the text" if quoted is not None else "it is not a path you hold"
             return fail("done", f"{', '.join(freed) or first} done, but not {stray[0]}: {cause}", f"tz find --key claim/{_seat_or(fleet, home, cwd)}/", out)
         why = " ".join(rest).strip()
-        return note_done(fleet, home, why, freed, cwd=cwd, out=out, cites=cites) if (why or cites) and freed else 0
+        return note_done(fleet, home, why, freed, cwd=cwd, out=out, cites=cites, used=used) if (why or cites or used is not None) and freed else 0
     # A failed file release must not silently become a whole-task summary.
     lone = len(words or []) <= 1
     if first and (not lone or len(first.split()) == 1) and _looks_like_path(first, cwd, lone=lone):
@@ -2219,7 +2230,7 @@ def _run_done(fleet: str | None, home: str | None, summary: str, *, cwd: str | N
         names = names_of(name, home, agent, work, summary)
         body = json.dumps(
             {"summary": summary or "done", "sha": sha, "dirty": dirty, "committed": not dirty,
-             "lapsed_count": len(lapsed), **names},
+             "lapsed_count": len(lapsed), **({"used": used} if used is not None else {}), **names},
             ensure_ascii=False,
             separators=(",", ":"),
         )

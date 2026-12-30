@@ -42,7 +42,7 @@ DAY0_TOOLS = [
     _tool("claim", "Take a lease on a path or scheme:// scope. Prints overlaps and stored rules/contracts about it.", {"target": _STR, "intent": _STR, "mode": {"type": "string", "enum": ["advisory", "exclusive", "quota"]}, "ttl": {"type": "number"}, "depends_on": _STRS}, ["target"]),
     _tool("put", "Upsert a keyed claim (`contract/*`, `finding/*`, `learn/*`, `status/*`; `ask/<seat>` asks a question, `reply/<seat>` answers an owed ask, `reply/<seat>/m12` that one).", {"key": _STR, "fact": _STR, "about": _STRS, "notify": _STRS}, ["key", "fact"]),
     _tool("get", "One-turn find and read: a tz:// address, a key or path prefix, `--about` file path, or search query.", {"target": _STR, "about": _STR, "full": {"type": "boolean"}}, []),
-    _tool("done", "Record HEAD, finish the held task and release one path or all of this agent's leases. etag and produces version one claimed path: pass only that path as summary, or they are left out. cites keeps the tz:// records this work acted on, such as a revision a notice named.", {"summary": _STR, "etag": _STR, "produces": _STRS, "cites": _STRS}, []),
+    _tool("done", "Record HEAD, finish the held task and release one path or all of this agent's leases. etag and produces version one claimed path: pass only that path as summary, or they are left out. cites keeps the tz:// records this work acted on, such as a revision a notice named. used: the words of the direction this work used, or none.", {"summary": _STR, "etag": _STR, "produces": _STRS, "cites": _STRS, "used": _STRS}, []),
 ]
 DAY0_NAMES = frozenset(t["name"] for t in DAY0_TOOLS)
 # Admin `invite` is left off the list: the stand still serves it to a seat with steer.
@@ -236,13 +236,13 @@ def _day0_call(name: str, args: dict, fleet_name: str, home: str | None) -> dict
             summary = _arg_str(args, "summary")
             # No argv boundaries on the relay: do not withdraw a shorter key.
             words = [summary] if summary.strip().startswith(('ask/', './ask/')) else summary.split()
-            cites = _str_list(args, "cites")
-            rc = run_done(fleet_name, home, summary, words=words, out=buf, etag=etag, produces=produces, relay=True, cites=cites)
+            cites, used = _str_list(args, "cites"), _str_list(args, "used") or None
+            rc = run_done(fleet_name, home, summary, words=words, out=buf, etag=etag, produces=produces, relay=True, cites=cites, used=used)
             if rc and "--etag and --produces" in buf.getvalue():  # they name one path's version, and this is a summary: keep it, drop them
                 buf.seek(0)
                 buf.truncate()
                 buf.write("note: left out etag and produces, which need the summary to be one claimed path\n")
-                rc = run_done(fleet_name, home, summary, words=words, out=buf, relay=True, cites=cites)
+                rc = run_done(fleet_name, home, summary, words=words, out=buf, relay=True, cites=cites, used=used)
         if name in ("claim", "done"):
             from ..cli.said_mail import after_verb
 

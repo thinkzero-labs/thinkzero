@@ -78,7 +78,7 @@ def _record(ev: dict[str, Any], load: Callable[[Any], Any]) -> dict[str, Any] | 
     if key == STEER_KEY:
         cid = ev["body"].get("id")
         address = f"tz://{ev.get('fleet')}/claim/{cid}" if isinstance(cid, str) and cid and isinstance(ev.get("fleet"), str) and ev.get("fleet") else None
-        return rec | {"text": main, "answers": _line(body.get("answers")), "address": address, "about": _paths(body.get("about"))}
+        return rec | {"text": main, "answers": _line(body.get("answers")), "address": address, "about": _paths(body.get("about")), **({"redo": True} if body.get("redo") is True else {})}
     left = body.get("left") if isinstance(body.get("left"), list) else []
     return rec | {"next": main, "left": [x for x in (_line(v, 240) for v in left[:32]) if x], "ask": _line(body.get("ask")),
                   "decider": _line(body.get("decider")), "workspace": _line(body.get("workspace")),
@@ -394,7 +394,7 @@ def render(view: dict[str, Any], now: float | None = None, reader: str | None = 
         if d.get("changed"):
             out.append(_changed_line(d["changed"], now))
         if d.get("address"):
-            out.append(cite_hint(d["address"]))
+            out += [cite_hint(d["address"]), 'Say what your work used of it, so that a change finds only that work: tz done --used "<its words>", or --used none']
     if rules := view.get("rules_on"):
         out += [] if d else ["", "## Direction"]
         out += [f"on {r['name']} ({r['by']}, {_ago(r['t'], now)}): {r['text'] or 'tz get ' + r['key']}" for r in rules[:RULES_MAX]]
@@ -690,8 +690,9 @@ def _context(fleet: str | None, home: str | None) -> tuple[str, str, dict[str, s
     return name, root, register(folder, root), _held_agent(name, home)
 
 
-def run_steer(fleet: str | None, home: str | None, text: str, *, answer: str | None = None, about: list[str] | None = None, out=None) -> int:
-    """`tz steer`: the direction every seat reads first. `--answer KEY` settles the decision a handoff asked for. `about`: files it is about."""
+def run_steer(fleet: str | None, home: str | None, text: str, *, answer: str | None = None, about: list[str] | None = None, redo: bool = False, out=None) -> int:
+    """`tz steer`: the direction every seat reads first. `--answer KEY` settles the decision a handoff asked for. `about`: files it is about.
+    `redo`: offer finished work that used what changed as tasks (cli/finished.py)."""
     from .output import fail
     from .verbs import _file_scope
 
@@ -707,16 +708,16 @@ def run_steer(fleet: str | None, home: str | None, text: str, *, answer: str | N
         if not may_answer(target, me):
             why = f"only {target['decider']} can answer it" if target["decider"] else "the seat that asked cannot answer its own question"
             return fail("steer", f"{answer} is not yours to answer: {why}", "tz brief")
-    code, why = _put_said(fleet, home, STEER_KEY, {"v": 1, "text": text, "answers": answer, **({"about": about} if about else {})}, kind="decision", priority="high")
+    code, why = _put_said(fleet, home, STEER_KEY, {"v": 1, "text": text, "answers": answer, **({"about": about} if about else {}), **({"redo": True} if redo else {})}, kind="decision", priority="high")
     if code and REFUSED in why:  # this seat may not steer: keep the idea where a captain will see it
         return _propose(fleet, home, name, root, me, text, answer, about, code, why, w)
     if code:
         sys.stderr.write(why)
         return code
-    return _landed(name, home, root, w, answer)
+    return _landed(name, home, root, w, answer, redo)
 
 
-def _landed(name: str, home: str | None, root: str, w, answer: str | None = None) -> int:
+def _landed(name: str, home: str | None, root: str, w, answer: str | None = None, redo: bool = False) -> int:
     skipped: list[str] = []
     view = write_mirrors(name, home, root, skipped=skipped)
     _warn_skipped(skipped)
@@ -725,6 +726,22 @@ def _landed(name: str, home: str | None, root: str, w, answer: str | None = None
         w.write(f"ok steer seq={row['decision']['seq']} answers {answer}. It shows under that handoff in tz brief and in {MIRROR_DIR}/brief.md; the fleet direction is unchanged\n")
     else:
         w.write(f"ok steer seq={view['direction']['seq']}. Every seat reads it in tz brief and in {MIRROR_DIR}/brief.md\n")
+        with contextlib.suppress(Exception):  # the direction landed whatever happens here
+            from ..core.log import read_log
+            from ..daemon.paths import fleet_dir, fleet_log_path
+            from .finished import finished
+            from .finished import redo as offer
+            from .output import next_step
+
+            if redo:
+                offered, more = offer(name, home)
+                w.write((f"redo: offered {len(offered)} task{'s' if len(offered) != 1 else ''}: {', '.join(offered[:6])}{f' +{len(offered) - 6}' if len(offered) > 6 else ''}. Free agents get them with tz take"
+                         + (f". {more} older left out: tz heard --finished" if more else "") if offered else "redo: no finished work used what changed") + "\n")
+                return 0
+            rows = finished(read_log(fleet_log_path(name, home))[0], _loader(fleet_dir(name, home)))
+            newest = max((f["under"]["seq"] for f in rows), default=0)
+            if old := sum(f["under"]["seq"] == newest for f in rows):
+                next_step(f"tz heard --finished, if this changes what was said before: {old} file{'s were' if old != 1 else ' was'} finished under it")
     if view["needs_you"]:
         w.write(f"still open: {view['needs_you'][0]['ask']} Answer: tz steer --answer {view['needs_you'][0]['key']} \"...\"\n")
     return 0
@@ -745,7 +762,7 @@ def _propose(fleet: str | None, home: str | None, name: str, root: str, me: str,
     return code
 
 
-def run_accept(fleet: str | None, home: str | None, seat: str, *, out=None) -> int:
+def run_accept(fleet: str | None, home: str | None, seat: str, *, redo: bool = False, out=None) -> int:
     """`tz steer --accept SEAT`: steer with that seat's open proposal, then retire it."""
     from .output import fail
     from .verbs import _withdraw
@@ -761,7 +778,7 @@ def run_accept(fleet: str | None, home: str | None, seat: str, *, out=None) -> i
         return fail("steer", f"{seat} changed its proposal since you read it", "tz brief")
     target = state["handoffs"].get(prop["answers"] or "")
     answer = prop["answers"] if target and may_answer(target, me) else None  # only if it still settles something this seat may settle
-    code, why = _put_said(fleet, home, STEER_KEY, {"v": 1, "text": f"{prop['text']} (proposed by {seat})", "answers": answer, **({"about": prop["about"]} if prop.get("about") else {})}, kind="decision", priority="high")
+    code, why = _put_said(fleet, home, STEER_KEY, {"v": 1, "text": f"{prop['text']} (proposed by {seat})", "answers": answer, **({"about": prop["about"]} if prop.get("about") else {}), **({"redo": True} if redo and not answer else {})}, kind="decision", priority="high")
     if code and REFUSED in why:  # core's words name tz put; say who may accept instead
         who = state["stewards"]
         hint = f"run it from a captain's seat: TZ_AGENT={who[0]} tz steer --accept {seat}" if who else "tz brief"
@@ -775,7 +792,7 @@ def run_accept(fleet: str | None, home: str | None, seat: str, *, out=None) -> i
         _withdraw(name, home, PROPOSAL_PREFIX + seat)
     except Exception:  # the new direction is newer than the proposal, so the views ignore it either way
         pass
-    return _landed(name, home, root, w, answer)
+    return _landed(name, home, root, w, answer, redo and not answer)
 
 
 def run_handoff(fleet: str | None, home: str | None, nxt: str, *, left: list[str] | None = None, ask: str | None = None,

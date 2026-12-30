@@ -794,6 +794,15 @@ def _cmd_find(args: argparse.Namespace) -> int:
     cut = [r["address"] for r in rows if isinstance(r, dict) and r.get("address") and str(r.get("head") or "").endswith("...")]
     if cut and not args.jsonl and not merged_pipe():  # agents ran one tz read per address in a shell loop, which a harness may refuse
         next_step(f"the whole text of {f'the first 8 of the {len(cut)}' if len(cut) > 8 else 'what was'} cut above, in one call: tz read {' '.join(cut[:8])}")
+    if "about" in fargs and not (args.socket or getattr(args, "ticket_file", None)):
+        import contextlib
+
+        from .cli.finished import about
+        from .daemon.autostart import resolve_repo_fleet
+
+        with contextlib.suppress(Exception):  # the rows were found whatever happens here
+            if said := about(resolve_repo_fleet(fleet=args.fleet, root_needed=False)[0], args.home, str(fargs["about"])):
+                print(said, file=sys.stderr, flush=True)
     return 0 if rows else 1
 
 
@@ -1366,17 +1375,19 @@ def _cmd_steer(args: argparse.Namespace) -> int:
     from .cli.handoff import run_accept, run_steer
     from .cli.output import fail
 
+    if args.redo and args.answer:
+        return fail("steer", "--redo goes with a new direction, and --answer leaves it as it is", 'tz steer "..." --redo')
     if args.accept:
         if args.text or args.about:
             return fail("steer", f"--accept takes a seat, not {'text' if args.text else '--about'}", "tz steer --accept SEAT")
-        return run_accept(args.fleet, args.home, args.accept)
+        return run_accept(args.fleet, args.home, args.accept, redo=args.redo)
     if not args.text:
         args.steer_parser.error("the following arguments are required: text")
     try:
         text = _body_arg(args.text, None, "steer")
     except (OSError, ValueError) as err:
         return fail("steer", err, "tz steer -h")
-    return run_steer(args.fleet, args.home, text, answer=args.answer, about=args.about)
+    return run_steer(args.fleet, args.home, text, answer=args.answer, about=args.about, redo=args.redo)
 
 
 def _cmd_handoff(args: argparse.Namespace) -> int:
@@ -1479,7 +1490,7 @@ def _cmd_watch(args: argparse.Namespace) -> int:
 def _cmd_done(args: argparse.Namespace) -> int:
     from .cli.verbs import run_done
 
-    code = run_done(args.fleet, args.home, " ".join(args.summary), words=list(args.summary), etag=args.etag, produces=args.produces, cites=args.cites)
+    code = run_done(args.fleet, args.home, " ".join(args.summary), words=list(args.summary), etag=args.etag, produces=args.produces, cites=args.cites, used=args.used)
     return _say_mail(args, args.summary, code)
 
 
@@ -2029,8 +2040,9 @@ def build_parser() -> argparse.ArgumentParser:
     _world_flags(hd)
     hd.add_argument("--wait", type=float, metavar="SECS", help="Look until exit 0 would be true, at most this long")
     hd.add_argument("--settled", action="store_true", help="Also ask that no file is still held from before its holder was told: the work of the old direction is over")
+    hd.add_argument("--finished", action="store_true", help="Also list the files that were finished under an earlier direction, and ask that none is left. Claiming and finishing one again clears it")
     hd.add_argument("--json", action="store_true")
-    hd.set_defaults(fn=lambda a: __import__("tz.cli.heard", fromlist=["run_heard"]).run_heard(a.fleet, a.home, wait=a.wait, settled=a.settled, json_out=a.json))
+    hd.set_defaults(fn=lambda a: __import__("tz.cli.heard", fromlist=["run_heard"]).run_heard(a.fleet, a.home, wait=a.wait, settled=a.settled, done=a.finished, json_out=a.json))
     al = sub.add_parser("alive", help="Before you take over a seat's work: may it still be running? Exit 0 if a named seat is active, quiet or a cloud thread (do not take over: tz ask it), 1 if every one is closed, gone (its window's process has ended) or not in the fleet")
     _world_flags(al)
     al.add_argument("names", nargs="+", metavar="SEAT", help="Seats to check")
@@ -2102,6 +2114,7 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--about", action="append", metavar="PATH", help="A file or folder the direction is about. When one changes, tz brief says so under the direction. A file named in the text counts without this (repeatable)")
     st.add_argument("--accept", metavar="SEAT", help="Steer with the proposal that seat stored when it could not steer (captains only)")
     st.add_argument("--answer", metavar="HANDOFF", help="This settles the decision that handoff asked for, e.g. handoff/claude-a")
+    st.add_argument("--redo", action="store_true", help="Offer each finished file that used what this changes as a task, once, for free agents to take (at most 20 at a time). Work that never said what it used counts. Off by default: agents that take one spend tokens on it")
     _world_flags(st)
     st.set_defaults(fn=_cmd_steer, steer_parser=st)
 
@@ -2190,6 +2203,7 @@ def build_parser() -> argparse.ArgumentParser:
     dn.add_argument("--etag", default=None, help="With one path: name the version you made (default: the file's sha256)")
     dn.add_argument("--produces", action="append", default=[], metavar="SCOPE", help="With one path: another scope this work also sets to that version. Repeatable")
     dn.add_argument("--cites", action="append", default=[], metavar="ADDRESS", help="A record this work acted on, such as the tz:// revision a notice or the brief named. Kept on done/<you>. Repeatable")
+    dn.add_argument("--used", action="append", metavar="WORDS", help="The words of the direction this work used, or none. When that sentence changes, tz lists the work to be checked, and otherwise leaves it alone. Repeatable")
     _world_flags(dn)
     dn.set_defaults(fn=_cmd_done)
 
