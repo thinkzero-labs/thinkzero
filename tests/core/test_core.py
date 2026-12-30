@@ -672,6 +672,20 @@ class TestCoreProtocol(unittest.TestCase):
             self.assertIn("ok", dee.call("send", {"to": "_tz", "body": "yes"}))  # no `re`: a reply to the asker clears the ask
             self.assertEqual(fleet.state.messages.owed("dee"), [])
 
+    def test_a_refused_join_names_the_bad_field_and_says_when_a_name_is_reserved(self) -> None:
+        with Fleet("names", home=self.tmp.name) as fleet:
+            for args, said in (
+                (("coach",), "agent name 'coach' is reserved. Set TZ_AGENT to another name"),
+                (("_tz",), "agent name '_tz' is reserved. Set TZ_AGENT to another name"),
+                (("a b", "local", "claude"), "invalid agent='a b'"),
+                ((["coach"],), "invalid agent=['coach']"),
+                (("alice", "a b", "claude"), "invalid role='a b'"),
+                (("alice", "local", ""), "invalid harness=''"),
+            ):
+                with self.subTest(args=args), self.assertRaises(Refused) as no:
+                    fleet.join(*args)
+                self.assertEqual(str(no.exception), said)
+
     def test_captains_roundtrip_and_old_names_replay(self) -> None:
         import os
 

@@ -398,7 +398,7 @@ class Fleet:
 
     def join(self, name: str, role: str | None = None, harness: str | None = None) -> Seat:
         with self._lock:
-            require(valid_name(name) and name not in SYSTEM_NAMES and (role is None or valid_name(role)) and (harness is None or valid_name(harness)), f"invalid agent={name!r}, role={role!r} or harness={harness!r}")
+            require(not (bad := f"agent name {name!r} is reserved. Set TZ_AGENT to another name" if isinstance(name, str) and name in SYSTEM_NAMES else next((f"invalid {k}={v!r}" for k, v in (("agent", name), ("role", role), ("harness", harness)) if not (valid_name(v) or (v is None and k != "agent"))), "")), bad)
             sid, tok = f"s{self.state.seats.seq_id + 1}", secrets.token_urlsafe(24)
             self._append("seat.join", {"seat": sid, "agent": name, "role": role, "token_hash": token_hash(tok), **({"harness": harness} if harness else {})}, agent=name)
             return Seat(sid, name, role, tok, make_address(self.name, "seat", sid), self)
