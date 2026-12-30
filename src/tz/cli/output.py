@@ -568,7 +568,8 @@ examples:
   tz done "keys rotated"                       release your files, record HEAD
 
 A bare tz prints the banner and the fleet screen. Piped, it prints the JSON snapshot agents read.
-Exit codes: 0 ok, 1 nothing found or timed out, 2 refused or failed, 3 overlap."""
+Exit codes: 0 ok, 1 nothing found or timed out, 2 refused or failed, 3 overlap.
+A refused take, note, finish, cancel or publish exits 1."""
 
 
 def polish_help(parser: Any) -> Any:
