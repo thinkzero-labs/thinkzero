@@ -367,6 +367,18 @@ class InitChecks(unittest.TestCase):
             self.assertNotIn("try", labels)
         self.assertIn('tz steer "what to build"', next(ln for ln in short.splitlines() if ln.startswith("steer ")))
 
+    def test_next_row_leaves_out_a_harness_that_needs_a_login(self) -> None:
+        def row(*found: str) -> str:
+            text, _ = self._init(which=lambda n: f"/bin/{n}" if n in found else None)
+            return next(ln for ln in text.splitlines() if ln.startswith("next "))
+
+        self.assertIn("open your agent here", row("codex"))
+        self.assertIn("open Cursor here", row("codex", "cursor"))  # Cursor's login is never checked, so it stays
+        os.makedirs(os.path.join(self.tmp, ".codex"))
+        with open(os.path.join(self.tmp, ".codex", "auth.json"), "w", encoding="utf-8") as f:
+            f.write("{}")
+        self.assertIn("open Codex here", row("codex", "pi"))
+
     def test_exclude_block_written_once_and_git_sees_nothing(self) -> None:
         with open(self.exclude, "a", encoding="utf-8") as f:
             f.write("mine.log\n")
