@@ -2212,7 +2212,7 @@ def build_parser() -> argparse.ArgumentParser:
     wt.add_argument("action", nargs="?", choices=("list", "sync", "retire"), default="list", help="list (default), sync (fetch, fast-forward main, rebase this worktree if never pushed) or retire")
     wt.add_argument("paths", nargs="*", help="retire: worktree folders to remove. Each must be merged and have nothing uncommitted")
     wt.add_argument("--merged", action="store_true", help="retire: every clean merged worktree. Retire your own, ask before a sweep")
-    wt.add_argument("--unmerged", action="store_true", help="retire: also a named clean worktree whose branch has not merged. The branch keeps every commit")
+    wt.add_argument("--unmerged", action="store_true", help="retire: also a named clean worktree whose branch has not merged, or a detached one whose commit is on a branch. The branch keeps every commit")
     wt.add_argument("--moved", action="store_true", help="retire: unregister worktrees moved by hand (a .trash folder) or deleted. Their files stay")
     wt.add_argument("--all", action="store_true", help="Every worktree of every repo in the folder that holds this one. With sync: the human's sweep")
     wt.add_argument("--json", action="store_true", help="list: one JSON object")

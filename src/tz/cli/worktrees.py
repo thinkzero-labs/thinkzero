@@ -84,6 +84,11 @@ def _fresh(path: str, branch: str | None) -> bool:
     return not log or log[-1] == out(path, "rev-parse", "HEAD")
 
 
+def _held(repo: str, sha: str, ref: str) -> str:
+    """A local branch, or `ref`, that holds this commit, or "". Another remote branch does not count: the next fetch --prune can drop it."""
+    return out(repo, "for-each-ref", "--count=1", "--format=%(refname:short)", "--contains", sha, "refs/heads", f"refs/remotes/{ref}")
+
+
 def advise(r: dict[str, Any], ref: str) -> tuple[str, str]:
     """(action, why) for one worktree. Actions: ok, sync, retire, unregister, look."""
     short = ref.split("/")[-1]
@@ -274,6 +279,8 @@ def run_retire(cwd: str, paths: list[str], *, merged_only: bool = False, moved: 
             if r["main"] or not (real in wanted or (merged_only and r["action"] == "retire") or (moved and r["action"] == "unregister")):
                 continue
             wanted.discard(real)
+            clean = unmerged and real in paths_real and not r.get("changed") and not r.get("untracked")
+            held = r["branch"] or (_held(repo, r["head"], ref) if clean and r["action"] != "unregister" else "")
             if r["action"] == "unregister":
                 gitfile = os.path.join(r["path"], ".git")
                 if r["exists"] and os.path.isfile(gitfile):
@@ -281,17 +288,19 @@ def run_retire(cwd: str, paths: list[str], *, merged_only: bool = False, moved: 
                 git(repo, "worktree", "prune")
                 w.write(f"unregistered {r['path']} ({r['branch'] or 'detached ' + r['head'][:7]}). Its files stay where they are\n")
                 done += 1
-            elif r["action"] == "retire" or (unmerged and real in paths_real and r["branch"] and not r.get("changed") and not r.get("untracked")):
+            elif r["action"] == "retire" or (clean and held):
                 rc, text = git(repo, "worktree", "remove", r["path"])
                 if rc:
                     w.write(f"tz wt retire: {r['path']}: {text.splitlines()[-1] if text else rc}\n")
                     refused += 1
                 else:
-                    state = f"merged into {ref}" if r["merged"] else f"not merged: {r['ahead']} commit{'s' * (r['ahead'] != 1)} only on {r['branch']}"
-                    w.write(f"retired {r['path']} ({r['branch']} at {r['head'][:7]}, {state}). Bring it back: git -C {shlex.quote(repo)} worktree add {shlex.quote(r['path'])} {shlex.quote(r['branch'])}\n")
+                    state = f"merged into {ref}" if r["merged"] else f"not merged: {r['ahead']} commit{'s' * (r['ahead'] != 1)} only on {r['branch']}" if r["branch"] else f"its commit is on {held}"
+                    at = shlex.quote(r["branch"]) if r["branch"] else f"--detach {r['head']}"
+                    w.write(f"retired {r['path']} ({r['branch'] or 'detached'} at {r['head'][:7]}, {state}). Bring it back: git -C {shlex.quote(repo)} worktree add {shlex.quote(r['path'])} {at}\n")
                     done += 1
             else:
-                w.write(f"tz wt retire: kept {r['path']}: {r['why']}\n")
+                why = r["why"] if held or not clean else f"no branch holds {r['head'][:7]}. Keep it first: git -C {shlex.quote(repo)} branch <name> {r['head'][:7]}"
+                w.write(f"tz wt retire: kept {r['path']}: {why}\n")
                 refused += 1
     for p in sorted(wanted):
         w.write(f"tz wt retire: {p} is not a worktree of this repo. List them: tz wt\n")
