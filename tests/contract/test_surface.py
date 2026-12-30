@@ -146,7 +146,7 @@ class Basics(Scratch):
         r = self.tz("a", "help", "--all")
         self.assertEqual(r.rc, 0)
         self.assertIn("A bare tz prints the banner and the fleet screen. Piped, it prints the JSON snapshot agents read.\n", r.out)
-        self.assertIn("Exit codes: 0 ok, 1 nothing found or timed out, 2 refused or failed, 3 overlap.\n", r.out)
+        self.assertIn("Exit codes: 0 ok, 1 nothing found or timed out, 2 refused or failed, 3 overlap.\nA refused take, note, finish, cancel or publish exits 1.\n", r.out)
 
     def test_a_bad_flag_is_argparse_exit_2_on_stderr(self) -> None:
         r = self.tz("a", "claim")
