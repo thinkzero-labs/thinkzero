@@ -2,7 +2,7 @@
 
 Fleet text is data, not terminal commands: C0 controls, DEL, C1 controls,
 bidi overrides/isolates and Unicode line separators become spaces.
-Characters a person cannot see (tags, zero-width, private use) are dropped,
+Characters a person cannot see (tags, zero-width, private use, unassigned) are dropped,
 because a model still reads them: they can carry an instruction nobody sees.
 A flag built from tag characters, such as England's, prints as a plain black flag.
 """
@@ -35,7 +35,7 @@ def _is_hidden(ch: str) -> bool:
         or "\u180b" <= ch <= "\u180f"
         or "\ufe00" <= ch <= "\ufe0f"
         or "\U000e0000" <= ch <= "\U000e0fff"
-        or unicodedata.category(ch) in ("Cf", "Co")
+        or unicodedata.category(ch) in ("Cf", "Co", "Cn")
     )
 
 
