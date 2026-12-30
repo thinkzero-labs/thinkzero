@@ -244,7 +244,7 @@ EXPECTED_TOOLS = {
     "claim": {"properties": {"depends_on": {"items": {"type": "string"}, "type": "array"}, "intent": {"type": "string"}, "mode": {"enum": ["advisory", "exclusive", "quota"], "type": "string"}, "target": {"type": "string"}, "ttl": {"type": "number"}}, "required": ["target"]},
     "put": {"properties": {"about": {"items": {"type": "string"}, "type": "array"}, "fact": {"type": "string"}, "key": {"type": "string"}, "notify": {"items": {"type": "string"}, "type": "array"}}, "required": ["key", "fact"]},
     "get": {"properties": {"about": {"type": "string"}, "full": {"type": "boolean"}, "target": {"type": "string"}}, "required": []},
-    "done": {"properties": {"cites": {"items": {"type": "string"}, "type": "array"}, "etag": {"type": "string"}, "produces": {"items": {"type": "string"}, "type": "array"}, "summary": {"type": "string"}}, "required": []},
+    "done": {"properties": {"cites": {"items": {"type": "string"}, "type": "array"}, "etag": {"type": "string"}, "produces": {"items": {"type": "string"}, "type": "array"}, "summary": {"type": "string"}, "used": {"items": {"type": "string"}, "type": "array"}}, "required": []},
 }
 
 

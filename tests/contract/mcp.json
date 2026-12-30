@@ -144,6 +144,12 @@
      },
      "summary": {
       "type": "string"
+     },
+     "used": {
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
      }
     },
     "required": [],

@@ -5,6 +5,7 @@
     tz heard        ─► the log   ─► moved | told | behind | idle, one state for each seat at work
     tz heard --wait ─► until no seat holds a file without having been told
     tz heard --wait --settled ─► and until every file claimed under the old direction was finished or claimed again
+    tz heard --finished ─► the files finished under an earlier direction, until each is claimed and finished again (cli/finished.py)
 
 The record is what makes the answer hold on every machine and in every harness: a marker file says it on one computer only.
 Being told is not the same as agreeing, so a seat counts as moved only when it claims or finishes something after it was told.
@@ -27,10 +28,10 @@ STATES = ("behind", "told", "moved", "idle")
 _NAMES = 6
 
 
-def note(fleet: str, home: str | None, seat: str | None, direction: Mapping[str, Any] | None = None, *, at: int = 0, joined: bool = True) -> None:
+def note(fleet: str, home: str | None, seat: str | None, direction: Mapping[str, Any] | None = None, *, at: int = 0, joined: bool = True, late: bool = False) -> None:
     """Record once that `seat` was told `direction`, when the log was at seq `at` (0: now). A seat that has not `joined` yet
     only read a brief, and a read makes no seat: the note waits on this computer for the next call here with no `direction`,
-    after its first claim. It never raises and never starts a daemon: the news it stands for was said whatever happens here."""
+    after its first claim. `late`: it was said around the command that finishes the work, so that work does not follow it. It never raises and never starts a daemon: the news it stands for was said whatever happens here."""
     try:
         if not seat:
             return
@@ -51,7 +52,7 @@ def note(fleet: str, home: str | None, seat: str | None, direction: Mapping[str,
             save_seen(fleet, home, mark, owed={"address": address, "seq": seq, "at": at})
             return
         at = at or int(direction.get("at") or 0)
-        body = json.dumps({"direction": address, "seq": seq, **({"at": at} if at else {})}, separators=(",", ":"))
+        body = json.dumps({"direction": address, "seq": seq, **({"at": at} if at else {}), **({"late": True} if late else {})}, separators=(",", ":"))
         if (_calls(fleet, home, seat, [("publish", {"claim": {"kind": "evidence", "priority": "low", "body": body}, "key": f"{PREFIX}{seat}{SUFFIX}"})], timeout=2.0) or [None])[0]:
             save_seen(fleet, home, mark, direction=address, owed=None)
     except Exception:
@@ -139,8 +140,8 @@ def render(view: dict[str, Any], now: float) -> str:
     return "\n".join(lines)
 
 
-def run_heard(fleet: str | None, home: str | None, *, wait: float | None = None, settled: bool = False, json_out: bool = False, out: TextIO | None = None) -> int:
-    """Exit 0 when no seat holds a file without having been told (with `settled`, when no such work is left), else 1. With `wait`
+def run_heard(fleet: str | None, home: str | None, *, wait: float | None = None, settled: bool = False, done: bool = False, json_out: bool = False, out: TextIO | None = None) -> int:
+    """Exit 0 when no seat holds a file without having been told (with `settled`, when no such work is left; with `done`, when no file finished under an earlier direction is), else 1. With `wait`
     it looks until that is so or the seconds are over."""
     import sys
 
@@ -149,6 +150,7 @@ def run_heard(fleet: str | None, home: str | None, *, wait: float | None = None,
     from ..daemon.paths import fleet_dir
     from . import handoff
     from .agents import gone_windows
+    from .finished import finished, line
     from .inbox import load_seen
     from .live import Tail
 
@@ -165,9 +167,13 @@ def run_heard(fleet: str | None, home: str | None, *, wait: float | None = None,
         if view is None:
             print(f"tz heard: fleet {name} has no direction yet. Set one: tz steer \"...\"", file=sys.stderr)
             return 1
-        ok = view["settled"] if settled else view["told"]
+        if done:
+            view["finished"] = finished(tail.events, load)
+        ok = (view["settled"] if settled else view["told"]) and not view.get("finished")
         if ok or time.monotonic() >= end:
             break
         time.sleep(min(0.5, max(0.0, end - time.monotonic())))
     print(safe_json({"fleet": name, **view}) if json_out else render(view, time.time()), file=w)
+    if done and not json_out:
+        print(f"finished under an earlier direction, so check: {line(view['finished'])}" if view["finished"] else "nothing finished under an earlier direction is left", file=w)
     return 0 if ok else 1

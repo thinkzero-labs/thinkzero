@@ -42,6 +42,7 @@ tz done "issuer ready"                        # 4. release your files and record
 - `tz claim`, `tz brief` and your first edit of a file print `unmerged:` when another seat changed your file on a branch that has not merged here, and whether git merges the two cleanly. `uses:` means your file uses a function, class or constant whose definition an unmerged branch changed: git merges that without a conflict and the code breaks, so run your tests with both branches merged.
 - Work on the latest main: `tz wt sync` before you start and before a PR. When your branch merges, `tz wt retire <folder>`.
 - A `--notify` message and the brief's Direction end with `If you act on it, cite it: tz done --cites tz://…`. Pass that address to the `tz done` that finishes the work, so the log links your work to the revision you were shown.
+- Say what your work used of the direction: `tz done "price page" --used "prices in USD"`, or `--used none`. When the direction changes, only the work that used the changed sentence is listed to be checked.
 
 ## When a claim exits 3
 
@@ -82,7 +83,7 @@ tz send alice "201"                             # a reply to the asker closes th
 tz send alice,bob "merged at abc123"            # the same news to both
 tz send bob "merged at abc123" --key merge-12  # safe to repeat: sent once. Other text under that key exits 2, unsent
 tz broadcast "main moved, rebase"               # one message to every active seat, and to sessions that ended today
-tz heard --wait 60                              # after tz steer: exit 0 once nobody still works without having been told. --settled: once the old work is over
+tz heard --wait 60                              # after tz steer: exit 0 once nobody still works without having been told. --settled: once the old work is over. --finished: also list files finished under an earlier direction, to check
 tz send bob "review PR 12" --ask --wake         # also resume bob's idle session, where it can be woken
 ```
 
