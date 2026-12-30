@@ -45,6 +45,38 @@ class RunTests(unittest.TestCase):
                 code, out = self.go(**how)
                 self.assertNotEqual(code, 0, out)
 
+    @unittest.skipUnless(os.name == "posix", "the turn is a POSIX file lock")
+    def test_a_big_run_waits_its_turn_and_a_small_one_does_not(self):
+        import fcntl
+
+        root = self.enterContext(tempfile.TemporaryDirectory())
+        for folder in ("tools", "tests", "src"):
+            os.mkdir(os.path.join(root, folder))
+        shutil.copy(RUNNER, os.path.join(root, "tools"))
+        three = "import unittest\n" + "".join(f"class T{n}(unittest.TestCase):\n    def test_one(self):\n        pass\n" for n in range(3))
+        for name, text in (("__init__.py", ""), ("test_a.py", three)):
+            with open(os.path.join(root, "tests", name), "w", encoding="utf-8") as fh:
+                fh.write(text)
+        lock = os.path.join(root, "lock")
+        env = {**os.environ, "TZ_TESTS_LOCK": lock}
+        env.pop("TZ_TESTS_TURN", None)
+        cmd = [sys.executable, os.path.join(root, "tools", "run_tests.py"), "-j", "1"]
+        with open(lock, "w", encoding="utf-8") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            small = subprocess.run([*cmd, "tests.test_a.T0"], env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+            self.assertEqual(small.returncode, 0, small.stdout + small.stderr)
+            self.assertNotIn("waiting for it", small.stdout)
+            at_once = subprocess.run(cmd, env={**env, "TZ_TESTS_TURN": "0"}, capture_output=True, text=True, encoding="utf-8", timeout=60)
+            self.assertEqual(at_once.returncode, 0, at_once.stdout + at_once.stderr)
+            self.assertNotIn("waiting for it", at_once.stdout)
+            big = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8")
+            self.addCleanup(big.kill)
+            self.assertIn("waiting for it", big.stdout.readline())
+            self.assertIsNone(big.poll())
+        out, _ = big.communicate(timeout=60)
+        self.assertEqual(big.returncode, 0, out)
+        self.assertIn("3 of 3 tests ran", out)
+
 
 if __name__ == "__main__":
     unittest.main()

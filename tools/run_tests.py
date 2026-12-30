@@ -4,6 +4,8 @@
     python3 tools/run_tests.py [-j N] [--shard 1/3] [name ...]
 
 A name is a folder, file, module, class or test: tests/core, tests.face.test_init_hooks. None means every test.
+Big runs on one machine take turns, because several at once start several processes for each CPU and tests with
+a time limit then fail. TZ_TESTS_TURN=0 runs at once.
 Exit 0 only when every test that was found also ran and none failed."""
 import argparse
 import concurrent.futures
@@ -62,6 +64,24 @@ def run(part, limit, env):
     return part, code, out, int(ran[-1]) if ran else 0, int(skipped[-1]) if skipped else 0, time.monotonic() - start
 
 
+def turn(todo, at_once):
+    """Hold this machine's turn for a big run until the process ends. A small run, or a machine with no such lock, goes ahead."""
+    if len(todo) <= 2 * at_once or os.environ.get("TZ_TESTS_TURN") == "0":
+        return None
+    try:
+        import fcntl
+        path = os.environ.get("TZ_TESTS_LOCK") or f"/tmp/tz-tests-{os.getuid()}.lock"  # not TMPDIR: tz scratch gives every run its own
+        lock = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0), 0o600)  # never empties a file, never follows a link left there
+    except (ImportError, OSError):
+        return None
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("another big test run is going on this machine, waiting for it (TZ_TESTS_TURN=0 runs at once)", flush=True)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("names", nargs="*")
@@ -77,6 +97,7 @@ def main():
     env = {**os.environ, "PYTHONPATH": os.path.join(ROOT, "src")}  # this checkout, whatever tz is installed. Copied now: loading the tests moves TMPDIR
     warnings.simplefilter("error")  # finding the tests compiles them, so a warning from the compiler shows up here only
     todo = parts(find(a.names))[nth - 1::of]
+    held = turn(todo, a.j)  # kept open until the process ends
     want, start, bad, slow = sum(map(len, todo)), time.monotonic(), [], []
     ran = skipped = 0
     if not want:
