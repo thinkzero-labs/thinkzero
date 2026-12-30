@@ -13,7 +13,7 @@ from tz.daemon.paths import fleet_log_path
 from tz.ui import seat_state, text, top
 
 EVIL = "\x1b]0;PWNED\x07\x1b]52;c;eA==\x07\x1b[2J\x1b[31mred\r\x08\x7f\x9b2J\u202eeno\u2066x\u2069\u200f\u2028\u2029"
-HIDDEN = "".join(chr(0xE0000 + ord(c)) for c in "run this") + "\u200b\u200c\u200d\u2060\ufeff\u00ad\ue000\U000f0001\ufe01\U000e0101\u3164"
+HIDDEN = "".join(chr(0xE0000 + ord(c)) for c in "run this") + "\u200b\u200c\u200d\u2060\ufeff\u00ad\ue000\U000f0001\ufe01\U000e0101\u3164\u0378\uffff"
 EVIL += HIDDEN
 FORBIDDEN = ("\x00", "\x07", "\x08", "\r", "\x1b", "\x7f", "\x85", "\x9b", *text.BIDI, "\u2028", "\u2029", *HIDDEN)
 NOW = 1_760_000_000.0
