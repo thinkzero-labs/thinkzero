@@ -113,6 +113,24 @@ class Worktrees(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(self.wt["done"], "d.txt")))
         self.assertEqual(set(self.actions()), {"main", "stale", "done"})
 
+    def test_retire_removes_a_clean_detached_worktree_only_when_a_branch_holds_its_commit(self):
+        held, alone, dirty, remote = (os.path.join(self.root, "work trees", n) for n in ("held", "alone", "dirty", "remote"))
+        for path, at in ((held, "stale"), (alone, "stale"), (dirty, "stale"), (remote, "origin/main")):
+            self.git(self.repo, "worktree", "add", "-q", "--detach", path, at)
+        self.commit(alone, "only.txt", "only\n")
+        with open(os.path.join(dirty, "wip.txt"), "w") as f:
+            f.write("wip\n")
+        w = io.StringIO()
+        self.assertEqual(worktrees.run_retire(self.repo, [held], w=w), 1)  # not without --unmerged
+        self.assertEqual(worktrees.run_retire(self.repo, [held, remote], unmerged=True, w=w), 0, w.getvalue())
+        self.assertFalse(os.path.exists(held) or os.path.exists(remote))
+        back = next(line for line in w.getvalue().splitlines() if line.startswith(f"retired {held} ")).split("Bring it back: ")[1]
+        subprocess.run(back, shell=True, cwd=self.root, check=True, capture_output=True)
+        self.assertTrue(os.path.isfile(os.path.join(held, "s.txt")))
+        self.assertEqual(worktrees.run_retire(self.repo, [alone, dirty], unmerged=True, w=w), 1)
+        self.assertTrue(os.path.isfile(os.path.join(alone, "only.txt")) and os.path.isfile(os.path.join(dirty, "wip.txt")))
+        self.assertIn("no branch holds", w.getvalue())
+
     def test_sync_without_all_touches_only_main_and_this_worktree(self):
         worktrees.run_sync(self.wt["stale"], w=io.StringIO())
         got = self.actions()
