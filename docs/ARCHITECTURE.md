@@ -148,6 +148,7 @@ How `tz claim a.py "why"` reaches the log. Every other verb takes the same path 
    ▼
  src/tz/core/fleet.py               Fleet.call(token, tool, args): fold the state, run the tool
    │                                 Fleet._append builds the event
+   │                                 and core/keys.py refuses a text shaped like a key
    ▼
  src/tz/core/log.py                 Log.append: write on an O_APPEND fd, then Chain.add
    │                                 every 64 records Log.mark writes a log.head line

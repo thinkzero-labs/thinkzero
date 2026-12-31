@@ -130,6 +130,8 @@ tz wait rep/17/ --for a,b,c --value clean                 # a barrier: until rep
 
 One fact per key. Replace a note, do not append to it. The first line stands alone, since a reader may see only that. Name who must act. A note asks nobody: when your work waits on a person, `tz ask` them and name the ask in the note. If `tz put` prints `next: tz ask <person> ...`, do that, unless the note waits on nothing.
 
+**Keys stay out.** tz refuses any text that looks like a key (a private key, a GitHub, AWS, Anthropic, Slack or other known token, a password in a URL), because the log can't take text back and other machines get a copy. Say where the key is kept, not the key. If the text is no key, or a test key that has to go in, stop and ask a person to allow it. Don't write that yes yourself. A plain password has no shape, so tz can't catch it.
+
 ## Tasks
 
 ```sh

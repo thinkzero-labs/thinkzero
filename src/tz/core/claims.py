@@ -33,6 +33,7 @@ class ClaimStore:
         key_val = key if key is not None else claim.get("key")
         switch = bname is None and key_val in SWITCHES and caller.agent in self.switchers()
         require((kind != "decision" and priority != "standing") or caller.may("steer") or switch, "decision and standing claims require steer right")
+        require(bname is not None or not str(key_val or "").startswith("allow/") or caller.may("steer"), f"{key_val} is a person's yes: ask a captain of this fleet to write it")
         body, raw_cites = (claim["body"] if "body" in claim else claim.get("value")), claim.get("cites")
         require(raw_cites is None or (not isinstance(raw_cites, str) and isinstance(raw_cites, (list, tuple))), "cites must be a list of strings")
         cites = list(raw_cites or ())

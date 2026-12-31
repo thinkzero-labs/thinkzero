@@ -123,6 +123,18 @@ tz wait rep/17/ --for a,b,c --value clean  # a team barrier: until rep/17/a, b a
 
 Exit codes: `0` ok, `1` nothing found or timed out, `2` refused or failed, `3` overlap, an exclusive or quota conflict, or a stale input on `tz claim --depends-on`. One exception: a refused task call (`tz take`, `tz note`, `tz finish`, `tz cancel`, `tz publish`) exits `1`. For `tz finish` that is a pinned input that is missing (`input_missing`), one that moved (`input_changed`) or another take that replaced the attempt (`you do not hold <task>`).
 
+**Keys stay out of the log.** Every record is checked before it is written. When a text, a name or an address in it looks like a key, the whole act is refused with exit `2` (a refused task call exits `1`, as above), and no file of the fleet keeps the text:
+
+```
+tz put: nothing was written: the text looks like it holds a key (github token). The log can't take it back. Say where the key is kept, not the key. If you think it is no key, or a test key that has to go in, stop and ask a person: they can allow it by its id (3f2a9c01d4e5b6a7)
+```
+
+- It knows private keys, tokens of GitHub, GitLab, AWS, Anthropic, OpenAI, Slack, Hugging Face, npm and PyPI, and a password in a URL that mixes letters and digits. `user:password@` and `user:<password>@` pass as placeholders. It is a pattern match: a plain password has no shape and goes through.
+- The refusal never shows the key. The log keeps that something was refused and which kind it was.
+- **For the person:** look at the text first. `tz put allow/key/<id> "what it is for"` then lets that one text in, for every seat, until `tz done allow/key/<id>`. In a fleet with captains only a captain can write it. In a repo fleet every seat may steer, so tz can't stop an agent from writing it, but `tz get allow/key/<id>` shows who did. The id is the start of the text's SHA-256. A yes from another fleet doesn't come in with `tz fleet merge`.
+- Reads are never refused. A log that already holds a key still opens, and `tz fleet merge` skips such records, names them, and keeps its byte-for-byte copy of the other log.
+- Through a session door it is refused always, because the door can't see the fleet's records.
+
 When a sandbox blocks the daemon socket, `tz wait <file>` and `tz wait --mail` read the log instead. Waiting on a key still needs the daemon.
 
 `--timeout` takes seconds or a length: `tz wait --mail --timeout 3h`, `tz wait src/auth/jwt.py --timeout 90s`. Waiting on a key or a file takes at most 600 seconds, waiting for mail at most 12 hours; more exits `2`. In a `claude -p` run a wait for mail also takes at most 600 seconds, and exits `2` without a `--timeout`: the run is over at its answer, and a longer wait in the background would hold it open.
