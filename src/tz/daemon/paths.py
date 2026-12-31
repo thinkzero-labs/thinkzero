@@ -10,6 +10,8 @@ from contextvars import ContextVar
 from .._home import user_home
 from ..core.types import valid_name
 
+LINK_FILE = "link.json"  # in the folder of a fleet joined with an invite. Named here so that asking whether a fleet is one loads no link code
+
 
 def default_home() -> str:
     """Default directory holding fleet subdirectories (`TZ_FLEET_HOME`, `TZ_HOME`, or `$XDG_STATE_HOME/thinkzero/fleets`)."""

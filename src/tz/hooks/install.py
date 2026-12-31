@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import ast
-import calendar
 import contextlib
 import hashlib
 import io
@@ -2617,6 +2615,8 @@ def _cursor_saw(fleet: str, home: str | None, event: str, payload: Mapping[str, 
 
 def _seen_ago(note: object) -> float:
     """Seconds since Cursor ran the hook this note is about. Endless for a note tz cannot read or one from the future."""
+    import calendar
+
     try:
         ago = time.time() - calendar.timegm(time.strptime(note["t"], "%Y-%m-%dT%H:%M:%SZ"))  # type: ignore[index]
     except (KeyError, TypeError, ValueError):
@@ -3106,6 +3106,8 @@ def _init_guest(abs_dir: str, fleet: str, home: str | None, link: dict[str, Any]
 
 def _program_fleet(path: str) -> str | None:
     """The fleet a `fleet_program.py` names, read without running it. None when the file is missing or NAME is not a plain string."""
+    import ast
+
     try:
         with open(path, encoding="utf-8") as fh:
             body = ast.parse(fh.read()).body

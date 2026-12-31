@@ -298,8 +298,7 @@ def start(fleet: str, home: str | None, directory: str) -> None:
     agent running init is asked to pass that line on, and `tell` says it to the person as well. A machine that shares another machine's fleet stays off until
     the person there turns it on. It is set last, so a failure on the way leaves it off and the next init tries again."""
     from ..daemon.autostart import person_name
-    from ..daemon.paths import fleet_dir
-    from ..daemon.remote import LINK_FILE
+    from ..daemon.paths import LINK_FILE, fleet_dir
     from ..hooks.install import cursor_left_note, wire_prompts
 
     if _answered(fleet, home) or not _allowed(os.environ) or os.path.exists(os.path.join(fleet_dir(fleet, home), LINK_FILE)):

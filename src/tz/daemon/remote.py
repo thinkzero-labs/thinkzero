@@ -27,10 +27,9 @@ from typing import Any, Callable
 
 from .checks import EnvError
 from .logcopy import CLOCK_FILE, LogCopy, private, send_log
-from .paths import fleet_dir
+from .paths import LINK_FILE, fleet_dir
 from .repos import git_facts
 
-LINK_FILE = "link.json"
 REPO_MARK = "tz-link"  # in a git common dir: `<inode> <the same repo's git dir on the machine the fleet lives on>`
 MACHINES_FILE = "machines.json"  # in the fleet folder: machine id -> its name in this fleet. "" is the machine the fleet lives on
 _ID = re.compile(r"[0-9a-f]{16}")

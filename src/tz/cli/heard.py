@@ -35,10 +35,7 @@ def note(fleet: str, home: str | None, seat: str | None, direction: Mapping[str,
     try:
         if not seat:
             return
-        from ..ui.top import daemon_up
-        from .cards import PREFIX
         from .inbox import load_seen, save_seen
-        from .wake import _calls
 
         mark = f"heard.{seat}"
         had = load_seen(fleet, home, mark)
@@ -48,6 +45,10 @@ def note(fleet: str, home: str | None, seat: str | None, direction: Mapping[str,
         address, seq = direction.get("address"), direction.get("seq")
         if not isinstance(address, str) or not address or direction.get("by") == seat or had.get("direction") == address:
             return
+        from ..ui.top import daemon_up  # past here there is news to record, which is rare: every hook gets as far as the line above
+        from .cards import PREFIX
+        from .wake import _calls
+
         if not joined or not daemon_up(fleet, home):
             save_seen(fleet, home, mark, owed={"address": address, "seq": seq, "at": at})
             return

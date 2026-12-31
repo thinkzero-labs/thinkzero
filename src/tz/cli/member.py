@@ -25,9 +25,7 @@ MINUTES = 60  # how long a claim lives with no call from this seat
 
 def net_link(fleet: str | None, home: str | None, cwd: str | None = None) -> tuple[str, dict[str, Any]] | None:
     """(the fleet's name here, its link) when the fleet of this folder was joined with an invite."""
-    from ..daemon.autostart import resolve_repo_fleet
-    from ..daemon.paths import fleet_dir
-    from ..daemon.remote import LINK_FILE
+    from ..daemon.paths import LINK_FILE, fleet_dir
 
     base = os.path.dirname(fleet_dir("x", home))
     try:  # no fleet here lives on another machine: most computers, so most calls end here
@@ -35,6 +33,8 @@ def net_link(fleet: str | None, home: str | None, cwd: str | None = None) -> tup
             return None
     except OSError:
         return None
+    from ..daemon.autostart import resolve_repo_fleet
+
     name = resolve_repo_fleet(cwd, fleet=fleet)[0]
     link = guest_link(name, home)
     return (name, link) if link else None
@@ -42,10 +42,14 @@ def net_link(fleet: str | None, home: str | None, cwd: str | None = None) -> tup
 
 def guest_link(fleet: str, home: str | None) -> dict[str, Any] | None:
     """The link of a fleet this machine joined with an invite, else None."""
-    from ..daemon.paths import fleet_dir
+    from ..daemon.paths import LINK_FILE, fleet_dir
+
+    folder = fleet_dir(fleet, home)
+    if not os.path.exists(os.path.join(folder, LINK_FILE)):  # the fleet lives here, as most do. Every hook asks, so the link code stays unloaded
+        return None
     from ..daemon.remote import link_of
 
-    link = link_of(fleet_dir(fleet, home))
+    link = link_of(folder)
     return link if link and isinstance(link.get("net"), dict) else None
 
 

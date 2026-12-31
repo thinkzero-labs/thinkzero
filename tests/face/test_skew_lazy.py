@@ -64,8 +64,26 @@ class RestartHint(unittest.TestCase):
 class LazyImports(unittest.TestCase):
     def test_a_small_call_loads_no_kernel_and_no_verbs(self) -> None:
         mods = loaded(["peek", "--fleet", "no-such-fleet-for-this-test"])  # the hook's path: build the parser, run one small verb
-        for heavy in ("tz.core.fleet", "tz.cli.verbs", "tz.runner", "tz.mcp.worker_stdio"):
+        for heavy in ("tz.core.fleet", "tz.cli.verbs", "tz.runner", "tz.mcp.worker_stdio", "tz.core.caller", "tz.daemon.remote"):
             self.assertNotIn(heavy, mods)
+
+    def test_the_two_hook_verbs_parse_alone_and_refuse_in_the_same_words(self) -> None:
+        import contextlib
+        import io
+
+        from tz.__main__ import _hook_parser, build_parser
+
+        def refusal(parser, argv: list[str]) -> tuple[object, str]:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as stop:
+                parser.parse_args(argv)
+            return stop.exception.code, err.getvalue()
+
+        whole, two = build_parser(), _hook_parser()  # a harness reads what a refused hook prints, so the small parser may not reword it
+        for argv in (["hook", "--no-such-flag"], ["peek", "a", "b"], ["hook", "--fleet"], ["peek", "--fleet"], ["hook", "extra"]):
+            self.assertEqual(refusal(two, argv), refusal(whole, argv), argv)
+        for argv in (["hook"], ["hook", "-f", "f", "--claim", "--exit-2", "--repo", "r"], ["peek"], ["peek", "f", "--news", "--seat", "s"]):
+            self.assertEqual(vars(two.parse_args(argv)), vars(whole.parse_args(argv)), argv)
 
     def test_old_names_still_resolve(self) -> None:
         import tz

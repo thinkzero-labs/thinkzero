@@ -571,6 +571,9 @@ A bare tz prints the banner and the fleet screen. Piped, it prints the JSON snap
 Exit codes: 0 ok, 1 nothing found or timed out, 2 refused or failed, 3 overlap."""
 
 
+USAGE = "tz [<verb>] [options]   (tz <verb> -h for one verb)"  # the first line of every usage error
+
+
 def polish_help(parser: Any) -> Any:
     """Group `tz --help` by use, add examples, and list the key prefixes on `put -h`."""
     import argparse
@@ -608,7 +611,7 @@ def polish_help(parser: Any) -> Any:
 
         hp.set_defaults(fn=show)
     parser.formatter_class = argparse.RawDescriptionHelpFormatter
-    parser.usage = "tz [<verb>] [options]   (tz <verb> -h for one verb)"
+    parser.usage = USAGE
     parser.description = "thinkzero: keep your coding agents in sync. One shared log they can all search, from any harness."
     parser.epilog = "\n".join(lines) + _EXAMPLES
     put = sub.choices.get("put")

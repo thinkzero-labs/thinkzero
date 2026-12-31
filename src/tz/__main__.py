@@ -1594,6 +1594,50 @@ class _TailParser(_VerbParser):
         return space, odd
 
 
+def _add_hook_verbs(sub: Any) -> None:
+    """`peek` and `hook`, the two verbs a harness runs on its own, many times a turn. They are declared apart from
+    the rest so that `_hook_parser` can build these two alone."""
+    pk = sub.add_parser("peek", help="Sub-millisecond urgent-update check for PreToolUse hooks")
+    pk.add_argument("fleet_pos", nargs="?", metavar="fleet", help="Optional positional fleet name")
+    pk.add_argument("--fleet", "-f", default=None, help=_FLEET_HELP)
+    pk.add_argument("--home", help="Base fleets state directory")
+    pk.add_argument("--socket", help="Explicit Unix socket path")
+    pk.add_argument("--agent", help="Agent name")
+    pk.add_argument("--seat", help=argparse.SUPPRESS)  # connection id; hooks pass it, people use --agent
+    pk.add_argument("--session", help="Session id")
+    pk.add_argument("--claude-hook", action="store_true", help="Emit Claude Code PreToolUse JSON")
+    pk.add_argument("--news", action="store_true", help="Only say what this session has not heard: a new direction, or a teammate's finished work that names it (on stderr)")
+    pk.set_defaults(fn=_cmd_peek)
+
+    hk = sub.add_parser("hook", help="Harness hooks: brief at SessionStart, a claim before each edit, a question check at Stop, a leave at SessionEnd")
+    hk.add_argument("--fleet", "-f", default=None, help=_FLEET_HELP)
+    hk.add_argument("--home", help="Base fleets state directory")
+    hk.add_argument("--repo", help="Repository root for normalizing file paths")
+    hk.add_argument("--socket", help="Explicit Unix socket path")
+    hk.add_argument("--block", action="store_true", help="Require a conflict-free write; fail closed on unknown writes")
+    hk.add_argument("--exit-2", action="store_true", help="Report a blocking hook decision on stderr with exit 2")
+    hk.add_argument("--claim", action="store_true", help="Before Edit or Write: claim the file; exit 2 naming the holder when another seat holds it")
+    hk.add_argument("--wake", action="store_true", help="At Stop, as an asyncRewake hook: wait in the background for mail to this seat and exit 2 with it, which wakes the idle session")
+    hk.add_argument("--cursor", action="store_true", help="As one of Cursor's own hooks (.cursor/hooks.json): answer in Cursor's words, with the brief at sessionStart and unread mail at stop")
+    hk.add_argument("--git-pre-commit", action="store_true", help="As a git pre-commit hook: refuse a commit that touches a file another seat holds")
+    hk.add_argument("--git-post-checkout", action="store_true", help="As a git post-checkout hook: give a new worktree the files tz init wrote in the main checkout")
+    hk.add_argument("--git-pre-push", action="store_true", help="As a git pre-push hook: write what this push sends to the fleet log, with the seat and session. Never refuses a push")
+    hk.set_defaults(fn=_cmd_hook)
+
+
+def _hook_parser() -> argparse.ArgumentParser:
+    """The parser for `tz hook` and `tz peek` alone. A harness starts one of them before each edit and at each stop,
+    and declaring every other verb's flags first was a fifth of that call. Same parser classes, same flags, same errors.
+    Help is not asked of it: `_main` builds the whole table for that."""
+    from .cli.output import USAGE
+
+    p = argparse.ArgumentParser(prog="tz")
+    p.add_argument("--version", action=_VersionAction)
+    _add_hook_verbs(p.add_subparsers(dest="cmd", required=True, parser_class=_VerbParser))
+    p.usage = USAGE  # set last, as polish_help does: a verb takes its own name from the parser as it was when the verb was added
+    return p
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="tz", description="Thinkzero v2: multi-agent fleet kernel & CLI")
     p.add_argument("--version", action=_VersionAction)
@@ -1696,32 +1740,7 @@ def build_parser() -> argparse.ArgumentParser:
         cmd.add_argument("--home", default=argparse.SUPPRESS, help="Base fleets state directory")
     ho_.set_defaults(fn=lambda a: __import__("tz.runner.host", fromlist=["run_host"]).run_host(a))
 
-    pk = sub.add_parser("peek", help="Sub-millisecond urgent-update check for PreToolUse hooks")
-    pk.add_argument("fleet_pos", nargs="?", metavar="fleet", help="Optional positional fleet name")
-    pk.add_argument("--fleet", "-f", default=None, help=_FLEET_HELP)
-    pk.add_argument("--home", help="Base fleets state directory")
-    pk.add_argument("--socket", help="Explicit Unix socket path")
-    pk.add_argument("--agent", help="Agent name")
-    pk.add_argument("--seat", help=argparse.SUPPRESS)  # connection id; hooks pass it, people use --agent
-    pk.add_argument("--session", help="Session id")
-    pk.add_argument("--claude-hook", action="store_true", help="Emit Claude Code PreToolUse JSON")
-    pk.add_argument("--news", action="store_true", help="Only say what this session has not heard: a new direction, or a teammate's finished work that names it (on stderr)")
-    pk.set_defaults(fn=_cmd_peek)
-
-    hk = sub.add_parser("hook", help="Harness hooks: brief at SessionStart, a claim before each edit, a question check at Stop, a leave at SessionEnd")
-    hk.add_argument("--fleet", "-f", default=default_fleet, help=_FLEET_HELP)
-    hk.add_argument("--home", help="Base fleets state directory")
-    hk.add_argument("--repo", help="Repository root for normalizing file paths")
-    hk.add_argument("--socket", help="Explicit Unix socket path")
-    hk.add_argument("--block", action="store_true", help="Require a conflict-free write; fail closed on unknown writes")
-    hk.add_argument("--exit-2", action="store_true", help="Report a blocking hook decision on stderr with exit 2")
-    hk.add_argument("--claim", action="store_true", help="Before Edit or Write: claim the file; exit 2 naming the holder when another seat holds it")
-    hk.add_argument("--wake", action="store_true", help="At Stop, as an asyncRewake hook: wait in the background for mail to this seat and exit 2 with it, which wakes the idle session")
-    hk.add_argument("--cursor", action="store_true", help="As one of Cursor's own hooks (.cursor/hooks.json): answer in Cursor's words, with the brief at sessionStart and unread mail at stop")
-    hk.add_argument("--git-pre-commit", action="store_true", help="As a git pre-commit hook: refuse a commit that touches a file another seat holds")
-    hk.add_argument("--git-post-checkout", action="store_true", help="As a git post-checkout hook: give a new worktree the files tz init wrote in the main checkout")
-    hk.add_argument("--git-pre-push", action="store_true", help="As a git pre-push hook: write what this push sends to the fleet log, with the seat and session. Never refuses a push")
-    hk.set_defaults(fn=_cmd_hook)
+    _add_hook_verbs(sub)
 
     ini = sub.add_parser("init", help="Zero-config workspace setup: files, hooks, plugin manifest, stand & invite")
     ini.add_argument("--dir", default=".", help="Workspace directory (default: .)")
@@ -2367,7 +2386,8 @@ def _main(argv: list[str] | None = None) -> int:
         effective = ["world"]
     elif effective[0].startswith("-") and effective[0] not in ("-h", "--help", "--version"):
         effective = ["world", *effective]
-    parser = build_parser()
+    # the two verbs a harness runs on its own get a parser of their own; asking for help still reads the whole table
+    parser = _hook_parser() if effective[0] in ("hook", "peek") and not {"-h", "--help"} & set(effective) else build_parser()
     from .cli.output import did_you_mean, flag_misuse
 
     if (miss := did_you_mean(parser, effective)) is not None or (miss := flag_misuse(effective)) is not None:

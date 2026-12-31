@@ -97,6 +97,19 @@ class PassiveHookTest(unittest.TestCase):
         self.assertEqual(self.hook("alice", "a.py"), "")
         self.assertFalse(stand_status("pas", home=self.home)["running"])  # nothing changed, so the hook never asked it anything
 
+    def test_a_shell_call_with_nothing_new_loads_no_page_no_link_code_and_no_kernel_type(self) -> None:
+        """A harness starts this hook before every shell call, so what it imports is what each call costs."""
+        self.assertEqual(self.tz("alice", "me", "plan=x").returncode, 0)
+        self.assertEqual(self.hook("alice", None, tool="Bash"), "")  # from here the session is known and nothing is new
+        code = "import sys, runpy\nsys.argv = ['tz', 'hook', '--fleet', 'pas']\ntry:\n    runpy.run_module('tz', run_name='__main__')\nfinally:\n    print(' '.join(sys.modules), file=sys.stderr)"
+        payload = {"hook_event_name": "PreToolUse", "tool_name": "Bash", "session_id": "s-alice", "cwd": self.repo, "tool_input": {"command": "ls"}}
+        done = subprocess.run([sys.executable, "-P", "-c", code], input=json.dumps(payload), cwd=self.repo, env=self.env("alice"), capture_output=True, encoding="utf-8", timeout=30)
+        self.assertEqual((done.returncode, done.stdout), (0, ""), done.stderr)
+        mods = set(done.stderr.split())
+        self.assertIn("tz.hooks.install", mods)
+        for heavy in ("tz.core.caller", "tz.daemon.remote", "tz.ui.top", "tz.cli.wake", "tz.cli.cards", "tz.cli.verbs", "tz.core.fleet"):
+            self.assertNotIn(heavy, mods)
+
     def context(self, out: str) -> str:
         return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
 

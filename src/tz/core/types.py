@@ -1,6 +1,5 @@
 """Shared constants, types, errors, and scope/address helpers for Thinkzero v2 core."""
 import json, math, re
-from dataclasses import dataclass
 
 V, SYSTEM, NOT_YOURS = 2, "_tz", "no such item, or not yours to read"  # no agent can hold a name that starts with "_", so no log has a seat by this name
 SYSTEM_NAMES = frozenset((SYSTEM, "coach"))  # logs before 2.1 name the program "coach"; fold reads it as SYSTEM
@@ -20,15 +19,21 @@ def require(ok: object, msg: str) -> None:
     if not ok:
         raise Refused(msg)
 
-@dataclass(frozen=True, slots=True)
-class Caller:
-    agent: str; seat: str | None = None; role: str | None = None; program: bool = False; rights: frozenset[str] = frozenset()
-    def may(self, right: str) -> bool: return self.program or right in self.rights
+TYPE_CHECKING = False
+if TYPE_CHECKING:
+    from .caller import PROGRAM_CALLER, Caller
+
+def __getattr__(name: str) -> object:
+    """Caller is a dataclass, and `dataclasses` is a tenth of a hook call that checks a name and a path. It loads on first use."""
+    if name not in ("Caller", "PROGRAM_CALLER"):
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from . import caller
+    globals().update(Caller=caller.Caller, PROGRAM_CALLER=caller.PROGRAM_CALLER)
+    return globals()[name]
 
 # No newline, tab, escape, text-direction mark or broken character: a key is printed on its own line. A file name may hold an
 # odd space or a joined emoji, and a claim on it has the name in its key.
 UNSAFE_KEY = re.compile("[\x00-\x1f\x7f-\x9f\u200e\u200f\u2028-\u202e\u2066-\u2069\ud800-\udfff]")
-PROGRAM_CALLER = Caller(SYSTEM, program=True, rights=frozenset(RIGHTS))
 def valid_name(x: object) -> bool: return isinstance(x, str) and NAME_RE.fullmatch(x) is not None
 def valid_key(k: object) -> bool: return k is None or (isinstance(k, str) and 0 < len(k.strip()) and len(k) <= 256 and not UNSAFE_KEY.search(k))
 def about_list(raw: object) -> list[str]:

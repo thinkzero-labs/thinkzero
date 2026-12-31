@@ -106,7 +106,7 @@ The check covers the publication inside the fleet. A printer or mail service is 
 |---|---|
 | `src/tz/__init__.py` | The version, the one place it lives |
 | `src/tz/__main__.py` | The argparse CLI: every verb's `_cmd_*`. Bare `tz` runs `world` |
-| `src/tz/core/` | The log (`log.py`), the `State` fold and `Fleet` API (`fleet.py`), claims, tasks, messages, seats, grants (`resources.py`), scope overlap rules (`types.py`). Stdlib only, no sockets, no processes |
+| `src/tz/core/` | The log (`log.py`), the `State` fold and `Fleet` API (`fleet.py`), claims, tasks, messages, seats, grants (`resources.py`), who is calling (`caller.py`), scope overlap rules (`types.py`). Stdlib only, no sockets, no processes |
 | `src/tz/cli/` | The verbs (`verbs.py`), the socket client (`client.py`), exit codes and printed text (`output.py`), the inbox, reports, `tz live`, `tz watch`, `tz wt`, handoff, prompts |
 | `src/tz/daemon/` | The background process: socket server, start and stop (`lifecycle.py`), fleet and agent resolution (`autostart.py`), tickets and `WIRE` (`auth.py`), leases, paths, repos, machine checks, worker RPC |
 | `src/tz/hooks/` | What harnesses and git call: `tz init` and `tz hook` (`install.py`), `tz peek` (`urgent.py`), the git hooks |
