@@ -1039,7 +1039,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
         if item.get("kind") == "drift" or not in_quota:
             print(drift_line(item, git=git_top(os.path.join(work, str(item.get("path") or "."))) is not None) if item.get("kind") == "drift" else overlap_line(item), file=w)
     for item in after:
-        what = ", ".join(_clean(p, 120) for p in ([item["within"]] if item.get("within") else item["paths"])[:4])
+        what = ", ".join("the whole repo" if p == "." else _clean(p, 120) for p in ([item["within"]] if item.get("within") else item["paths"])[:4])
         print(f"note: {_clean(item['seat'], 40)} claimed {what} after you, so you keep it", file=w)
     if apart:
         print(apart_line(apart), file=w)
@@ -1057,7 +1057,7 @@ def _claim_held(fleet: str | None, home: str | None, cwd: str | None, w: TextIO,
     for dep in [d for d in acquired.get("unknown_inputs") or () if d not in read]:  # a mistyped name would otherwise read as an input that has not moved
         print(f"note: no version of {_clean(dep, 120)} is recorded in this fleet, so {_clean(deps.get(dep), 80)} was not checked. Is that the name its maker passed to tz done?", file=w)
     held = (f"{lease['mode']} " if lease.get("mode") in ("exclusive", "quota") else "") + f"agent={agent} lease={lease['lease_id']} ttl={float(lease['ttl']):g}s"
-    theirs = sorted({str(p) for item in over if item.get("kind") != "drift" and item.get("seat") for p in ([item["within"]] if item.get("within") else item.get("paths") or ())})  # what they hold, not what was typed here
+    theirs = sorted({"the whole repo" if p == "." else str(p) for item in over if item.get("kind") != "drift" and item.get("seat") for p in ([item["within"]] if item.get("within") else item.get("paths") or ())})  # what they hold, not what was typed here
     if "." in targets:  # a worktree's top folder is the whole repo, so the claim covers every worktree and the main checkout
         print(f"note: {labels.get('.', '.')} is the whole repo, so this claim covers every worktree of it. Claim the files you will edit instead.", file=w)
     print(f"not exclusive: {', '.join(others)} hold{'s' if len(others) == 1 else ''} {', '.join(theirs[:4]) or shown}{' (+' + str(len(theirs) - 4) + ')' if len(theirs) > 4 else ''}, which meets your claim. It is shared ({held}). Do not edit those until they are done or say yes" if others and not in_quota else f"ok claim {shown} {held}" + (f". Also holding a place: {', '.join(others)}" if others else ""), file=w)

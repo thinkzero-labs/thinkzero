@@ -512,6 +512,24 @@ class TestClaimModesOnADaemon(base.WorldTest):
         left = [os.path.realpath(r["root"]) for r in LeaseStore(name, home=home).reap()["leases"].values() if r["status"] == "live"]
         self.assertEqual(left, [os.path.realpath(wt)])
 
+    def test_a_claim_on_the_whole_repo_is_named_in_words_to_the_seats_it_meets(self) -> None:
+        repo, wt, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "wt3"), os.path.join(self.tmp, "home")
+        base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]
+        base._git(repo, "worktree", "add", "-q", "-b", "side", wt)
+        os.makedirs(home)
+
+        def claim(agent: str, where: str, path: str) -> str:
+            return subprocess.run([sys.executable, "-m", "tz", "claim", path, "tidy"], cwd=where, env={**self._env(home, agent), "TZ_HOME": home}, capture_output=True, text=True, encoding="utf-8", timeout=20).stdout
+
+        claim("bob", repo, ".")
+        self._track(resolve_repo_fleet(repo)[0], home)
+        self.assertIn("not exclusive: bob holds the whole repo, which meets your claim.", claim("carol", repo, "a.txt"))  # was: bob holds .
+        self.assertIn("note: bob has the whole repo in repo (tidy)", claim("dana", wt, "a.txt"))
+        both = claim("erin", repo, ".")
+        self.assertIn("overlap: bob is editing the whole repo (tidy)", both)
+        self.assertIn("Wait: tz wait .  Ask: tz ask bob 'are you done with the whole repo?'", both)  # the command keeps the name tz reads
+        self.assertIn("note: erin claimed the whole repo after you", claim("bob", repo, "."))
+
     def test_a_quota_file_and_a_claim_on_a_worktree_leave_two_editors_of_one_file_warned(self) -> None:
         repo, wt, home = os.path.join(self.tmp, "repo"), os.path.join(self.tmp, "wt2"), os.path.join(self.tmp, "home")
         base.TestRepoFleet._commit_repo(self, repo)  # type: ignore[arg-type]

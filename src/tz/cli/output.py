@@ -93,7 +93,8 @@ def overlap_line(item: dict[str, Any], now: float | None = None) -> str:
     intent = f" ({_clean(item.get('intent'))})" if item.get("intent") else ""
     where = f" in {_clean(item.get('root'), 120)}" if item.get("elsewhere") and item.get("root") else ""
     path = paths[0]
-    ask = shlex.quote(f"are you done with {path}?")
+    paths = ["the whole repo" if p == "." else p for p in paths]
+    ask = shlex.quote(f"are you done with {paths[0]}?")
     if isinstance(item.get("sibling"), str):  # another editor under this same seat: asking yourself answers nothing
         from ..ui.text import clean_controls
 
@@ -132,6 +133,7 @@ def apart_line(items: list[dict[str, Any]]) -> str:
         who = []
         for item in copies[:3]:
             what = ", ".join(_clean(p, 120) for p in ([item["within"]] if item.get("within") else item.get("paths") or [])[:4])
+            what = "the whole repo" if what == "." else what
             intent = f" ({_clean(item.get('intent'))})" if item.get("intent") else ""
             who.append(f"{_clean(item.get('seat'), 40) or '?'} has {what} in {_clean(os.path.basename(str(item.get('root') or '').rstrip('/')), 60) or 'another folder'}{intent}")
         more = f" (+{len(copies) - 3} more)" if len(copies) > 3 else ""
