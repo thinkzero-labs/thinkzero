@@ -28,6 +28,7 @@ Before a release change, also run `uv build --wheel --sdist --out-dir dist .` an
 - Telemetry never records arguments, paths, or seat, fleet or repo names. That promise is in `docs/TELEMETRY.md`.
 - `AGENTS.md` and `CLAUDE.md` never ship in the package. The CI sdist check rejects them.
 - Read [CONTRIBUTING.md](CONTRIBUTING.md) before proposing a change. The burden of proof is on the proposer: show the value with a representative experiment.
+- Start any command you expect to take over a minute in the background, and keep working on what does not need its result. Run short commands in the foreground.
 
 ## Using tz while you work here
 
