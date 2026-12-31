@@ -847,8 +847,15 @@ def _cmd_read(args: argparse.Namespace) -> int:
     calls = [("read", {"address": _msg_address(args.fleet, a), "offset": args.offset, "limit": args.limit}) for a in addrs]
     replies = _cli_call_helper(args, calls)
     from .cli.file_versions import freshness
+    from .core.values import is_ref
     from .mcp.stdio import name_session_file
     items = [name_session_file(freshness(r.get("ok", r), os.getcwd())) for r in replies]
+    # over 32 KB the log keeps the text apart, and the record holds its first 4 KB
+    big = [(i, f, i[f]) for i in items if isinstance(i, dict) for f in ("body", "objective") if is_ref(i.get(f)) and not args.offset and i[f]["size"] <= args.limit]
+    whole = _cli_call_helper(args, [("read", {"address": ref["$value"], "limit": ref["size"]}) for _, _, ref in big]) if big else []
+    for (item, field, _), reply in zip(big, whole):
+        if (got := reply.get("ok") or {}).get("complete"):
+            item[field] = got["value"]
     emit_output(items if len(items) > 1 or args.jsonl else items[0], jsonl=args.jsonl)
     return 0 if all("refused" not in r for r in replies) else 2
 
@@ -1204,6 +1211,12 @@ def _cmd_recv(args: argparse.Namespace) -> int:
     elif args.jsonl or res.get("ok") or "ok" not in res or not args.wait:  # an empty wait prints one line on stderr, not a null
         emit_output(res, jsonl=args.jsonl)
     got = res.get("ok")
+    from .core.values import is_ref
+
+    for m in got if isinstance(got, list) else [got]:
+        if isinstance(m, dict) and is_ref(m.get("body")):
+            sys.stdout.flush()
+            print(f"note: {m.get('id')} is {m['body']['size'] // 1000} KB and shown cut. Whole: tz read {m.get('id')}", file=sys.stderr)
     asks = [m for m in (got if isinstance(got, list) else [got]) if isinstance(m, dict) and m.get("ask") and not m.get("answered_by") and m.get("from")]
     left = 0 if args.all or args.jsonl or args.board else int(res.get("inbox_unread") or 0)
     more = f"tz recv --all ({left} more unread)" if got and left else ""  # agents took a full mailbox one message at a time, and answered mail a later one had settled
