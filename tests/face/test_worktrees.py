@@ -131,6 +131,19 @@ class Worktrees(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(alone, "only.txt")) and os.path.isfile(os.path.join(dirty, "wip.txt")))
         self.assertIn("no branch holds", w.getvalue())
 
+    def test_retire_finds_a_named_folder_from_outside_its_repo(self):
+        workspace, both = os.path.join(self.root, "workspace"), os.path.join(self.root, "work trees", "both")
+        self.git(self.root, "init", "-q", "-b", "main", workspace)
+        self.git(self.repo, "worktree", "add", "-q", "--detach", both, "origin/main")
+        for cwd, folder in ((self.root, self.wt["fresh"]), (workspace, both)):  # in no repo, and in a repo of its own, as a workspace is
+            w = io.StringIO()
+            self.assertEqual(worktrees.run_retire(cwd, [folder], unmerged=True, w=w), 0, w.getvalue())  # was: not a worktree of this repo
+            self.assertFalse(os.path.exists(folder))
+        w = io.StringIO()
+        self.assertEqual(worktrees.run_retire(workspace, [self.wt["stale"]], merged_only=True, moved=True, w=w), 1)
+        self.assertTrue(os.path.isdir(self.wt["done"]), w.getvalue())  # merged, but --merged sweeps only the repo you are in
+        self.assertNotIn("unregistered", w.getvalue())
+
     def test_sync_without_all_touches_only_main_and_this_worktree(self):
         worktrees.run_sync(self.wt["stale"], w=io.StringIO())
         got = self.actions()
