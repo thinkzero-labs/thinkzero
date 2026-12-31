@@ -203,6 +203,8 @@ If another seat asks you to tell it when a PR merges, give it a watch instead of
 
 `tz get`, `tz read`, `tz cancel` and `tz send --re` take a message by its short id, `m12`, as `tz brief` prints it, or by its whole `tz://` address. In `tz get` and `tz cancel` a record or task with that very name comes first.
 
+A message over 32 KB arrives as its first 4 KB, and `tz recv` says so: `note: m12 is 40 KB and shown cut. Whole: tz read m12`. `tz read` prints a message or record whole, unless it is longer than `--limit` (65,536 bytes unless you set it).
+
 Mail waits until its seat runs `tz` again, so the sender can ask what became of it. Nothing here is a rule: each line answers a seat that asks.
 
 ```console

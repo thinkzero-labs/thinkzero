@@ -41,6 +41,17 @@ class ReplyOrderTest(unittest.TestCase):
     def mail(self, seat: str) -> list[tuple[str, str]]:
         return [(m["body"], str(m.get("re") or "").rsplit("/", 1)[-1]) for m in json.loads(self.ok(seat, "recv", "--all").stdout)["ok"]]
 
+    def test_long_mail_says_it_is_cut_and_read_gives_it_whole(self) -> None:
+        long = "x" * 65_520 + "the end"  # over 32 KB the log keeps the text apart, and the message holds its first 4 KB. tz send takes up to 64 KB
+        self.ok("one", "send", "rev", long)
+        got = self.ok("rev", "recv")
+        self.assertNotIn("the end", got.stdout)
+        self.assertIn("note: m1 is 65 KB and shown cut. Whole: tz read m1", got.stderr)
+        self.assertEqual(json.loads(self.ok("rev", "read", "m1").stdout)["body"], long)  # was: the same first 4 KB
+        self.assertIsInstance(json.loads(self.ok("rev", "read", "m1", "--limit", "5000").stdout)["body"], dict)  # over the limit asked for
+        self.ok("one", "send", "rev", "short")
+        self.assertNotIn("cut", self.ok("rev", "recv").stderr)
+
     def still_open(self) -> str:
         return self.tz("rev", "get", "ask/").stdout
 
