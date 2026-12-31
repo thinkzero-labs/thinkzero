@@ -751,6 +751,7 @@ def run_renew(fleet: str | None, home: str | None, ttl: float | None = None) -> 
 
 
 _PATHLIKE = re.compile(r"/|\.\w{1,8}\Z")
+_NAMES_A_FILE = re.compile(r"/\Z|://|\.\w{1,8}\Z|/[A-Z]\w*\Z")  # lib/, gpu://host/0, lib/new.py, lib/Makefile
 
 
 def split_claim_args(words: list[str], exists: Any, is_dir: Any = None) -> tuple[list[str], str]:
@@ -770,7 +771,7 @@ def split_claim_args(words: list[str], exists: Any, is_dir: Any = None) -> tuple
         raise ValueError(f"{paths[-1]} is a folder here, and it could also be your intent. To claim the folder write {paths[-1]}/. For an intent, quote a few words")
     if len(rest) > 1:
         raise ValueError(f"{len(rest)} words after the paths, from {rest[0]!r}. Only files that exist can follow the first path, and the intent must be one quoted string")
-    if rest and not any(c.isspace() for c in rest[0]) and _PATHLIKE.search(rest[0]):
+    if rest and not spaced(rest[0]) and (_NAMES_A_FILE.search(rest[0]) or "/" in rest[0] and exists(rest[0].partition("/")[0] or "/")):  # `read/edit` names nothing here, so it is an intent
         raise ValueError(f"{rest[0]} is not a file here, so it was neither claimed nor used as the intent. A new file goes first, on its own claim")
     return paths, rest[0] if rest else ""
 

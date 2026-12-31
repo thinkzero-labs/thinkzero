@@ -135,6 +135,13 @@ class TestClaimArgs(unittest.TestCase):
         self.assertEqual(split_claim_args(["a.py", "tests", "move the tests"], have, folder), (["a.py", "tests"], "move the tests"))
         self.assertEqual(split_claim_args(["tests"], have, folder), (["tests"], ""))
 
+    def test_an_intent_of_one_word_may_hold_a_slash(self) -> None:
+        have = {"a.py", "src", ".", "/"}.__contains__
+        self.assertEqual(split_claim_args(["a.py", "read/edit"], have), (["a.py"], "read/edit"))  # was: refused as a file that is not here
+        for word in ("src/new", "lib/new.py", "lib/", "lib/Makefile", "./new", "/new", "gpu://host/0"):  # each may be a path, so it is still not guessed
+            with self.subTest(word), self.assertRaisesRegex(ValueError, "is not a file here"):
+                split_claim_args(["a.py", word], have)
+
     def test_a_word_the_locale_cannot_read_is_refused_in_plain_words(self) -> None:
         import contextlib, io, tempfile
         from tz.__main__ import _main
