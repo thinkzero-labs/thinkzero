@@ -270,7 +270,12 @@ def run_retire(cwd: str, paths: list[str], *, merged_only: bool = False, moved: 
     wanted = {os.path.realpath(p) for p in paths}
     paths_real = set(wanted)
     done, refused = 0, 0
-    for repo in repos(cwd, every):
+    here = repos(cwd, every)
+    named = [r for p in paths if os.path.isdir(p) for r in repos(p, False)]  # a workspace holds repos beside it: a named folder says its own
+    known = {os.path.realpath(r) for r in here}
+    for repo in [*here, *dict.fromkeys(r for r in named if os.path.realpath(r) not in known)]:
+        if repo not in here:
+            merged_only = moved = False  # those sweep only the repo you are in
         ref, found = scan(repo, None if merged_only or moved else paths_real)
         if not ref:
             continue
