@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import tempfile
+import time
 import unittest
 import zlib
 
@@ -18,10 +20,17 @@ SHAPED = {
     "ghs_" + "123456_" + "eyJ" + "a1B2" * 30: "github token", "glpat-" + "x9Y-" * 6: "access token", "hf_" + "Zq7" * 11 + "a": "access token",
     "npm_" + "Zq7" * 12: "access token", "pypi-" + "AgEI" * 15: "access token",
     "-----BEGIN RSA " + "PRIVATE KEY-----\nMIIabc\nxyz\n-----END RSA " + "PRIVATE KEY-----": "private key",
+    "-----BEGIN PGP " + "PRIVATE KEY BLOCK-----\n\nlQOYabc\n=ab12\n-----END PGP " + "PRIVATE KEY BLOCK-----": "private key", "sk-" + "Zq7x" * 12: "api key", "sk-" + "0a1b" * 8: "api key",
     "postgres://app:" + "s3cretpass@db.example.invalid": "password in a url",
+    "sk_live_" + "Zq7" * 8: "api key", "rk_live_" + "x9Y" * 8: "api key", "sk-svcacct-" + "x9Y_" * 8: "api key", "sk-admin-" + "x9Y-" * 8: "api key",
+    "tskey-auth-" + "kZq7x9CNTRL-" + "Zq7" * 8: "api key", "AIza" + "Sy" + "Zq7" * 11: "api key",
 }
+SECRET = "Zq7/" * 9 + "x9+Y"  # as long as an AWS secret key. It has no mark of its own, so only its name gives it away
 PLAIN = ("", "use signed tokens", "sign_token(user, ttl)", "ghp_short", "task-runner", "https://example.invalid/a?b=c", "https://user:password@host/x",
-         "postgres://user:<password1>@host/x", "postgres://u:${DB_PASS1}@h/x", "a" * 64, "0123456789abcdef" * 4, "tz://f/claim/77eef01ec00c709c", "ssh://git@github.com/o/r.git")
+         "postgres://user:<password1>@host/x", "postgres://u:${DB_PASS1}@h/x", "a" * 64, "0123456789abcdef" * 4, "tz://f/claim/77eef01ec00c709c", "ssh://git@github.com/o/r.git",
+         "xoxb-" + "your-token-here", "sk-ant-" + "your-key-goes-in-this-place", "sk_live_" + "x" * 24, "sk_test_" + "Zq7" * 8, "sk_live_ is how they start", "task-" + "a1B2" * 9, "a-sk-" + "a1B2" * 9, "sk-" + "a1B2" * 9 + "-more", "sk-" + "x" * 40, "-----BEGIN PGP " + "PUBLIC KEY BLOCK-----\nabc", "tskey-auth-" + "your-key-here",
+         "disk_live_" + "Zq7" * 8, "AIza" + "Short1", "a1B2" * 9 + "AIza" + "a1B2" * 20, "export AWS_SECRET_ACCESS_KEY=$SECRET", "aws_secret_access_key = <the key, forty letters>",
+         "aws_secret_access_key=" + "x" * 40, "aws_secret_access_key: " + "0123456789abcdef" * 4, "a commit " + "0123456789" * 4, SECRET)
 
 
 class Keys(unittest.TestCase):
@@ -55,6 +64,17 @@ class Keys(unittest.TestCase):
         for text in PLAIN:
             self.assertEqual(found(text), {}, text)
             self.assertEqual(hide(text), text)
+
+    def test_an_aws_secret_key_is_found_by_its_name_and_only_the_key_is_hidden(self) -> None:
+        for text in (f"aws_secret_access_key = {SECRET}", f"AWS_SECRET_ACCESS_KEY={SECRET}", f'AWS_SECRET_KEY: "{SECRET}"', f'{{"SecretAccessKey": "{SECRET}", "b": 1}}', f"secretAccessKey='{SECRET}'"):
+            self.assertEqual(found(text), {hashlib.sha256(SECRET.encode()).hexdigest()[:16]: "aws secret key"}, text)  # one yes covers each way to write it
+            self.assertEqual(hide(text), text.replace(SECRET, "[aws secret key]"))
+
+    def test_a_text_full_of_marks_is_read_in_one_pass(self) -> None:
+        for mark in ("tskey-auth-", "sk_live_" + "x" * 20 + " ", "aws_secret_key=" + "x" * 40 + "\n", "AIza", "sk-admin-"):
+            start = time.process_time()
+            found(mark * (400_000 // len(mark)))
+            self.assertLess(time.process_time() - start, 5, mark)  # about 0.02 s. A pattern that reads on from every mark takes minutes
 
     def test_every_act_is_refused_and_nothing_keeps_the_text(self) -> None:
         self.call("spawn", objective="work", agent="ann")

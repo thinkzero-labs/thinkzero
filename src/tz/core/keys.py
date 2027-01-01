@@ -5,14 +5,16 @@ from .types import Refused
 
 # The shapes of known keys. A placeholder and a match by chance don't count, see below. A pattern can miss a key
 SHAPES = {name: re.compile(rx, re.A) for name, rx in (
-    ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]{0,8192}?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)"),
+    ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]{0,8192}?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\Z)"),
     ("github token", r"gh[pousr]_[A-Za-z0-9]{36}|ghs_[A-Za-z0-9]{1,40}_[A-Za-z0-9_.-]{40,}|github_pat_[A-Za-z0-9_]{22,}"),
     ("aws key", r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
-    ("api key", r"sk-ant-[A-Za-z0-9_-]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}"),
+    ("aws secret key", r"(?:aws_secret_(?:access_)?key|AWS_SECRET_(?:ACCESS_)?KEY|[Ss]ecretAccessKey)[\"']?\s{0,4}[:=]\s{0,4}[\"']?(?P<key>[A-Za-z0-9/+]{40})(?![A-Za-z0-9/+=])"),
+    ("api key", r"sk-(?:ant|proj|svcacct|admin)-[A-Za-z0-9_-]{20,}|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9]{32,}(?![A-Za-z0-9_-])|xox[abprs]-[A-Za-z0-9-]{10,}|\b[rs]k_live_[A-Za-z0-9]{16,}|tskey-[a-z]{2,12}-[A-Za-z0-9-]{10,}"
+                r"|(?<![A-Za-z0-9_/+-])AIza[0-9A-Za-z_-]{35}(?![0-9A-Za-z_-])"),
     ("access token", r"glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{34}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}"),
     ("password in a url", r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{1,20}://[^/\s:@'\"]{1,200}:[^/\s:@'\"]{8,200}@[A-Za-z0-9.-]+"))}
-_HINT = re.compile(r"PRIVATE KEY-----|gh[pousr]_|github_pat_|AKIA|ASIA|sk-ant-|sk-proj-|xox[abprs]-|glpat-|hf_|npm_|pypi-|://")  # one quick look: nearly every text ends here
-_BEGIN, _END, _LAST = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), re.compile(r"-----END [A-Z ]*PRIVATE KEY-----"), re.compile(r"\Z")
+_HINT = re.compile(r"PRIVATE KEY(?: BLOCK)?-----|gh[pousr]_|github_pat_|AKIA|ASIA|aws_secret_|AWS_SECRET_|ecretAccessKey|sk-ant-|sk-proj-|sk-svcacct-|sk-admin-|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9]{32}|k_live_|tskey-|AIza|xox[abprs]-|glpat-|hf_|npm_|pypi-|://")  # one quick look: nearly every text ends here
+_BEGIN, _END, _LAST = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"), re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"), re.compile(r"\Z")
 ALLOW = "allow/key/"  # a fact `allow/key/<id>` is a person's yes to this one text. It takes the steer right (claims.py)
 _RUN, _B62 = re.compile(r"[A-Za-z0-9_-]{40}"), "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
@@ -45,9 +47,12 @@ def _hits(text: str) -> Iterator[tuple[str, str]]:
             yield "private key", text[m.start():stop]
     for rule, rx in list(SHAPES.items())[1:]:
         for m in _finds(rx, text):
+            hit = m.groupdict().get("key") or m[0]
+            if rule in ("api key", "aws secret key") and hit[4:] in (hit[4:].lower(), hit[4:].upper()) and not re.search(r"[0-9]", hit):
+                continue  # all in one case and no digit: words, such as xoxb-your-token-here, or a row of x
             pw = m[0].split("://", 1)[1].rsplit("@", 1)[0].split(":", 1)[1] if rule == "password in a url" else ""
             if not pw or (not re.search(r"[<>{}$%*\[\]]", pw) and re.search(r"[A-Za-z]", pw) and re.search(r"[0-9]", pw)):  # else a placeholder such as user:password@
-                yield rule, m[0]
+                yield rule, hit
 
 def found(value: object) -> dict[str, str]:
     """`{id: rule}` for each key-like text anywhere in a JSON value, names of fields included. An id is the start of the text's SHA-256."""
