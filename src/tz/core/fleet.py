@@ -5,6 +5,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from types import SimpleNamespace
 from typing import Any, Callable, Iterable, Iterator
+from . import keys
 from .claims import ClaimStore, check_board_access, clean_board
 from .log import MARK_EVERY, Log, follow_log, read_log
 from .messages import MessageStore
@@ -174,6 +175,7 @@ class Fleet:
             trace = w[1]
         with self._lock:
             require(self.log._fd is not None, "fleet is closed")
+            self._no_keys((body, agent, task, trace))
             ev = self.log.append(self.log.make(self.name, kind, body, agent=agent, task=task, trace=trace))
             self.state.fold(ev)
             if self.log.seq - self.log.chain.marked >= MARK_EVERY and kind != "fleet.close":
@@ -191,7 +193,11 @@ class Fleet:
                         self._gdepth = 0
             return ev
 
+    def _no_keys(self, value: object) -> None:
+        keys.refuse(value, lambda i: (None, keys.ALLOW + i) in self.state.claims.by_board_key)
+
     def _stash(self, value: object, caller: Caller) -> object:
+        self._no_keys(value)  # a big value goes to its own file first
         stashed, meta = self.values.stash(value, int(self.state.limits.get("value") or DEFAULT_LIMITS["value"]), self.state.limits.get("body"))
         if meta is not None:
             self._append("fleet.value", meta, agent=caller.agent)
@@ -428,7 +434,7 @@ class Fleet:
 
     def call(self, token: str, tool: str, args: dict[str, Any] | None = None, *, state_cursor: int | None = None, inbox_cursor: int | None = None, cursor: dict[str, int] | None = None) -> dict[str, Any]:
         require(args is None or isinstance(args, dict), "args must be a dict")
-        raw = dict(args or {})
+        raw, tool = dict(args or {}), keys.hide(tool) if isinstance(tool, str) else tool
         eff_cur, eff_sc, eff_ic = (cursor if cursor is not None else raw.pop("cursor", None)), (state_cursor if state_cursor is not None else raw.pop("state_cursor", None)), (inbox_cursor if inbox_cursor is not None else raw.pop("inbox_cursor", None))
         require(eff_cur is None or isinstance(eff_cur, dict), "cursor must be a dict")
         has_cur = eff_cur is not None or eff_sc is not None or eff_ic is not None
@@ -438,13 +444,15 @@ class Fleet:
             sr = int(eff_sc) if eff_sc is not None else (int((eff_cur or {}).get("state", 0)) if has_cur else (seat["last_state_out"] if prev else 0))
             ir = int(eff_ic) if eff_ic is not None else (int((eff_cur or {}).get("inbox", 0)) if has_cur else (seat["last_inbox_out"] if prev else 0))
             sm, sa, im, ia = self.state.seats.project(caller.agent, sr, ir)
-            ok, result, err_msg, told_inbox = True, None, None, []
+            ok, result, err_msg, brief_err, told_inbox = True, None, None, None, []
             try:
                 require(not (bad := next((k for k in raw if not isinstance(k, str) or k.startswith("_")), None)), f"invalid argument {bad!r}")
                 require(not (tool.endswith("_resource") and (raw.keys() & {"meta", "space"})), "meta and space are set by the daemon, not by a caller")
                 require("now_ms" not in raw, "now_ms is the daemon's clock, not set by a caller")
                 if self.member_check is not None and (why := self.member_check(caller.agent, tool, raw)):
                     raise Refused(why)
+                if tool not in QUIET_TOOLS:  # before the first record, so an act that writes several is refused whole
+                    self._no_keys(raw)
                 if tool in ("spawn", "wait", "cancel", "send", "publish", "tasks", "agents", "find", "read", "room", "leave", "resource_policy", "acquire_resource", "renew_resource", "expire_resource", "release_resource", "resources", "wait_resource"):
                     result = getattr(self, tool)(**raw, _caller=caller)
                 elif tool in ("take", "handoff", "note", "finish", "fail"):
@@ -459,8 +467,10 @@ class Fleet:
                     told_inbox = [[result["address"], result["seq"]]]
             except (TypeError, ValueError, OverflowError, Refused) as exc:
                 ok, err_msg = False, (f"invalid arguments for {tool}: {exc}" if isinstance(exc, (TypeError, ValueError, OverflowError)) else str(exc))
+                err_msg = keys.hide(err_msg)  # a refusal may quote what was sent
+                brief_err = exc.brief if isinstance(exc, keys.KeyShaped) else err_msg
             if not ok:
-                self._append("refused", {"seat": seat["id"], "tool": tool, "reason": err_msg}, agent=caller.agent)
+                self._append("refused", {"seat": seat["id"], "tool": tool, "reason": brief_err}, agent=caller.agent)
             if tool == "send":  # a reply by `re` marks its message read, so count the inbox after it
                 im, ia = self.state.seats.project(caller.agent, sr, ir)[2:]
             news, told_state, complete_state, scanned_to = build_news(self.state, self._rules, caller, sm, sa, int(self.state.limits.get("news") or 50), self._sees)

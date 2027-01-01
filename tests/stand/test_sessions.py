@@ -621,6 +621,12 @@ class TestASessionReadsNothingAndNeverSteers(_Door):
                 mo.parse("session", {"op": op, "seat": "cloud"})
         self.assertFalse(mo.rights_of({"kind": "session", "session": SID})["claim"])
 
+    def test_a_line_that_holds_a_key_is_refused_before_it_is_kept(self) -> None:
+        secret = "ghp_" + "Zq7" * 12  # made up
+        with self.assertRaisesRegex(mo.Refused, "looks like it holds a key") as got:
+            mo.parse("session", {"seat": "cloud", "op": "put", "key": f"session/{SID}/x", "text": f"use {secret}"})
+        self.assertNotIn(secret, str(got.exception))
+
     def test_the_door_refuses_a_read(self) -> None:
         import time
 

@@ -18,6 +18,7 @@ import time
 import unicodedata
 from typing import Any
 
+from ..core import keys
 from ..core.resources import _within
 from ..core.types import Caller, Refused as CoreRefused, _plain
 
@@ -175,6 +176,8 @@ def parse(kind: str, line: bytes | str | dict[str, Any]) -> dict[str, Any]:
             fields[name] = [_check(name, typ, v) for v in val]
         else:
             fields[name] = _check(name, typ, val)
+    if kind == "session" and (hits := keys.found(fields)):  # a door stores a line until the hub pulls it, so it is refused before that. The hub checks every other kind as it writes
+        raise Refused(keys.KeyShaped(hits).brief)
     return {"op": op, "seat": seat, "id": rid, "fields": fields}
 
 

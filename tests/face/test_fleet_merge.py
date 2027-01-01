@@ -146,6 +146,22 @@ class TestFleetMerge(WorldTest):
         self.assertIn("refused only/beta: ", out.stderr)
         self.assertIn('Try: tz ask ann "run tz fleet merge beta"', out.stderr)
 
+    def test_a_key_in_the_other_log_stays_out(self):
+        secret = "ghp_" + "Zq7" * 12  # made up
+        why = self.call("beta", "bea", "put", "only/leak", secret, code=2).stderr
+        allow = "allow/key/" + why.split("by its id (")[1].split(")")[0]
+        self.call("beta", "ann", "put", allow, "made up")
+        self.call("beta", "bea", "put", "only/leak", secret)
+        out = self.merge(code=3)  # a yes in beta is no yes here, so the key and the yes both stay out
+        self.assertNotIn(allow, self.keys())
+        self.assertIn("refused only/leak: ", out.stdout)
+        self.assertNotIn(secret, out.stdout + out.stderr)
+        self.assertNotIn("only/leak", self.keys())
+        self.assertIn("only/beta", self.keys())
+        log = Path(self.tmp, "alpha", "log.jsonl").read_text(encoding="utf-8")
+        self.assertNotIn(secret, log)
+        self.assertNotIn(allow, log)
+
     def test_a_fleet_cannot_merge_itself(self):
         out = self.call("alpha", "ann", "fleet", "merge", "alpha", code=2)
         self.assertIn("own log", out.stderr + out.stdout)

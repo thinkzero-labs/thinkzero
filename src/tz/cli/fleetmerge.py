@@ -29,7 +29,7 @@ ORIGIN = "origin:"
 _BATCH = 50
 # Keys that steer or act for the seat they name: the other fleet's direction, a seat's proposal, card, subscription or
 # handoff. Here they would steer this fleet or act for a seat of the same name, so they stay in the kept copy.
-SEAT_KEYS = ("steer/", "rule/", "contract/direction", "proposal/steer-", "seat/", "watch/", "watch-fired/", "handoff/")
+SEAT_KEYS = ("steer/", "rule/", "contract/direction", "proposal/steer-", "seat/", "watch/", "watch-fired/", "handoff/", "allow/")
 
 
 class MergeError(Exception):
@@ -202,7 +202,7 @@ def run_merge(fleet: str | None, home: str | None, source: str, *, dry_run: bool
                     _ok(res)
                 except RuntimeError as err:
                     refused.append(f"{args.get('key') or '(no key)'}: {err}. Not offered again: it stays in the kept copy")
-        summary["refused"] = refused
+        summary["refused"] = [line.split(". The log can't take it back")[0] for line in refused]  # the record keeps no id of a key-like text
         try:
             _ok(_rpc(name, home, [("publish", {"claim": {"kind": "evidence", "priority": "low", "body": summary}, "key": f"merged/{oid}"})])[0])
         except RuntimeError as err:
@@ -225,7 +225,7 @@ def run_merge(fleet: str | None, home: str | None, source: str, *, dry_run: bool
         print(f"  conflict {ck}: this fleet's value kept, both in the record", file=out)
     if len(p["conflicts"]) > 10:
         print(f"  and {len(p['conflicts']) - 10} more conflicts: tz get conflict/{oid[:8]}/", file=out)
-    for line in summary.get("refused") or ():
+    for line in refused if fresh and not dry_run else ():
         print(f"  refused {line}", file=out)
     stay = [f"{n} {w}" for n, w in ((t["asks"], "open asks"), (t["seat_records"], "seat records"), (t["member_records"], "invited machines' records"),
                                      (left["tasks"], "open tasks"), (left["boards"], "records on boards")) if n]
