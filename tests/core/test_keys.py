@@ -70,8 +70,22 @@ class Keys(unittest.TestCase):
             self.assertEqual(found(text), {hashlib.sha256(SECRET.encode()).hexdigest()[:16]: "aws secret key"}, text)  # one yes covers each way to write it
             self.assertEqual(hide(text), text.replace(SECRET, "[aws secret key]"))
 
+    def test_a_private_key_of_any_length_is_found_and_hidden_whole(self) -> None:
+        begin, end = "-----BEGIN RSA " + "PRIVATE KEY-----", "-----END RSA " + "PRIVATE KEY-----"
+        for size in (8000, 8192, 8193, 12000, 60000):
+            body = "\n".join("Zq7+/x0B" * 8 for _ in range(size // 65 + 1))[:size]
+            for key in (f"{begin}\n{body}\n{end}", f"{begin}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,0A1B\n\n{body}\n{end}",
+                        f"{begin}\r\n{body}\r\n{end}".replace("\n", "\\n").replace("\r", "\\r")):  # as it is, with a password, and inside a JSON text
+                with self.subTest(size=size, start=key[32:50]):
+                    self.assertEqual(found(f"it is {key} there; thanks!"), {hashlib.sha256(key.encode()).hexdigest()[:16]: "private key"})
+                    self.assertEqual(hide(f"it is {key} there; thanks!"), "it is [private key] there; thanks!")
+            self.assertEqual(set(found(f"it is {begin}\n{body}").values()), {"private key"}, "one without its end")
+        code = f'if text.startswith("{begin}"):\n    key = load(text); use(key)\n' + "# and then a lot of other code; see [1]\n" * 600
+        for text in (code, code + end):
+            self.assertEqual(found(text), {}, "code that names the first line of a key holds none")
+
     def test_a_text_full_of_marks_is_read_in_one_pass(self) -> None:
-        for mark in ("tskey-auth-", "sk_live_" + "x" * 20 + " ", "aws_secret_key=" + "x" * 40 + "\n", "AIza", "sk-admin-"):
+        for mark in ("tskey-auth-", "sk_live_" + "x" * 20 + " ", "aws_secret_key=" + "x" * 40 + "\n", "AIza", "sk-admin-", ("-----BEGIN RSA " + "PRIVATE KEY-----\n") * 200 + "!", "-----BEGIN RSA " + "PRIVATE KEY-----!"):
             start = time.process_time()
             found(mark * (400_000 // len(mark)))
             self.assertLess(time.process_time() - start, 5, mark)  # about 0.02 s. A pattern that reads on from every mark takes minutes

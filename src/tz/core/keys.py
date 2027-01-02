@@ -14,7 +14,7 @@ SHAPES = {name: re.compile(rx, re.A) for name, rx in (
     ("access token", r"glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{34}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{50,}"),
     ("password in a url", r"(?<![a-z0-9+.-])[a-z][a-z0-9+.-]{1,20}://[^/\s:@'\"]{1,200}:[^/\s:@'\"]{8,200}@[A-Za-z0-9.-]+"))}
 _HINT = re.compile(r"PRIVATE KEY(?: BLOCK)?-----|gh[pousr]_|github_pat_|AKIA|ASIA|aws_secret_|AWS_SECRET_|ecretAccessKey|sk-ant-|sk-proj-|sk-svcacct-|sk-admin-|(?<![A-Za-z0-9_-])sk-[A-Za-z0-9]{32}|k_live_|tskey-|AIza|xox[abprs]-|glpat-|hf_|npm_|pypi-|://")  # one quick look: nearly every text ends here
-_BEGIN, _END, _LAST = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"), re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"), re.compile(r"\Z")
+_BEGIN, _END, _OTHER, _LAST = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"), re.compile(r"-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----"), re.compile(r"[^A-Za-z0-9+/=\s\\\"',:.@<>()-]"), re.compile(r"\Z")  # _OTHER: what no key holds, also not one in quotes, in JSON or with headers
 ALLOW = "allow/key/"  # a fact `allow/key/<id>` is a person's yes to this one text. It takes the steer right (claims.py)
 _RUN, _B62 = re.compile(r"[A-Za-z0-9_-]{40}"), "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 
@@ -38,11 +38,14 @@ def _finds(rx: "re.Pattern[str]", text: str) -> "Iterator[re.Match[str]]":
 def _hits(text: str) -> Iterator[tuple[str, str]]:
     if not _HINT.search(text):
         return
-    at, end = 0, None
+    at, end, other = 0, None, None
     while m := _BEGIN.search(text, at):  # as its pattern in SHAPES, one pass: the pattern alone rereads 8 KB per BEGIN line, seconds in a text full of them
         if end is None or end.start() < m.end():
             end = _END.search(text, m.end()) or _LAST.search(text)
-        at = stop = end.end() if end.start() - m.end() <= 8192 else m.end()
+        if other is None or other.start() < m.end():
+            other = _OTHER.search(text, m.end()) or _LAST.search(text)
+        # its end is near, or 8 KB of nothing but key letters follow: a key of any length. Else a text that only names the line
+        at = stop = end.end() if end.start() - m.end() <= 8192 or other.start() - m.end() >= 8192 else m.end()
         if stop > m.end() or stop == len(text):
             yield "private key", text[m.start():stop]
     for rule, rx in list(SHAPES.items())[1:]:
